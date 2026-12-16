@@ -1129,16 +1129,12 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     np.testing.assert_allclose(searched.mean[:, 0], continued.mean[:, 0], rtol=1e-10, atol=1e-12)
 
 
-@pytest.mark.parametrize("cached", [False, True])
-def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns(cached):
-    """A tighter relative certificate continues only the unfinished columns, from this solve's answer. The
-    cross-fixed-point cache may be absent or contain a stale answer; neither changes the retry's start."""
+def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns():
+    """A tighter relative certificate continues only the unfinished columns, from this solve's answer."""
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _relative_solve
-    from sv_pgs.scale_mixture_ep import solve_key
 
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
-    starts = {(0, b"directions", 3): (np.array([[3.0, 4.0, 5.0]]), None)} if cached else None
     seen = []
     gaussian = SimpleNamespace(array_module=np)
 
@@ -1152,17 +1148,8 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
         return values.copy(), np.array([0.001])
 
     gaussian.posterior_solve = posterior_solve
-    token = solve_key.set(b"directions" if cached else None)
-    try:
-        solved = _relative_solve(gaussian, 0, np.full(2, 100.0), lambda: None, starts)(right, 0.1)
-    finally:
-        solve_key.reset(token)
-    assert len(seen) == 2
-    if cached:
-        np.testing.assert_array_equal(seen[0], [[3.0, 5.0]])
-        np.testing.assert_array_equal(starts[(0, b"directions", 3)][0], [[11.0, 0.0, 23.0]])
-    else:
-        assert seen[0] is None
+    solved = _relative_solve(gaussian, 0, np.full(2, 100.0), lambda: None)(right, 0.1)
+    assert len(seen) == 2 and seen[0] is None
     np.testing.assert_array_equal(seen[1], [[22.0]])
     np.testing.assert_array_equal(solved, right)
 
@@ -1186,7 +1173,7 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
 
     gaussian.posterior_solve = posterior_solve
     reached: list[float] = []
-    solved = _relative_solve(gaussian, 0, np.ones(2), lambda: None, None, reached)(right, 1e-4)
+    solved = _relative_solve(gaussian, 0, np.ones(2), lambda: None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
     assert len(calls) == 1 and len(reached) == 1
     lower, _upper = _norm_bounds(np.ones(2), np.array([0.5e-4, 50e-4]))
@@ -1197,50 +1184,6 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     assert _charged_resolution(GaussianPosterior(cavity_response=response), 1e-4) == 1e-4
     assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda: 1e-6), 1e-4) == 1e-4
     assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda: 1.0), 1e-4) == _EPSILON
-
-
-def test_warm_starts_no_later_solve_asks_for_are_released_after_two_oracle_calls(monkeypatch):
-    """A warm start's key digests its directions, which move with the state: one stored again is kept, one not stored
-    again over two oracle calls gives back its cache lease, an evicted one leaves no stamp behind, and a closed cache
-    (its oracle's outer loop has ended) holds nothing until the oracle is called again."""
-    from types import SimpleNamespace
-    from sv_pgs import full_data_fit
-    from sv_pgs.full_data_fit import _SolveStarts, _hold_start
-
-    released, evictions = [], {}
-
-    def admit(pool, nbytes, purpose, evict, allocated=False):
-        lease = SimpleNamespace(name=len(evictions))
-        lease.release = lambda: released.append(lease.name)
-        evictions[lease.name] = evict
-        return lease
-
-    monkeypatch.setattr(full_data_fit, "current_broker", lambda: SimpleNamespace(capacities={"host": 1}, admit=admit))
-    first, second, third = (0, b"first", 1), (0, b"second", 1), (0, b"third", 1)
-    starts = _SolveStarts()
-    starts.age()
-    _hold_start(starts, first, np.zeros((2, 1)))
-    _hold_start(starts, second, np.zeros((2, 1)))
-    starts.age()
-    _hold_start(starts, second, np.ones((2, 1)))
-    _hold_start(starts, third, np.ones((2, 1)))
-    assert released == [1]
-    starts.age()
-    assert set(starts) == {first, second, third}
-    evictions[3]()
-    starts.age()
-    assert set(starts) == {second} and released == [1, 0] and set(starts.stored) == {second}
-    np.testing.assert_array_equal(starts[second][0], np.ones((2, 1)))
-    starts.age()
-    assert not starts and not starts.stored and released == [1, 0, 2]
-    # The outer loop's end releases every start and keeps none until the oracle is called again.
-    _hold_start(starts, first, np.zeros((2, 1)))
-    starts.close()
-    _hold_start(starts, second, np.zeros((2, 1)))
-    assert not starts and not starts.stored and released == [1, 0, 2, 4]
-    starts.age()
-    _hold_start(starts, second, np.zeros((2, 1)))
-    assert set(starts) == {second}
 
 
 def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
