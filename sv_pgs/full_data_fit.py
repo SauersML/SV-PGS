@@ -3328,7 +3328,14 @@ def fit_empirical_bayes(
     unresolved = np.zeros(model_count, dtype=np.int64) if mean_field is None else allowance_spent.astype(np.int64)
     certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
 
+    standing = gaussian.mean
+
     def search(models: Sequence[int]) -> FullDataFit:
+        nonlocal standing
+        if mean_field is None and gaussian.mean is not standing:
+            # EP's fit is scored from the solver's own mean and draws, and another fit has moved the solver since.
+            fixed_points._iterate(fixed_points.site_precision, fixed_points.site_shift)
+            standing = gaussian.mean
         mixture = None if mean_field is None else _mode_mixture(
             mean_field, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
             orders=mode_orders, models=models,
