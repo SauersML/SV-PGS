@@ -2756,6 +2756,14 @@ def test_the_prior_moments_are_those_of_the_fitted_scale_mixture() -> None:
     draws = generator.normal(size=nodes.shape[0]) * np.sqrt(np.exp(log_scale[member] + grid[nodes]))
     assert moments.absolute_effect[member] == pytest.approx(np.abs(draws).mean() * unit[member], rel=0.01)
     assert moments.variance[member] == pytest.approx(np.mean(draws**2), rel=0.05)
+    # A quarter of the law at these variances and the rest at four times them.
+    law = dataclasses.replace(
+        _mixture_law(classes, log_scale, log_density, grid), shift=np.zeros((2, 5)), omega=np.zeros((2, 5)), weights=np.array([0.25, 0.75]),
+        log_shift=np.array([0.0, np.log(4.0)]),
+    )
+    averaged = prior_moments(SimpleNamespace(posterior_draws=law), unit)
+    np.testing.assert_allclose(averaged.variance, (0.25 + 0.75 * 4.0) * moments.variance, rtol=1e-12)
+    np.testing.assert_allclose(averaged.absolute_effect, (0.25 + 0.75 * 2.0) * moments.absolute_effect, rtol=1e-12)
 
 
 @pytest.mark.parametrize("unknown", [30, 5])
