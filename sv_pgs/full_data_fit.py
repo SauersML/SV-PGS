@@ -542,7 +542,7 @@ class _FullDataMeanField:
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
-    # Whether the mode mixture's random orders of a quantitative model can share a read of the genotypes on the host (``_OrderSearch``), and
+    # Whether a quantitative model's random orders in the mode search can share a read of the genotypes (``_OrderSearch``), and
     # whether each solve has its own line in the log.
     _orders_share_reads = True
     _logs_solves = True
@@ -1966,7 +1966,7 @@ def fit_empirical_bayes(
     courses: Sequence[Course] = (),
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
-    certificate's probes.
+    orders of the mode search.
 
     - ``sites``: each binary model's starting sites (``binary_likelihood``), None for a quantitative model. The dual solver is
       already in their metric, and ``statistics`` are those of the start's equal-weight problem (``BernoulliSites.start``).
@@ -2389,8 +2389,9 @@ def _mode_mixture(
     orders. Two arms given the same starts and orders search alike. It is never settled, and a note among the refusals
     says so; nothing is counted unresolved for its shorter budget.
 
-    On the host a quantitative model's orders are solved side by side (``_OrderSearch``). The ridge start and the orders are never factored by the dual solver:
-    nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
+    On the host a quantitative model's orders are solved side by side (``_OrderSearch``).
+
+    The ridge start and the orders are never factored by the dual solver: nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
     each component carries its residual, and a move's fitted values are the residuals' difference (``_move_square``)."""
     count = main.model_count
     chosen = np.ones(count, dtype=bool)
