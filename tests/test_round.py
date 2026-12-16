@@ -24,7 +24,7 @@ import pytest
 from launcher.workspace import budget_guard
 from launcher.workspace import round as planner
 from sv_pgs import workspace_pipeline
-from tests.test_study_budget import _UV, _fake_cloud
+from tests.test_study_budget import _UV, _fake_cloud, _task_environment, _whole_config
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 TRAITS = [("ldl_cholesterol", "l"), ("egfr_ckd_epi_2021", "e"), ("hypertension", "h"), ("asthma", "a"), ("type2_diabetes", "t"),
@@ -560,7 +560,7 @@ def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not
     script = json.loads((tmp_path / "objects.json").read_text())["gs://workspace/svpgs/study/launcher/pilot/run_step.sh"]
     ops = tmp_path / "ops/svpgs/study"
     ops.mkdir(parents=True)
-    (ops / "run_config.json").write_text(json.dumps({"run_directory": str(tmp_path / "pipeline")}))
+    (ops / "run_config.json").write_text(json.dumps(_whole_config(tmp_path / "pipeline")))
     staging = tmp_path / "ops/svpgs/_rounds/r7"
     (staging / "source/launcher/workspace").mkdir(parents=True)
     (staging / "source/uv.lock").write_text("version = 1\n")
@@ -582,7 +582,7 @@ def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not
         task = tmp_path / f"{job}-launcher/run_step.sh"
         task.parent.mkdir(parents=True)
         task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
-        ran = subprocess.run(["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0"), capture_output=True, text=True, timeout=120, check=False)
+        ran = subprocess.run(["bash", str(task)], env=_task_environment(), capture_output=True, text=True, timeout=120, check=False)
         markers = sorted(path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir())
         if changed:
             assert ran.returncode == 1 and "exit-source" in markers and not (run / "sv-pgs-calls").exists()
