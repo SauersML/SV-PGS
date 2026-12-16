@@ -257,7 +257,7 @@ def read_seeds(directory: str | Path, working_bytes: int, host_bytes: int = 0, c
 
 @dataclass(frozen=True)
 class WarmStart:
-    """A model's start from a seed (``warm_start``): ``fit_full_data``'s continuation (``hyperparameters`` on the fit's
+    """A model's start from a seed (``warm_start``): ``fit_empirical_bayes``'s continuation (``hyperparameters`` on the fit's
     prior, the ``noise`` variance and the members' ``mean``) and the ``note`` its certificate carries."""
 
     hyperparameters: MixtureHyperparameters
