@@ -1,6 +1,5 @@
-"""The streamed full-data route's binary trait (``full_data_fit`` with ``binary_likelihood``'s Polya-Gamma sites):
-the weighted dual solve against dense algebra, the streamed fixed point's predictor moments and joint (q, xi) fixed
-point, and the public fit end to end (calibrated probabilities, the deployment prevalence's offset, held-out ranking).
+"""The streamed full-data route's binary trait (``full_data_fit`` with ``binary_likelihood``'s sites): the
+weighted dual solve against dense algebra, the streamed fixed point's predictor moments and joint fixed point, and the public fit end to end (calibrated probabilities, the deployment prevalence's offset, held-out ranking).
 Synthetic data only [own-sim]: machinery checks, never accuracy."""
 
 from __future__ import annotations
@@ -13,11 +12,12 @@ from scipy.special import expit, logit
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
-from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, auc
+from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, moment_starts, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
@@ -42,7 +42,7 @@ def _problem(tmp_path: Path, seed: int):
         _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
-    start_noise = 1.0 / POLYA_GAMMA_MEAN_AT_ZERO
+    start_noise = 1.0 / sites.weights[0]
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, np.zeros(member_count), 0.5 / _DRAWS)
     prior = scale_mixture_prior(
         class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=np.zeros(member_count),
@@ -63,8 +63,7 @@ def _problem(tmp_path: Path, seed: int):
 def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
     _store_, _covariate, _labels_, sites, _statistics, _prior, gaussian, standardized, covariates = _problem(tmp_path, 3)
     generator = np.random.default_rng(4)
-    xi = np.where(sites.training, np.abs(generator.normal(scale=2.0, size=_SAMPLES)), 0.0)
-    moved = BernoulliSites(labels=sites.labels, training=sites.training, xi=xi)
+    moved = BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=_SAMPLES), generator.random(_SAMPLES))
     weights = moved.weights
     rows = moved.training
     # The column squares in the new metric, by dense algebra: ||(I - H_W) W^1/2 x_j||^2.
@@ -83,11 +82,11 @@ def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
     )
     assert float(certificate.error_bound[0]) <= 1e-9
     # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau], shift
-    # [C'W z; X'W z + nu], W z = kappa.
+    # [C'W z; X'W z + nu], W z = b.
     features = np.hstack([covariates[rows], standardized[rows]])
     joint = features.T @ (weights[rows][:, None] * features)
     joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
-    right = features.T @ moved.kappa[rows]
+    right = features.T @ moved.pull[rows]
     right[covariates.shape[1]:] += shift
     expected = np.linalg.solve(joint, right)
     assert np.allclose(np.asarray(gaussian.mean)[:, 0], expected[covariates.shape[1]:], rtol=1e-6, atol=1e-7)
@@ -103,7 +102,7 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert point is not None
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
-    _updated, gain = final.updated(*oracle._predictor_moments(0))
+    _updated, _correction, gain = final.updated(*oracle._predictor_moments(0))
     assert gain <= 0.5 / _DRAWS
     assert oracle.noise_gain[0] == pytest.approx(gain, abs=1e-12)
     rows = final.training
@@ -136,8 +135,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
     purpose = "a binary model's column squares at sites held"
 
     def moved() -> BernoulliSites:
-        xi = np.where(sites.training, np.abs(generator.normal(scale=2.0, size=_SAMPLES)), 0.0)
-        return BernoulliSites(labels=sites.labels, training=sites.training, xi=xi)
+        return BernoulliSites.at(sites.labels, sites.training, generator.normal(scale=2.0, size=_SAMPLES), generator.random(_SAMPLES))
 
     def reads() -> int:
         return sum(label == "column-squares" for label, _columns, _error in gaussian.count.records)
@@ -198,7 +196,7 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     # Calibration in the large on the training rows, to the Monte Carlo spread of the draws' variance.
     assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
     held_out = ~training
-    assert auc(labels[held_out], chance[held_out]) > 0.5 + 0.5 * (auc(labels[held_out], genetic[held_out]) - 0.5)
+    assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
     # A deployment prevalence moves only the intercept shift, by logit(K) - logit(p) (the fit is otherwise the same).
     (tmp_path / "work0.05").mkdir()
     deployed = fit_model.fit(request(0.05))
