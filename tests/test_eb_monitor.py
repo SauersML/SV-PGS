@@ -13,13 +13,13 @@ import pytest
 from sv_pgs import eb_monitor
 from sv_pgs.config import TraitType
 from sv_pgs.eb_monitor import EbMonitor, EvaluationCodes, EvaluationRows, GroupEvaluation, partial_r2
+from sv_pgs.held_out_comparison import auc_components
 from tests.test_full_data_fit import _store
 from tests.test_stage2_wiring import _budget
 
 
 def test_the_monitor_s_metrics_are_the_report_s() -> None:
-    """The partial r^2 is the report's ``pgs_partial_r2`` and the AUC its ``pgs_auc``, on the same rows and covariates."""
-    from sv_pgs.held_out_comparison import auc_components
+    """The partial r^2 is the report's ``pgs_partial_r2``, on the same rows and covariates."""
     from sv_pgs.workspace_pipeline import _partial_r2
 
     generator = np.random.default_rng(4)
@@ -27,8 +27,6 @@ def test_the_monitor_s_metrics_are_the_report_s() -> None:
     score = generator.standard_normal(300)
     target = 0.3 * score + covariates @ np.array([0.5, 1.0, -0.4, 0.2]) + generator.standard_normal(300)
     assert partial_r2(target, score, covariates) == pytest.approx(_partial_r2(target, score, covariates), rel=1e-12)
-    labels = (target > np.median(target)).astype(np.float64)
-    assert eb_monitor.auc(labels, score) == pytest.approx(auc_components(labels, score).auc, rel=1e-12)
 
 
 def _monitor(capsys: pytest.CaptureFixture[str]) -> tuple[EbMonitor, np.ndarray, np.ndarray, np.ndarray, GroupEvaluation]:
@@ -73,7 +71,7 @@ def test_a_score_is_the_standardized_codes_times_the_posterior_mean(capsys: pyte
     assert len(lines) == 2
     score = expected[:, 0]
     r2 = partial_r2(evaluation.targets[:, 0], score, evaluation.covariates)
-    area = eb_monitor.auc(evaluation.targets[:, 0], score)
+    area = auc_components(evaluation.targets[:, 0], score).auc
     first = re.search(r"model trait/fold0 iter 1 elbo -123.25 pgs_partial_r2 (\S+) pgs_auc (\S+) x_step - stage base", lines[0])
     assert first is not None
     assert float(first.group(1)) == pytest.approx(r2, rel=1e-4) and float(first.group(2)) == pytest.approx(area, rel=1e-4)

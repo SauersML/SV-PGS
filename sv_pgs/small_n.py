@@ -2078,7 +2078,7 @@ def fit_small_n(
     parts = [(component, component.draws(generator, int(count))) for component, count in zip(components, counts) if count]
     draws = np.concatenate([part for _component, part in parts], axis=1)
     mean = np.einsum("m,mj->j", weights, np.array([component.oracle.mean for component in components]))
-    noise = float(np.dot(weights, [float(component.oracle.noise) for component in components]))
+    noise = 1.0 if binary else float(np.dot(weights, [float(component.oracle.noise) for component in components]))
     shift = 0.0
     if binary:
         binary_parts = [_binary_component(component.oracle) for component in components]

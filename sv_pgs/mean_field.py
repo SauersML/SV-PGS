@@ -720,10 +720,10 @@ class MeanFieldFixedPoints:
         promised = 0.0
         # The derived work budget (``full_data_fit.SweepBudget``): the ELBO ceiling at the noise floor of the prior's
         # smallest lattice variance per member at these hyperparameters; a binary trait's
-        # objective is at most the log probability of the observed outcomes, so its ceiling is 0.
+        # has none, since its covariates' flat prior has no total mass.
         smallest = np.exp(log_scale(self.prior, hyperparameters.coefficients) + float(np.min(self.prior.log_variance_grid)))
         floor = noise_floor(self.member_squares, smallest, float(self.residual_dimension), float(self.noise))
-        ceiling = 0.0 if self.sites is not None else elbo_ceiling(float(self.residual_dimension), floor)
+        ceiling = np.inf if self.sites is not None else elbo_ceiling(float(self.residual_dimension), floor)
         budget = SweepBudget(ceiling=ceiling, tolerance=tolerance)
         while True:
             if sweep_budget is not None and self.profile["sweeps"] - sweeps_at_entry >= sweep_budget:

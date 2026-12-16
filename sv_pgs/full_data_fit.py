@@ -2354,10 +2354,10 @@ class _FullDataMeanField:
 
     def _sweep_budget(self, model: int, hyperparameters: MixtureHyperparameters) -> SweepBudget:
         """This solve's work budget (``SweepBudget``): the ELBO ceiling at the noise floor from the prior's smallest
-        lattice variance per member at these hyperparameters; a binary model's objective is at most the log
-        probability of its labels, so its ceiling is 0."""
+        lattice variance per member at these hyperparameters; a binary model's has no ceiling, since its
+        covariates' flat prior has no total mass."""
         if self.sites[model] is not None:
-            return SweepBudget(ceiling=0.0, tolerance=0.5 / self.draw_count)
+            return SweepBudget(ceiling=np.inf, tolerance=0.5 / self.draw_count)
         smallest = np.exp(log_scale(self.prior, hyperparameters.coefficients) + float(np.min(self.prior.log_variance_grid)))
         floor = noise_floor(self.member_squares[:, model], smallest, float(self.residual_dimension[model]), float(self.noise[model]))
         return SweepBudget(ceiling=elbo_ceiling(float(self.residual_dimension[model]), floor), tolerance=0.5 / self.draw_count)

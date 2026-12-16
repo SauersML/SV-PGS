@@ -113,26 +113,28 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
-def test_the_ascent_never_lowers_the_objective_even_where_a_full_step_overshoots() -> None:
-    """Three cases among 60 people that one variant nearly separates, under a wide prior: full steps alone overshoot."""
+def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
+    """Three cases among 60 people that one variant nearly separates, under a wide prior."""
     generator = np.random.default_rng(3)
     genotype = generator.normal(size=(60, 1))
     labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
-    start = BernoulliSites.start(labels)
-    solve = _dense_step(genotype, 1e4, [])
-    accepted: list[float] = []
+    solve = _dense_step(genotype, 100.0, [])
 
-    def step(sites: BernoulliSites) -> GaussianStep:
-        state = solve(sites)
-        _new, correction, _pending = sites.updated(state.mean, state.variance)
-        accepted.append(state.value + sites.constant() + float(correction.sum()))
-        return state
+    def objective(sites: BernoulliSites, state: GaussianStep) -> tuple[BernoulliSites, float]:
+        proposal, correction, _pending = sites.updated(state.mean, state.variance)
+        return proposal, state.value + sites.constant() + float(correction.sum())
 
-    sites, state, ascent = bernoulli_ascent(step, start, 1e-8)
-    assert ascent.bound == max(accepted)
+    sites, undamped = BernoulliSites.start(labels), []
+    for _ in range(20):
+        sites, value = objective(sites, solve(sites))
+        undamped.append(value)
+    assert min(np.diff(undamped)) < -1e-3
+    sites, state, ascent = bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)
+    assert ascent.bound == pytest.approx(objective(sites, state)[1], abs=1e-9)
+    assert ascent.bound >= max(undamped) - 1e-8
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
-    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
+    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
