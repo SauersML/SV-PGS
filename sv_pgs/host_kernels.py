@@ -1,6 +1,7 @@
 """Numba kernels on the host: their scheduling, and the products of int8 genotype codes (``HostCodes``)."""
 from __future__ import annotations
 
+import contextlib
 import math
 import threading
 import time
@@ -28,21 +29,23 @@ _schedules = _Schedules()
 _LAUNCH = threading.Lock()
 
 
-def launch(kernel, *arguments):
-    """``kernel(*arguments)`` with no other parallel kernel running in the process."""
-    with _LAUNCH:
+def launch(kernel, *arguments, blas: bool = False):
+    """``kernel(*arguments)`` with no other parallel kernel running in the process; with ``blas``, for a kernel whose workers
+    call BLAS themselves, that on one thread a worker."""
+    # the limit inside the lock: one that another thread's outlived would restore one thread for good
+    with _LAUNCH, _blas().limit(limits=1, user_api="blas") if blas else contextlib.nullcontext():
         return kernel(*arguments)
 
 
-def _one_worker(kernel, workers, arguments):
+def _one_worker(kernel, workers, arguments, blas):
     numba.set_num_threads(1)
     try:
-        return launch(kernel, *arguments)
+        return launch(kernel, *arguments, blas=blas)
     finally:
         numba.set_num_threads(workers)
 
 
-def row_kernel(kernel, node_visits: int, *arguments):
+def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
     """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
 
     The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
@@ -52,34 +55,27 @@ def row_kernel(kernel, node_visits: int, *arguments):
     """
     workers = numba.get_num_threads()
     if workers == 1:
-        return launch(kernel, *arguments)
+        return launch(kernel, *arguments, blas=blas)
     shapes = tuple((tuple(int(extent).bit_length() for extent in argument.shape), argument.dtype.str) for argument in arguments if hasattr(argument, "shape"))
     key = (kernel, workers, int(node_visits).bit_length(), shapes)
     single = _schedules.choices.get(key)
     if single is None:
-        launch(kernel, *arguments)  # compilation and pool initialization are not timed
+        launch(kernel, *arguments, blas=blas)  # compilation and pool initialization are not timed
         started = time.perf_counter()
-        _one_worker(kernel, workers, arguments)
+        _one_worker(kernel, workers, arguments, blas)
         single_seconds = time.perf_counter() - started
         started = time.perf_counter()
-        result = launch(kernel, *arguments)
+        result = launch(kernel, *arguments, blas=blas)
         parallel_seconds = time.perf_counter() - started
         _schedules.choices[key] = single_seconds < parallel_seconds
         return result
-    return _one_worker(kernel, workers, arguments) if single else launch(kernel, *arguments)
+    return _one_worker(kernel, workers, arguments, blas) if single else launch(kernel, *arguments, blas=blas)
 
 
 @cache
 def _blas() -> ThreadpoolController:
     """The process's BLAS libraries, the one Numba's ``np.dot`` calls (``cython_blas``, imported above) among them."""
     return ThreadpoolController()
-
-
-def launch_with_blas(kernel, *arguments):
-    """``launch`` for a kernel whose workers each call BLAS, on one thread a worker."""
-    # inside the launch lock: a limit that another thread's outlived would restore one thread for good
-    with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
-        return kernel(*arguments)
 
 
 @cache
@@ -387,8 +383,8 @@ class HostCodes:
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         side = _block_side()
-        launch_with_blas(
-            _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
+        launch(
+            _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out, blas=True,
         )
         return out
 
@@ -408,8 +404,8 @@ class HostCodes:
             return
         scaled, listed, side = np.ascontiguousarray(scaled), self._listed(columns), _block_side()
         rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
-        launch_with_blas(
-            _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
+        launch(
+            _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image, blas=True,
         )
 
     def columns(self, variants: Any) -> NDArray[np.float64]:

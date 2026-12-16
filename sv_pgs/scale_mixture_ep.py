@@ -126,7 +126,7 @@ from scipy.optimize import brentq
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.condensed_records import condense
-from sv_pgs.host_kernels import _block_side, launch_with_blas, row_kernel
+from sv_pgs.host_kernels import _block_side, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool
 from sv_pgs.krylov_recycle import block_gcro_dr
 from sv_pgs.progress import log
@@ -3239,7 +3239,7 @@ def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, e
 
 @numba.njit(parallel=True, cache=True, error_model="numpy")
 def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
-    """out[s] += sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
+    """out[s] = sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
     log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
     ``lost_below`` is taken again from its logarithms. ``side`` steps and rows go at a time, whatever the number of threads."""
     rows, nodes = kernel.shape
@@ -3280,7 +3280,7 @@ def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions
                         part[g, s] = 1.0
                 _add_logs(part[g], part[g].view(np.int64), weight[start + g], fractions, fractions.view(np.int64), exponents, exponents.view(np.int64), total)
         for s in range(width):
-            out[first + s] += total[s] + peaks - counts * np.log(mass[s])
+            out[first + s] = total[s] + peaks - counts * np.log(mass[s])
 
 
 def _fixed_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> Callable[[dict[int, F64Array]], dict[int, F64Array]]:
@@ -3292,12 +3292,13 @@ def _fixed_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Arra
     def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
         ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
         column, steps = np.repeat(np.array(list(requests), dtype=np.int64), np.diff(ends)), np.concatenate(list(requests.values()), dtype=np.float64)
-        out = np.zeros(steps.shape[0])
+        out, part = np.zeros(steps.shape[0]), np.empty(steps.shape[0])
         for class_position, rows, terms in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes):
-            launch_with_blas(
-                _fixed_line_sums, terms.kernel, terms.peak, terms.exponentials, weights[rows], log_weights[class_position],
-                np.ascontiguousarray(steps_z[:, class_position]), column, steps, _LOST_BELOW, _block_side() // 2, out,
+            row_kernel(
+                _fixed_line_sums, terms.kernel.size * steps.shape[0], terms.kernel, terms.peak, terms.exponentials, weights[rows], log_weights[class_position],
+                np.ascontiguousarray(steps_z[:, class_position]), column, steps, _LOST_BELOW, _block_side() // 2, part, blas=True,
             )
+            out += part
         return {position: out[ends[at] : ends[at + 1]] for at, position in enumerate(requests)}
 
     return values
