@@ -10,7 +10,7 @@ ten scenarios five traits are too few to tell it from the best other method.
 - Ten scenarios, five simulated traits in each (seeds 0 to 4), heritability 5%. 10,000 people train and 5,000 are held out; they are mosaics of public
   haplotypes. All methods get the same 10,000 records of a stretch of chromosome 22, SVs included, and run as their authors recommend.
 - `r2` is the squared correlation of the score with the true genetic value in the held-out people, both beyond the covariates.
-- `summary.tsv` has every scenario, `pooled.tsv` the ten together, `fits.tsv` every fit. `verdicts.tsv` holds SV-PGS against all methods at once. Behind the common columns of `fits.tsv` stand the
+- `summary.tsv` has every scenario, `pooled.tsv` the ten together, `fits.tsv` every fit. `verdicts.tsv` holds SV-PGS against all methods at once (`svpgs_is`). Behind the common columns of `fits.tsv` stand the
   number of held-out people, the outcome's own r2 or AUC, and for SV-PGS the genetic variance it expects in them beside the true one. `../../CONTEST.md` is the plan, with the methods and rules.
 
 | Scenario | SV-PGS | Best other method | Its r2 less SV-PGS's (95% interval) |

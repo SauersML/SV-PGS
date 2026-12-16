@@ -414,13 +414,14 @@ def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
 
 
 def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
-    values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.01 * seed**2 * (method == "ridge") for scenario in ("sparse", "wrong") for seed in range(5) for method in ("svpgs", "ridge")}
+    values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.01 * seed**2 * (method == "ridge") for scenario in contest.CONTEST for seed in range(5) for method in ("svpgs", "ridge")}
     _results(tmp_path, {**values, ("c", "sparse_h0.05_s3", "ridge"): None})
     (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]) + "\n")
     tables = contest.tables(tmp_path)
     _, line = tables["pooled.tsv"].splitlines()
-    assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "2", "9", "10"] and line.endswith("ridge has no score in 1 fits")
-    assert [verdict.split("\t")[2:] for verdict in tables["verdicts.tsv"].splitlines()[1:2]] == [["", "", "", "", "level", "ridge"]]  # 3 of 5: seed 0's score is the same for everyone
+    assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "10", "49", "50"] and line.endswith("ridge has no score in 1 fits")
+    sparse = next(verdict.split("\t") for verdict in tables["verdicts.tsv"].splitlines() if verdict.startswith("sparse\t"))
+    assert sparse[3:] == ["", "", "", "", "", "level", "", "open", "0", "ridge"]  # 3 of 5: seed 0's score is the same for everyone
     mean, low, high = line.split("\t")[6:9]
     assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
 
@@ -443,8 +444,56 @@ def test_a_scenario_is_won_against_every_method_that_ran_properly_and_lost_to_on
     _results(tmp_path, {**ours, **others, **failed, ("c", "annotated_h0.05_s4", "svpgs"): None})
     (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge", "ldpred2"], ["*"]) + "\n")
     verdicts = {line.split("\t")[0]: line.split("\t") for line in contest.tables(tmp_path)["verdicts.tsv"].splitlines()[1:]}
-    assert {scenario: (line[2], line[6], line[7]) for scenario, line in verdicts.items()} == {
-        "sparse": ("ridge", "ahead", ""), "classes": ("ldpred2", "behind", ""), "wrong": ("ridge", "ahead", "ldpred2"), "annotated": ("ridge", "behind", "ldpred2")}
+    assert {scenario: (line[3], line[8], line[12]) for scenario, line in verdicts.items()} == {
+        "sparse": ("ridge", "ahead", ""), "classes": ("ldpred2", "behind", ""), "wrong": ("ridge", "ahead", "ldpred2"), "annotated": ("ridge", "behind", "")}
+
+
+def test_the_case_shares_are_judged_together_with_one_value_for_each_seed(tmp_path):
+    values = {}
+    for share, gap in (("0.5", 0.03), ("1", -0.01), ("2", -0.01), ("5", -0.01)):  # ridge ahead with the fewest cases and level over all
+        for seed in range(300, 304):
+            values |= {("c", f"sparse_binary_{share}_h0.05_s{seed}", "svpgs"): 0.4 + 0.001 * seed % 0.01, ("c", f"sparse_binary_{share}_h0.05_s{seed}", "ridge"): 0.4 + 0.001 * seed % 0.01 + gap + 0.001 * (seed % 2)}
+    values["c", "sparse_binary_5_h0.05_s300", "svpgs"] = 0.0
+    _results(tmp_path, values)
+    (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]) + "\n")
+    made = contest.tables(tmp_path)
+    verdicts = {line.split("\t")[0]: line.split("\t") for line in made["verdicts.tsv"].splitlines()[1:]}
+    assert (verdicts["sparse_binary_0.5"][10], verdicts["sparse_binary_1"][10], verdicts["sparse_binary_5"][11]) == ("failed", "passed", "1")
+    together = verdicts["sparse_binary, all case shares"]
+    assert together[2:4] == ["16", "ridge"] and together[10] == "open" and "pooled.tsv" not in made
+    differences = [np.mean([values["c", f"sparse_binary_{share}_h0.05_s{seed}", "ridge"] - values["c", f"sparse_binary_{share}_h0.05_s{seed}", "svpgs"] for share in ("0.5", "1", "2", "5")]) for seed in range(300, 304)]
+    assert float(together[5]) == pytest.approx(np.mean(differences), abs=1e-4)
+
+
+def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
+    rng = np.random.default_rng(3)
+    codes = 127 * rng.binomial(2, 0.3, size=(80, 400)).astype(np.uint8)
+    covariates = rng.standard_normal((400, 2))
+    dosages = codes / 127.0
+    centred = dosages - dosages.mean(axis=1, keepdims=True)
+    genetic = rng.normal(0, 0.25, 80) @ centred
+    outcome = (rng.random(400) < 1 / (1 + np.exp(2 - 0.5 * covariates[:, 0] - genetic))).astype(float)
+    means, effects, intercept = methods.logistic_ridge(codes, covariates, outcome)
+    left = outcome - 1 / (1 + np.exp(-(intercept[0] + covariates @ intercept[1:] + effects @ centred)))
+    variance = float(capsys.readouterr().out.split()[2]) / np.mean(np.sum(centred**2, axis=0))  # of one effect
+    np.testing.assert_allclose(means, dosages.mean(axis=1))
+    np.testing.assert_allclose(np.column_stack([np.ones(400), covariates]).T @ left, 0, atol=1e-3)
+    np.testing.assert_allclose(effects, variance * (centred @ left), atol=2e-4)
+    assert np.corrcoef(effects @ centred, genetic)[0, 1] > 0.7
+
+
+def test_a_yes_no_score_is_measured_against_the_true_risk():
+    rng = np.random.default_rng(5)
+    covariates, genetic = rng.standard_normal((20000, 1)), 0.7 * rng.standard_normal(20000)
+    risk = 1 / (1 + np.exp(4 - 0.3 * covariates[:, 0] - genetic))
+    found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))})
+    assert found["expected_slope"] == pytest.approx(2.0, rel=1e-3)
+    drawn = [compare_commits.auc_components((rng.random(20000) < risk).astype(float), compare_commits.score_beyond(covariates, genetic)).auc for _ in range(20)]
+    assert found["expected_auc"] == pytest.approx(np.mean(drawn), abs=4 * np.std(drawn) / np.sqrt(20))
+    nothing = contest.against_the_risk(risk, covariates, {"genetic_mean": np.zeros(20000), "predictive_mean": np.full(20000, risk.mean())})
+    mean = risk.mean()
+    assert nothing["expected_auc"] == 0.5 and "expected_slope" not in nothing
+    assert nothing["expected_log_loss"] == pytest.approx(-(mean * np.log(mean) + (1 - mean) * np.log(1 - mean)))
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

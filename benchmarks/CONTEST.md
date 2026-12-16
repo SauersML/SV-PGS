@@ -18,12 +18,13 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `lasso` | bigstatsr's penalized regression | individuals | none |
 | `ridge` | ridge regression, one prior variance per allele (VanRaden's GBLUP) | individuals | none |
 | `gblup` | the same, one prior variance per standard deviation (GCTA's GBLUP) | individuals | 1% |
+| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the restricted likelihood; only for yes/no traits, and only in the part on few cases | individuals | none |
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |
 | `prscs` | PRS-CS | summary statistics | 1% |
 
-Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. The traits have causal records below every floor in the table.
+Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. On yes/no traits LDpred2 gets effects on the log odds and the effective number of people, as its authors advise, in the fresh traits and in the part on few cases; in the working table it got the trait as 0 and 1 and all people. MegaPRS and BayesR get 0 and 1: for MegaPRS we found no other advice of its authors, and LDAK's page names speed as the reason for the linear regression. The traits have causal records below every floor in the table.
 
 Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCTB.
 
@@ -74,6 +75,20 @@ Written on 16 December 2026, when the working table was complete, and before any
 - **A scenario's verdict:** each method's `genetic_r2` less SV-PGS's on the same trait, averaged, with a 95% t interval. SV-PGS is ahead if every method that ran properly in this scenario (below) lies below zero with its whole interval, behind if one lies above zero with its whole interval, and level otherwise. A fit of SV-PGS that fails or does not finish loses the scenario. With thirteen methods, one of them can look better by chance, and that counts against SV-PGS. `verdicts.tsv` applies this rule.
 - **Over all ten scenarios** the words of the final comparison hold (below). The final comparison keeps its own seeds.
 - **Expected** is in `results/contest_fresh/predicted.tsv`, written at the same time.
+
+## Few cases and weak power
+
+Written on 16 December 2026, before any of these traits was drawn. The aim is that SV-PGS is as accurate as the best other method where there is little to learn from.
+
+- **Traits:** the effects of `sparse` and of `infinitesimal`. Yes/no traits have 0.5, 1, 2 and 5% cases, about 50, 100, 200 and 500 among 10,000 training people, at heritability 0.05 and 0.008 on the liability scale (`sparse_binary_0.5` and so on). Quantitative ones have 0.05, 0.008 and 0.0036; the last carries as much information as 100 cases at 0.05. A seed has the same effects and noise in all of them, but for the scale. That is 22 cells.
+- **People and records:** 10,000 train and 20,001 are held out, in the cohort of `sv_10`, with 10,000 records.
+- **Seeds:** 300 to 311 are for development, open to everybody who works on SV-PGS. 312 to 323 are the final test. They are neither drawn nor fitted before one commit of SV-PGS is written here for it; `fit` and `traits.py` refuse them without `--final`.
+- **Methods:** `ridge`, `logistic_ridge`, `ldpred2`, `bayesr`, `megaprs`, `lasso` (for yes/no traits penalized logistic regression) and SV-PGS from `main`.
+- **Measures:** `r2` with the true genetic value decides. AUC, log loss and the slope of the genetic score on the log odds are taken against each person's true risk, which the genetic value and the covariates give: with 100 held-out cases the drawn outcomes hide what we look for. The values from the drawn outcomes stand beside them. MegaPRS's score has no scale, so it has no log loss and no slope. A method that fits 0 and 1 gets its probabilities from the covariates' own logistic regression plus its score divided by K (1 - K), where K is the share of cases.
+- **No score:** the table counts SV-PGS's fits whose score is the same for everyone, or that failed, although ridge regression's score has an `r2` of at least 0.01.
+- **Verdict:** for each of the two kinds of effects and each heritability, over the four case shares together, with one value for each seed; and for each quantitative cell. SV-PGS has *failed* if a method that ran properly is better with its whole 95% interval, or if a fit of SV-PGS failed or did not finish. It has *passed* if for every such method the interval excludes a loss of a tenth of the best method's `r2` or more. Everything else is *open*: too few traits to say. The tenth was chosen before the first fit. Single case shares are shown by the same rule and decide nothing.
+- **Cost:** the other methods need about 17 minutes on 8 cores for a trait, so about 600 core-hours for the 264 open traits. SV-PGS needs about as much for each version that is tried, and the final test the same again for both.
+- **Expected** is in `results/contest_few_cases/predicted.tsv`.
 
 ## Sizes
 
