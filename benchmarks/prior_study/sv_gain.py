@@ -9,8 +9,8 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
   ``arms``' ``--measurement``: ``all`` for ``truth``, ``without SVs`` for ``without_svs``. ``r2`` and ``slope`` are against the true
   genetic value. ``error`` is the variance of the score's error over that of the genetic value: r2 forgives a wrong scale, the
   error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the scored people, ``sv_share_beyond_snps`` the part of
-  it that the other records don't predict, ``strength_per_causal`` people x variance per causal record, the scale on which
-  studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
+  it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
+  the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
 - ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
   the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
   (``r2_all``). It is below 0 where the training group's weights mislead. ``strength`` is people x h2 of the SV,
@@ -135,10 +135,11 @@ class Trait:
             values = [self.beyond(part[held], held) * effects for part in (dosages, dosages - predicted[place].T, dosages - predicted_all[place].T)]
             whole, unseen, unseen_all = (np.square(part).mean(axis=0) for part in values)
             genetic = self.beyond(self.genetic_value[held], held).var()
-            self.groups[scored] = held, values[1], genetic, [place.size, *map(float, (whole.sum() / genetic, unseen.sum() / genetic, people * genetic / truth["causal"].size))]
+            self.groups[scored] = held, values[1], genetic, [place.size, float(whole.sum() / genetic), float(unseen.sum() / genetic)]
             with np.errstate(divide="ignore", invalid="ignore"):  # an SV can be absent from a group
                 columns = dosages[held].mean(axis=0) / 2.0, people * whole, whole / genetic, 1.0 - unseen / whole, 1.0 - unseen_all / whole
             self.svs += [[scored, int(row), str(cohort.table["class_names"][row]), *map(float, values)] for row, *values in zip(rows[place], *columns)]
+        self.strength_per_causal = float(people * self.groups[group][2] / truth["causal"].size)
 
     def beyond(self, values: np.ndarray, held: np.ndarray) -> np.ndarray:
         covariates = self.covariates[held]
@@ -157,7 +158,7 @@ class Trait:
             yield [
                 *self.key, record["records"], VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
                 float(record["fit_seconds"]), float(record["peak_rss_gb"]), record["cores"], record.get("commit"), None, record.get("python"), record.get("processor"),
-                note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes,
+                note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes, self.strength_per_causal,
             ]
 
     def recovered(self, folder: Path) -> np.ndarray:

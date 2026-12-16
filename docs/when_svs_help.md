@@ -44,22 +44,47 @@ variants.
 ## Results
 
 <!-- sv_gain -->
+| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |
+|---|---|---|---|---|---|---|---|
+| 1% of the SVs causal | 86,000 people | 6 | 0.10 | 0.556 | +0.036 (0.030) | +0.36 (0.05) | +0.052 (0.033), 6 of 10 fits not converged |
+| 10% of the SVs causal | 82,000 people | 17 | 0.57 | 0.425 | +0.177 (0.021) | +0.31 (0.04) | +0.190 (0.023), 16 of 34 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in Europeans | 61,000 people | 14 | 0.45 | 0.479 | +0.147 (0.023) | +0.32 (0.05) | +0.173 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in East Asians | 61,000 people | 14 | 0.50 | 0.296 | +0.120 (0.026) | +0.24 (0.05) | +0.136 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in South Asians | 61,000 people | 14 | 0.43 | 0.346 | +0.119 (0.027) | +0.28 (0.05) | +0.135 (0.030), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in admixed Americans | 61,000 people | 14 | 0.49 | 0.371 | +0.140 (0.026) | +0.29 (0.05) | +0.161 (0.028), 6 of 26 fits not converged |
+| Trained on Europeans, 10% of the SVs causal, scored in admixed Africans | 61,000 people | 14 | 0.58 | 0.183 | +0.106 (0.027) | +0.18 (0.05) | +0.115 (0.029), 6 of 26 fits not converged |
 <!-- /sv_gain -->
 
 **The gain depends on the strength of the single SV.** How much of what SNPs miss does the score with SVs recover, by people in
 training times the share of the trait's variance that the SV explains?
 
 <!-- sv_gain strength -->
+| People x share of the trait's variance | SVs | Recovered (standard error) |
+|---|---|---|
+| below 1 | 112 | 0.04 (0.02) |
+| 1 to 3 | 41 | 0.06 (0.03) |
+| 3 to 10 | 93 | 0.20 (0.05) |
+| 10 to 30 | 47 | 0.55 (0.09) |
+| 30 to 100 | 36 | 0.97 (0.06) |
+| 100 and above | 8 | 1.03 (0.05) |
 <!-- /sv_gain strength -->
 
-**The fit doesn't reach what is possible at medium strength.** The best score anybody could compute recovers 0.54 from 3 to 10 and 0.75
-from 10 to 30 on the same SVs, where ours recovers 0.20 and 0.52. At 30 and more the two agree. In $r^2$ of the whole trait ours gets
-about 80% of the possible gain. So a better fit would move the rule down.
+**The fit doesn't reach what is possible at medium strength.** For eight of these traits the best score that anybody could compute is
+known. It recovers 0.54 from 3 to 10 and 0.75 from 10 to 30, where ours recovers 0.20 and 0.52 on the same SVs. At 30 and more the two
+agree. In $r^2$ of the whole trait ours gets about 80% of the possible gain. Most of the loss seems to come from the prior that the fit
+learns: given the true one, it recovers 0.60 and 0.85 in ten traits trained on Europeans, against 0.20 and 0.59 with a learned one in
+fourteen. So a better prior would move the rule down.
 
-**In other ancestries the gain is not larger, against the prediction.** A calculation made before the fits expected more in East Asians
-and admixed Africans than in Europeans when the score is trained on Europeans, because an SV's effect carries over better than its
-tags do. Measured was the reverse, though the difference is within twice its error. One reason: half of the SVs' variance in admixed
-Africans belongs to SVs that the European training people don't carry, and nothing can be learned about those.
+**In other ancestries the gain is smaller, against the first prediction.** A calculation made before the fits expected more in East
+Asians and admixed Africans than in Europeans when the score is trained on Europeans, because an SV's effect carries over better than
+its tags do. Measured was the reverse: per share of the variance 0.18 in admixed Africans against 0.32 in Europeans, 0.14 less
+(standard error 0.06). There are two reasons:
+
+- Half of the SVs' variance in admixed Africans belongs to SVs that the European training people don't carry, and nothing can be
+  learned about those.
+- The calculation let the best possible sum of SNPs stand in for each SV. A score has to find out which of many neighbours is the causal
+  one. A second calculation includes that. For five traits whose fits its author had not seen it gave 0.31 in Europeans and 0.15 in
+  admixed Africans, and the fits gave 0.31 and 0.14.
 
 ## How well SNPs predict SVs in real people
 

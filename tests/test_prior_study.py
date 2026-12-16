@@ -198,7 +198,7 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
     predicted = seen @ np.linalg.lstsq(known, cohort.dosages(row, cohort.training)[0], rcond=None)[0]
     trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), "all", "infinitesimal_h0.5_s0")
-    everyone, unseen, _genetic, (count, whole, beyond, strength) = trait.groups["all"]
+    everyone, unseen, _genetic, (count, whole, beyond) = trait.groups["all"]
     record = {
         "arm": "full", "measurement": "truth", "r2": 0.4, "slope": 1.1, "ancestry": {name: {"r2": 0.3, "slope": 0.9} for name in ("first", "second")},
         "converged": False, "records": 200, "fit_seconds": 1.0, "peak_rss_gb": 0.5, "cores": 1,
@@ -213,7 +213,8 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         assert rows[0]["variants"] == "all" and rows[0]["method"] == "full" and rows[0]["note"] is None
     assert [(one["scored"], one["r2"], one["converged"]) for one in rows] == [("all", 0.4, "no"), ("first", 0.3, "no"), ("second", 0.3, "no")]
     assert [rows[0][name] for name in sv_gain.TRAIT] == ["infinitesimal", "0.5", 0, "all", 600] and rows[0]["commit"] is None
-    assert count == 1 and 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
+    assert count == 1 and 0.0 < beyond < whole < 1.0
+    assert [one["strength_per_causal"] for one in rows] == [trait.strength_per_causal] * 3 and trait.strength_per_causal == pytest.approx(600 * 0.5 / 200, rel=0.5)
     failed = [dict(zip(sv_gain.FIT_COLUMNS, values)) for values in trait.fit_rows({**record, "failed": True}, tmp_path / "no scores")]
     assert [(one["r2"], one["error"], one["note"]) for one in failed] == [(None, None, "ended without a score")] * 3
     assert [one[0] for one in trait.svs] == ["all", "first", "second"]

@@ -8,21 +8,26 @@ package's default (`full`), one density for all records (`one_density`) and the 
 traits have a heritability of 0.05, 1% of the records are causal, and a causal SV has 10 times the variance of a causal SNV. In `sv_10`
 1% of the SVs are causal, in `sv_10_often` 10%.
 
-**Answer.** ANSWER
+**Answer.** Yes, once a single SV is strong enough to be found: with 10,000 people and 10% of the SVs causal, which puts 57% of the
+genetic variance into SVs, r2 with the true genetic value rises from 0.43 to 0.60, by 0.177 (standard error 0.021, 17 traits). Of what
+only an SV carries the score recovers nearly all from 30 people x explained variance on, but 0.55 (0.09) from 10 to 30 and 0.20 (0.05)
+from 3 to 10, where the best possible score gets 0.75 and 0.54 on the eight traits for which it is known. Trained on Europeans, the gain
+per share of the genetic variance in SVs is smaller in admixed Africans than in Europeans, 0.18 against 0.32 (difference 0.14, standard
+error 0.06, 14 traits).
 
 **What it doesn't show.**
 - One region of 5 Mb with one in seven of its records, but every SV. SVs lack neighbours there, so the gain most likely comes out too
   large. [`docs/when_svs_help.md`](../../../docs/when_svs_help.md) has the numbers.
-- Some fits of `full` ended without converging. They are in every mean and marked in `fits.tsv`. The answer rests on `one_density`, whose
-  fits all converged. Where both of two priors converged to the same one, r2 agrees to 0.0002.
+- Whether annotations help. All 45 fits of `full` that converged never tried a weight for them (`note` in `fits.tsv`). The other 28 didn't
+  converge. They are in every mean and marked. The answer rests on `one_density`, of whose 75 fits one didn't converge.
 
 **Files.**
 - `fits.tsv` has a row per fit and group of people scored, `svs.tsv` one per causal SV and group. Both come from the fits.
 - `compare.tsv` says which fits are compared. `summary.tsv`, `recovered.tsv` and `groups.tsv` are made from the others.
 - The columns are explained in `benchmarks/prior_study/sv_gain.py`.
 
-**Again,** from a clean checkout of the commit in `fits.tsv`. `COHORT` is the cohort `wide` of `benchmarks/prior_study/README.md`, `FITS` and
-`TAGS` are folders of your own:
+**Again,** from a clean checkout of the commit in `fits.tsv`. `COHORT` is the cohort `wide`, `FITS` and `TAGS` are folders of your own.
+*Still missing:* the page `benchmarks/prior_study/README.md` with the commands that make `COHORT` from the public files.
 
 ```
 uv run python -m benchmarks.prior_study.traits --cohort COHORT --seeds 32 --scenarios sv_10 sv_10_often --heritabilities 0.05
@@ -38,4 +43,6 @@ uv run python -m benchmarks.prior_study.tagging --cohort COHORT --vcf PANEL --pe
 uv run python -m benchmarks.prior_study.sv_gain --cohort COHORT --results FITS --tagging TAGS/tagging.npz --out benchmarks/results/sv_gain
 ```
 
-**Time.** TIME
+**Time.** A fit took 1 to 57 minutes on 4 cores, half of them less than 4 minutes, and at most 5.7 GB of memory. All 168 took 19 hours
+together, the tables 2 minutes. Sixteen fits made again with one thread in the matrix library instead of four moved r2 by at most
+0.000005.
