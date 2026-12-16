@@ -12,7 +12,6 @@ table, covariates, PCs and the training phenotype, never the truth. --drop-class
 from __future__ import annotations
 
 import argparse
-import hashlib
 import importlib.util
 import json
 import resource
@@ -64,19 +63,6 @@ class TrainData:
 
     def codes(self, rows) -> np.ndarray:
         return _selected_codes(self._observed, self._records, self._columns, rows)
-
-    def codes_identity(self) -> str:
-        """What determines every code ``codes`` returns: the observed file (its resolved path, size and modification time,
-        which any rewrite changes) and the records and samples read from it."""
-        source = Path(self._observed.filename).resolve()
-        status = source.stat()
-        digest = hashlib.sha256()
-        digest.update(json.dumps([str(source), status.st_size, status.st_mtime_ns]).encode())
-        for indices in (self._records, self._columns):
-            values = np.ascontiguousarray(indices, dtype=np.int64)
-            digest.update(json.dumps(values.shape).encode())
-            digest.update(values.tobytes())
-        return digest.hexdigest()
 
 
 @dataclass
@@ -135,26 +121,19 @@ def load_method(path: Path):
     return module
 
 
-def run(
-    method: Path, cohort: Path, scenario: Path, out: Path, cores: int, arm: str, dropped: tuple = (), train_count: int | None = None,
-    train_seed: int = 0,
-):
-    """Fit ``method`` on the scenario's training samples, score the test samples, write the prediction and meta, and
-    return the fitted model. ``train_count`` fits on that many training samples, drawn without replacement by
-    ``train_seed`` (the power study's sample-size sweep, benchmarks/power/grid.py); None fits on every one."""
-    train, test = views(cohort, scenario, cores, arm, dropped, train_count, train_seed)
+def run(method: Path, cohort: Path, scenario: Path, out: Path, cores: int, arm: str, dropped: tuple = ()) -> None:
+    """Fit ``method`` on the scenario's training samples, score the test samples and write the prediction and meta."""
+    train, test = views(cohort, scenario, cores, arm, dropped)
     module = load_method(method)
     started = time.time()
     model = module.fit(train)
     write_prediction(model, test, out, time.time() - started, method=str(method), scenario=str(scenario), cores=cores,
-                     measurement=ARMS[arm][2], dropped_classes=list(dropped), train_count=int(train.n_samples), train_seed=train_seed,
-                     **certification(model))
-    return model
+                     measurement=ARMS[arm][2], dropped_classes=list(dropped), train_count=train.n_samples, **certification(model))
 
 
 def certification(model) -> dict:
-    """The fit's certification verdict for its meta, where the method records one (``profile["acceptance"]``)."""
-    verdict = getattr(model, "profile", {}).get("acceptance")
+    """The fit's certification verdict for its meta, where the method records one (``acceptance``)."""
+    verdict = getattr(model, "acceptance", None)
     return {} if verdict is None else {"certified": bool(verdict["accepted"]),
                                        "certification_issues": sorted({i["code"] for i in verdict["issues"] if i["severity"] == "fatal"})}
 

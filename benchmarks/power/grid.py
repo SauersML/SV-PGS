@@ -4,10 +4,10 @@ On the cohort of ``bench_sim`` (1000 Genomes haplotypes with their imputed SVs) 
 ``bench_sim.truth`` otherwise draws at random: a liability threshold disease with CAUSAL_VARIANTS causal records, a given
 fraction of them SVs, effects that follow FREQUENCY_ALPHA and no annotation. ARMS are the fits compared.
 
-One job fits one arm of one (point, training size, replicate) task (``run``), or of every point at one size and replicate
-(``run-group``). The last core arm to finish writes the task's comparison. ``summarize`` makes any that is missing and
-collects all in ``summary.tsv``: per point and size, the mean gain in AUC with its SE, the share of replicates whose
-paired DeLong test favours the SV arm at one-sided 0.05, and what the fits recover of the effects' length and type.
+One job fits one arm of the tasks of one or more points at one training size and replicate (``run``). The last core arm of
+a task to finish writes its comparison. ``summarize`` makes any that is missing and collects all in ``summary.tsv``: per
+point and size, the mean gain in AUC with its SE, the share of replicates whose paired DeLong test favours the SV arm at
+one-sided 0.05, and what the fits recover of the effects' length and type.
 """
 from __future__ import annotations
 
@@ -17,8 +17,6 @@ import csv
 import fcntl
 import json
 import math
-import os
-import tempfile
 import time
 from pathlib import Path
 
@@ -46,9 +44,7 @@ DELETION_FOLD = 3.0
 TRAIN_COUNTS = (5_000, 10_000, 20_000, 40_000)
 MEASUREMENT_ARM = "beagle"
 """SNVs and indels called from simulated reads, TR and SV records imputed from a separate panel."""
-LDPRED2 = Path(__file__).resolve().parents[1] / "bench_sim" / "submissions" / "ldpred2_auto.py"
-LDPRED2_ALLVAR = LDPRED2.with_name("ldpred2_auto_allvar.py")
-SMALL_ARM_DROPPED = ("SV",)
+SUBMISSIONS = Path(__file__).resolve().parents[1] / "bench_sim" / "submissions"
 POINTS = {
     # No SV is causal, but SVs keep their LD with causal small variants. The arms need not be equally accurate here, so the
     # rejection rate is not in itself a type I error rate.
@@ -149,10 +145,11 @@ def structural_effect_readout(model, cohort: Path, target: Path, measurement: st
     }
 
 
-ARMS = {"snv_indel": (None, SMALL_ARM_DROPPED), "with_sv": (None, ()), "ldpred2_auto": (LDPRED2, ()), "ldpred2_allvar": (LDPRED2_ALLVAR, ())}
-"""Each task's fits: (method, withheld classes). None is the submitted method, so both SV-PGS arms run it; ``snv_indel``
-keeps short repeat indels. LDpred2-auto, the published practice, selects its own variants: SNVs at HapMap3's density, or
-every class at a minor allele frequency of at least 1%. SV-PGS keeps rarer ones, so the inputs differ as well."""
+ARMS = {"snv_indel": ("svpgs_full.py", ("SV",)), "with_sv": ("svpgs_full.py", ()), "ldpred2_auto": ("ldpred2_auto.py", ()),
+        "ldpred2_allvar": ("ldpred2_auto_allvar.py", ())}
+"""Each task's fits: (bench-sim submission, withheld classes). ``snv_indel`` keeps short repeat indels. LDpred2-auto, the
+published practice, selects its own variants: SNVs at HapMap3's density, or every class at a minor allele frequency of at
+least 1%. SV-PGS keeps rarer ones, so the inputs differ as well."""
 CORE_ARMS = ("snv_indel", "with_sv", "ldpred2_auto")
 """The arms a task's comparison waits for; ``ldpred2_allvar`` joins it when it completes."""
 
@@ -187,47 +184,24 @@ def _write_attempt(folder: Path, identity: dict, status: str, **details) -> None
     temporary.replace(folder / "attempt.json")
 
 
-def run(method: Path, cohort: Path, out: Path, point: str, train_count: int, replicate: int, arm: str, cores: int,
-        measurement: str = MEASUREMENT_ARM) -> dict | None:
-    """One arm of one (point, training size, replicate) task, fitted on ``train_count`` training samples drawn by the
-    replicate's seed and scored on bench-sim's test samples, every record observed through ``measurement`` (a bench-sim
-    measurement arm; one per output directory). Arms run as separate jobs; the last one to finish writes the task's
-    comparison. Failed fits are recorded as well as successful ones; duplicate writers are rejected."""
-    scenario = _scenario(cohort, out, point, replicate)
-    folder = _task(out, point, train_count, replicate) / arm
-    folder.mkdir(parents=True, exist_ok=True)
-    arm_method, dropped = ARMS[arm][0] or method, ARMS[arm][1]
-    identity = dict(point=point, train_count=train_count, replicate=replicate, arm=arm, method=str(arm_method), measurement=measurement)
-
-    with (folder / ".lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if _completed(folder):
-            raise FileExistsError("Completed arm already exists; use a new directory to rerun changed inputs")
-        _write_attempt(folder, identity, "running")
-        try:
-            model = harness.run(arm_method, cohort, scenario, folder, cores, measurement, dropped, train_count=train_count, train_seed=replicate)
-            if arm == "with_sv":
-                readout = structural_effect_readout(model, cohort, folder / "sv_effects.npz", measurement)
-                (folder / "sv_readout.json").write_text(json.dumps(readout, indent=1))
-        except Exception as error:
-            _write_attempt(folder, identity, "failed", error_type=type(error).__name__, error=str(error))
-            raise
-        _write_attempt(folder, identity, "completed")
-    return compare(cohort, out, point, train_count, replicate)
-
-
-def run_group(method: Path, cohort: Path, out: Path, points: list[str], train_count: int, replicate: int, arm: str, cores: int,
-              measurement: str = MEASUREMENT_ARM) -> list:
-    """One SV-PGS arm of several points' tasks at one training size and replicate, fitted together: the points share
-    the training samples and their codes and differ only in phenotype, so the method's ``fit_phenotypes`` fits them
-    as one group (one store, one set of LD blocks, every pass over the codes serving each model). Each point's arm is
-    recorded as ``run`` records it, and a point whose arm another job holds or has completed is left out."""
-    if ARMS[arm][0] is not None:
-        raise ValueError(f"run-group fits the submitted method's arms, not {arm}")
+def run(cohort: Path, out: Path, points: list[str], train_count: int, replicate: int, arm: str, cores: int, measurement: str = MEASUREMENT_ARM) -> list:
+    """One arm of the points' tasks: fitted on ``train_count`` training people drawn by the replicate's seed, and scored
+    on the test people. The points share their people and codes, so a method with ``fit_phenotypes`` fits them together.
+    Failed fits are recorded too, and a point whose arm another job holds or has finished is left out."""
     if not points or len(set(points)) != len(points) or any(point not in POINTS for point in points):
-        raise ValueError("run-group requires distinct, known grid points")
+        raise ValueError("run needs distinct, known grid points")
+    method, dropped = SUBMISSIONS / ARMS[arm][0], ARMS[arm][1]
     module = harness.load_method(method)
-    dropped = ARMS[arm][1]
+    if len(points) > 1 and not hasattr(module, "fit_phenotypes"):
+        comparisons, errors = [], []
+        for point in points:
+            try:
+                comparisons += run(cohort, out, [point], train_count, replicate, arm, cores, measurement)
+            except Exception as error:
+                errors.append(error)
+        if errors:
+            raise ExceptionGroup("Some of the points have no finished fit", errors)
+        return comparisons
     with contextlib.ExitStack() as held:
         members = []
         for point in points:
@@ -245,32 +219,31 @@ def run_group(method: Path, cohort: Path, out: Path, points: list[str], train_co
             return []
         identities = {point: dict(point=point, train_count=train_count, replicate=replicate, arm=arm, method=str(method),
                                   measurement=measurement, fitted_with=[member[0] for member in members]) for point, _scenario_path, _folder in members}
-
         for point, _scenario_path, folder in members:
             _write_attempt(folder, identities[point], "running")
         try:
-            views = [harness.views(cohort, scenario, cores, measurement, dropped, train_count, replicate)
-                     for _point, scenario, _folder in members]
+            views = [harness.views(cohort, scenario, cores, measurement, dropped, train_count, replicate) for _point, scenario, _folder in members]
             train, test = views[0]
             started = time.monotonic()
-            outcomes = list(module.fit_phenotypes(train, np.column_stack([view[0].phenotype for view in views])))
+            if hasattr(module, "fit_phenotypes"):
+                outcomes = module.fit_phenotypes(train, np.column_stack([view[0].phenotype for view in views]))
+            else:
+                outcomes = [module.fit(train)]
+            seconds = time.monotonic() - started
             if len(outcomes) != len(members):
-                raise ValueError(f"Grouped fit returned {len(outcomes)} outcomes for {len(members)} phenotypes")
+                raise ValueError(f"The fit returned {len(outcomes)} outcomes for {len(members)} phenotypes")
         except Exception as error:
             for point, _scenario_path, folder in members:
                 _write_attempt(folder, identities[point], "failed", error_type=type(error).__name__, error=str(error))
             raise
-        seconds = time.monotonic() - started
         errors = []
         for (point, scenario, folder), outcome in zip(members, outcomes):
-            if isinstance(outcome, Exception):
-                _write_attempt(folder, identities[point], "failed", error_type=type(outcome).__name__, error=str(outcome))
-                continue
             try:
+                if isinstance(outcome, Exception):
+                    raise outcome
                 harness.write_prediction(outcome, test, folder, seconds, method=str(method), scenario=str(scenario), cores=cores,
-                                         measurement=harness.ARMS[measurement][2], dropped_classes=list(dropped),
-                                         train_count=int(train.n_samples), train_seed=replicate, models_fitted_together=len(members),
-                                         **harness.certification(outcome))
+                                         measurement=harness.ARMS[measurement][2], dropped_classes=list(dropped), train_count=train.n_samples,
+                                         train_seed=replicate, models_fitted_together=len(members), **harness.certification(outcome))
                 if arm == "with_sv":
                     readout = structural_effect_readout(outcome, cohort, folder / "sv_effects.npz", measurement)
                     (folder / "sv_readout.json").write_text(json.dumps(readout, indent=1))
@@ -282,22 +255,8 @@ def run_group(method: Path, cohort: Path, out: Path, points: list[str], train_co
             _write_attempt(folder, identities[point], "completed")
     comparisons = [compare(cohort, out, point, train_count, replicate) for point, _scenario_path, _folder in members]
     if errors:
-        raise ExceptionGroup("Grouped fit finished with scoring or output failures", errors)
+        raise ExceptionGroup("Some of the points have no finished fit", errors)
     return comparisons
-
-
-def prebuild(method: Path, cohort: Path, out: Path, point: str, train_count: int, replicate: int, arm: str,
-             measurement: str = MEASUREMENT_ARM) -> Path:
-    """Build an SV-PGS arm's training store into the method's store cache once, before the fits that share it start: the
-    store holds the training samples' codes and public fields and no phenotype, so every point with the same training
-    size, replicate and arm reads the same one."""
-    module = harness.load_method(method)
-    if not os.environ.get(module.STORE_CACHE_VARIABLE):
-        raise ValueError(f"prebuild writes into the store cache; set {module.STORE_CACHE_VARIABLE}")
-    train, _test = harness.views(cohort, _scenario(cohort, out, point, replicate), 1, measurement, ARMS[arm][1], train_count, replicate)
-    with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as work:
-        path, _order = module.cached_store(train, Path(work))
-        return path
 
 
 def compare(cohort: Path, out: Path, point: str, train_count: int, replicate: int) -> dict | None:
@@ -399,48 +358,22 @@ def summarize(out: Path, cohort: Path) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
-    task = commands.add_parser("run", help="one arm of one (point, training size, replicate) task")
-    task.add_argument("--method", type=Path, required=True, help="a bench-sim submission, e.g. benchmarks/bench_sim/submissions/svpgs_full.py")
+    task = commands.add_parser("run", help="one arm of the tasks of one or more points")
     task.add_argument("--cohort", type=Path, required=True, help="a bench-sim cohort chromosome directory")
     task.add_argument("--out", type=Path, required=True)
-    task.add_argument("--point", choices=list(POINTS), required=True)
+    task.add_argument("--points", required=True, help="comma-separated grid points: " + ", ".join(POINTS))
     task.add_argument("--train-count", type=int, choices=TRAIN_COUNTS, required=True)
     task.add_argument("--replicate", type=int, required=True)
     task.add_argument("--arm", choices=list(ARMS), required=True)
     task.add_argument("--cores", type=int, default=16)
     task.add_argument("--measurement", choices=list(harness.ARMS), default=MEASUREMENT_ARM)
-    group = commands.add_parser("run-group", help="one SV-PGS arm of several points' tasks, fitted together")
-    group.add_argument("--method", type=Path, required=True)
-    group.add_argument("--cohort", type=Path, required=True)
-    group.add_argument("--out", type=Path, required=True)
-    group.add_argument("--points", required=True, help="comma-separated grid points")
-    group.add_argument("--train-count", type=int, choices=TRAIN_COUNTS, required=True)
-    group.add_argument("--replicate", type=int, required=True)
-    group.add_argument("--arm", choices=[arm for arm, (method, _dropped) in ARMS.items() if method is None], required=True)
-    group.add_argument("--cores", type=int, default=16)
-    group.add_argument("--measurement", choices=list(harness.ARMS), default=MEASUREMENT_ARM)
-    store = commands.add_parser("prebuild", help="build an SV-PGS arm's training store into the store cache")
-    store.add_argument("--method", type=Path, required=True)
-    store.add_argument("--cohort", type=Path, required=True)
-    store.add_argument("--out", type=Path, required=True)
-    store.add_argument("--point", choices=list(POINTS), required=True)
-    store.add_argument("--train-count", type=int, choices=TRAIN_COUNTS, required=True)
-    store.add_argument("--replicate", type=int, required=True)
-    store.add_argument("--arm", choices=[arm for arm, (method, _dropped) in ARMS.items() if method is None], required=True)
-    store.add_argument("--measurement", choices=list(harness.ARMS), default=MEASUREMENT_ARM)
     collect = commands.add_parser("summarize", help="compare finished tasks and collect them into summary.tsv")
     collect.add_argument("--out", type=Path, required=True)
     collect.add_argument("--cohort", type=Path, required=True)
     arguments = parser.parse_args()
     if arguments.command == "run":
-        print(json.dumps(run(arguments.method, arguments.cohort, arguments.out, arguments.point, arguments.train_count,
-                             arguments.replicate, arguments.arm, arguments.cores, arguments.measurement)))
-    elif arguments.command == "run-group":
-        print(json.dumps(run_group(arguments.method, arguments.cohort, arguments.out, arguments.points.split(","), arguments.train_count,
-                                   arguments.replicate, arguments.arm, arguments.cores, arguments.measurement)))
-    elif arguments.command == "prebuild":
-        print(prebuild(arguments.method, arguments.cohort, arguments.out, arguments.point, arguments.train_count,
-                       arguments.replicate, arguments.arm, arguments.measurement))
+        print(json.dumps(run(arguments.cohort, arguments.out, arguments.points.split(","), arguments.train_count, arguments.replicate, arguments.arm,
+                             arguments.cores, arguments.measurement)))
     else:
         print(summarize(arguments.out, arguments.cohort))
 
