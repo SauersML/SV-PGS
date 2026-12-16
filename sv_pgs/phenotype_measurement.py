@@ -1137,10 +1137,10 @@ class _Model:
         return fits[best]
 
 
-def bracketed_maximum(function: Callable[[float], float], start: float, lower: float, upper: float) -> float:
+def bracketed_maximum(function: Callable[[float], float], start: float, lower: float, upper: float, first_step: float = 1.0) -> float:
     """A maximizer of ``function`` over [lower, upper], for a function unimodal there.
 
-    From ``start`` (clipped into the range) the ascent steps outward, one unit first and growing by the golden
+    From ``start`` (clipped into the range) the ascent steps outward, ``first_step`` first and growing by the golden
     ratio (the steps set only the search's cost), until the function falls, which brackets the maximum, or the
     range ends while it still rises, which returns that end. The bracket then narrows until its ends' and its best
     point's certified values span less than EVIDENCE_TOLERANCE or it is half of double precision wide. Each step
@@ -1159,7 +1159,7 @@ def bracketed_maximum(function: Callable[[float], float], start: float, lower: f
     growth = 1.0 / _GOLDEN - 1.0
     best = float(np.clip(start, lower, upper))
     value(best)  # first: a fit elsewhere starts from the nearest one known
-    low, high = max(best - 1.0, lower), min(best + 1.0, upper)
+    low, high = max(best - first_step, lower), min(best + first_step, upper)
     if value(high) > value(best) or value(low) > value(best):
         previous, best = best, high if value(high) > value(best) else low
         while True:
@@ -1219,19 +1219,39 @@ def _carried(start: _State, model: _Model) -> _State:
 
 
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:
-    """The fit at the Box-Cox exponent maximizing the profile evidence (``bracketed_maximum`` from the identity,
-    one unit to the log), each exponent's EM starting from the nearest one already fitted."""
-    fits: dict[float, tuple[_Model, tuple[_State, LevelPosterior, float]]] = {}
+    """The fit at the Box-Cox exponent maximizing the profile evidence (``_profiled``).
+
+    About sqrt(n) of the n people, evenly spaced, are fitted first. They cost next to nothing, and the search among all
+    the people starts from their exponent and fit; its first step is the last of theirs. The start sets only the cost."""
+    stride = int(np.sqrt(occasions.person_count))
+    kept = occasions.person_index % stride == 0
+    columns = (occasions.values, occasions.design, occasions.recorded, occasions.slopes)
+    start: tuple[_State | None, float, float] = (None, 1.0, 1.0)
+    try:
+        few = Occasions(occasions.person_index[kept] // stride, *(column[kept] for column in columns))
+        model, fit, step = _profiled(few, working_bytes, *start)
+        start = (fit[0], model.exponent, step)
+    except ValueError:
+        pass  # those people lack what a fit needs, such as a repeated occasion or two recorded values
+    model, (state, expectation, evidence), _step = _profiled(occasions, working_bytes, *start)
+    return _result(model, state, expectation, evidence)
+
+
+def _profiled(
+    occasions: Occasions, working_bytes: int, begun: _State | None, exponent: float, step: float
+) -> tuple[_Model, tuple[_State, LevelPosterior, float], float]:
+    """The model and the fit at the best exponent (``bracketed_maximum`` from ``exponent`` by ``step``), each exponent's
+    EM starting from the nearest one already fitted, the first from ``begun``; and the distance from the best exponent
+    to the nearest other one tried."""
+    fits: dict[float, tuple[_Model, tuple[_State, LevelPosterior, float] | None]] = {}
 
     def evidence(exponent: float) -> float:
         if exponent not in fits:
             model = _Model(occasions, exponent, working_bytes)
             fitted = [known for known in fits if fits[known][1] is not None]
+            origin = fits[min(fitted, key=lambda known: abs(known - exponent))][1][0] if fitted else begun
             try:
-                if fitted:
-                    start = _carried(fits[min(fitted, key=lambda known: abs(known - exponent))][1][0], model)
-                else:
-                    start = model.start()
+                start = model.start() if origin is None else _carried(origin, model)
                 fits[exponent] = (model, model.fit(start))
             except (FloatingPointError, MemoryError, SplitNotIdentified):
                 # No certified maximum at this exponent, none evaluable within the memory budget, or no split the
@@ -1240,12 +1260,12 @@ def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionMode
         fit = fits[exponent][1]
         return -np.inf if fit is None else fit[2]
 
-    bracketed_maximum(evidence, 1.0, -np.inf, np.inf)
-    middle = max(fits, key=evidence)
-    if evidence(middle) == -np.inf:
+    bracketed_maximum(evidence, exponent, -np.inf, np.inf, step)
+    best = max(fits, key=evidence)
+    model, fit = fits[best]
+    if fit is None or fit[2] == -np.inf:
         raise SplitNotIdentified("no Box-Cox exponent reaches a certified maximum of the per-occasion model")
-    model, (state, expectation, evidence_value) = fits[middle]
-    return _result(model, state, expectation, evidence_value)
+    return model, fit, min(abs(known - best) for known in fits if known != best)
 
 
 class SplitNotIdentified(ValueError):
