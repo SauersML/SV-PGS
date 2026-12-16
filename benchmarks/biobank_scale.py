@@ -134,12 +134,12 @@ def fit(root: Path, work: Path, seed: int, trait_type: TraitType) -> dict:
         return result
 
     stage2_wiring.compute_genotype_statistics = timed_stage0
-    choice: dict[str, float] = {}
+    banded: list[bool] = []
     measured = stage2_wiring.pass_costs
 
     def recorded(band, source, array_module):
         sample_seconds, gram_seconds = measured(band, source, array_module)
-        choice.update(sample_pass_seconds=sample_seconds, gram_pass_seconds=gram_seconds)
+        banded.append(gram_seconds < sample_seconds)
         return sample_seconds, gram_seconds
 
     stage2_wiring.pass_costs = recorded
@@ -173,8 +173,7 @@ def fit(root: Path, work: Path, seed: int, trait_type: TraitType) -> dict:
         "total_seconds": total,
         "stage0_seconds": timings.get("stage0_seconds"),
         "stage2_seconds": total - timings.get("stage0_seconds", 0.0),
-        "route": "gram" if choice and choice["gram_pass_seconds"] < choice["sample_pass_seconds"] else "samples",
-        **choice,
+        "route": "gram" if any(banded) else "samples",
         "noise_variance": float(fitted.noise_variance[0]),
         "far_field": np.asarray(certificate.far_field).tolist(),
         "budget_unresolved": np.asarray(certificate.budget_unresolved).tolist(),
