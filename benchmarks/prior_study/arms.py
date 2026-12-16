@@ -12,6 +12,9 @@ and scoring):
 - ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 
+``--measurement without_svs`` hides the SVs from any arm: every record of at least 50 bp has one value in everybody. The
+people, the traits and the truth stay, so the difference from ``truth`` is what the SVs bring.
+
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 
     python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm full --train 5000 --scenarios sparse --out <results>
@@ -67,6 +70,8 @@ ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
+ALL = "all"
+"""``--train-group``: people of every ancestry group train."""
 RECORD = "record"
 """The store column that carries each record's row to the oracle's prior."""
 GAUSSIAN_SPACING = 0.1
@@ -173,7 +178,7 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
 
 
 @contextlib.contextmanager
-def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, models: int) -> Iterator[None]:
+def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one."""
     if arm == "full":
         yield
@@ -205,8 +210,8 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
             # up (``imputation_reliability.standardized_terms``); the true densities have their own.
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
             nodes, floor, top = truth["nodes"], truth["nodes"][0], truth["nodes"][-1]
-            first = np.unique(class_index, return_index=True)[1]
-            members["weights"] = truth["weights"][np.asarray(table["class_index"])[members["rows"][first]]]
+            present, class_index = np.unique(truth["class_index"][members["rows"]], return_inverse=True)
+            members["weights"] = truth["weights"][present]
         return scale_mixture_prior(
             class_index=class_index, log_variance_offset=log_variance_offset, annotation_design=np.zeros((class_index.shape[0], 0)),
             annotation_groups=(), nodes=nodes, floor=floor, top=top,
@@ -248,14 +253,20 @@ class Cohort:
     test: np.ndarray
 
     @classmethod
-    def open(cls, root: Path, measurement: str, train_count: int) -> Cohort:
-        """``train_count`` of the people not held out train."""
+    def open(cls, root: Path, measurement: str, train_count: int, train_group: str = ALL) -> Cohort:
+        """``train_count`` of the people not held out train, all of one ancestry group where one is named."""
         samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
-        training = np.random.default_rng(0).choice(np.flatnonzero(~samples["is_test"]), size=train_count, replace=False)
+        variants, measured = dict(np.load(root / "variants.npz")), measurement == "measured"
+        eligible = ~samples["is_test"] & ((train_group == ALL) | (samples["group_names"][samples["group"]] == train_group))
+        training = np.random.default_rng(0).choice(np.flatnonzero(eligible), size=train_count, replace=False)
+        # Pages that are written to stay in this process: the file is never changed.
+        codes = np.load(root / f"observed_{'measured' if measured else 'truth'}.npy", mmap_mode="c")
+        if measurement == "without_svs":
+            codes[variants["cls"] == 3] = 0
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
-            root=root, codes=np.load(root / f"observed_{measurement}.npy", mmap_mode="r"), table=table, variants=dict(np.load(root / "variants.npz")),
-            quality=np.ones(table["class_index"].size) if measurement == "truth" else np.load(root / "imputation_measured.npz")["info"],
+            root=root, codes=codes, table=table, variants=variants,
+            quality=np.load(root / "imputation_measured.npz")["info"] if measured else np.ones(table["class_index"].size),
             covariates=np.column_stack([np.ones(age.size), samples["sex"], age, samples["batch"], np.load(root / "pcs_truth.npz")["pcs"]]),
             training=np.sort(training), test=np.flatnonzero(samples["is_test"]),
         )
@@ -316,6 +327,8 @@ class Stage:
     unresolved: list[int]
     untried: list[list[str]]
     """The penalty weights no plan of this stage or an earlier one was free to move."""
+    bounds: list[float]
+    """The bound on the log evidence (the ELBO) at the stage's prior."""
 
 
 @contextlib.contextmanager
@@ -335,12 +348,12 @@ def learning_watched() -> Iterator[list[Stage]]:
         tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
         return step
 
-    def watched(prior, *arguments) -> list[OuterFit]:
+    def watched(prior, starts, oracle, *arguments) -> list[OuterFit]:
         started = time.time()
-        fits = learn(prior, *arguments)
+        fits = learn(prior, starts, oracle, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
-        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried))
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
         return fits
 
     def begun(**arguments):
@@ -363,7 +376,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = dict(np.load(folders[0] / "truth.npz"))
     annotations = {"quality": cohort.quality}
-    if arm in ("full", "full_sparse_start"):
+    if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
     elif arm != "one_density":
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
@@ -385,7 +398,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         (work / "fit").mkdir()
         started = time.time()
         route = replaced(stage2_wiring, pass_costs=lambda *_arguments: (np.inf, 0.0)) if band else contextlib.nullcontext()
-        with store, arm_prior(arm, truth, cohort.table, cohort.quality, len(folders)), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture), route:
+        with store, arm_prior(arm, truth, cohort.quality, len(folders)), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture), route:
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
@@ -415,6 +428,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
+                "bounds": [stage.bounds[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
@@ -544,7 +558,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
     row_class, effects = cohort.table["class_index"][rows], np.zeros(cohort.quality.size)
     effects[truth["causal"]] = truth["per_allele"]
     variances = {
-        "true": genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class],
+        "true": genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[truth["class_index"][rows]],
         "learned": learned, "realized": genotype_variance * np.square(effects[rows]), "posterior": result["posterior_squares"],
     }
     record["variance"] = {name: float(values.sum()) for name, values in variances.items()}
@@ -581,7 +595,7 @@ def table(out: Path) -> None:
     for path in sorted(out.glob("*/*/result.json")):
         record = json.loads(path.read_text())
         scenario, seed = record["scenario"].rsplit("_s", 1)
-        cells.setdefault((f"{scenario}_{record['measurement']}", record["train_count"]), {}).setdefault(record["arm"], {})[int(seed)] = record
+        cells.setdefault((f"{scenario}_{record['measurement']}_{record['train_group']}", record["train_count"]), {}).setdefault(record["arm"], {})[int(seed)] = record
 
     def summary(sample: np.ndarray) -> str:
         return f"{sample.mean():.4f}\t{sample.std(ddof=1) / np.sqrt(sample.size) if sample.size > 1 else float('nan'):.4f}"
@@ -613,8 +627,9 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
-    fit.add_argument("--measurement", choices=("truth", "measured"), default="truth")
+    fit.add_argument("--measurement", choices=("truth", "measured", "without_svs"), default="truth")
     fit.add_argument("--train", type=int, required=True)
+    fit.add_argument("--train-group", default=ALL, help="one ancestry group of the cohort (samples.npz, group_names) to train on")
     fit.add_argument("--scenarios", nargs="+", choices=traits.SCENARIOS, required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
@@ -627,7 +642,7 @@ def main() -> None:
         return
     if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
-    cohort = Cohort.open(args.cohort, args.measurement, args.train)
+    cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # The oracle's prior is one scenario's at one heritability. The engine fits every binary trait alone.
     binary = [name for name in args.scenarios if name.startswith("binary")]
     linear = [name for name in args.scenarios if name not in binary]
@@ -636,8 +651,8 @@ def main() -> None:
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
         for result in fit_exact(cohort, folders) if args.arm == "exact_gaussian" else fit_arm(cohort, folders, args.arm, args.band):
-            record = {**assess(cohort, result), "measurement": args.measurement}
-            out = args.out / f"{args.arm}_{args.measurement}_n{args.train}" / result["folder"].name
+            record = {**assess(cohort, result), "measurement": args.measurement, "train_group": args.train_group}
+            out = args.out / f"{args.arm}_{args.measurement}_{args.train_group}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])

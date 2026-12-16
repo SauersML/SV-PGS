@@ -1,11 +1,12 @@
-"""SPEC: no hand-chosen constants anywhere in the package.
+"""No hand-chosen constants anywhere in the package.
 
 Every numeric literal in ``sv_pgs/`` is either exempt by its form or registered
 below with the reason it is not a choice:
 
 - exempt: 0, 1, -1, 2 and halves; indices and slices; square, cube and
   inverse exponents; ``axis=``-style arguments; values that only appear inside
-  a formatted string (display, never results);
+  a formatted string (display, never results); the version tables, whose numbers
+  name what a step or unit writes and enter no result;
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
@@ -30,6 +31,7 @@ from tests.sources import SOURCES
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
 EXEMPT_KEYWORDS = frozenset({"axis", "ndim", "ord", "stacklevel", "maxsplit", "indent"})
+VERSION_TABLES = frozenset({"STEP_VERSIONS", "UNIT_VERSIONS"})
 
 CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config", "unit"})
 
@@ -58,14 +60,10 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('all_of_us.py', '_age_on'): ('derived', frozenset({7, 365.25}), 'only the birth year is released, so July 1 (month 7) is the unbiased birthday; 365.25-day Julian year'),
     ('cli.py', 'main'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
     ('phenotype_measurement.py', 'READING_ROUNDINGS'): ('derived', frozenset({8}), "a recorded value's rounded float64 operations before the model (unit conversion, a same-day mean's sum and division), each at most half an ulp, with margin; Higham 2002 section 2.2"),
-    ('workspace_pipeline.py', '_fit_step'): ('unit', frozenset({3600.0}), 'seconds per hour'),
+    ('workspace_pipeline.py', '_fit_models'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('workspace_pipeline.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),
-    ('run_mirror.py', '_push_step'): ('unit', frozenset({1e9}), 'bytes per GB'),
-    ('run_mirror.py', 'restore'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('phase_timer.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('phase_timer.py', 'DeviceBusy.kernel_seconds'): ('unit', frozenset({1e3}), 'milliseconds per second: cupy.cuda.get_elapsed_time reports milliseconds (cudaEventElapsedTime)'),
-    ('run_mirror.py', '_restore_restart'): ('unit', frozenset({1e9}), 'bytes per GB'),
-    ('run_mirror.py', '_restore_downloads'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'COMPOSE_SOURCES'): ('spec', frozenset({32}), "Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)"),
     ('workspace_pipeline.py', '_prediction_budget'): ('derived', frozenset({4}), "four plan arrays at peak (concatenation, unique work, union, positions), and four caller arrays per scoring column (linear variances, linear predictor, predictive mean, predictive variance)"),
     ('workspace_pipeline.py', 'score_batches'): ('derived', frozenset({4}), "the host shared four ways: the loaded models, the scorer's per-model plan positions, its accumulators, and its read-ahead buffers"),
@@ -84,7 +82,11 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('host_kernels.py', '_combine'): ('definitional', frozenset({4}), 'rows its unrolled loop body names (v0 to v3); it orders the terms of a sum and changes nothing else'),
     ('host_kernels.py', '_back'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_forward'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
-    ('host_kernels.py', 'HostCodes.listed'): ('derived', frozenset({4}), 'about the break-even of a product with X transposed on an EPYC 7763: listing the variants with a quarter to a half of the samples as carriers too was slower up to 27 columns and level at 120; it changes the time alone'),
+    ('host_kernels.py', '_FEW'): ('definitional', frozenset({4}), 'columns that _dot4 names and variants that _add4 names; it orders the terms of a sum and changes nothing else'),
+    ('host_kernels.py', '_dot2'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', '_dot4'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', 'HostCodes.accumulate'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', 'HostCodes._listed'): ('derived', frozenset({90}), 'the break-even of a carrier list and a block, fitted to products with 8 to 256 columns, 99,999 samples and 0.05 to 50 percent carriers on an EPYC 7763 with 1 and 8 threads; it changes the time alone'),
     ('host_kernels.py', 'HostCodes.__init__'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('code_products.py', 'DIGIT_BITS'): ('derived', frozenset({7}), 'the widest balanced digit that fits int8 with room for the sign'),
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),
@@ -127,7 +129,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('dosage_store.py', '_column_metadata'): ('spec', frozenset({3}), 'Zarr format version 3'),
     ('dosage_store.py', 'open_column'): ('spec', frozenset({3}), 'Zarr format version 3'),
     ('dosage_store.py', 'chromosome_number'): ('spec', frozenset({22}), 'human autosomes chr1-chr22'),
-    ('rowdict_codec.py', 'CRC32C_POLYNOMIAL'): ('spec', frozenset({0x82F63B78}), 'reflected Castagnoli crc32c polynomial, the store chain\'s crc32c codec (RFC 3720 §B.4; google_crc32c)'),
     ('dosage_store.py', 'DEFAULT_INNER_CHUNK_ROWS'): ('derived', frozenset({64}), 'minimax-regret chunk rows over read runs no shorter than the smallest Stage 0 tile, from the measured read-path cost fit'),
     ('marginal_variances.py', 'window_working_bytes'): ('derived', frozenset({6, 4}), "byte accounting of the window algebra's arrays: the number of simultaneously live |W| x |W| (6) and |W| x |b| (4) arrays"),
     ('marginal_variances.py', 'ld_lag_profiles'): ('derived', frozenset({4}), "byte accounting of a row chunk's arrays: the rows, their squares, the lags and the mask"),
@@ -146,9 +147,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('fast_scoring.py', '_TILE_SAMPLES'): ('derived', frozenset({64}), '32 rows x 64 samples of fp64 are 16 KB, half the L1 data cache of an x86-64 core; no result depends on it'),
     ('fast_scoring.py', '_ROWS_AT_ONCE'): ('derived', frozenset({4}), 'one load and one store of a running sum per 4 products; no result depends on it'),
     ('fast_scoring.py', '_WORKER_ROWS'): ('derived', frozenset({1024}), 'measured: 8 workers scored faster with more rows each from 64 to 1,024, and no faster at 2,048, 4,096 and 7,500; no result depends on it'),
-    ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('fast_scoring.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('logistic_ep.py', '_LOG_SIGMOID_CURVATURE_BOUND'): ('math', frozenset({0.25}), 'max of sigmoid(w) sigmoid(-w), the curvature of -log sigmoid, attained at w = 0'),
+    ('binary_likelihood.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
+    ('binary_likelihood.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
+    ('binary_likelihood.py', 'BernoulliSites.updated'): ('math', frozenset({0.25}), 'second-order gain of a precision change D in a Gaussian: (tr(D S) - log det(I + D S)) / 2 = tr((D S)^2) / 4'),
     ('genotype_buffers.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127}), '8-bit store code offset'),
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
@@ -185,6 +186,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),
     ('scale_mixture_ep.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({10}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the four derivatives once formed'),
     ('scale_mixture_ep.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
+    ('scale_mixture_ep.py', '_EXP_TAYLOR'): ('math', frozenset({14}), 'the Taylor terms of exp(r) to r^13 / 13!: for |r| <= log(2) / 2 the rest is below 1e-17, under half an fp64 rounding of the sum'),
+    ('scale_mixture_ep.py', '_FRACTION_BITS'): ('spec', frozenset({52}), 'IEEE 754 binary64: 52 fraction bits'),
+    ('scale_mixture_ep.py', '_EXPONENT_BIAS'): ('spec', frozenset({1023.0}), 'IEEE 754 binary64: the exponent field holds the exponent plus 1023'),
     ('scale_mixture_ep.py', '_KRONROD_NODES'): ('spec', frozenset({0.20778495500789848, 0.4058451513773972, 0.5860872354676911, 0.7415311855993945, 0.8648644233597691, 0.9491079123427585, 0.9914553711208126}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
     ('scale_mixture_ep.py', '_KRONROD_WEIGHTS'): ('spec', frozenset({0.022935322010529224, 0.06309209262997856, 0.10479001032225019, 0.14065325971552592, 0.1690047266392679, 0.19035057806478542, 0.20443294007529889, 0.20948214108472782}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
     ('scale_mixture_ep.py', '_GAUSS_WEIGHTS'): ('spec', frozenset({0.1294849661688697, 0.27970539148927664, 0.3818300505051189, 0.4179591836734694}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
@@ -216,13 +220,11 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('store_converter.py', 'IMPUTATION_ERROR_RATE'): ('external-config', frozenset({0.001}), 'GLIMPSE2 --err-imp of the aou2_50k imputation run; the removed background is an exact function of it'),
     ('store_converter.py', 'MAXIMUM_KEPT_PATHS'): ('external-config', frozenset({10}), 'pop-glimpse2 max_alleles of the aou2_50k imputation run'),
     ('store_converter.py', 'NO_LOCUS'): ('definitional', frozenset({4294967295}), 'uint32 maximum as the no-locus sentinel'),
-    ('store_converter.py', 'DECODE_STEP_BYTES_PER_ENTRY'): ('derived', frozenset({5, 4, 10}), "per-entry byte bounds of the converter's steps (itemsizes of their arrays)"),
-    ('store_converter.py', 'ASSEMBLY_STEP_BYTES_PER_ENTRY'): ('derived', frozenset({4, 10, 3}), "per-entry byte bounds of the converter's steps (itemsizes of their arrays)"),
-    ('store_converter.py', 'value_matched_background'): ('definitional', frozenset({1000.0, 2000.0}), 'milli units of a diploid dosage'),
+    ('store_converter.py', 'background_milli'): ('definitional', frozenset({1000.0, 2000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', 'refalt_digest'): ('definitional', frozenset({16}), 'a 64-bit digest is 16 hex digits'),
-    ('store_converter.py', '_dosage_milli'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
-    ('store_converter.py', '_probability_milli'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
-    ('store_converter.py', '_gate_probabilities'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
+    ('store_converter.py', '_gated_dosage_milli'): ('definitional', frozenset({3}), 'genotype probabilities of a diploid sample at a biallelic record'),
+    ('store_converter.py', '_round_dosages'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
+    ('store_converter.py', '_probability_gaps'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', 'TWO_DECIMAL_UNIT_MILLI'): ('spec', frozenset({10}), 'one unit of a value written to 2 decimals, in thousandths: Beagle 5 writes DS and GP to 2 decimals'),
     ('sv_fusion.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
     ('sv_fusion.py', 'MINIMUM_CALIBRATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
@@ -335,7 +337,8 @@ class _LiteralFinder(ast.NodeVisitor):
             self._visit_as(value, ".".join([*self.scope, ",".join(ast.unparse(target) for target in targets)]))
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        self._assigned(node.targets, node.value)
+        if self.function_depth or self.scope or ast.unparse(node.targets[0]) not in VERSION_TABLES:
+            self._assigned(node.targets, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value is not None:

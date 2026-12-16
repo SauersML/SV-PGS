@@ -1,5 +1,5 @@
 """phenotype_measurement: the exact level quadrature against brute force and closed forms, Louis' information,
-the evidence, and gross errors. The simulations check the algebra ([sim-only])."""
+the evidence, and gross errors, on simulated people."""
 from __future__ import annotations
 
 import os

@@ -150,10 +150,6 @@ export SVPGS_GCS_MOUNTS='{"/mnt/disks/ops": "gs://${OPS_BUCKET}", "/mnt/disks/cd
 # The restore hashes each file's bytes as it writes them and keeps the digests here, on this job's own disk
 # (sv_pgs/content_identity.py): the fit's digest of the store it restored then reads none of its 547 GB again.
 export SVPGS_RESTORED_DIGESTS="$RUN/restored-digests"
-# A score batch's read of the store (tens of minutes to over an hour for the whole genome) is kept this often, each
-# time its partial sums (a trait's models and structural parts x 65 columns x its people x 8 bytes a device, ~0.1 GB
-# est.) that the pusher sends on (sv_pgs/postfit_checkpoint.py): a preemption loses at most this and one push.
-export SVPGS_SCORE_READ_CHECKPOINT_SECONDS=300
 mkdir -p "$TMPDIR"
 # Batch cannot write to an existing disk, so this job's disk is new and the run lives in the workspace bucket
 # (sv_pgs/run_mirror.py): restored before the driver starts, pushed every minute while it runs (each push sends only
@@ -191,8 +187,8 @@ mark restored
 # sleep did. A push in progress is left to finish; the last push below waits on its lock.
 stop() { pkill -x -P "$1" sleep 2>/dev/null; kill "$1" 2>/dev/null; }
 # The pusher pushes PUSH_EVERY seconds after each push that went through. After a failed one it waits twice as long
-# as before, up to PUSH_BACKOFF_CAP, and marks only the 1st, 2nd, 4th, 8th ... failure in a row ("push-failed-<n>"):
-# round m2's l1 marked "push-failed" once a minute for nine hours, 557 times. A run whose pushes keep failing
+# as before, up to PUSH_BACKOFF_CAP, and marks only the 1st, 2nd, 4th, 8th ... failure in a row ("push-failed-<n>").
+# A run whose pushes keep failing
 # (PUSH_GIVE_UP_FAILURES in a row, the latest PUSH_GIVE_UP_SECONDS or more after the last push that went through or the
 # pusher's start) has its progress on this disk only, where a preemption loses it, at a GPU VM's price: the pusher
 # marks "push-stuck" and signals the task (USR1), which stops the driver and ends the job with status 3. Batch does not

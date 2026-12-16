@@ -13,8 +13,8 @@ import numpy as np
 import pytest
 
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
-from docs.poster.ashg2026 import aou_results
-from sv_pgs import workspace_pipeline
+from docs.poster.ashg2026 import ancestry_app, aou_results, svpgs_vs_ldpred2_app
+from sv_pgs import output_tables, workspace_pipeline
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.held_out_comparison import meta_analysis
 
@@ -51,9 +51,7 @@ def _export(directory: Path, names: tuple[str, ...], seed: int, baseline: bool =
     directory.mkdir(parents=True)
     traits, families, folds, ancestry = _traits(np.random.default_rng(seed), names, baseline=baseline)
     tables, _incomplete = workspace_pipeline.partial_r2_tables(traits, families, folds, ancestry, seed, 60, 1 << 26)
-    for name, lines in tables.items():
-        _write(directory / name, lines)
-        workspace_pipeline.check_exportable(directory / name)
+    assert not output_tables.write_tables(directory, tables)["not_exportable"]
     return traits
 
 
@@ -75,10 +73,7 @@ def _prior_tables(directory: Path, trait: str) -> dict:
     effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), generator.normal(0.0, 0.01, count), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5))
     frequency = np.linspace(0.01, 0.5, count)
     lines = workspace_pipeline.effect_summaries(trait, "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, unit, prior, frequency)
-    headers = {"prior_by_length.tsv": workspace_pipeline.PRIOR_BY_LENGTH_COLUMNS, "prior_enrichment.tsv": workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS}
-    for name, header in headers.items():
-        _write(directory / name, [header, *lines[name]])
-        workspace_pipeline.check_exportable(directory / name)
+    assert not output_tables.write_tables(directory, {name: lines[name] for name in ("prior_by_length.tsv", "prior_enrichment.tsv")})["not_exportable"]
     return lines
 
 
@@ -177,13 +172,13 @@ def test_a_trait_in_two_runs_is_refused_and_a_figure_without_data_is_removed(tmp
 
 def _compare(directory: Path, lines) -> None:
     _write(directory / "compare.tsv", [COMPARE_COLUMNS, *lines])
-    workspace_pipeline.check_exportable(directory / "compare.tsv")
+    output_tables.check_exportable(directory / "compare.tsv")
 
 
 def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_only_on_the_reports_people(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     run = tmp_path / "run" / "export"
     _export(run, ("hypertension", "asthma", "gout"), 7, baseline=False)
-    _write(run / "uncertified.tsv", [workspace_pipeline.UNCERTIFIED_COLUMNS, ("gout", "with_sv (fold 0: not certified)")])
+    _write(run / "uncertified.tsv", [output_tables.UNCERTIFIED.columns, ("gout", "with_sv (fold 0: not certified)")])
     partial = {(row["trait"], row["method"]): row for row in _read(run / "partial_r2.tsv") if row["cell"] == "all"}
 
     def arms(trait: str, scale: float = 1.0) -> list[tuple[str, ...]]:
@@ -241,7 +236,7 @@ def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_
 def test_an_input_the_export_rule_would_not_show_is_refused_whole_without_its_values(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     base = tmp_path / "base"
     _export(base, ("asthma",), 11)
-    accuracy = workspace_pipeline.ACCURACY_COLUMNS
+    accuracy = output_tables.ACCURACY.columns
 
     def counted(directory: Path) -> None:
         lines = [line.split("\t") for line in (directory / "partial_r2.tsv").read_text().splitlines()]
@@ -285,8 +280,8 @@ def test_the_locus_table_splits_a_window_between_snvs_short_indels_and_svs(tmp_p
     lines = workspace_pipeline.locus_variance("hypertension", "with_sv", loci, np.full(6, 6), positions, classes, second, carriers)
     small = classes != "deletion"
     lines += workspace_pipeline.locus_variance("hypertension", "snv_indel", loci, np.full(4, 6), positions[small], classes[small], second[small], carriers[small])
-    _write(run / "locus_variance.tsv", [workspace_pipeline.LOCUS_VARIANCE_COLUMNS, *lines])
-    workspace_pipeline.check_exportable(run / "locus_variance.tsv")
+    _write(run / "locus_variance.tsv", [output_tables.LOCUS_VARIANCE.columns, *lines])
+    output_tables.check_exportable(run / "locus_variance.tsv")
     out = tmp_path / "out"
     assert aou_results.main([str(run), "--out", str(out)]) == 0
     (row,) = _read(out / "aou_loci.tsv")
@@ -325,3 +320,63 @@ def test_the_review_figures_are_drawn_with_matplotlib(tmp_path: Path) -> None:
     assert all((out / f"{name}{suffix}").stat().st_size > 0 for name in notes["figures"] for suffix in (".pdf", ".png"))
     assert (out / "aou_review.pdf").is_file() and not (out / "aou_review_auc.pdf").exists() and not (out / "aou_review_loci.png").exists()
 
+
+
+_MADE_UP_RUNS = """from benchmarks.bench_real.sv_gain_meta import *
+import numpy as np
+
+OPS, RESAMPLES = {root!r}, 50
+
+
+def read_run(name):
+    with np.load(f"{{OPS}}/{{name}}/run.npz") as arrays:
+        return {{"name": name, "binary": False, **{{key: arrays[key] for key in PER_PERSON}}}}
+"""
+"""sv_gain_meta as the workspace's scripts load it, but for its runs, which the workspace alone has."""
+
+
+def _made_up_workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copy: str = "") -> None:
+    """Two traits' runs and the arguments that name them; ``copy`` is what this copy of sv_gain_meta does otherwise."""
+    generator = np.random.default_rng(11)
+    for name, people in (("ldl", 600), ("hdl", 460)):
+        genetic, ids = generator.normal(size=people), np.array([f"p{index}" for index in range(people)])
+        target = genetic + generator.normal(size=people)
+        ldpred2, baseline, candidate = (genetic + generator.normal(0.0, noise, people) for noise in (1.0, 0.8, 0.7))
+        (tmp_path / name / "fastpgs").mkdir(parents=True)
+        np.savez(
+            tmp_path / name / "run.npz", ids=ids, families=np.arange(people) // 2, ancestry=np.full(people, "eur"), target=target,
+            covariates=np.column_stack([np.ones(people), generator.normal(size=people)]), baseline=baseline, candidate=candidate,
+        )
+        # LDpred2-auto has no score for the last 9 people.
+        np.savez(
+            tmp_path / name / "fastpgs" / f"{name}.npz", methods=["ldpred2_auto"], arms=["snv_indel"], scores=ldpred2[None, None, :-9], target=target[:-9],
+            research_ids=ids[:-9],
+        )
+    (tmp_path / "meta.py").write_text(_MADE_UP_RUNS.format(root=str(tmp_path)) + copy)
+    (tmp_path / "longread.tsv").write_text("research_id\n" + "".join(f"p{index}\n" for index in range(7)))
+    entries = [{"label": name.upper(), "runs": [name], "fastpgs": name, "arms": ["with_sv", "snv_indel"]} for name in ("ldl", "hdl")]
+    (tmp_path / "spec.json").write_text(json.dumps(entries))
+    monkeypatch.setattr(sys, "argv", ["app", *(str(tmp_path / name) for name in ("meta.py", "longread.tsv", "spec.json"))])
+    monkeypatch.setitem(sys.modules, "sv_gain_meta", None)
+
+
+def test_the_workspace_scripts_print_their_counts_of_people_rounded(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    _made_up_workspace(tmp_path, monkeypatch)
+    svpgs_vs_ldpred2_app.main()
+    result = json.loads(capsys.readouterr().out.removeprefix("RESULT "))
+    # 584 and 444 people are left. Beside a run's own 600 and 460 these would give back the 7 dropped and the 9 without a score.
+    assert result["held_out"] == ["~600", "~450"]
+    assert result["notes"] == [f"{name}: <40 of SV-PGS's held-out people not scored by LDpred2-auto, outcomes agree True" for name in ("LDL", "HDL")]
+    assert all(set(result["r2"][name]) == {"ldpred2_auto", "snv_indel", "with_sv"} for name in ("LDL", "HDL"))
+    ancestry_app.main()
+    groups = json.loads(capsys.readouterr().out.split("RESULT ")[1])["groups"]
+    assert [cell["people"] for cell in groups["eur"]["cells"]] == ["~600", "~450"]
+
+
+@pytest.mark.parametrize("script", [ancestry_app, svpgs_vs_ldpred2_app])
+def test_a_copy_of_sv_gain_meta_that_prints_exact_counts_is_refused(script, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # The function as it was before counts were rounded.
+    _made_up_workspace(tmp_path, monkeypatch, '\n\ndef shown(count):\n    return "<40" if 1 <= count < 40 else str(count)\n')
+    with pytest.raises(SystemExit, match="use the current sv_gain_meta.py from the repo"):
+        script.main()
+    assert capsys.readouterr().out == ""

@@ -10,9 +10,9 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from sv_pgs import held_out_comparison as comparison, workspace_pipeline as pipeline
+from sv_pgs import held_out_comparison as comparison, output_tables, workspace_pipeline as pipeline
 from sv_pgs.config import TraitType
-from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain
+from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 
 
 def test_hommel_matches_its_closed_form_and_never_falls_below_the_raw_p_value():
@@ -42,12 +42,37 @@ def test_the_influences_give_each_statistics_standard_error():
     gain = paired_frozen_gain(labels, baseline - 1, candidate - 1, families)
     _estimate, influence = frozen_gain_influence(labels, baseline - 1, candidate - 1)
     totals = comparison.cluster_totals(influence, families)
-    assert gain.standard_error == pytest.approx(np.sqrt(totals @ totals))
+    assert gain.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
     auc = comparison.paired_delta_auc(labels, baseline, candidate, families)
     estimate, auc_influence = comparison.delta_auc_influence(labels, baseline, candidate)
     totals = comparison.cluster_totals(auc_influence, families)
     assert estimate == pytest.approx(auc.estimate)
     assert auc.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
+
+
+@pytest.mark.parametrize("compare", [
+    comparison.paired_delta_auc,
+    lambda labels, baseline, candidate, families: comparison.paired_delta_r2(labels, baseline, candidate, np.ones((labels.shape[0], 1)), families),
+    paired_frozen_gain,
+    lambda labels, baseline, candidate, families: paired_frozen_gain(labels, baseline, candidate, families, metric="brier"),
+])
+def test_one_family_gives_a_paired_comparison_no_standard_error(compare):
+    rng = np.random.default_rng(11)
+    labels = np.arange(60) % 3 == 0
+    baseline, candidate = rng.normal(size=60) + labels, rng.normal(size=60) + 1.5 * labels
+    result = compare(labels.astype(float), baseline, candidate, np.zeros(60, dtype=np.int64))
+    assert np.isfinite(result.estimate) and np.isnan(result.standard_error) and np.isnan(result.z_score)
+
+
+@pytest.mark.parametrize("metric", ["log_loss", "brier"])
+def test_the_frozen_gains_error_over_few_equal_families_is_that_of_their_means(metric):
+    rng = np.random.default_rng(12)
+    labels = (np.arange(60) % 3 == 0).astype(float)
+    baseline, candidate = rng.normal(size=60) + labels, rng.normal(size=60) + 1.5 * labels
+    gain = paired_frozen_gain(labels, baseline, candidate, np.repeat(np.arange(3), 20), metric=metric)
+    of_family = (proper_scores(labels, baseline)[metric] - proper_scores(labels, candidate)[metric]).reshape(3, 20).mean(axis=1)
+    assert gain.estimate == pytest.approx(of_family.mean())
+    assert gain.standard_error == pytest.approx(of_family.std(ddof=1) / np.sqrt(3))
 
 
 def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None):
@@ -93,8 +118,8 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
 def test_the_report_writes_the_panel_on_the_primary_fold_and_it_is_exportable(tmp_path, monkeypatch):
     weights = {"asthma": 0.5, "gout": 0.3, "height": 0.2}
     summary, rows, cohort, scores = _panel_run(tmp_path, monkeypatch, weights)
-    pipeline.check_exportable(tmp_path / "panel.tsv")
-    assert "panel.tsv" in summary["files"] and json.loads((tmp_path / pipeline.EXPORTABLE_FILE).read_text())[-1] == "panel.tsv"
+    output_tables.check_exportable(tmp_path / "panel.tsv")
+    assert "panel.tsv" in summary["files"] and json.loads((tmp_path / output_tables.EXPORTABLE_FILE).read_text())[-1] == "panel.tsv"
     by_trait = {row["trait"]: row for row in rows}
     assert [row["metric"] for row in rows[:3]] == ["log_likelihood_gain", "log_likelihood_gain", "delta_pgs_partial_r2"]
     # Each trait's z is its paired test on the primary fold alone.
@@ -139,7 +164,7 @@ def test_the_panel_shows_a_primary_fold_only_where_the_accuracy_table_shows_it(t
     # The other traits' tests and the panel's own are written either way, over every trait tested.
     assert all(gout[column] for column in values) and rows[-1]["z"]
     assert summary["panel"]["traits_in_panel"] == ["asthma", "gout", "height"]
-    pipeline.check_exportable(tmp_path / "panel.tsv")
+    output_tables.check_exportable(tmp_path / "panel.tsv")
 
 
 @pytest.mark.parametrize("panel,message", [

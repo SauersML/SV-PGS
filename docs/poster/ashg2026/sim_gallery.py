@@ -1,8 +1,8 @@
-"""Figures of the simulation study run on MSI (benchmarks/power/grid.py on bench-sim v7's 1000 Genomes chr22 cohort,
-Beagle-imputed arm), drawn for the poster and fit for print. Nothing here is from All of Us.
+"""Figures of the simulation study run on the cluster (benchmarks/power/grid.py on bench-sim v7's 1000 Genomes chr22
+cohort, Beagle-imputed arm), drawn for the poster and fit for print. Nothing here is from All of Us.
 
-Every value is read from the replicate results copied from MSI (simulation.py's LOCAL tree: grid, grid-truth, window,
-window-truth), and from simulation_summary.json for the AUC at full h² and the imputation accuracy bins.
+Every value is read from the replicate results copied from the cluster (simulation.py's LOCAL tree: grid, grid-truth,
+window, window-truth), and from simulation_summary.json for the AUC at full h² and the imputation accuracy bins.
 
     uv run --with matplotlib python docs/poster/ashg2026/sim_gallery.py [output directory]
 
@@ -1391,8 +1391,8 @@ def compute_figure(grids):
     caption = (
         "Figure 6 | SV-PGS fits take hours and LDpred2-auto's minutes, and SVs add no time. Wall time of one fit on "
         "chromosome 22 per method and training size, pooled over every architecture: median and its distribution-free "
-        f"95% interval ({min(counts)}-{max(counts)} fits each, capped bars, most within the marks). MSI Slurm jobs, one "
-        "fit per job. SV-PGS fits every variant by empirical Bayes (circles and solid line with SVs, squares and dashed "
+        f"95% interval ({min(counts)}-{max(counts)} fits each, capped bars, most within the marks). "
+        "Jobs on a computing cluster, one fit per job. SV-PGS fits every variant by empirical Bayes (circles and solid line with SVs, squares and dashed "
         "line without), LDpred2-auto HapMap3-density SNVs. The results do not record each job's hardware, so the gap "
         "compares the methods as they were run, not on equal resources."
     )

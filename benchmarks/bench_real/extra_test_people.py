@@ -1,29 +1,14 @@
-"""Extra held-out people for the matched SV-gain test (``sv_gain_meta``): both arms of each matched pairing run scored
-on people of a later imputed callset who were in no fit, with their outcomes, covariates, families and ancestry.
+"""Extra held-out people for the matched SV-gain test: both arms of a pairing run, scored on a later imputed callset.
 
-The callset (``--callset``, a path pattern over ``{batch}`` and ``{chromosome}``) must carry the popped site list the
-runs' store was built from. Each record a model uses is looked up by POS and INFO/ID and checked against the md5 of its
-REF/ALT, the strata sidecar's keys (``workspace_pipeline.read_popped_sites``). Per model, the records the callset lacks
-are counted and scored at their training mean. A found record's DS is coded as the store step codes it
-(``store_converter._decode_records``): thousandths, the value-matched background removed with the bubble's K and m,
-then 1/127-dosage codes. A model's genetic score is fast_scoring's mean score,
-sum_j beta_j (s_ij - mu_j) / sigma_j over the signed codes s = code - 127. Only the records some model uses are read,
-by index (``bcftools view -R``). Where a folder holds several models (cross-fitting), the trait's released model, the
-last, is scored, since the new people are outside every fold.
-
-``check`` scores one batch of a run's own imputed people this way and compares them with the run's score step. The
-largest absolute difference of the genetic scores must be at rounding level.
-
-The callset names people by DRAGEN sequencing ids. ``--crosswalk`` (research_id, sequencing_id) maps them to research
-ids. A new person enters a trait's rows where the run's phenotype table has their outcome and the ancestry table has
-their PCs. They are left out where they are already in the run's cohort or related (above second degree) to one of its
-fit rows. Families come from the same kinship table as the cohort's, joined to the cohort's families where a new person
-is related to someone in it. Everything runs inside the workspace; only counts and aggregates are printed, every
-count of people or records as sv_gain_meta's ``shown`` writes it.
+The callset (``--callset``, a path pattern over ``{batch}`` and ``{chromosome}``) must carry the site list that the runs'
+store was built from: a record is found by position and ID and checked against the md5 of its alleles. One that the
+callset lacks is counted and scored at its training mean. ``--crosswalk`` maps the callset's sequencing_id to research_id.
+A new person enters a trait where the run's tables have their outcome and PCs, unless they are in the run's cohort or
+related (above second degree) to one of its fit rows. All of it runs inside the workspace and prints aggregates only.
 
     python -m benchmarks.bench_real.extra_test_people score --callset PATTERN --batches 0 1 2 3 4 \\
         --crosswalk TSV --out DIR PAIR=SNV_RUN,SV_RUN [...]
-    python -m benchmarks.bench_real.extra_test_people check RUN --batch BATCH
+    python -m benchmarks.bench_real.extra_test_people check RUN --batch BATCH    # the run's own people: must agree
 """
 
 from __future__ import annotations
@@ -76,15 +61,11 @@ def model_weights(folder: str | Path) -> ModelWeights:
 
 
 def fast_method_weights(units_path: str | Path, records: np.ndarray, label: str) -> ModelWeights:
-    """One standard-method arm's fitted effects as a ``ModelWeights`` (``benchmarks.bench_real.aou_fastpgs.Units``).
-
-    ``records`` are the store rows its ``effects`` rows index, in the order that job built them, and ``label`` the
-    column, such as ``"with_sv|ldpred2_auto|auto"``. That job's score is
-    sum_j effect_j (code_j / 127 - mean_j), so in signed codes s = code - 127 the weight is effect_j / 127 and the
-    centre effect_j (mean_j - 1); a record the callset lacks then adds neither term, which leaves it at the training
-    mean, as it does for a fitted SV-PGS model. The means are the ones the effects were fitted with and are never
-    re-estimated on the new people. Rows with a zero effect carry no score and are dropped, which is what makes the
-    snv_indel arm's records a subset of the with_sv arm's."""
+    """One standard-method arm's fitted effects (``aou_fastpgs.Units``) as a ``ModelWeights``: ``records`` are the store rows
+    of its ``effects``, and ``label`` the column, such as ``"with_sv|ldpred2_auto|auto"``. Its score is sum_j effect_j
+    (code_j / 127 - mean_j) with the training means, so in signed codes s = code - 127 the weight is effect_j / 127 and the
+    centre effect_j (mean_j - 1). A record the callset lacks adds neither term, which leaves it at its training mean.
+    Zero effects are dropped."""
     with np.load(Path(units_path), allow_pickle=False) as arrays:
         labels = [str(value) for value in arrays["labels"]]
         if label not in labels:
@@ -144,9 +125,7 @@ def finished_scores(partial: np.ndarray, table: WeightTable, found: np.ndarray) 
     return partial - table.centres[found].sum(axis=0)[:, None]
 
 
-# ---------------------------------------------------------------------------
 # Inside the workspace: the store's site keys, the callset's DS, and the runs
-# ---------------------------------------------------------------------------
 
 
 def load_run(name: str):
@@ -297,9 +276,7 @@ def report_found(label: str, table: WeightTable, found: dict[str, np.ndarray], n
         print(f"{label} {name}: model records {shown(int(members.sum()))}, not in the callset {shown(max(lacking))} (largest over batches)")
 
 
-# ---------------------------------------------------------------------------
 # The new people's rows: outcome, covariates, family and ancestry
-# ---------------------------------------------------------------------------
 
 
 def aligned_covariates(names: Sequence[str], values: np.ndarray, wanted: Sequence[str]) -> np.ndarray:
@@ -331,13 +308,14 @@ def joined_families(old_ids: Sequence[str], old_families: np.ndarray, new_ids: S
 def new_people_rows(run, trait_index: int, new_ids: Sequence[str], exclude: frozenset[str] = frozenset()) -> dict[str, np.ndarray]:
     """One trait's new people (research ids) with an outcome and PCs, outside the cohort and unrelated to its fit rows."""
     from sv_pgs.cohort import AncestryPcs, ResearchId, build_cohort, kinship_components, read_kinship_pairs, read_predicted_ancestry
-    from sv_pgs.workspace_pipeline import _read_cohort, _read_table, trait_table
+    from sv_pgs.output_tables import read_table
+    from sv_pgs.workspace_pipeline import _read_cohort, trait_table
 
     cohort = _read_cohort(run)
     name = cohort.trait_names[trait_index]
     phenotypes = run.output("phenotypes")
     metadata = json.loads((phenotypes / f"{name}.tsv.metadata.json").read_text(encoding="utf-8"))
-    table = trait_table(_read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
+    table = trait_table(read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
     ancestry = AncestryPcs.read(run.config.ancestry)
     labels = read_predicted_ancestry(run.config.ancestry)
     in_cohort = set(cohort.research_ids)

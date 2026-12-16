@@ -3,13 +3,14 @@
 A key holds a version and no source (``workspace_pipeline.STEP_VERSIONS``, ``restart_store.UNIT_VERSIONS``), so a step or
 unit that came out otherwise under the same version would have an earlier run's read as its own. ``python -m
 tests.test_step_outputs`` records them again; its difference then shows which arrays the raised versions changed. The
-measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The units are
-a fit's up to its engine on the band route, on the CPU: a block's prepared codes, which only a device's fit keeps, are not
-among them."""
+measurement model is the real one; the fit step's is the tests' stand-in, whose models the later steps read. The run is of
+popped batches, and the store of plain ones is held beside it. The units are a fit's up to its engine on the band route, on
+the CPU: a block's prepared codes, which only a device's fit keeps, are not among them."""
 
 from __future__ import annotations
 
 import dataclasses
+import gc
 import gzip
 import hashlib
 import json
@@ -29,7 +30,8 @@ from sv_pgs.restart_store import MANIFEST, UNIT_VERSIONS, RestartStore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, WorkspaceConfig, run_pipeline, workspace_bindings
 from tests.test_full_data_fit import _store
 from tests.test_genotype_statistics import _cpu_budget
-from tests.test_workspace_pipeline import BUDGET, DIRECT_SV_NULL, _bindings, _Recorder, make_workspace
+from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, make_workspace
+from tests.test_workspace_plain_vcf import split_glimpse2
 
 RECORDED = Path(__file__).parent / "data/step_outputs.json"
 MEASUREMENT = (
@@ -86,12 +88,15 @@ def _described(array: np.ndarray) -> list[Any]:
 def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
-        config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
+        config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
         real = workspace_bindings()
         bindings = dataclasses.replace(_bindings(_Recorder(), client), **{name: getattr(real, name) for name in MEASUREMENT})
         run_pipeline(config, bindings, BUDGET)
-    of_the_run = [str(directory), *((config.run_directory / step / KEY_FILE).read_text() for step in STEP_NAMES)]
-    return {step: {name: _described(array) for name, array in _arrays(config.run_directory / step, of_the_run)} for step in STEP_NAMES}
+        plain = WorkspaceConfig.from_mapping({**split_glimpse2(synthetic).raw, "run_directory": str(directory / "plain")})
+        run_pipeline(plain, _bindings(_Recorder(), client), BUDGET, through="store")
+    made = {**{step: config.run_directory / step for step in STEP_NAMES}, "store of plain_batches": plain.run_directory / "store"}
+    of_the_run = [str(directory), *((output / KEY_FILE).read_text() for output in made.values())]
+    return {name: {part: _described(array) for part, array in _arrays(output, of_the_run)} for name, output in made.items()}
 
 
 def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
@@ -104,7 +109,7 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         work_dir=directory / "work", restart_dir=directory / "restart", seed=3,
     )
     request.work_dir.mkdir()
-    with pytest.MonkeyPatch.context() as patch:
+    with store, pytest.MonkeyPatch.context() as patch:
         patch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
         patch.setattr(stage2_wiring, "fit_full_data", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         with pytest.raises(InterruptedError):
@@ -135,10 +140,11 @@ def test_a_restart_unit_holds_what_its_version_held(tmp_path: Path) -> None:
 if __name__ == "__main__":
     import tempfile
 
-    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
+    with tempfile.TemporaryDirectory() as directory:
         (steps := Path(directory) / "steps").mkdir()
         (units := Path(directory) / "units").mkdir()
         recorded = json.dumps({
             "steps": {"versions": STEP_VERSIONS, "held": _outputs(steps)}, "units": {"versions": UNIT_VERSIONS, "held": _units(units)},
         }, sort_keys=True)
         RECORDED.write_text(recorded.replace("], ", "],\n").replace("}, ", "},\n") + "\n")  # a line an array
+        gc.collect()  # the interrupted fit maps its files until then, and on a network disk a mapped file keeps its folder

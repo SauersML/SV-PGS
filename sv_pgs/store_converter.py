@@ -8,7 +8,7 @@ block:
   (a pure insertion spans the two bases around its insertion point).
 - ``value_matched_background``: the imputation's error-rate background is removed
   where the dosage equals a background value the site's paths predict, and nowhere else.
-- ``linear_recalibration``: the stored column D* = mu_g + kappa (DS - mu_g), per ancestry group
+- ``_recalibrate``: the stored column D* = mu_g + kappa (DS - mu_g), per ancestry group
   g, with the stratum's truth-calibrated kappa, so that Cov(G, D*) = Var(D*).
 - ``tr_loci``: each record's tandem-repeat locus, the repeat interval that contains its core.
 - ``unbreakable_group_first``: the store's ``group_first``, merging bubbles, same-POS sets and
@@ -35,12 +35,14 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from cyvcf2 import VCF
+import numba
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
+    DEFAULT_INNER_CHUNK_ROWS,
     MAXIMUM_CODE,
     MAXIMUM_DOSAGE_MILLI,
     MISSING_CODE,
@@ -60,20 +62,6 @@ IMPUTATION_ERROR_RATE = 1e-3
 # pop keeps at most this many of a bubble's paths per haplotype (max_alleles).
 MAXIMUM_KEPT_PATHS = 10
 NO_LOCUS = np.uint32(0xFFFFFFFF)
-_UINT8, _UINT16, _UINT32, _INT64, _FLOAT64, _BOOL = (
-    np.dtype(kind).itemsize for kind in (np.uint8, np.uint16, np.uint32, np.int64, np.float64, np.bool_)
-)
-# Bytes per (record, sample) of every array one decode step allocates, an upper bound on its
-# working set: the block, the dosages with no-calls zeroed and the background result (two
-# copies each), the background test's int64 widening and its masks, the encoding's four
-# uint32 passes and uint8 result, the codes merged with no-calls, and the per-group slices.
-DECODE_STEP_BYTES_PER_ENTRY = 5 * _UINT16 + _INT64 + 4 * _UINT32 + 2 * _UINT8 + _UINT16 + 10 * _BOOL
-# The same bound for one assembly step with the D* recalibration: the batches side by side,
-# the no-call mask and its int64 indices, the code-to-thousandths int64 passes, the
-# recalibration's float64 copies and masks, and the re-encoding.
-ASSEMBLY_STEP_BYTES_PER_ENTRY = (
-    _UINT8 + _BOOL + 2 * _INT64 + 4 * _INT64 + _UINT16 + 10 * _FLOAT64 + 3 * _BOOL + _UINT16 + 4 * _UINT32 + _UINT8
-)
 # GP is written to 3 decimals, so its thousandths sum to 1000 within one unit of rounding.
 GENOTYPE_PROBABILITY_SUM_SLACK_MILLI = 1
 # Were DS and GP rounded from one unrounded GP, the two would agree within one thousandth: with a, b in [0, 1) the
@@ -87,11 +75,6 @@ REPORTED_R2_FIELDS = ("INFO", "DR2", "R2")
 # One unit of a dosage written to 2 decimals, in thousandths. Beagle 5 writes DS and GP to 2
 # decimals; GLIMPSE2, Minimac4 and IMPUTE5 write 3.
 TWO_DECIMAL_UNIT_MILLI = 10
-
-
-def _block_rows(budget: ComputeBudget, sample_count: int, bytes_per_entry: int, row_count: int) -> int:
-    """Rows per step whose working set, at ``bytes_per_entry`` per sample, fits the host budget."""
-    return max(1, min(row_count, int(budget.host_bytes) // (bytes_per_entry * max(sample_count, 1))))
 
 
 def core_spans(positions: NDArray, refs: Sequence[str], alts: Sequence[str]) -> tuple[I64Array, I64Array]:
@@ -142,73 +125,70 @@ def value_matched_background(
     [records, samples] integer; ``zeroed`` counts the changed entries per record and
     ``unmatched_low`` the entries left nonzero below one stored code step (few, and on carriers).
     """
-    milli = np.asarray(dosage_milli)
-    if milli.dtype.kind not in "iu" or milli.ndim != 2:
+    corrected = np.array(dosage_milli)
+    if corrected.dtype.kind not in "iu" or corrected.ndim != 2:
         raise ValueError("value_matched_background needs integer dosage thousandths [records, samples].")
+    background = background_milli(kept_paths, carrying_paths, error_rate)
+    if background.shape[0] != corrected.shape[0]:
+        raise ValueError("value_matched_background needs one kept-path and one carrying-path count per record.")
+    counts = np.array([_remove_background(row, *values) for row, values in zip(corrected, background)], dtype=np.int64).reshape(-1, 2)
+    return BackgroundCorrection(dosage_milli=corrected, zeroed=counts[:, 0], unmatched_low=counts[:, 1])
+
+
+def background_milli(kept_paths: NDArray, carrying_paths: NDArray, error_rate: float = IMPUTATION_ERROR_RATE) -> I64Array:
+    """Each record's backgrounds q and 2q in thousandths [records, 2] (``value_matched_background``)."""
     kept = np.asarray(kept_paths, dtype=np.float64)
     carrying = np.asarray(carrying_paths, dtype=np.float64)
-    if kept.shape != (milli.shape[0],) or carrying.shape != (milli.shape[0],):
-        raise ValueError("value_matched_background needs one kept-path and one carrying-path count per record.")
     if np.any(carrying > kept) or np.any(kept > MAXIMUM_KEPT_PATHS) or np.any(carrying < 0):
         raise ValueError(f"carrying paths must lie in [0, kept paths] and kept paths in [0, {MAXIMUM_KEPT_PATHS}].")
     odds = error_rate / (1.0 - error_rate)
     background = carrying * odds / (1.0 + kept * odds)
-    single = np.floor(1000.0 * background + 0.5).astype(np.int64)[:, None]
-    double = np.floor(2000.0 * background + 0.5).astype(np.int64)[:, None]
-    values = milli.astype(np.int64)
-    matched = (values != 0) & ((values == single) | (values == double))
-    corrected = np.where(matched, 0, milli).astype(milli.dtype)
-    # A residual below one stored code step (1/127 of a dosage) is smaller than the store resolves.
-    low = (corrected > 0) & (corrected.astype(np.int64) * CODES_PER_DOSAGE < MAXIMUM_DOSAGE_MILLI // 2)
-    return BackgroundCorrection(
-        dosage_milli=corrected,
-        zeroed=matched.sum(axis=1).astype(np.int64),
-        unmatched_low=low.sum(axis=1).astype(np.int64),
-    )
+    return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
 
-@dataclass(frozen=True, slots=True)
-class Recalibration:
-    """A block's recalibrated dosages and how many entries the [0, 2] range clipped."""
+@numba.njit(cache=True, nogil=True)
+def _remove_background(milli, single, double):
+    """Zero one record's dosages at its backgrounds, in place; how many, and how many stay nonzero below one stored code
+    step (1/127 of a dosage, the least the store resolves)."""
+    zeroed = low = 0
+    for sample in range(milli.shape[0]):
+        value = np.int64(milli[sample])
+        if value and (value == single or value == double):
+            milli[sample] = 0
+            zeroed += 1
+        elif value and value * CODES_PER_DOSAGE < MAXIMUM_DOSAGE_MILLI // 2:
+            low += 1
+    return zeroed, low
 
-    dosage_milli: NDArray
-    clipped: I64Array
 
+@numba.njit(cache=True, nogil=True)
+def _recalibrate(codes, sample_groups, scales, milli_of_code, code_of_milli):
+    """Replace ``codes`` by those of D* = mu_g + kappa (DS - mu_g), per record and ancestry group.
 
-def linear_recalibration(dosage_milli: NDArray, sample_groups: NDArray, scales: NDArray) -> Recalibration:
-    """D* = mu_g + kappa (DS - mu_g) per record and ancestry group, on thousandths of a dosage.
-
-    ``sample_groups[s]`` is sample s's ancestry group (0..G-1) and ``scales[r, g]`` the kappa of
-    record r's stratum in group g. mu_g is the record's mean over the
-    group's samples, so the group means are unchanged. Results are rounded half up and clipped
-    to [0, 2000]; ``clipped`` counts the entries the clip changed.
+    DS is ``milli_of_code`` of the code, mu_g the record's mean over the group's samples, so the group means are
+    unchanged, and kappa ``scales[record, group]``. D* is rounded half up to a thousandth and clipped to [0, 2000]. It
+    depends on the code and the group alone, so each record takes it from a table.
 
     kappa = 0 is a calibration, not a missing one: ``measurement_model`` projects a negative
     Cov(G, D) to 0 (the column carries no signal in that group, and its log reliability there is
     -inf), and E[G | D] is then the group mean, which D* = mu_g writes.
     """
-    milli = np.asarray(dosage_milli)
-    groups = np.asarray(sample_groups, dtype=np.int64)
-    kappa = np.asarray(scales, dtype=np.float64)
-    if milli.dtype.kind not in "iu" or milli.ndim != 2 or groups.shape != (milli.shape[1],):
-        raise ValueError("linear_recalibration needs integer thousandths [records, samples] and one group per sample.")
-    if groups.size and int(groups.min()) < 0:
-        raise ValueError("ancestry groups must be 0..G-1.")
-    group_count = int(groups.max()) + 1 if groups.size else 0
-    if kappa.shape != (milli.shape[0], group_count) or not np.all(np.isfinite(kappa)) or np.any(kappa < 0.0):
-        raise ValueError("linear_recalibration needs a finite nonnegative kappa per record and ancestry group.")
-    values = milli.astype(np.float64)
-    recalibrated = np.empty_like(values)
-    for group in range(group_count):
-        members = groups == group
-        centre = values[:, members].mean(axis=1, keepdims=True)
-        recalibrated[:, members] = centre + kappa[:, group : group + 1] * (values[:, members] - centre)
-    rounded = np.floor(recalibrated + 0.5)
-    clipped = (rounded < 0) | (rounded > MAXIMUM_DOSAGE_MILLI)
-    return Recalibration(
-        dosage_milli=np.clip(rounded, 0, MAXIMUM_DOSAGE_MILLI).astype(milli.dtype),
-        clipped=clipped.sum(axis=1).astype(np.int64),
-    )
+    group_count = scales.shape[1]
+    sizes = np.zeros(group_count, dtype=np.int64)
+    for group in sample_groups:
+        sizes[group] += 1
+    recalibrated = np.zeros((group_count, milli_of_code.shape[0]), dtype=np.uint8)
+    for row in range(codes.shape[0]):
+        sums = np.zeros(group_count, dtype=np.int64)
+        for sample in range(codes.shape[1]):
+            sums[sample_groups[sample]] += milli_of_code[codes[row, sample]]
+        for group in np.flatnonzero(sizes):
+            mean = sums[group] / sizes[group]
+            for code in range(milli_of_code.shape[0]):
+                milli = np.floor(mean + scales[row, group] * (milli_of_code[code] - mean) + 0.5)
+                recalibrated[group, code] = code_of_milli[int(min(max(milli, 0.0), float(MAXIMUM_DOSAGE_MILLI)))]
+        for sample in range(codes.shape[1]):
+            codes[row, sample] = recalibrated[sample_groups[sample], codes[row, sample]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,56 +515,79 @@ def _gate(condition: bool, path: Path, record: int, detail: str) -> None:
         raise ValueError(f"{path} record {record}: {detail}")
 
 
+@numba.njit(cache=True, nogil=True)
+def _round_dosages(dosage, milli):
+    """DS [samples, 1] in thousandths into ``milli``; how many samples have none, and how many one outside [0, 2]."""
+    missing = outside = 0
+    for sample in range(milli.shape[0]):
+        value = np.rint(np.float64(dosage[sample, 0]) * 1000.0)
+        if not np.isfinite(value):
+            missing += 1
+        elif value < 0 or value > MAXIMUM_DOSAGE_MILLI:
+            outside += 1
+        else:
+            milli[sample] = np.uint16(value)
+    return missing, outside
+
+
+@numba.njit(cache=True, nogil=True)
+def _probability_gaps(milli, probabilities):
+    """The largest |GP0 + GP1 + GP2 - 1| and |DS - GP1 - 2 GP2| over the samples, in thousandths (nan where a GP is
+    missing), and whether every DS and GP is written to 2 decimals."""
+    sum_gap = dosage_gap = 0.0
+    two_decimals = True
+    for sample in range(milli.shape[0]):
+        reference = np.rint(np.float64(probabilities[sample, 0]) * 1000.0)
+        single = np.rint(np.float64(probabilities[sample, 1]) * 1000.0)
+        double = np.rint(np.float64(probabilities[sample, 2]) * 1000.0)
+        total = reference + single + double
+        if not np.isfinite(total):
+            return np.nan, np.nan, False
+        sum_gap = max(sum_gap, abs(total - 1000.0))
+        dosage_gap = max(dosage_gap, abs(milli[sample] - single - 2.0 * double))
+        two_decimals &= (
+            milli[sample] % TWO_DECIMAL_UNIT_MILLI == 0 and single % TWO_DECIMAL_UNIT_MILLI == 0
+            and double % TWO_DECIMAL_UNIT_MILLI == 0 and reference % TWO_DECIMAL_UNIT_MILLI == 0
+        )
+    return sum_gap, dosage_gap, two_decimals
+
+
 def _dosage_milli(record: Any, path: Path, row: int) -> NDArray:
     """DS in thousandths: none missing, and in [0, 2]. A plain batch without GP is read this way."""
     dosage = record.format("DS")
     _gate(dosage is not None, path, row, "DS missing")
-    dosage_milli = np.rint(np.asarray(dosage, dtype=np.float64)[:, 0] * 1000.0)
-    _gate(bool(np.all(np.isfinite(dosage_milli))), path, row, "a DS is missing")
-    _gate(bool(np.all((dosage_milli >= 0) & (dosage_milli <= MAXIMUM_DOSAGE_MILLI))), path, row, "DS outside [0, 2]")
-    return dosage_milli
+    milli = np.empty(dosage.shape[0], dtype=np.uint16)
+    missing, outside = _round_dosages(dosage, milli)
+    _gate(missing == 0, path, row, "a DS is missing")
+    _gate(outside == 0, path, row, "DS outside [0, 2]")
+    return milli
 
 
-def _probability_milli(record: Any, path: Path, row: int) -> NDArray:
-    """GP in thousandths [samples, 3], none missing."""
+def _gated_dosage_milli(record: Any, path: Path, row: int, slacks: Callable[[bool], tuple[int, int]]) -> NDArray:
+    """DS in thousandths, gated on GP (gate G4): none missing, GP summing to 1 and DS = GP1 + 2 GP2, each to within its
+    slack in thousandths, which ``slacks`` gives from whether the record is written to 2 decimals."""
+    milli = _dosage_milli(record, path, row)
     probabilities = record.format("GP")
     _gate(probabilities is not None, path, row, "GP missing")
-    probability_milli = np.rint(np.asarray(probabilities, dtype=np.float64) * 1000.0)
-    _gate(bool(np.all(np.isfinite(probability_milli))), path, row, "a GP is missing")
-    return probability_milli
+    _gate(probabilities.shape[1] == 3, path, row, "GP needs 3 values a sample")
+    sum_gap, dosage_gap, two_decimals = _probability_gaps(milli, probabilities)
+    _gate(not np.isnan(sum_gap), path, row, "a GP is missing")
+    sum_slack, dosage_slack = slacks(two_decimals)
+    _gate(sum_gap <= sum_slack, path, row, "GP does not sum to 1")
+    _gate(dosage_gap <= dosage_slack, path, row, "DS differs from GP1 + 2 GP2")
+    return milli
 
 
-def _gate_probabilities(dosage_milli: NDArray, probability_milli: NDArray, sum_slack_milli: int, dosage_slack_milli: int, path: Path, row: int) -> None:
-    """Gate G4: GP sums to 1, and DS = GP1 + 2 GP2, each to within its slack in thousandths."""
-    _gate(bool(np.all(np.abs(probability_milli.sum(axis=1) - 1000.0) <= sum_slack_milli)), path, row, "GP does not sum to 1")
-    implied = probability_milli[:, 1] + 2.0 * probability_milli[:, 2]
-    _gate(bool(np.all(np.abs(dosage_milli - implied) <= dosage_slack_milli)), path, row, "DS differs from GP1 + 2 GP2")
+def _popped_slacks(two_decimals: bool) -> tuple[int, int]:
+    return GENOTYPE_PROBABILITY_SUM_SLACK_MILLI, DOSAGE_FROM_PROBABILITY_SLACK_MILLI
 
 
-def _imputed_dosage_milli(record: Any, path: Path, row: int) -> NDArray:
-    """DS in thousandths, gated on GP (gate G4): none missing, DS in [0, 2], GP summing to 1, DS = GP1 + 2 GP2, to the
-    thousandth the popped batches write them to."""
-    dosage_milli = _dosage_milli(record, path, row)
-    _gate_probabilities(
-        dosage_milli, _probability_milli(record, path, row), GENOTYPE_PROBABILITY_SUM_SLACK_MILLI, DOSAGE_FROM_PROBABILITY_SLACK_MILLI, path, row
-    )
-    return dosage_milli
-
-
-def _probability_gated_dosage_milli(record: Any, path: Path, row: int) -> NDArray:
-    """A plain record's DS in thousandths, gated on its GP (gate G4) to one unit of the grid its values are written on.
-
-    The unit is 0.01 where every DS and GP of the record lies on that grid (Beagle 5's 2 decimals),
-    else 0.001 (3 decimals, or finer, read to the thousandth). On either grid the popped slacks'
-    argument holds in units: DS and GP rounded from one unrounded GP differ by at most one unit, and
-    three rounded GP sum to 1 within one.
-    """
-    dosage_milli = _dosage_milli(record, path, row)
-    probability_milli = _probability_milli(record, path, row)
-    two_decimals = bool(np.all(dosage_milli % TWO_DECIMAL_UNIT_MILLI == 0) and np.all(probability_milli % TWO_DECIMAL_UNIT_MILLI == 0))
+def _plain_slacks(two_decimals: bool) -> tuple[int, int]:
+    """One unit of the grid the record is written on: 0.01 for Beagle 5's 2 decimals, else 0.001 (3 decimals, or finer,
+    read to the thousandth). DS and GP rounded from one unrounded GP differ by at most one unit, and three rounded GP
+    sum to 1 within one."""
     unit_milli = TWO_DECIMAL_UNIT_MILLI if two_decimals else 1
-    _gate_probabilities(dosage_milli, probability_milli, unit_milli, unit_milli, path, row)
-    return dosage_milli
+    return unit_milli, unit_milli
 
 
 def _reported_r2(record: Any, path: Path, row: int, field: str, ceiling: float) -> float:
@@ -595,16 +598,33 @@ def _reported_r2(record: Any, path: Path, row: int, field: str, ceiling: float) 
     return float(value)
 
 
-# A hard-call half's no-call in the uint16 decode block.
+# A hard-call half's no-call among its uint16 dosages.
 NO_CALL_MILLI = np.iinfo(np.uint16).max
 # cyvcf2 gt_types codes: HOM_REF, HET, UNKNOWN, HOM_ALT.
-_MILLI_OF_GT_TYPE = np.array([0, MAXIMUM_DOSAGE_MILLI // 2, NO_CALL_MILLI, MAXIMUM_DOSAGE_MILLI])
+_MILLI_OF_GT_TYPE = np.array([0, MAXIMUM_DOSAGE_MILLI // 2, NO_CALL_MILLI, MAXIMUM_DOSAGE_MILLI], dtype=np.uint16)
 
 
 def _called_dosage_milli(record: Any, path: Path, row: int) -> NDArray:
     """The ALT count of a hard genotype call in thousandths, NO_CALL_MILLI where it is a no-call."""
     _gate(len(record.ALT) == 1, path, row, "a called record must be biallelic")
-    return _MILLI_OF_GT_TYPE[np.asarray(record.gt_types, dtype=np.int64)]
+    return _MILLI_OF_GT_TYPE[record.gt_types]
+
+
+@numba.njit(cache=True, nogil=True)
+def _encode_record(milli, code_of_milli, groups, codes, sums, counts):
+    """Write one record's codes, add its called dosages to its groups' ``sums`` and ``counts``, and return the lowest and
+    highest of them (lowest above highest where none is called)."""
+    lowest, highest = MAXIMUM_DOSAGE_MILLI + 1, 0
+    for sample in range(milli.shape[0]):
+        value = np.int64(milli[sample])
+        if value == NO_CALL_MILLI:
+            codes[sample] = MISSING_CODE
+            continue
+        codes[sample] = code_of_milli[value]
+        sums[groups[sample]] += value
+        counts[groups[sample]] += 1
+        lowest, highest = min(lowest, value), max(highest, value)
+    return lowest, highest
 
 
 def _decode_records(
@@ -615,13 +635,13 @@ def _decode_records(
     codes_path: str | Path,
     record_dosage_milli: Callable[[Any, Path, int], NDArray],
     record_reported_r2: Callable[[Any, Path, int], float] | None,
-    budget: ComputeBudget,
 ) -> DecodedBatch:
     """Decode one batch file against ``expected``. ``record_reported_r2`` reads an imputed record's own r^2, and is
     None for a hard-call batch, which reports none and has no background to remove."""
     path = Path(vcf_path)
     groups = np.asarray(sample_groups, dtype=np.int64)
-    reader = VCF(str(path))
+    # Strict: a call missing either allele is a no-call; otherwise the missing allele counts as the reference allele.
+    reader = VCF(str(path), strict_gt=True)
     try:
         sample_ids = tuple(str(sample) for sample in reader.samples)
         sample_count = len(sample_ids)
@@ -633,38 +653,15 @@ def _decode_records(
         group_counts = np.zeros((record_count, group_count), dtype=np.int64)
         zeroed = np.zeros(record_count, dtype=np.int64)
         unmatched_low = np.zeros(record_count, dtype=np.int64)
-        no_calls = np.zeros(record_count, dtype=np.int64)
-        # Empty ranges (lowest above highest) until a record's called samples fill them.
-        dosage_range = np.tile(np.array([MAXIMUM_DOSAGE_MILLI + 1, 0], dtype=np.int64), (record_count, 1))
-        code_range = np.tile(np.array([np.iinfo(np.uint8).max, 0], dtype=np.int64), (record_count, 1))
+        dosage_range = np.empty((record_count, 2), dtype=np.int64)
+        code_range = np.empty((record_count, 2), dtype=np.int64)
+        code_of_milli = encode_dosage_milli(np.arange(MAXIMUM_DOSAGE_MILLI + 1))
         # Only an imputed batch, the one with a background to remove, carries the imputation's own r^2.
         imputed = record_reported_r2 is not None
         reported_info = np.empty(record_count if imputed else 0, dtype=np.float64)
         sites = hashlib.md5()
-        block_rows = _block_rows(budget, sample_count, DECODE_STEP_BYTES_PER_ENTRY, record_count)
-        block = np.empty((block_rows, sample_count), dtype=np.uint16)
-        members = [groups == group for group in range(group_count)]
-
-        def flush(stop: int) -> None:
-            start = (stop - 1) // block_rows * block_rows
-            called = block[: stop - start] != NO_CALL_MILLI
-            dosage_milli = np.where(called, block[: stop - start], 0).astype(np.uint16)
-            if imputed:
-                corrected = value_matched_background(dosage_milli, expected.kept_paths[start:stop], expected.carrying_paths[start:stop])
-                dosage_milli = corrected.dosage_milli
-                zeroed[start:stop] = corrected.zeroed
-                unmatched_low[start:stop] = corrected.unmatched_low
-            encoded = encode_dosage_milli(dosage_milli)
-            codes[start:stop] = np.where(called, encoded, MISSING_CODE)
-            no_calls[start:stop] = (~called).sum(axis=1)
-            values = dosage_milli.astype(np.int64)
-            dosage_range[start:stop, 0] = np.where(called, values, MAXIMUM_DOSAGE_MILLI + 1).min(axis=1)
-            dosage_range[start:stop, 1] = np.where(called, values, 0).max(axis=1)
-            code_range[start:stop, 0] = np.where(called, encoded, np.iinfo(np.uint8).max).min(axis=1)
-            code_range[start:stop, 1] = np.where(called, encoded, 0).max(axis=1)
-            for group, mask in enumerate(members):
-                group_sums[start:stop, group] = dosage_milli[:, mask].sum(axis=1, dtype=np.int64)
-                group_counts[start:stop, group] = called[:, mask].sum(axis=1)
+        background = background_milli(expected.kept_paths, expected.carrying_paths)
+        code_rows = np.asarray(codes)
 
         row = 0
         for record in reader:
@@ -675,13 +672,15 @@ def _decode_records(
             sites.update(expected.site_line(record).encode())
             if record_reported_r2 is not None:
                 reported_info[row] = record_reported_r2(record, path, row)
-            block[row % block_rows] = record_dosage_milli(record, path, row).astype(np.uint16)
+            milli = record_dosage_milli(record, path, row)
+            if imputed:
+                zeroed[row], unmatched_low[row] = _remove_background(milli, *background[row])
+            lowest, highest = _encode_record(milli, code_of_milli, groups, code_rows[row], group_sums[row], group_counts[row])
+            dosage_range[row] = lowest, highest
+            # The codes rise with the dosages; a record no sample is called at keeps an empty range.
+            code_range[row] = (code_of_milli[lowest], code_of_milli[highest]) if lowest <= highest else (MISSING_CODE, 0)
             row += 1
-            if row % block_rows == 0:
-                flush(row)
         _gate(row == record_count, path, row, f"fewer records than the site list's {record_count}")
-        if row % block_rows:
-            flush(row)
         codes.flush()
     finally:
         reader.close()
@@ -691,7 +690,7 @@ def _decode_records(
         group_counts=group_counts,
         zeroed=zeroed,
         unmatched_low=unmatched_low,
-        no_calls=no_calls,
+        no_calls=sample_count - group_counts.sum(axis=1),
         sample_ids=sample_ids,
         reported_info=reported_info,
         sites_md5=sites.hexdigest(),
@@ -706,7 +705,6 @@ def decode_batch(
     sample_groups: NDArray,
     group_count: int,
     codes_path: str | Path,
-    budget: ComputeBudget,
 ) -> DecodedBatch:
     """Decode one popped imputed batch file of one chromosome into corrected store codes.
 
@@ -715,8 +713,7 @@ def decode_batch(
     thousandth (G4). Every record needs INFO/INFO in [0, 1], which the same read returns. The
     value-matched background is removed before encoding. ``codes_path``
     receives the codes as an .npy; ``sample_groups`` gives each of the file's samples, in header
-    order, its ancestry group in 0..group_count-1. Records are decoded in steps whose working
-    set fits ``budget``'s host memory. A header that does not declare every POPPED_BATCH_FIELDS
+    order, its ancestry group in 0..group_count-1. A header that does not declare every POPPED_BATCH_FIELDS
     field is refused before any record is read.
     """
     declared = declared_header_fields(vcf_path)
@@ -727,8 +724,8 @@ def decode_batch(
             "(plain imputation output takes strata_directory and bubble_split null)."
         )
     return _decode_records(
-        vcf_path, expected, sample_groups, group_count, codes_path, _imputed_dosage_milli,
-        functools.partial(_reported_r2, field="INFO", ceiling=1.0), budget,
+        vcf_path, expected, sample_groups, group_count, codes_path, functools.partial(_gated_dosage_milli, slacks=_popped_slacks),
+        functools.partial(_reported_r2, field="INFO", ceiling=1.0),
     )
 
 
@@ -738,7 +735,6 @@ def decode_plain_batch(
     sample_groups: NDArray,
     group_count: int,
     codes_path: str | Path,
-    budget: ComputeBudget,
 ) -> DecodedBatch:
     """Decode one plain imputed batch file (GLIMPSE2, Beagle 5, Minimac4 or IMPUTE5 output) of one chromosome into
     store codes.
@@ -746,7 +742,7 @@ def decode_plain_batch(
     Records must match ``expected``, a ``PlainExpectedSites``, one for one (POS, md5 of REF/ALT,
     identifier; gate G2). Every sample needs DS in [0, 2]. Where the header declares FORMAT/GP,
     every record carries it, and G4 checks it against DS to one unit of the written precision
-    (``_probability_gated_dosage_milli``); without GP, G4 has nothing to check. Every record needs
+    (``_plain_slacks``); without GP, G4 has nothing to check. Every record needs
     the r^2 field the header declares (``plain_batch_fields``), nonnegative. A value above 1 is
     returned as written, for the store step to set to 1 and count: Minimac4's R2 is a ratio of
     dosage variances whose estimate exceeds 1. ``expected`` gives no path a background (m = 0), so
@@ -755,8 +751,8 @@ def decode_plain_batch(
     fields = plain_batch_fields(vcf_path)
     return _decode_records(
         vcf_path, expected, sample_groups, group_count, codes_path,
-        _probability_gated_dosage_milli if fields.probabilities else _dosage_milli,
-        functools.partial(_reported_r2, field=fields.reported_r2, ceiling=np.inf), budget,
+        functools.partial(_gated_dosage_milli, slacks=_plain_slacks) if fields.probabilities else _dosage_milli,
+        functools.partial(_reported_r2, field=fields.reported_r2, ceiling=np.inf),
     )
 
 
@@ -766,7 +762,6 @@ def decode_called_batch(
     sample_groups: NDArray,
     group_count: int,
     codes_path: str | Path,
-    budget: ComputeBudget,
 ) -> DecodedBatch:
     """Decode hard genotype calls (the long-read panel members' half) on the same site list.
 
@@ -774,7 +769,7 @@ def decode_called_batch(
     each sample's dosage is its called ALT count, with no imputation background to remove. A no-call
     stays MISSING_CODE until ``assemble_half``.
     """
-    return _decode_records(vcf_path, expected, sample_groups, group_count, codes_path, _called_dosage_milli, None, budget)
+    return _decode_records(vcf_path, expected, sample_groups, group_count, codes_path, _called_dosage_milli, None)
 
 
 def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
@@ -795,42 +790,48 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
     return np.floor(means + 0.5).astype(np.uint16)
 
 
-def _side_by_side(batch_codes: Sequence[U8Array], start: int, stop: int, pool: ThreadPoolExecutor) -> U8Array:
-    """Rows [start, stop) of every batch side by side, each batch's rows copied on a thread of ``pool``: a memory-mapped
-    batch's copy faults its pages in from disk and numpy's copy releases the GIL, so the batches' reads overlap (one
-    batch at a time, chr1 of the All of Us store read at 125 MiB/s and took 80 minutes)."""
-    edges = np.concatenate([[0], np.cumsum([codes.shape[1] for codes in batch_codes])]).astype(np.int64)
-    block = np.empty((stop - start, int(edges[-1])), dtype=np.uint8)
-
-    def copy(index: int) -> None:
-        block[:, edges[index] : edges[index + 1]] = batch_codes[index][start:stop]
-
-    for _ in pool.map(copy, range(len(batch_codes))):
-        pass
-    return block
-
-
 def _half_code_blocks(
-    batch_codes: Sequence[U8Array],
-    sample_groups: NDArray,
-    scales: NDArray | None,
-    no_call_milli: NDArray,
-    block_rows: int,
-    no_calls: NDArray,
-    pool: ThreadPoolExecutor,
+    batch_codes: Sequence[U8Array], sample_groups: I64Array, scales: F64Array | None, fill: U8Array, no_calls: NDArray, threads: int
 ) -> Iterator[U8Array]:
+    """The half's stored codes in blocks of one inner chunk a thread, the next block prepared while one is written.
+
+    The batches are copied side by side on a thread each: a memory-mapped batch's copy faults its pages in from disk,
+    so the batches' reads overlap, and each reads a stretch of its file as long as the block.
+    """
     record_count = batch_codes[0].shape[0]
-    for start in range(0, record_count, block_rows):
-        stop = min(start + block_rows, record_count)
-        codes = _side_by_side(batch_codes, start, stop, pool)
-        rows, columns = np.nonzero(codes == MISSING_CODE)
-        codes[rows, columns] = encode_dosage_milli(no_call_milli[start:stop])[rows, sample_groups[columns]]
-        no_calls[start:stop] = np.bincount(rows, minlength=stop - start)
-        if scales is not None:
-            # D* from the codes: DS = code / 127 to the nearest thousandth (rounded half up), recalibrated, re-encoded.
-            dosage_milli = ((codes.astype(np.int64) * MAXIMUM_DOSAGE_MILLI + CODES_PER_DOSAGE) // MAXIMUM_CODE).astype(np.uint16)
-            codes = encode_dosage_milli(linear_recalibration(dosage_milli, sample_groups, scales[start:stop]).dosage_milli)
-        yield codes
+    edges = np.concatenate([[0], np.cumsum([codes.shape[1] for codes in batch_codes])]).tolist()
+    # A code's dosage to the nearest thousandth, rounded half up.
+    milli_of_code = (np.arange(MAXIMUM_CODE + 1) * MAXIMUM_DOSAGE_MILLI + CODES_PER_DOSAGE) // MAXIMUM_CODE
+    code_of_milli = encode_dosage_milli(np.arange(MAXIMUM_DOSAGE_MILLI + 1))
+
+    def prepared(start: int) -> U8Array:
+        stop = min(start + DEFAULT_INNER_CHUNK_ROWS * threads, record_count)
+        block = np.empty((stop - start, edges[-1]), dtype=np.uint8)
+
+        def copy(batch: int) -> None:
+            block[:, edges[batch] : edges[batch + 1]] = batch_codes[batch][start:stop]
+
+        def finish(first: int) -> None:
+            rows = slice(first, min(first + DEFAULT_INNER_CHUNK_ROWS, stop))
+            codes = block[rows.start - start : rows.stop - start]
+            for row in np.flatnonzero(codes.max(axis=1) == MISSING_CODE).tolist():
+                missing = np.flatnonzero(codes[row] == MISSING_CODE)
+                codes[row, missing] = fill[first + row, sample_groups[missing]]
+                no_calls[first + row] = missing.size
+            if scales is not None:
+                _recalibrate(codes, sample_groups, scales[rows], milli_of_code, code_of_milli)
+
+        list(pool.map(copy, range(len(batch_codes))))
+        list(pool.map(finish, range(start, stop, DEFAULT_INNER_CHUNK_ROWS)))
+        return block
+
+    with ThreadPoolExecutor(threads) as pool, ThreadPoolExecutor(1) as ahead:
+        following = ahead.submit(prepared, 0)
+        for start in range(DEFAULT_INNER_CHUNK_ROWS * threads, record_count, DEFAULT_INNER_CHUNK_ROWS * threads):
+            block = following.result()
+            following = ahead.submit(prepared, start)
+            yield block
+        yield following.result()
 
 
 def assemble_half(
@@ -851,8 +852,10 @@ def assemble_half(
     ``no_call_milli[record, group]`` (``no_call_fill`` of the chromosome's measurement totals).
     ``scales`` is the per-record, per-group kappa of the D* recalibration, or None (the stored
     codes are then the background-corrected DS, and the MANIFEST says so). Writes the half's per-record ``no_calls``
-    statistic beside its code sums and returns the sums; each step's working set fits
-    ``budget``'s host memory.
+    statistic beside its code sums and returns the sums.
+
+    Three blocks of one inner chunk a thread are held at once (one being prepared, one written, one encoded):
+    3 x 64 x threads x samples bytes, 9 GB at 96 threads and 500,000 people.
     """
     if not batch_codes:
         raise ValueError("assemble_half needs at least one batch.")
@@ -866,19 +869,20 @@ def assemble_half(
         raise ValueError("no_call_milli needs a row per record.")
     if groups.shape != (sample_count,) or (groups.size and (int(groups.min()) < 0 or int(groups.max()) >= fill.shape[1])):
         raise ValueError("sample_groups must cover the half's samples in batch order, one of no_call_milli's groups each.")
+    if scales is not None and (
+        scales.shape != (record_count, int(groups.max()) + 1) or not np.all(np.isfinite(scales)) or np.any(scales < 0.0)
+    ):
+        raise ValueError("assemble_half needs a finite nonnegative kappa per record and ancestry group.")
     no_calls = np.zeros(record_count, dtype=np.uint32)
-    with ThreadPoolExecutor(max_workers=max(1, min(len(batch_codes), budget.cpu_threads))) as pool:
-        sums = write_half_codes(
-            Path(root),
-            half_index,
-            chromosome,
-            record_count,
-            sample_count,
-            _half_code_blocks(
-                batch_codes, groups, scales, fill, _block_rows(budget, sample_count, ASSEMBLY_STEP_BYTES_PER_ENTRY, record_count), no_calls, pool
-            ),
-            codec=codec,
-        )
+    sums = write_half_codes(
+        Path(root),
+        half_index,
+        chromosome,
+        record_count,
+        sample_count,
+        _half_code_blocks(batch_codes, groups, scales, encode_dosage_milli(fill), no_calls, budget.cpu_threads),
+        codec=codec,
+    )
     write_column(statistic_column_directory(Path(root), half_index, chromosome, "no_calls"), no_calls)
     return sums
 

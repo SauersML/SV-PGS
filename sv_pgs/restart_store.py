@@ -1,29 +1,15 @@
-"""The fit's restart store: what a preempted fit resumes from, outside the fit step's keyed directory.
+"""The fit's restart store: what a preempted fit resumes from, outside the fit step's keyed directory. A whole-genome fit spends
+its first hours on products it can make again exactly; the store keeps each of them, and each completed model, as a unit keyed by
+exactly what determines it. A model stopped before it was complete starts again from its group's products.
 
-A whole-genome fit spends its first hours on products it can make again exactly: Stage 0's statistics and LD store
-(43-50 minutes and 150-169 GB on All of Us whole-genome arms [real]), the far-field scale, the summary band (9-14
-minutes, 82-98 GB [real]) and the training samples' signed genotype codes the devices hold (a 20-minute read of the
-547 GB store [real]). Then empirical Bayes runs for hours. This store keeps each of these products and each completed
-model as a unit keyed by exactly what determines it, so a fit restarted after a Spot preemption makes only what it lacks. A
-model stopped before it was complete starts again from its group's products:
+A sealed unit (``build``) is immutable: ``<kind>/<key>/`` is renamed into place once every file is closed and MANIFEST names their
+sizes. Those are Stage 0, the far-field scale, the band and each LD block's codes. A mutable unit (``mutable``) holds files that
+check themselves and are each replaced atomically: the completed models' checkpoints.
 
-- **sealed units** (``build``): ``<kind>/<key>/`` with every file closed before ``MANIFEST`` is written and the
-  directory renamed into place, the manifest naming each file's size. Stage 0 (``stage0``: its arrays,
-  ``save_statistics``, beside its LD files), the far-field scale (``farfield``), the band (``band``) and each LD
-  block's codes (``codes``). A unit is immutable: one made again under its key replaces nothing that is whole.
-- **mutable units** (``mutable``): ``<kind>/<key>/`` whose files each check themselves and are replaced atomically:
-  each completed model's engine checkpoint (``checkpoints``: ``fit_checkpoint``).
-
-A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
-says which part changed (``explain``). The parts are the inputs and the version of what the producer makes of them
-(``UNIT_VERSIONS``). Each unit belongs to a group (the
-LD-sharing group of models it serves, or ``REQUEST`` for the request's completed models): a group's units are
-released (``release``) once its models are checkpointed, and a newer unit of a kind supersedes the group's older ones.
-
-The run mirror (``run_mirror``) carries the store between jobs: sealed units payload first and manifest last, and
-never replaces a whole remote unit; the fit itself never touches the bucket, so publishing a unit is a local rename
-and its upload overlaps the fit. No unit holds a participant-level value outside the run's own disk and mirror.
-"""
+A key is the digest of named parts (``facts``), the inputs and the version of what the producer makes of them (UNIT_VERSIONS). The
+manifest records each part, so a unit made again says which one changed (``explain``). A unit belongs to the group of models it
+serves, or to REQUEST. A group's units are released once its models are checkpointed, and a newer unit of a kind supersedes the
+group's older ones."""
 from __future__ import annotations
 
 import dataclasses
@@ -53,19 +39,9 @@ REQUEST = "request"
 KINDS = ("stage0", "farfield", "band", "codes", "checkpoints")
 """The units' kinds, each a directory of the store (the module docstring); nothing else in it is the store's."""
 UNIT_VERSIONS = {"stage0": 1, "statistics": 1, "farfield": 1, "band": 1, "codes": 1}
-"""The version of what each producer makes: Stage 0's arrays and LD files, the form its arrays are saved in, the
-far-field scale, the band and a block's codes; a completed model's names the package's source (``fit_model.fit_identity``). Raise one in the commit that makes its producer give
-something else for the same inputs, and in no other: a key holds no source code, so a restarted fit would otherwise go on
-from what the old code made."""
-FIRST_VERSIONS = {
-    "stage0": "ab92caa8afdc381a4f50d706428a14ca300a217c1cf46da77d07c8ed12423cb9",
-    "statistics": "8d1d779c2dedb8e774de3c17bd03739cd77cce5758ad043b09e747e5552947fc",
-    "farfield": "087a518fcf0d266d504987cc6983bd5c723dc036afac8d4befda81b9d332f8bb",
-    "band": "a1667833d525d5d21e2157d1ce7ddfdc869321fd2dcb20c79dac83cfb95b8dfe",
-    "codes": "538a75ba0a178d88a7ea7faa8cf6ec3dc405d1006036f75f39c970f885f42c23",
-}
-"""What stands for version 1 in a key: the digest of the producer's source that keyed the units made before they had
-versions, which keep their keys. A producer's line goes when its version is raised."""
+"""The version of what each producer makes. Raise it in the commit that makes the producer give something else for the same
+inputs, and in no other: a key holds no source code, so a restarted fit would go on from what the old code made. A completed
+model's key names the package's source instead (``fit_model.fit_identity``)."""
 STATISTICS = "statistics.npz"
 
 
@@ -95,7 +71,7 @@ def unit_key(named: Mapping[str, str]) -> str:
 
 def unit_version(name: str) -> str:
     """What stands for the code that makes ``name`` (UNIT_VERSIONS) in a unit's key."""
-    return f"version {UNIT_VERSIONS[name]}" if UNIT_VERSIONS[name] > 1 else FIRST_VERSIONS[name]
+    return f"version {UNIT_VERSIONS[name]}"
 
 
 # ---------------------------------------------------------------------------

@@ -1,26 +1,13 @@
-"""The two arms and LDpred2-auto on the same held-out people: each score's partial r^2 and AUC with 95% intervals, and
-their paired differences.
+"""The two arms and LDpred2-auto on the same held-out people: partial r^2 and AUC with 95% intervals, and paired differences.
 
-Per trait, the people are those held out of its models (the report's cell "all"), each scored by the model that left
-their fold out: the snv_indel and with_sv genetic scores (the score step's ``held_out_genetic``) and the LDpred2 score
-(aou_ldpred2.py's ``--scores``). Each score is read as the report reads it: its partial r^2 (``_partial_r2``: the
-squared correlation with the outcome after both are residualized on the trait's covariates, the structure columns with
-the genetic PCs and the trait's own) and, for a disease, the AUC of the score alone (raw: no covariate enters it). The
-standard errors are the report's, family-clustered influence functions conditional on the fitted models: r^2's through
-the correlation's (``held_out_comparison.r2_influence``), the AUC's through DeLong's placements, and the paired differences are the
-report's comparisons (``paired_delta_r2``, ``paired_delta_auc``), positive where the
-first-named score is the better. As in the report, every value is read on each fold's own people, on the folds
-``_scored_folds`` keeps, and the folds are combined with weights n_f / n (``_fold_combined``): one fold in a single-split
-run, where the error is the fold's own; across several folds the error leaves out the folds' shared-training
-covariance and is descriptive. An interval is the estimate plus and minus the normal 97.5% quantile times its standard
-error.
+Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
+LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
+covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
+people, and nothing shown for few people (``values_shown``). The errors leave out that folds share training people, so across
+several folds they only describe. A difference is positive where the first-named score is the better.
 
-Only aggregates are written, with the report's suppression (``_shown``): a trait's values are shown only where its
-people, and a disease's cases and controls, number at least MINIMUM_REPORTED_PARTICIPANTS. The three scores must cover
-the same people wherever values are shown, so no count follows from this table less the report's.
-
-A run that fits regions (``WorkspaceConfig.fit_regions``) is compared region by region, each region's arms (its run
-directory's score step) beside its LDpred2 scores; the column "region" names it, and is empty for a run without them.
+The three scores must cover the same people wherever values are shown, so no count follows from this table less the
+report's. A run that fits regions is compared region by region (the column "region").
 """
 from __future__ import annotations
 
@@ -34,12 +21,13 @@ from sv_pgs import held_out_comparison
 from sv_pgs.all_of_us import reportable_count
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
+from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 from sv_pgs.workspace_pipeline import (
-    ARMS, COMPLETE_FILE, WorkspaceConfig, _cases_text, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
-    _Run, _scored_folds, _shown, workspace_bindings,
+    ARMS, COMPLETE_FILE, WorkspaceConfig, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
+    _Run, _scored_folds, workspace_bindings,
 )
 
-COLUMNS = ("region", "trait", "score", "n", "cases", "metric", "estimate", "standard_error", "ci_lower", "ci_upper")
+COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")
 PAIRS = (("with_sv", "snv_indel"), ("snv_indel", "ldpred2"), ("with_sv", "ldpred2"))
 """The paired differences, each the first score's metric less the second's."""
@@ -68,8 +56,8 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
     folds = _HeldOutCell(tuple(np.flatnonzero(observed & (cohort.folds == fold)) for fold in np.unique(cohort.folds[observed]).tolist()))
     selected = _scored_folds(folds, targets, binary)
     count, cases = _evaluated_counts(selected, targets, binary)
-    counts = (reportable_count(count), _cases_text(count, cases))
-    shown = _shown(count, cases)
+    counts = (reportable_count(count), cases_text(count, cases))
+    shown = values_shown(count, cases)
     if shown and not all(np.all(np.isfinite(genetic[:, rows])) for rows in selected):
         raise ValueError(f"the arms and LDpred2 scored different held-out people of {name}, so their counts would differ by a few.")
     table: list[tuple[str, ...]] = []
