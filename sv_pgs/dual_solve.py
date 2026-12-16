@@ -763,7 +763,7 @@ class DualGaussian:
             lease = broker.reserve(
                 HOST, np.dtype(np.float64).itemsize * model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + source.variant_count), "the dual solver's arrays",
             )
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)

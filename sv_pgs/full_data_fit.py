@@ -45,7 +45,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.memory_broker import HOST, current_broker, device_pool
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
@@ -217,11 +217,8 @@ class FitCertificate:
     # Per model, the outer loop's own stopping criterion (``OuterFit.certified``) in the last stage of the fit: its
     # remaining gain is within the tolerance and its certifying step's prediction move within its own.
     #
-    # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
-    # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
-    # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
-    # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming.
+    # This is NOT certification of the fit, and nothing may report it as such: the outer steps' decisions charge the fixed
+    # points' own error along them as zero. The name says what the outer loop did establish.
     outer_criterion_met: BoolArray
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
@@ -406,15 +403,6 @@ def _hold_start(starts: dict, key: tuple, duals: Any) -> None:
     lease = broker.admit(pool, int(duals.nbytes), "curvature solve warm start", evict, allocated=pool != HOST)
     if lease is not None:
         starts[key] = (duals, lease)
-
-
-def _release_held_squares(cache: dict) -> None:
-    """Release the cache leases of an oracle's held column squares (``_FullDataMeanField._group_squares``): its
-    finalizer, the oracle being gone."""
-    for _sites, _values, lease in list(cache.values()):
-        if lease is not None:
-            lease.release()
-    cache.clear()
 
 
 def _collect_cycles() -> None:
@@ -732,7 +720,7 @@ class _FullDataMeanField:
                 + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * self.sample_count
             )
             lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
         # update. Every metric-bound array (the projector, the column squares, the projected targets, the panel Grams)
@@ -745,7 +733,6 @@ class _FullDataMeanField:
         # A binary model's column squares per sites key: (its sites, weakly, the squares, their cache lease or None outside
         # a ledger's scope); ``_group_squares``. Their leases go with the oracle.
         self._square_cache: dict[bytes, tuple] = {}
-        weakref.finalize(self, _release_held_squares, self._square_cache)
         if gaussian.metric_key is not None:
             # The dual solver is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
             # reweight never moves, and every binary model's come from its own sites below.
@@ -817,8 +804,7 @@ class _FullDataMeanField:
         self.best_elbo = np.full(model_count, -np.inf)
         self.best_state: list[_ModelState | None] = [None] * model_count
         self.best_hyperparameters: list[MixtureHyperparameters | None] = [None] * model_count
-        # The last of each model's best states the dual solver had a factor for, which stands again where a later one has
-        # none (``_ensure``).
+        # The last of each model's best states with a response, which stands again where a later one has none (``_unanswered``).
         self._best_factored: list[tuple[float, _ModelState | None, MixtureHyperparameters | None]] = [(-np.inf, None, None)] * model_count
         # Each model's held fixed point (``_fixed_point``: its hyperparameters, its state and the point), and the held
         # state the model is at now (a fixed point's, or one ``_restore_state`` put back; None once a solve moves it):
@@ -873,6 +859,7 @@ class _FullDataMeanField:
             lease = self._broker.admit(HOST, int(held.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
                 return held
+            lease.release_with(self)
         self._square_cache[key] = (weakref.ref(model_sites), held, lease)
         return held
 
@@ -993,7 +980,7 @@ class _FullDataMeanField:
         """``state``'s arrays charged to the ledger for as long as the state lives."""
         if self._broker is not None:
             lease = self._broker.reserve(HOST, state.nbytes, "a mean-field model snapshot")
-            weakref.finalize(state, lease.release)
+            lease.release_with(state)
         return state
 
     def _state(self, model: int) -> _ModelState:
@@ -1070,6 +1057,19 @@ class _FullDataMeanField:
         self._solver_version[:] = [-1 if at is None or alone else at.version for at in self._at]
         self._solver_version[model] = state.version
 
+    def _responds(self, model: int, version: int) -> None:
+        """A response of ``model``'s state ``version`` can be solved: where it is the model's best state, it may stay that."""
+        best = self.best_state[model]
+        if best is not None and best.version == version:
+            self._best_factored[model] = self.best_elbo[model], best, self.best_hyperparameters[model]
+
+    def _unanswered(self, state: _ModelState, model: int, reason: str) -> NoResponse:
+        """The refusal of a state without responses. Nobody can judge it, so it isn't the best state."""
+        if self.best_state[model] is state:
+            self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self._best_factored[model]
+        self.refusals.append(reason)
+        return NoResponse(reason)
+
     def _answered(self, state: _ModelState, model: int, solve: Callable[[F64Array, float], F64Array]) -> Callable[[F64Array, float], F64Array]:
         """``solve`` (``_relative_solve``) with the dual solver at this fixed point's sites (``_ensure``). The first solve there
         makes the factor, so a factor that does not exist, or has no room, fails in either; NoResponse then, and this state is
@@ -1097,13 +1097,8 @@ class _FullDataMeanField:
                     if self.refreshes == 1:
                         raise
                     log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
-                if self.best_state[model] is state:
-                    # Nobody can judge it, so it isn't the best state.
-                    self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self._best_factored[model]
-                self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
-                raise NoResponse(self.refusals[-1]) from error
-            if self.best_state[model] is state:
-                self._best_factored[model] = self.best_elbo[model], state, self.best_hyperparameters[model]
+                raise self._unanswered(state, model, f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}") from error
+            self._responds(model, state.version)
             return solution
 
         return answered
@@ -1179,15 +1174,17 @@ class _FullDataMeanField:
         """The residual at the model's current means."""
         return self._sample_residuals([model])[0]
 
-    def factor_band(self, band: GramBand) -> None:
-        """Precondition the curvature's solves by ``band``'s factor, charged for the oracle's life, where host memory holds one."""
-        size = BandFactor.nbytes(band)
+    def factor_band(self, band: GramBand) -> Lease | None:
+        """Precondition the curvature's solves by ``band``'s factor where host memory holds one; the charge for it, which the
+        caller ends with the outer loop: what is held of the fit after that asks for no curvature."""
+        size, lease = BandFactor.nbytes(band), None
         if self._broker is not None:
             if size > self._broker.reclaimable(HOST):
                 log(f"mean-field oracle: the band's factor needs {size / 1e9:.1f} GB, over what the host has left: the dual solver answers the curvature")
-                return
-            weakref.finalize(self, self._broker.reserve(HOST, size, "the band's factor").release)
+                return None
+            lease = self._broker.reserve(HOST, size, "the band's factor")
         self.solver_band = band
+        return lease
 
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
@@ -1771,10 +1768,15 @@ class _FullDataMeanField:
             split = MemberSplit(self.ties, tau)
 
             def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
-                return mean_field_curvature(
-                    mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
-                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-                )
+                try:
+                    part = mean_field_curvature(
+                        mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
+                        lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                    )
+                except np.linalg.LinAlgError as error:
+                    raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                self._responds(model, state.version)
+                return part
 
             posterior = GaussianPosterior(curvature=curvature)
         cavity = Cavity(precision=omega, shift=shift)
@@ -2203,8 +2205,7 @@ def fit_empirical_bayes(
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
-        if solver_band is not None:
-            oracle.factor_band(solver_band)
+        factor = None if solver_band is None else oracle.factor_band(solver_band)
         oracle.pass_allowance = allowance.copy()
         try:
             with device_scope(device):
@@ -2231,6 +2232,8 @@ def fit_empirical_bayes(
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
+            if factor is not None:
+                factor.release()
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 

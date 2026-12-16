@@ -13,6 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.code_products import DIGIT_BITS
+from sv_pgs.dosage_store import encode_dosage_milli
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
@@ -32,6 +33,17 @@ from sv_pgs.scale_mixture_ep import (
     log_scale,
     tilted_moments,
 )
+
+
+def recalibrated_codes(codes, groups, scales):
+    """The codes of D* = mu_g + kappa (DS - mu_g), written out on whole arrays of dosage thousandths."""
+    milli = (codes.astype(np.int64) * 2000 + 127) // 254
+    recalibrated = np.empty_like(milli)
+    for group in np.unique(groups):
+        members = groups == group
+        mean = milli[:, members].mean(axis=1, keepdims=True)
+        recalibrated[:, members] = np.clip(np.floor(mean + scales[:, group : group + 1] * (milli[:, members] - mean) + 0.5), 0, 2000)
+    return encode_dosage_milli(recalibrated)
 
 
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
