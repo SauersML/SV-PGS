@@ -5146,12 +5146,15 @@ class _Search:
             gain, resolution = _gain(state, end)
             margin = gain + end.decrement - self.tolerance
             if state.polished and 0.0 < margin <= resolution:
-                # As in ``_certificate``: only the values' errors hide a gain past the tolerance.
+                # As in ``_certificate``: only the values' errors hide a gain past the tolerance. The place's own may be the larger.
                 assert reached is not None and point is not None
-                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin)
+                if state.error > 0.5 * margin:
+                    state = self._read_again(0.5 * margin)
+                    margin = _gain(state, end)[0] + end.decrement - self.tolerance
+                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin) if margin > 0.0 else None
                 if finer is not None:
                     reached, end = replace(reached, state=finer), finer
-                    gain, resolution = _gain(state, end)
+                gain, resolution = _gain(state, end)
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
@@ -5197,19 +5200,26 @@ class _Search:
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
         was at its maximum already. ``remaining`` is the gain the plan before it left."""
-        tried, nearest, growing = False, np.inf, False
+        tried, growing = False, False
+        nearest: tuple[float, _Place] | None = None
         while True:
             newton, state = self._quadratic(), self.place.state
             tail = _geometric_tail(self.gains)
             if to_maximum and state is not None and newton.definite and max(newton.decrement, tail) <= self.polish_tolerance:
                 # x's objective has nothing left to gain. The steps go on while V's determinants still move with x and each
-                # step brings them closer; past that the fixed points resolve x no further. A step the radius cut short
-                # says nothing about that while the radius grows: it at least doubles, so Newton's whole step comes soon.
-                settled = state.unsettled <= self.polish_tolerance
-                if settled or not (growing or state.unsettled < nearest):
-                    self._at_maximum(replace(state, tail=tail, at_resolution=state.at_resolution or not settled))
+                # step brings them closer; past that the fixed points resolve x no further, and the place where V moved
+                # least is x's maximum as far as they do. A step the radius cut short says nothing about that while the
+                # radius grows: it at least doubles, so Newton's whole step comes soon.
+                state = replace(state, tail=tail)
+                if state.unsettled <= self.polish_tolerance:
+                    self._at_maximum(state)
                     return tried
-                nearest = min(nearest, state.unsettled)
+                if nearest is None or state.unsettled < nearest[0]:
+                    nearest = state.unsettled, replace(self.place, state=replace(state, at_resolution=True))
+                elif not growing:
+                    self.place, self.displaced, self.radius, self.gains = nearest[1], True, None, []
+                    self._at_maximum(self._state())
+                    return tried
             if self.radius is None:
                 self.radius = _cauchy_radius(newton)
             if not self.radius > 0.0:
