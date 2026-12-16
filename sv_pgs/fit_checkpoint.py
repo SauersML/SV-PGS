@@ -50,7 +50,7 @@ def _packed(value: Any) -> tuple[Any, dict[str, np.ndarray]]:
 
 
 def value_digest(value: Any) -> str:
-    """The digest of everything ``value`` holds, to the bit."""
+    """The digest of all that ``value`` is made from, to the bit: a field derived from the others (``init=False``) is left out."""
     described, arrays = _packed(value)
     return hashlib.sha256((json.dumps(described, sort_keys=True) + named_digest(arrays)).encode()).hexdigest()
 
