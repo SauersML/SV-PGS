@@ -1312,7 +1312,7 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0)):
+def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0), measured=lambda value, accuracy: (value, 0.0), offset=0.0):
     """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place, the
     blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
     moves to and the gain it promises. V is
@@ -1320,7 +1320,8 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
     decrement and the curvature of x's objective after so many solves, and how far V still moves on x's way to its maximum if that is
     more: x is at its maximum everywhere unless it says otherwise.
     ``moves`` are how far a second solve moves q's mean from the first solve's, the second's and so on, the last of them from
-    every later one's as well. Returns the start, the fit and the hyperparameters solved in turn."""
+    every later one's as well. ``measured`` gives V and its error as they come out at an accuracy asked for, at a place and at a
+    plan's weights alike. ``offset`` is what every place knows of E. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
     size, solved = start.coefficients.size, []
@@ -1336,17 +1337,24 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
 
     def outer_state(_prior, hyperparameters, *arguments):
         decrement, _curvature, *unsettled = climb(len(solved))
+        known = value(hyperparameters)
+        known, error = (known, 0.0) if known is None else measured(known, arguments[-1])
         return engine._State(
-            value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
-            error=decrement + sum(unsettled), decrement=decrement, offset=0.0, unsettled=sum(unsettled),
+            value=known, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
+            error=error + decrement + sum(unsettled), decrement=decrement, offset=offset, unsettled=sum(unsettled),
         )
 
     def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, one_release, **options):
         target, promised = propose(hyperparameters, held_edges, held_finite, one_release)
-        return engine.HyperStep(
-            hyperparameters=target, evidence=value(hyperparameters) + promised, evidence_error=0.0, smoothing_gradient=0.0,
-            stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
-        )
+
+        def step(accuracy):
+            known, error = measured(value(hyperparameters), accuracy)
+            return engine.HyperStep(
+                hyperparameters=target, evidence=known + promised, evidence_error=error, smoothing_gradient=0.0,
+                stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0, resolve=step,
+            )
+
+        return step(_EVIDENCE_TOLERANCE)
 
     def newton(view, weights, coefficients, *arguments):
         decrement, curvature, *_unsettled = climb(len(solved))
@@ -1446,6 +1454,56 @@ def test_a_polished_place_knows_v_within_the_tolerance():
         for maximize in (False, True)
     )
     assert abs(here.laplace_value - top.laplace_value) <= _EVIDENCE_TOLERANCE
+
+
+@pytest.mark.parametrize("after, offset", [(-1.0, 0.0), (0.0, 0.0), (-1.0, np.nan)], ids=["ends lower", "circles", "no common zero"])
+def test_a_search_returns_the_best_place_it_was_polished_at(monkeypatch, after, offset):
+    """Every joint step gains .3 for certain, half a nat short of x's maximum, and the polish there loses the gain again: V is
+    ``after`` once x is at its maximum. Where that is a nat below the start, nothing more is left to gain from there, and the
+    place would be certified: the start is returned instead, uncertified. Where it is the start's own V, each round looks
+    like the first, so only the ranking of the polished places ends the search. Where the places do not know E, each V is its
+    own cavity's and says nothing of another's: the search ends lower and is certified there."""
+    targets = []
+
+    def tried(hyperparameters):
+        return any(np.array_equal(hyperparameters.coefficients, target.coefficients) for target in targets)
+
+    def value(hyperparameters):
+        return 0.3 if tried(hyperparameters) else after if targets else 0.0
+
+    def propose(place, *held):
+        if tried(place) or (after < 0.0 and targets):
+            return place, 0.0
+        assert len(targets) < 3 * engine.EB_STALL_TRIALS, "the search circles"
+        targets.append(replace(place, coefficients=place.coefficients + 1.0))
+        return targets[-1], 0.3
+
+    # Solved in turn: the start, a joint target, the polish from it, the next target.
+    start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, propose, climb=lambda solves: (0.0 if solves % 2 else 0.5, 1.0), offset=offset)
+    if np.isnan(offset):
+        assert fit.certified, fit.refusal
+        np.testing.assert_array_equal(fit.hyperparameters.coefficients, targets[-1].coefficients)
+        return
+    assert not fit.certified and fit.refusal
+    assert len(solved) <= 2 * engine.EB_STALL_TRIALS + 4
+    if after < 0.0:
+        np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+        np.testing.assert_array_equal(solved[-1].coefficients, start.coefficients)
+
+
+def test_a_finer_reading_of_v_at_the_best_place_is_no_fall_of_it(monkeypatch):
+    """One place, at x's maximum, with nothing to gain: only V's error keeps the remaining gain above the tolerance, so the
+    certificate has V measured again, and it comes out .3 lower. The place is still the best one, and is certified."""
+    asked = []
+
+    def measured(value, accuracy):
+        asked.append(accuracy)
+        return (value, 0.75 * accuracy) if accuracy >= _EVIDENCE_TOLERANCE else (value - 0.3, 0.75 * accuracy)
+
+    start, fit, _solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), measured=measured)
+    assert min(asked) < _EVIDENCE_TOLERANCE
+    assert fit.certified, fit.refusal
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
 
 
 @pytest.mark.parametrize("moves, tried", [((0.0,), 1), ((1.0, 0.0), 2)], ids=["at its fixed point", "not yet"])

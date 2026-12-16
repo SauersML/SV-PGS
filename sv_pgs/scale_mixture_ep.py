@@ -4696,6 +4696,11 @@ def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Ar
     return gain, abs(end_correction) + start.error + end.error
 
 
+def _level(state: _State) -> float:
+    """V at a polished place, in E's units where the place knows E: what two places too far apart for a path are compared by."""
+    return state.value + state.offset if np.isfinite(state.offset) else state.value
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move that realized ``gain`` within ``resolution`` (``_path_gain``) raises V by more than ``tolerance`` at
     its lower bound. The end's decrement is credited: x short of its maximum leaves V above W there, never below."""
@@ -4760,6 +4765,16 @@ class _Plan:
     weight_tolerance: float
 
 
+@dataclass(frozen=True)
+class _Peak:
+    """A polished place as a search remembers it: enough to compare V with and to return to, without its copy of q."""
+
+    hyperparameters: MixtureHyperparameters
+    value: float
+    error: float
+    decrement: float
+
+
 class _Finished(Exception):
     """A search has its answer, with the line that reports one it gave up on."""
 
@@ -4802,6 +4817,10 @@ class _Search:
         self.anchor: tuple[_Place, list[float], float] | None = None
         # The certified place an inner step left for one without a certified value.
         self.departure: _Place | None = None
+        # The polished place with the highest V so far. A polish raises x's objective, not V, so V can fall again on the way to
+        # the next one. ``rounds`` counts the polished places since V was last certainly higher at one, or a move newly refused.
+        self.best: _Peak | None = None
+        self.rounds = 0
         # What the last plan was made from: the place, whether x was polished there, the refused moves away from an infinite
         # weight and to it, and ``own_hill``.
         self.planned_at: tuple[MixtureHyperparameters, bool, frozenset[frozenset[int]], frozenset[int], bool] | None = None
@@ -4945,6 +4964,9 @@ class _Search:
             if resolved is not None:
                 state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
                 self.place = replace(self.place, state=state)
+                if self.best is not None and _same_point(self.best.hyperparameters, self.place.hyperparameters):
+                    # What is remembered of the best place follows the place: two readings of one V are no fall of it.
+                    self.best = self._peak()
             if state.error > share and max(state.decrement, state.unsettled) > share:
                 self.polish_tolerance = min(self.polish_tolerance, share)
         if step.evidence_error > 0.0 and step.resolve is not None:
@@ -5062,6 +5084,7 @@ class _Search:
                 return
             edged = _freed(start.log_smoothing, target.log_smoothing)
             newly_refused, self.refused_edges = not edged <= self.refused_edges, self.refused_edges | edged
+            self.rounds = 0 if newly_refused else self.rounds
             if newly_refused and not np.isfinite(gain):
                 self._leave_open(edged, plan.predicted)
             if state.polished and self.remainder < remainder:
@@ -5147,6 +5170,9 @@ class _Search:
         if move <= 2.0 * self.tolerance and abs(change) <= self.tolerance:
             return False
         log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
+        if self.best is not None and _same_point(self.best.hyperparameters, self.place.hyperparameters):
+            # That V was read before the place was at its fixed point.
+            self.best = None
         self.place, self.moved, self.displaced, self.planned_at, self.radius, self.gains = again, move, False, None, None, []
         return True
 
@@ -5272,7 +5298,32 @@ class _Search:
         if self.anchor is not None:
             self._settle_release()
         else:
-            self.place = replace(self.place, state=replace(state, polished=True))
+            self._polished(state)
+
+    def _polished(self, state: _State) -> None:
+        """The place counts as polished. Only such places are ranked by V, and a search whose V no longer rises from one to the
+        next has nothing to go on for, whatever its steps between them seem to gain. A place that does not know E is not
+        ranked: V is then its own cavity's, and another fixed point has another cavity."""
+        self.place = replace(self.place, state=replace(state, polished=True))
+        if not np.isfinite(state.offset):
+            return
+        here, best = self._peak(), self.best
+        if best is None or here.value > best.value:
+            self.best = here
+        self.rounds = 0 if best is None or here.value - best.value > here.error + best.error else self.rounds + 1
+        if self.rounds >= EB_STALL_TRIALS:
+            raise self._ends(np.inf, None, f"V no higher at any of {self.rounds} polished places in a row")
+
+    def _peak(self) -> _Peak:
+        state = self._state()
+        return _Peak(self.place.hyperparameters, _level(state), state.error, state.decrement)
+
+    def _below_best(self) -> bool:
+        """Whether an earlier polished place has the higher V for certain."""
+        if self.best is None or self.place.state is None:
+            return self.best is not None
+        here = self._peak()
+        return self.best.value - here.value > self.best.error + here.error
 
     def _settle_release(self) -> None:
         """A release stands where V at its polished end is certainly above V where it left (``_rises``); otherwise the
@@ -5284,20 +5335,19 @@ class _Search:
         assert start is not None
         realized = resolution = np.nan
         if end is not None:
-            realized, resolution = end.value - start.value, end.error + start.error
-            if np.isfinite(end.offset) and np.isfinite(start.offset):
-                realized = (end.value + end.offset) - (start.value + start.offset)
+            realized, resolution = _level(end) - _level(start), end.error + start.error
         # How far the model erred on a refused release is no error of the next plan's, which holds those blocks.
         self.remainder = np.inf
         if end is not None and _rises(realized, resolution, end, self.tolerance):
             self.remainder = abs(realized - predicted)
-            self.place = replace(self.place, state=replace(end, polished=True))
+            self._polished(end)
             self._rose()
         else:
             self._refuse_release(self.place.hyperparameters, left, gains, unjudged=0.0 if np.isfinite(realized) else predicted)
 
     def _refuse_release(self, freed: MixtureHyperparameters, left: _Place, gains: list[float], unjudged: float) -> None:
         blocks = _freed(freed.log_smoothing, left.hyperparameters.log_smoothing)
+        self.rounds = self.rounds if blocks in self.refused_releases else 0
         self.refused_releases.add(blocks)
         self._leave_open(blocks, unjudged)
         self.place, self.gains, self.radius, self.displaced = left, gains, None, True
@@ -5367,10 +5417,13 @@ class _Search:
     def _certify(self, remaining: float, point: FixedPoint, trial: MixtureHyperparameters | None = None) -> None:
         """Ends the search with ``remaining`` of V's gain left, at ``trial`` or else at the place, if ``point`` moves q's mean
         by at most 1 / K = 2 tolerance in q's metric, i.e. KL(q || q') <= 1 / (2 K) nats: the scorer's own resolution
-        with K posterior draws. With an ``unjudged`` gain left the fit ends there too, but uncertified."""
+        with K posterior draws. With an ``unjudged`` gain left the fit ends there too, but uncertified. A place below one the
+        search has left is no maximum, however little is left to gain around it."""
         move = self._mean_move(point)
         if not move <= 2.0 * self.tolerance:
             return
+        if self._below_best():
+            raise self._ends(np.inf, None, "an earlier polished place has the higher V")
         decrement = self._state().decrement
         if remaining != self.history[-1]:
             self.history.append(float(remaining))
@@ -5401,12 +5454,16 @@ class _Search:
             raise self._ends(np.inf, None, reason)
 
     def _ends(self, remaining: float, decrement: float | None, reason: str) -> _Finished:
-        """The uncertified answer: where the search stands, or the certified place that a release or an inner step left.
-        ``decrement`` None means that place's own."""
+        """The uncertified answer: where the search stands, or the certified place that a release or an inner step left, or the best
+        polished place where that is higher for certain. ``decrement`` None means that place's own."""
         left = self.departure if self.anchor is None else self.anchor[0]
         if left is not None:
             self.place, self.displaced, self.radius, self.gains = left, True, None, []
             self.anchor = self.departure = None
+        if self.best is not None and self._below_best():
+            # Without its state: the place was left for a V that rose for certain, so nothing more is planned from it.
+            decrement, self.displaced = self.best.decrement, True
+            self.place = replace(self.place, hyperparameters=self.best.hyperparameters, state=None)
         if self.last_step is None:
             self.last_step = HyperStep(
                 hyperparameters=self.place.hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
