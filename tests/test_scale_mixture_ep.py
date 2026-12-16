@@ -2734,7 +2734,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     def reading(value):
         return engine._Evidence(
             value=value, laplace_value=value, error=0.01, gradient=np.zeros(count), coefficients=start.coefficients, responses=np.zeros((size, count)),
-            penalized_value=value, newton_decrement=0.0, magnitude=1.0, precision=np.eye(size), inner_decrement=0.0,
+            penalized_value=value, newton_decrement=0.0, magnitude=1.0, precision=np.eye(size), inner_decrement=0.0, inner_error=0.0,
             effective_degrees=np.ones(count), penalty_sizes=np.ones(count),
         )
 
@@ -2981,9 +2981,7 @@ def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_vari
 )
 def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later, reason):
     """Every plan promises .3, and V is 0 wherever x is polished. "Won and lost again": each joint step brings the .3, and the
-    polish from there loses it. "Refused": only the first joint step brings them, for good; every later one loses .3 and is
-    refused, and then a step of x is accepted that changes nothing (100,000 simulated people: six such turns, until the
-    run's time was up). An accepted step gives the search all its trials back, so it went round without end."""
+    polish from there loses it. "Refused": only the first joint step brings it, for good; every later one loses .3."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
     size, targets, solved = start.coefficients.size, [], []
@@ -2997,6 +2995,10 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later, r
             return 0.0 if index is None else later
         return 0.0 if index == 0 or (index is None and targets) else -0.3
 
+    def left(coefficients):
+        # x is at its maximum but where a joint step led, which is one step away from it.
+        return 0.001 if aimed(coefficients) is None else 0.02
+
     def fixed_points(hyperparameters):
         (asked,) = hyperparameters
         solved.append(asked.coefficients.copy())
@@ -3006,9 +3008,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later, r
         )]
 
     def outer_state(_prior, hyperparameters, *arguments):
-        return engine._State(
-            value=value(hyperparameters.coefficients), error=0.01, decrement=0.01, offset=0.0,
-        )
+        return engine._State(value=value(hyperparameters.coefficients), error=0.01, decrement=left(hyperparameters.coefficients), offset=0.0)
 
     def planned(_prior, hyperparameters, *arguments, **options):
         assert len(targets) < 4 * engine.EB_STALL_TRIALS, "the search goes round"
@@ -3021,8 +3021,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later, r
         )
 
     def newton(view, weights, coefficients, *arguments):
-        # x is at its maximum but after a joint trial, which leaves it one step away.
-        decrement = 0.001 if aimed(solved[-1]) is None else 0.02
+        decrement = left(coefficients)
         return engine._NewtonB(
             view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.full(size, np.sqrt(2.0 * decrement / size)),
             total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=decrement,
