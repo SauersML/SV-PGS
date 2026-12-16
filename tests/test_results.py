@@ -149,10 +149,10 @@ def test_the_overview_takes_each_question_and_answer_from_its_readme(tmp_path: P
     folder = tmp_path / "benchmarks" / "results" / "gain"
     _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
     (folder / "README.md").write_text("# Do SVs help?\n\n**Answer.** Yes, by\n.1.\n\nMore.\n")
-    page.write_text("Before.\n<!-- results -->\nold\n<!-- /results -->\nAfter.\n")
+    page.write_text("Before.\n<!-- results -->\nstale\n<!-- /results -->\nAfter.\n")
     made = summarize.made_files(tmp_path)
     assert "| Do SVs help? | Yes, by .1. | [`gain`](results/gain) |" in made[page]
-    assert made[page].startswith("Before.\n") and made[page].endswith("After.\n") and "old" not in made[page]
+    assert made[page].startswith("Before.\n") and made[page].endswith("After.\n") and "stale" not in made[page]
     assert made[folder / "summary.tsv"].splitlines()[1].startswith("sv_10\t0.05\tall\t1000\tall\tall\tr2\twith\t1\t0.5\t")
     (folder / "README.md").write_text("# Do SVs help?\n\nRunning.\n")
     (folder / "fits.tsv").unlink()

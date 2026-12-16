@@ -18,8 +18,8 @@ docstring says what it measures, which arguments it takes and which packages it 
 
 ## Results
 
-Each finished experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it
-again. `results/README.md` explains the files.
+Each experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it again.
+`results/README.md` explains the files.
 
 <!-- results -->
 | Question | Answer | Folder |
@@ -28,6 +28,7 @@ again. `results/README.md` explains the files.
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
 | Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 <!-- /results -->
 
 ## Where things are

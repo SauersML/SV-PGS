@@ -194,7 +194,7 @@ def filled(page: Path, mark: str, table: str) -> str:
 
 def made_files(repository: Path) -> dict[Path, str]:
     """Every file this script makes, with its text."""
-    folders = sorted(path for path in (repository / "benchmarks" / "results").iterdir() if path.is_dir())
+    folders = sorted(path.parent for path in (repository / "benchmarks" / "results").glob("*/README.md"))
     made = {}
     for folder in folders:
         own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}
