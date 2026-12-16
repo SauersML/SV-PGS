@@ -14,14 +14,20 @@ from __future__ import annotations
 
 import argparse
 import json
+import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from pathlib import Path
 
 import numpy as np
 from threadpoolctl import threadpool_limits
 
 from benchmarks.exact_blocks import ancestry_of, region, standardized
 from benchmarks.exact_prior import Problem, learned_prior
+from benchmarks.svpgs_method import _fit_one, write_store
+from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.dosage_store import MAXIMUM_CODE
 
 PEOPLE, TEST_PEOPLE, RATIO = 3_000, 20_000, 0.6
 # (regions, records of each, bases of each); without a length the records are independent.
@@ -50,37 +56,68 @@ def effective_records(gram: np.ndarray, regions: np.ndarray, people: int) -> flo
     return regions.size**2 / float(np.sum(squares[within]))
 
 
+def drawn(design: str, heritability: float, causal: float, seed: int, pool) -> tuple[Problem, dict]:
+    """One data set: its problem in Gram space with the noise known, and what else describes it, its codes and its trait included."""
+    most = PEOPLE if design != "thinned" else 2 * PEOPLE
+    codes, ancestry, regions = cohort(design, seed, most)
+    test, _spread = standardized(codes[:, most:], ancestry[most:])
+    effective = effective_records(test @ test.T + 1e-9 * np.eye(regions.size), regions, TEST_PEOPLE)
+    people = PEOPLE if design != "thinned" else int(np.clip(effective / RATIO, 500, most))
+    train, spread = standardized(codes[:, :people], ancestry[:people])
+    kept = (spread > 0) & (_spread > 0)
+    codes, spread, train, test, regions = codes[kept, :people], spread[kept], train[kept], test[kept], regions[kept]
+    count, test_gram = regions.size, test @ test.T / TEST_PEOPLE
+    rng = np.random.default_rng([seed, 23, int(1000 * causal), int(1000 * heritability)])
+    effects = np.zeros(count)
+    chosen = rng.choice(count, max(1, round(causal * count)), replace=False)
+    effects[chosen] = rng.normal(size=chosen.size)
+    effects *= np.sqrt(heritability / float(effects @ (test_gram @ effects)))
+    noise = rng.normal(size=people)
+    for group in np.unique(ancestry[:people]):  # the ancestries' means are covariates, projected out of the trait too
+        noise[ancestry[:people] == group] -= noise[ancestry[:people] == group].mean()
+    trait = effects @ train + np.sqrt(1.0 - heritability) * noise
+    problem = Problem.given([train @ train.T], [train @ trait], [np.zeros(count, dtype=np.int64)], 1.0 - heritability, people, pool, [test_gram], effects)
+    degrees, root = float(people - np.unique(ancestry[:people]).size), np.sqrt(np.sum(train**2, axis=1))
+    distant = float(np.mean(((train @ train.T) / root[:, None] / root[None, :])[regions[:, None] != regions[None, :]] ** 2)) * degrees
+    problem.rank = degrees / distant  # chance alone gives 1; what the ancestry means leave makes distant pairs more alike
+    problem.parts = [np.flatnonzero(regions == value) for value in np.unique(regions)]
+    problem.square, problem.degrees = float(trait @ trait), degrees
+    return problem, {"codes": codes, "spread": spread, "ancestry": ancestry[:people], "regions": regions, "trait": trait, "effective": effective, "distant": distant,
+                     "column_variance": float(np.mean(np.sum(train**2, axis=1))) / people}
+
+
 def one(job) -> dict:
     design, heritability, causal, seed, threads, sweeps, steps, learn_noise, arms = job
     started = time.time()
     with threadpool_limits(1), ThreadPoolExecutor(threads) as pool:
-        most = PEOPLE if design != "thinned" else 2 * PEOPLE
-        codes, ancestry, regions = cohort(design, seed, most)
-        test, _spread = standardized(codes[:, most:], ancestry[most:])
-        effective = effective_records(test @ test.T + 1e-9 * np.eye(regions.size), regions, TEST_PEOPLE)
-        people = PEOPLE if design != "thinned" else int(np.clip(effective / RATIO, 500, most))
-        train, spread = standardized(codes[:, :people], ancestry[:people])
-        kept = (spread > 0) & (_spread > 0)
-        train, test, regions = train[kept], test[kept], regions[kept]
-        count, test_gram = regions.size, test @ test.T / TEST_PEOPLE
-        rng = np.random.default_rng([seed, 23, int(1000 * causal), int(1000 * heritability)])
-        effects = np.zeros(count)
-        chosen = rng.choice(count, max(1, round(causal * count)), replace=False)
-        effects[chosen] = rng.normal(size=chosen.size)
-        effects *= np.sqrt(heritability / float(effects @ (test_gram @ effects)))
-        noise = rng.normal(size=people)
-        for group in np.unique(ancestry[:people]):  # the ancestries' means are covariates, projected out of the trait too
-            noise[ancestry[:people] == group] -= noise[ancestry[:people] == group].mean()
-        trait = effects @ train + np.sqrt(1.0 - heritability) * noise
-        problem = Problem.given([train @ train.T], [train @ trait], [np.zeros(count, dtype=np.int64)], 1.0 - heritability, people, pool, [test_gram], effects)
-        degrees, root = float(people - np.unique(ancestry[:people]).size), np.sqrt(np.sum(train**2, axis=1))
-        distant = float(np.mean(((train @ train.T) / root[:, None] / root[None, :])[regions[:, None] != regions[None, :]] ** 2)) * degrees
-        problem.rank = degrees / distant  # chance alone gives 1; what the ancestry means leave makes distant pairs more alike
-        problem.parts = [np.flatnonzero(regions == value) for value in np.unique(regions)]
-        if learn_noise:
-            problem.square, problem.degrees = float(trait @ trait), degrees
+        problem, data = drawn(design, heritability, causal, seed, pool)
+        if not learn_noise:
+            problem.square = problem.degrees = 0.0
         rows = learned_prior(problem, sweeps, steps, None, "two", arms, max(20, sweeps // 20), learn_noise)
-    return {"setting": (design, heritability, causal, seed), "records": count, "people": people, "effective_over_people": effective / people, "distant_r2_times_people": distant, "column_variance": float(np.mean(np.sum(train**2, axis=1))) / people, "seconds": time.time() - started, **rows}
+    return {"setting": (design, heritability, causal, seed), "records": data["regions"].size, "people": problem.people, "effective_over_people": data["effective"] / problem.people, "distant_r2_times_people": data["distant"],
+            "column_variance": data["column_variance"], "seconds": time.time() - started, **rows}
+
+
+def by_the_package(design: str, heritability: float, causal: float, seed: int) -> dict:
+    """The package's own fit on the same people, records and trait: its own prior, noise and mixture of modes, from a store. Its
+    effects are taken to the scale of the exact posterior's, so its accuracy is on the same test people."""
+    started = time.time()
+    with ThreadPoolExecutor(1) as pool:
+        problem, data = drawn(design, heritability, causal, seed, pool)
+    codes, unit = data["codes"], 1 if design != "independent" else MAXIMUM_CODE // 2
+    count, people = codes.shape
+    position = data["regions"] * 10_000_000 + 500 * np.arange(count) + 1
+    groups = np.unique(data["ancestry"])
+    with tempfile.TemporaryDirectory() as scratch:
+        with write_store(Path(scratch) / "store", chromosome="chr22", position=position, genetic_position_cm=position / 1e6, reference_length=np.ones(count), alternate_length=np.ones(count),
+                         variant_class=np.full(count, list(VariantClass).index(VariantClass.SNV)), annotations={"quality": np.ones(count)}, annotation_legends={},
+                         code_rows=lambda rows: np.ascontiguousarray(codes[rows] * unit), sample_count=people) as store:
+            (Path(scratch) / "work").mkdir()
+            fitted = _fit_one(store, (data["ancestry"][:, None] == groups[1:]).astype(np.float64), [f"group{value}" for value in groups[1:]], data["trait"], TraitType.QUANTITATIVE,
+                              Path(scratch) / "work", detect_compute_budget())
+    effects = np.zeros(count)
+    effects[fitted.store_rows] = fitted.coefficients / fitted.signed_scales * unit * data["spread"][fitted.store_rows]
+    return {"setting": (design, heritability, causal, seed), "r2_slope": problem.accuracy(effects), "seconds": time.time() - started}
 
 
 def values_of(rows: dict, arm: str) -> list[float]:
@@ -153,12 +190,17 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=40)
     parser.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS, help="bound, corrected and by_part are always needed")
     parser.add_argument("--learn-noise", action="store_true")
+    parser.add_argument("--package", action="store_true", help="only the package's own fit of each trait, one after the other")
     parser.add_argument("--threads", type=int, default=4, help="of each data set; the data sets run side by side")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
     # Seed by seed, so that a run that ends early holds whole seeds.
     jobs = [(design, heritability, causal, seed, arguments.threads, arguments.sweeps, arguments.steps, arguments.learn_noise, arguments.arms)
             for seed in arguments.seeds for design in arguments.designs for heritability in arguments.heritability for causal in arguments.causal]
+    if arguments.package:
+        for job in jobs:
+            print("PACKAGE", json.dumps(by_the_package(*job[:4]), default=float), flush=True)
+        return
     found = []
     with ProcessPoolExecutor(max(1, arguments.workers // arguments.threads)) as pool:
         for job in as_completed([pool.submit(one, job) for job in jobs]):
