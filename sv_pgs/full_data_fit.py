@@ -65,16 +65,16 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
-from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
-from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
+from sv_pgs.device_plan import block_devices, native_blocks
+from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
+from sv_pgs.dual_solve import DualGaussian, DualModels, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
-from sv_pgs.phase_timer import TimedOracle, timed_sweep, timing
+from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.krylov_recycle import local_response
 from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, member_weights, tied_groups, tied_weights
@@ -1732,6 +1732,7 @@ class _FullDataMeanField:
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
         count = prior.variant_count
+        # Out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving these five.
         self.mean = np.zeros((count, model_count))
         self.variance = np.zeros((count, model_count))
         self.shift = np.zeros((count, model_count))
@@ -1752,9 +1753,10 @@ class _FullDataMeanField:
         # Each model's own passes over the store (its sweeps and its predictor-variance reads): a solve's work budget
         # counts its model's, whichever other models' sweeps share its launches (``_solve_models``).
         self.model_passes = np.zeros(model_count, dtype=np.int64)
-        # Where the panel route's members live (``device_sweep.SweepLayout``), built at the first device sweep; False
-        # where the source's tiles hold no codes (the decoded route).
-        self._layout: SweepLayout | bool | None = None
+        # Where the device sweep's members live, built at the first one, and the models being swept there with their
+        # hyperparameters: their moments are on the devices until ``_fetch_moments``.
+        self._layout: SweepLayout | None = None
+        self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
         self.version = 0
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
@@ -2040,12 +2042,10 @@ class _FullDataMeanField:
 
     # the design, streamed
 
-    def _member_pieces(self, width: int | None = None) -> Iterator[tuple[object, I64Array, I64Array]]:
-        """(tile, members, their columns in the tile) per piece, the blocks and their members in order; ``width`` caps
-        a piece's members (the device sweep's, from its free memory), else the host working set sets it."""
+    def _member_pieces(self) -> Iterator[tuple[object, I64Array, I64Array]]:
+        """(tile, members, their columns in the tile) per piece, the blocks and their members in order."""
         for (start, stop, tile), members in zip(self.gaussian.source.blocks(), self.member_blocks):
-            pieces = self._pieces(members.shape[0]) if width is None else ((first, min(first + width, members.shape[0])) for first in range(0, members.shape[0], width))
-            for piece_start, piece_stop in pieces:
+            for piece_start, piece_stop in self._pieces(members.shape[0]):
                 piece = members[piece_start:piece_stop]
                 yield tile, piece, self.ties.group[piece] - start
 
@@ -2148,8 +2148,7 @@ class _FullDataMeanField:
 
     def _sweep(self, model: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
         if self.gaussian.array_module is not np:
-            with timed_sweep(self.gaussian.array_module):
-                return self._device_sweep(model, hyperparameters)
+            return self._panel_sweeps({model: hyperparameters})[model]
         prior = self.prior
         log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
         scales = log_scale(prior, hyperparameters.coefficients)
@@ -2176,79 +2175,6 @@ class _FullDataMeanField:
         self.model_passes[model] += 1
         return divergence, weighted_variance, float(residual @ residual), sizes
 
-    def _device_sweep(self, model: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
-        """The same sweep on the device (``device_sweep``): the members in the same order, the residual and the panel
-        Grams held there, and only each piece's moments copied back. On a store's held codes the batched route's
-        (``_panel_sweeps``); elsewhere each panel's columns decoded (``sweep_piece``)."""
-        swept = self._panel_sweeps({model: hyperparameters})
-        if swept is not None:
-            return swept[model]
-        cupy = self.gaussian.array_module
-        prior = self.prior
-        log_density = cupy.asarray(np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients)))
-        scales = cupy.asarray(log_scale(prior, hyperparameters.coefficients))
-        grid = cupy.asarray(prior.log_variance_grid)
-        mask = cupy.asarray(self.root[:, model])
-        residual = cupy.asarray(self.residual[model])
-        squares = cupy.asarray(np.ascontiguousarray(self.member_squares[:, model]))
-        classes = cupy.asarray(self.class_index)
-        state = {name: cupy.asarray(np.ascontiguousarray(getattr(self, name)[:, model])) for name in ("mean", "variance", "shift", "third", "fourth")}
-        pieces = cupy.zeros((prior.variant_count, PIECE_COLUMNS))
-        noise = float(self.noise[model])
-
-        masked_covariates = self.gaussian.covariates * mask[:, None]
-        # (C'WC)^+ from the model's whitener, as the host sweep's projector (``dual_solve.covariate_whitener``: F F' on
-        # the numerical column space of W^1/2 C, from its own SVD), not a pseudo-inverse of the Gram, whose squared
-        # condition number and other rank cutoff gave the device another projector on near-collinear covariates.
-        factor = cupy.asarray(self.models.covariate_factor[model])
-        covariate_pinv = factor @ factor.T
-        signs = cupy.asarray(self.sign)
-        for tile, members, local in self._member_pieces(None):
-            rows = cupy.asarray(members)
-            local_device, member_signs = cupy.asarray(local), signs[rows]
-
-            def decode(first, last, tile=tile, local_device=local_device, member_signs=member_signs):
-                return cupy.asarray(tile.columns(local_device[first:last]), dtype=cupy.float64) * member_signs[first:last][None, :]
-            log_node_variance = cupy.ascontiguousarray(scales[rows][:, None] + grid[None, :])
-            node_variance = cupy.exp(log_node_variance)
-            piece_state = {name: cupy.ascontiguousarray(values[rows]) for name, values in state.items()}
-            piece_parts = cupy.zeros((members.shape[0], PIECE_COLUMNS))
-            sweep_piece(
-                cupy, decode=decode, width=int(members.shape[0]), mask=mask, covariates=masked_covariates, covariate_pinv=covariate_pinv,
-                residual=residual, grams=self._panel_grams,
-                model=model, members=np.asarray(members), metric=b"" if self.sites[model] is None else self.sites[model].key,
-                squares=cupy.ascontiguousarray(squares[rows]), class_index=cupy.ascontiguousarray(classes[rows]),
-                log_density=log_density, node_variance=node_variance, log_node_variance=log_node_variance, noise=noise,
-                pieces=piece_parts, **piece_state,
-                panels=CodePanels(cupy, tile, local_device, member_signs) if CodePanels.supports(tile) else None,
-            )
-            for name, values in piece_state.items():
-                state[name][rows] = values
-            pieces[rows] = piece_parts
-        for name, values in state.items():
-            getattr(self, name)[:, model] = cupy.asnumpy(values)
-        self.residual[model] = cupy.asnumpy(residual)
-        totals = cupy.asnumpy(pieces.sum(axis=0))
-        self.passes += 1
-        self.model_passes[model] += 1
-        residual_square = float(cupy.asnumpy(residual @ residual))
-        return float(totals[0]), float(totals[1]), residual_square, float(totals[2])
-
-    def _panel_layout(self) -> SweepLayout | None:
-        """Where the batched sweep's members live (``device_sweep.SweepLayout``: each block's device, and each device's
-        members in the order it visits them), built at its first use; None for a source whose tiles are not the store's
-        codes (neither ``StreamedDualSource`` nor ``ShardedDualSource``), or whose tiles held none (``NoCodes``)."""
-        if self._layout is None:
-            source = self.gaussian.source
-            if isinstance(source, (StreamedDualSource, ShardedDualSource)):
-                xp = self.gaussian.array_module
-                self._layout = SweepLayout(
-                    xp, block_devices(source, xp), self.member_blocks, source.block_bounds, self.ties.group, self.sign, self.class_index, self._pieces,
-                )
-            else:
-                self._layout = False
-        return self._layout or None
-
     def _gram_columns(self, width: int) -> int:
         """Columns of a piece decoded at once to form its panel Grams (``device_sweep._piece_grams``): their three
         dense (n x width) float64 arrays (the decode's, the projection, its panels' stack) within the host working set
@@ -2266,62 +2192,66 @@ class _FullDataMeanField:
             columns = min(columns, available // column_bytes)
         return max(PANEL, min(int(width), int(columns)) // PANEL * PANEL)
 
-    def _panel_sweeps(
-        self, requests: dict[int, MixtureHyperparameters], kernels: Any = None,
-    ) -> dict[int, tuple[float, float, float, float]] | None:
-        """One sweep of each requested model (model -> its hyperparameters) on the store's held codes, all of them in one
-        pass over the blocks (``device_sweep.sweep_models``: one kernel launch per panel for every model, on the device
-        that holds the panel's codes); each model's (divergence, weighted variance, residual square, sizes) as
-        ``_sweep``'s, or None where the source holds no codes (the decoded route). ``kernels`` are the CUDA kernels on a
-        device, or ``device_sweep.HostPanelKernels``, the numpy reference, on the host.
+    def _panel_sweeps(self, requests: dict[int, MixtureHyperparameters], kernels: Any = None) -> dict[int, tuple[float, float, float, float]]:
+        """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
+        pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
+        moments there from one request to the next of the same models: ``_fetch_moments``); each model's (divergence,
+        weighted variance, residual square, sizes) as ``_sweep``'s. ``kernels`` are the CUDA kernels unless given.
 
         A model's sweep reads and moves only its own columns, residual, mask, sites and noise, and its arithmetic is the
         same whichever models share its launches. The batched pass is one read of the store (``passes``) and one pass
         of each of its models (``model_passes``)."""
-        layout = self._panel_layout()
-        if layout is None:
-            return None
-        xp = self.gaussian.array_module
-        prior = self.prior
+        xp, source, prior = self.gaussian.array_module, self.gaussian.source, self.prior
         models = sorted(requests)
-        columns = np.asarray(models, dtype=np.int64)
-        state = {name: np.ascontiguousarray(getattr(self, name)[:, columns]) for name in MOMENTS}
-        factors = [self.models.covariate_factor[model] for model in models]
-        try:
-            residuals, totals, residual_squares = sweep_models(
-                xp, CudaPanelKernels(xp, prior.grid_size) if kernels is None else kernels, layout, native_blocks(self.gaussian.source, xp),
-                grams=self._panel_grams, keys=[(model, b"" if self.sites[model] is None else self.sites[model].key) for model in models],
-                masks=np.ascontiguousarray(self.root[:, columns].T), residuals=np.stack([self.residual[model] for model in models]),
-                noise=np.ascontiguousarray(self.noise[columns]),
+        if self._swept is None or sorted(self._swept[0]) != models or any(self._swept[0][model] is not requests[model] for model in models):
+            self._fetch_moments()
+            if self._layout is None:
+                self._layout = SweepLayout(
+                    xp, block_devices(source, xp), self.member_blocks, source.block_bounds, self.ties.group, self.sign, self.class_index, self._pieces,
+                    self.gaussian.covariates,
+                )
+            factors = [self.models.covariate_factor[model] for model in models]
+            self._swept = dict(requests), PanelSweeps(
+                xp, CudaPanelKernels(xp, prior.grid_size) if kernels is None else kernels, self._layout, grams=self._panel_grams,
+                keys=[(model, b"" if self.sites[model] is None else self.sites[model].key) for model in models], masks=self.root[:, models].T,
+                residuals=np.stack([self.residual[model] for model in models]),
                 log_density=np.stack([class_log_density(prior, requests[model].coefficients) for model in models]),
                 grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
                 log_scale=np.column_stack([log_scale(prior, requests[model].coefficients) for model in models]),
-                squares=np.ascontiguousarray(self.member_squares[:, columns]), state=state, covariates=self.gaussian.covariates,
-                # (C'WC)^+ from each model's whitener, as ``_device_sweep``'s.
+                squares=self.member_squares[:, models], mean=self.mean[:, models],
+                # (C'WC)^+ from each model's whitener, as the host sweep's projector (``dual_solve.covariate_whitener``: F F'
+                # on the numerical column space of W^1/2 C, from its own SVD), not a pseudo-inverse of the Gram, whose squared
+                # condition number and other rank cutoff gave the device another projector on near-collinear covariates.
                 covariate_pinvs=[factor @ factor.T for factor in factors], gram_columns=self._gram_columns,
             )
-        except NoCodes:
-            self._layout = False
-            return None
-        for name in MOMENTS:
-            getattr(self, name)[:, columns] = state[name]
-        for index, model in enumerate(models):
-            self.residual[model] = np.ascontiguousarray(residuals[index])
+        # A sweep that fails leaves the oracle's moments where they were, never the devices' half-swept ones.
+        swept, self._swept = self._swept, None
+        residuals, totals = swept[1].sweep(native_blocks(source, xp), self.noise[models])
+        self._swept = swept
         self.passes += 1
-        self.model_passes[columns] += 1
+        self.model_passes[models] += 1
+        for model, values in zip(models, residuals):
+            self.residual[model] = values
         return {
-            model: (float(totals[index, 0]), float(totals[index, 1]), float(residual_squares[index]), float(totals[index, 2]))
-            for index, model in enumerate(models)
+            model: (float(divergence), float(weighted_variance), float(self.residual[model] @ self.residual[model]), float(sizes))
+            for model, (divergence, weighted_variance, sizes) in zip(models, totals)
         }
+
+    def _fetch_moments(self) -> None:
+        """The moments of the models swept on the devices, on the host: before anything there reads or moves them (a
+        solve's end, a binary model's site update)."""
+        if self._swept is not None:
+            requests, sweeps = self._swept
+            self._swept = None
+            for name, values in sweeps.moments().items():
+                getattr(self, name)[:, sorted(requests)] = values
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
         """One sweep of each requested model: on a device, every one in one batched pass (``_panel_sweeps``); else each
         model's own (``_sweep``), a model's refusal (FloatingPointError, ZeroDivisionError) its outcome, the others
         swept."""
         if self.gaussian.array_module is not np:
-            swept = self._panel_sweeps(requests)
-            if swept is not None:
-                return dict(swept)
+            return self._panel_sweeps(requests)
         outcomes: dict[int, tuple[float, float, float, float] | BaseException] = {}
         for model, hyperparameters in requests.items():
             try:
@@ -2363,12 +2293,14 @@ class _FullDataMeanField:
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent."""
         solve = self._solve_steps(model, hyperparameters, pass_budget)
         swept = None
-        while True:
-            try:
+        try:
+            while True:
                 solve.send(swept)
-            except StopIteration:
-                return
-            swept = self._sweep(model, hyperparameters)
+                swept = self._sweep(model, hyperparameters)
+        except StopIteration:
+            return
+        finally:
+            self._fetch_moments()
 
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
@@ -2389,23 +2321,26 @@ class _FullDataMeanField:
         outcomes: dict[int, BaseException | None] = {}
         solves = {model: self._solve_steps(model, hyperparameters[model], budget) for model, budget in zip(models, budgets)}
         swept: dict[int, Any] = {model: None for model in models}
-        while solves:
-            for model in list(solves):
-                try:
-                    solves[model].send(swept.pop(model))
-                except StopIteration:
-                    outcomes[model] = None
-                    del solves[model]
-                except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
-                    outcomes[model] = error
-                    del solves[model]
-            if solves:
-                for model, outcome in self._sweeps({model: hyperparameters[model] for model in solves}).items():
-                    if isinstance(outcome, BaseException):
-                        outcomes[model] = outcome
-                        solves.pop(model).close()
-                    else:
-                        swept[model] = outcome
+        try:
+            while solves:
+                for model in list(solves):
+                    try:
+                        solves[model].send(swept.pop(model))
+                    except StopIteration:
+                        outcomes[model] = None
+                        del solves[model]
+                    except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
+                        outcomes[model] = error
+                        del solves[model]
+                if solves:
+                    for model, outcome in self._sweeps({model: hyperparameters[model] for model in solves}).items():
+                        if isinstance(outcome, BaseException):
+                            outcomes[model] = outcome
+                            solves.pop(model).close()
+                        else:
+                            swept[model] = outcome
+        finally:
+            self._fetch_moments()
         return [outcomes[model] for model in models]
 
     def _solve_steps(
@@ -2472,6 +2407,7 @@ class _FullDataMeanField:
                     return
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
+                self._fetch_moments()
                 following = ascent.advance(
                     model_sites, value, rounding, self._predictor_moments(model), remaining,
                     lambda: self._state(model), lambda state: self._rewind(state, model),

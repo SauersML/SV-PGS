@@ -1,4 +1,4 @@
-"""The batched mean-field sweep (``device_sweep.sweep_models``) on the host, through its numpy reference kernels
+"""The batched mean-field sweep (``device_sweep.PanelSweeps``) on the host, through its numpy reference kernels
 (``HostPanelKernels``): each model's sweep is the host sweep (``mean_field.sweep``) on its own projected design, to
 rounding; a model's sweep is the same to the bit whichever models share it; and the oracle's side-by-side solves
 (``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach.
@@ -15,8 +15,9 @@ import numpy as np
 import pytest
 
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.device_sweep import MOMENTS, PANEL, HostPanelKernels, PanelGrams, SweepLayout, sweep_models
+from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.mean_field import sweep as host_sweep
+from tests.panel_kernels import HostPanelKernels
 
 # Three blocks of 70, 45 and 90 columns, every fifth column of each also a second (signed) tie member; pieces of 100
 # members and Grams decoded 64 columns at a time, so pieces end in partial panels and Gram chunks end mid-piece.
@@ -98,21 +99,68 @@ def _pieces(count: int):
 
 
 def _layout(xp, problem) -> SweepLayout:
-    return SweepLayout(xp, problem["devices"], problem["member_blocks"], problem["bounds"], problem["group"], problem["sign"], problem["classes"], _pieces)
+    return SweepLayout(xp, problem["devices"], problem["member_blocks"], problem["bounds"], problem["group"], problem["sign"], problem["classes"], _pieces, problem["covariates"])
 
 
-def batched_sweep(xp, kernels, problem, layout, models, state, residuals, grams):
-    """One ``sweep_models`` pass of ``models`` (columns of the problem's model axis) from ``state`` (name -> (members,
-    len(models)), updated in place) and ``residuals`` (len(models), n)."""
-    tiles = ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
-    columns = list(models)
-    return sweep_models(
-        xp, kernels, layout, tiles, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
-        noise=problem["noise"][columns], log_density=problem["log_density"][columns], grid=problem["grid"],
-        log_scale=np.ascontiguousarray(problem["log_scale"][:, columns]), squares=np.ascontiguousarray(problem["squares"][:, columns]),
-        state=state, covariates=xp.asarray(problem["covariates"]), covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
-        gram_columns=lambda width: _GRAM_COLUMNS,
-    )
+def batched_sweeps(xp, kernels, problem, models, count, grams=None):
+    """``count`` batched sweeps of ``models`` (columns of the problem's model axis) from zero moments and the problem's
+    residuals: each sweep's (residuals, totals, moments)."""
+    columns, layout = list(models), _layout(xp, problem)
+    grams = PanelGrams() if grams is None else grams
+
+    def sweeps(mean, residuals):
+        return PanelSweeps(
+            xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
+            log_density=problem["log_density"][columns], grid=problem["grid"], log_scale=problem["log_scale"][:, columns],
+            squares=problem["squares"][:, columns], mean=mean, covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
+            gram_columns=lambda width: _GRAM_COLUMNS,
+        )
+
+    def tiles():
+        return ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
+
+    kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
+    outcomes = []
+    for _sweep in range(count):
+        residuals, totals = kept.sweep(tiles(), problem["noise"][columns])
+        outcomes.append((residuals, totals, kept.moments()))
+    # Sweeps begun again from the host's copies are the ones that kept their moments on the devices.
+    residuals, _totals, moments = outcomes[-2]
+    again = sweeps(moments["mean"], residuals)
+    residuals, totals = again.sweep(tiles(), problem["noise"][columns])
+    np.testing.assert_array_equal(residuals, outcomes[-1][0])
+    np.testing.assert_array_equal(totals, outcomes[-1][1])
+    for name, values in again.moments().items():
+        np.testing.assert_array_equal(values, outcomes[-1][2][name], err_msg=name)
+    return outcomes
+
+
+def assert_same_as_alone(together, alone_of) -> None:
+    """Each model's sweeps among all of them are, bit for bit, ``alone_of(model)``'s."""
+    for model in range(together[0][0].shape[0]):
+        for (residuals, totals, moments), (alone_residuals, alone_totals, alone_moments) in zip(together, alone_of(model), strict=True):
+            np.testing.assert_array_equal(residuals[model], alone_residuals[0])
+            np.testing.assert_array_equal(totals[model], alone_totals[0])
+            for name in MOMENTS:
+                np.testing.assert_array_equal(moments[name][:, model], alone_moments[name][:, 0], err_msg=name)
+
+
+def assert_host_sweeps(problem, outcomes) -> None:
+    """The batched sweeps of all the problem's models against ``mean_field._sweep`` on each model's own projected design:
+    the same members in the same order, so the moments, the residual and the ELBO's pieces agree to rounding."""
+    order, models = np.concatenate(problem["member_blocks"]), problem["masks"].shape[0]
+    host = [{name: np.zeros(order.shape[0]) for name in MOMENTS} for _model in range(models)]
+    host_residuals = [problem["residuals"][model].copy() for model in range(models)]
+    for residuals, totals, moments in outcomes:
+        for model in range(models):
+            divergence, weighted_variance, residual_square, sizes = host_reference(problem, model, order, host[model], host_residuals[model])
+            for name in MOMENTS:
+                expected = host[model][name]
+                np.testing.assert_allclose(moments[name][order, model], expected, rtol=1e-9, atol=1e-11 * (1.0 + np.max(np.abs(expected))), err_msg=name)
+            np.testing.assert_allclose(residuals[model], host_residuals[model], rtol=1e-9, atol=1e-10 * np.linalg.norm(host_residuals[model]))
+            assert residuals[model] @ residuals[model] == pytest.approx(residual_square, rel=1e-9)
+            assert totals[model, 0] == pytest.approx(divergence, rel=1e-9, abs=1e-9 * sizes)
+            assert totals[model, 1:] == pytest.approx([weighted_variance, sizes], rel=1e-9)
 
 
 def host_reference(problem, model, order, state, residual):
@@ -127,73 +175,18 @@ def host_reference(problem, model, order, state, residual):
 
 
 def test_each_model_s_batched_sweep_is_its_host_sweep() -> None:
-    problem = sweep_problem(np, 3)
-    layout = _layout(np, problem)
-    order = np.concatenate(problem["member_blocks"])
-    members, models = order.shape[0], problem["masks"].shape[0]
-    assert layout.panel_count > len(_BLOCKS) and any((last - first) % PANEL for block in layout.blocks for first, last in block.pieces)
-    state = {name: np.zeros((members, models)) for name in MOMENTS}
-    residuals = problem["residuals"].copy()
-    host = [{name: np.zeros(members) for name in MOMENTS} for _model in range(models)]
-    host_residuals = [problem["residuals"][model].copy() for model in range(models)]
-    grams = PanelGrams()
-    for _sweep in range(3):
-        swept, totals, squares = batched_sweep(np, HostPanelKernels(2 * PANEL), problem, layout, range(models), state, residuals, grams)
-        residuals = np.stack(swept)
-        for model in range(models):
-            parts = host_reference(problem, model, order, host[model], host_residuals[model])
-            # The same members in the same order: the moments, the residual and the ELBO's pieces agree to rounding.
-            for name in MOMENTS:
-                expected = host[model][name]
-                np.testing.assert_allclose(state[name][order, model], expected, rtol=1e-9, atol=1e-11 * (1.0 + np.max(np.abs(expected))), err_msg=name)
-            np.testing.assert_allclose(swept[model], host_residuals[model], rtol=1e-9, atol=1e-10 * np.linalg.norm(host_residuals[model]))
-            assert totals[model, 0] == pytest.approx(parts[0], rel=1e-9, abs=1e-9 * parts[3])
-            assert totals[model, 1] == pytest.approx(parts[1], rel=1e-9)
-            assert squares[model] == pytest.approx(parts[2], rel=1e-9)
-            assert totals[model, 2] == pytest.approx(parts[3], rel=1e-9)
+    problem, grams = sweep_problem(np, 3), PanelGrams()
+    blocks = _layout(np, problem).blocks
+    assert any((last - first) % PANEL for block in blocks for first, last in block.pieces)
+    assert_host_sweeps(problem, batched_sweeps(np, HostPanelKernels(2 * PANEL), problem, range(3), 3, grams))
     # Every piece's Grams were built once per model and kept for the later sweeps, on its block's device.
-    pieces = sum(len(block.pieces) for block in layout.blocks)
-    assert len(grams._grams) == models * pieces
+    assert len(grams._grams) == 3 * sum(len(block.pieces) for block in blocks)
     assert {key[0] for key in grams._grams} == {"device0", "device1"}
 
 
 def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
-    problem = sweep_problem(np, 5)
-    layout = _layout(np, problem)
-    members, models = sum(block.members.shape[0] for block in layout.blocks), problem["masks"].shape[0]
-
-    def run(columns):
-        state = {name: np.zeros((members, len(columns))) for name in MOMENTS}
-        residuals = problem["residuals"][list(columns)].copy()
-        grams = PanelGrams()
-        outcomes = []
-        for _sweep in range(3):
-            swept, totals, squares = batched_sweep(np, HostPanelKernels(2 * PANEL), problem, layout, columns, state, residuals, grams)
-            residuals = np.stack(swept)
-            outcomes.append((residuals.copy(), totals.copy(), squares.copy(), {name: values.copy() for name, values in state.items()}))
-        return outcomes
-
-    together = run(tuple(range(models)))
-    for model in range(models):
-        for (residuals, totals, squares, state), (alone_residuals, alone_totals, alone_squares, alone_state) in zip(together, run((model,))):
-            np.testing.assert_array_equal(residuals[model], alone_residuals[0])
-            np.testing.assert_array_equal(totals[model], alone_totals[0])
-            assert squares[model] == alone_squares[0]
-            for name in MOMENTS:
-                np.testing.assert_array_equal(state[name][:, model], alone_state[name][:, 0])
-
-
-def test_a_block_whose_tile_holds_no_codes_is_refused_before_any_state_moves() -> None:
-    from sv_pgs.device_sweep import NoCodes
-
-    problem = sweep_problem(np, 7)
-    layout = _layout(np, problem)
-    members = sum(block.members.shape[0] for block in layout.blocks)
-    state = {name: np.zeros((members, 3)) for name in MOMENTS}
-    problem["tiles"][1] = types.SimpleNamespace(columns=problem["tiles"][1].columns)
-    with pytest.raises(NoCodes):
-        batched_sweep(np, HostPanelKernels(2 * PANEL), problem, layout, range(3), state, problem["residuals"].copy(), PanelGrams())
-    assert all(not np.any(values) for values in state.values())
+    problem, kernels = sweep_problem(np, 5), HostPanelKernels(2 * PANEL)
+    assert_same_as_alone(batched_sweeps(np, kernels, problem, range(3), 3), lambda model: batched_sweeps(np, kernels, problem, (model,), 3))
 
 
 def _oracle(tmp_path: Path):
@@ -212,7 +205,7 @@ def test_the_oracle_s_batched_sweeps_are_its_host_sweeps(tmp_path: Path) -> None
     for _sweep in range(3):
         expected = {model: host._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
         swept = batched._panel_sweeps(requests, kernels)
-        assert swept is not None
+        batched._fetch_moments()
         for model in requests:
             divergence, weighted_variance, residual_square, sizes = swept[model]
             assert divergence == pytest.approx(expected[model][0], rel=1e-9, abs=1e-9 * expected[model][3])
