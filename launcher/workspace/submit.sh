@@ -56,11 +56,15 @@ FIT_ARMS="${FIT_ARMS:-}"
 if [ -n "$FIT_ARMS" ] && { [ "$spec" != fit ] || [[ ! "$FIT_ARMS" =~ ^(snv_indel|with_sv)( (snv_indel|with_sv))?$ ]]; }; then
   echo "FIT_ARMS lists a fit job's arms, snv_indel and/or with_sv" >&2; exit 2
 fi
-# REFIT=1 (optional): the job may set a finished fit aside and fit again (workspace-run --refit); without it the job stops
-# there. A person says yes to it (run_steps.py).
+# REFIT=1 (optional): the job may set aside a finished fit that its inputs, config or source would not give, and fit
+# again; without it the job stops there. A person says yes to that here.
 REFIT="${REFIT:-}"
-if [[ ! "$REFIT" =~ ^1?$ ]] || { [ -n "$REFIT" ] && [ "$job" = merge ]; }; then
-  echo "REFIT is 1, for a store or a fit job" >&2; exit 2
+if [ -n "$REFIT" ]; then
+  if [ "$REFIT" != 1 ] || [ "$spec" != fit ] || [ ! -t 0 ]; then
+    echo "REFIT is 1, for a fit job, from a terminal where a person confirms it" >&2; exit 2
+  fi
+  read -r -p "Type yes to let this job run ${RUN_ID}'s finished fit again: " answer
+  [ "$answer" = yes ] || { echo "nothing is submitted" >&2; exit 1; }
 fi
 # AFTER_SCRIPT (optional): a script of the staged source tree the task runs once the driver has finished, such as
 # benchmarks/bench_real/aou_ldpred2.sh (the LDpred2 baseline on the run's own cohort, store and split).
@@ -141,10 +145,6 @@ for bucket in "$IMPUTED_BUCKET" "$PANEL_BUCKET"; do
   [[ "$bucket" =~ ^[a-z0-9][a-z0-9._-]*$ ]] || { echo "IMPUTED_BUCKET and PANEL_BUCKET are bucket names, without gs://" >&2; exit 2; }
 done
 export IMPUTED_BUCKET PANEL_BUCKET
-# The steps the job will keep and run and the most it can cost, and a yes from a person where a finished fit would be run
-# again (REFIT is 1 then).
-echo "${job} job ${BUDGET_SLOT} of ${RUN_ID}, through ${THROUGH}: ${TASK_COUNT} task(s), at most $((MAX_RETRIES + 1)) attempts of ${MAX_RUN_HOURS} hours"
-REFIT="$(python3 "$here/run_steps.py")"
 # The slot's task script, run_step.sh in the slot's launcher directory.
 python3 "$here/budget_guard.py" render --template "$here/run_step.sh.template" --output "$stage/run_step.sh" \
   --variables RUN_ID THROUGH WORKSPACE_CDR GOOGLE_PROJECT UV_EXTRAS OPS_BUCKET CDR_BUCKET IMPUTED_BUCKET PANEL_BUCKET TASK_COUNT STORE_SHARDS FIT_ARMS AFTER_SCRIPT SHARED_RUNTIME BASE_RUN \
@@ -165,5 +165,6 @@ script["text"] = script["text"].replace("/launcher/run_step.sh", f"/launcher/{sy
 spec["logsPolicy"]["logsPath"] = spec["logsPolicy"]["logsPath"].replace("/launcher/batch.log", f"/launcher/{sys.argv[2]}/batch.log")
 path.write_text(json.dumps(spec))
 PY
+echo "${job} job ${BUDGET_SLOT}: ${TASK_COUNT} task(s), ${MAX_RUN_HOURS} hours per attempt, at most $((MAX_RETRIES + 1)) attempts"
 python3 "$here/budget_guard.py" submit --job "svpgs-${RUN_ID}-${BUDGET_SLOT}" --spec "$stage/job.json" \
   --upload "$stage/run_step.sh" "gs://${OPS_BUCKET}/svpgs/${RUN_ID}/launcher/${BUDGET_SLOT}/run_step.sh"
