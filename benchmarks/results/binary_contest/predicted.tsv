@@ -1,0 +1,16 @@
+scenario	heritability	trained	people	scored	measure	what	predicted	commit
+cases_50	0.05	all	10000	all	r2	svpgs	0.315	
+cases_50	0.05	all	10000	all	r2	ldpred2	0.32	
+cases_50	0.05	all	10000	all	r2	megaprs	0.32	
+cases_50	0.05	all	10000	all	r2	svpgs - ldpred2	-0.005	
+cases_50	0.05	all	10000	all	r2	svpgs - megaprs	-0.005	
+cases_10	0.05	all	10000	all	r2	svpgs	0.15	
+cases_10	0.05	all	10000	all	r2	ldpred2	0.16	
+cases_10	0.05	all	10000	all	r2	megaprs	0.158	
+cases_10	0.05	all	10000	all	r2	svpgs - ldpred2	-0.01	
+cases_10	0.05	all	10000	all	r2	svpgs - megaprs	-0.008	
+cases_2	0.05	all	10000	all	r2	svpgs	0.02	
+cases_2	0.05	all	10000	all	r2	ldpred2	0.03	
+cases_2	0.05	all	10000	all	r2	megaprs	0.03	
+cases_2	0.05	all	10000	all	r2	svpgs - ldpred2	-0.01	
+cases_2	0.05	all	10000	all	r2	svpgs - megaprs	-0.01	

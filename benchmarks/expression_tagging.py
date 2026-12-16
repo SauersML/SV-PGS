@@ -31,12 +31,16 @@ STRETCH = 2_000_000
 FREQUENCIES, R2S = (0.0, 0.01, 0.05, 0.51), (0.0, 0.2, 0.5, 0.8, 1.01)
 
 
-def beyond(rows: np.ndarray, design: np.ndarray) -> np.ndarray:
-    """[records, people] less what the covariates predict, to unit length; zero where nothing else is in a row."""
+def beyond_covariates(rows: np.ndarray, design: np.ndarray) -> np.ndarray:
+    """[records, people] less what the intercept and the covariates predict."""
     basis = np.linalg.qr(np.column_stack([np.ones(len(design)), design]))[0]
-    left = rows - (rows @ basis) @ basis.T
-    length = np.linalg.norm(left, axis=1, keepdims=True)
-    return np.divide(left, length, out=np.zeros_like(left), where=length > 1e-6 * np.sqrt(len(design)))
+    return rows - (rows @ basis) @ basis.T
+
+
+def to_unit_length(rows: np.ndarray) -> np.ndarray:
+    """Each row at length one, or zero where only rounding is in it."""
+    length = np.linalg.norm(rows, axis=1, keepdims=True)
+    return np.divide(rows, length, out=np.zeros_like(rows), where=length > 1e-6 * np.sqrt(rows.shape[1]))
 
 
 def whole_family_folds(family: np.ndarray) -> np.ndarray:
@@ -45,7 +49,7 @@ def whole_family_folds(family: np.ndarray) -> np.ndarray:
 
 
 def predicted_r2(targets: np.ndarray, tags: np.ndarray, fold: np.ndarray) -> np.ndarray:
-    """R2 of each target from all tags, in people it wasn't learned from. Both are [records, people] from ``beyond``."""
+    """R2 of each target from all tags, in people it wasn't learned from. Both are [records, people] beyond the covariates, of unit length."""
     kernel = tags.T @ tags * (fold.size / len(tags))
     errors = np.zeros((2, FIFTHS, len(targets)))
     for split in range(FIFTHS):
@@ -81,7 +85,7 @@ def gene_svs(cohort: Path, family: np.ndarray, held_out: np.ndarray) -> pd.DataF
         raise SystemExit(f"{cohort} holds out other people than this pedigree gives")
     dosages = np.load(cohort / "codes.npy", mmap_mode="r")[:, training] / (2.0 * CODES_PER_DOSAGE)
     frequency = np.minimum(dosages.mean(axis=1), 1.0 - dosages.mean(axis=1))
-    left = beyond(dosages, people["covariates"][training])
+    left = to_unit_length(beyond_covariates(dosages, people["covariates"][training]))
     varies = left.any(axis=1)
     kinds = records["class_names"].astype(str)[records["kind"]]
     structural = np.char.startswith(kinds, "sv_")

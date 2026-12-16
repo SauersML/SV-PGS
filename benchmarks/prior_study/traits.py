@@ -27,6 +27,8 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
 - ``sv_0``, ``sv_1``, ``sv_3``, ``sv_10``, ``sv_30``: 1% causal, with ALPHA; a causal SV (a record of at least 50 bp) has
   that many times another record's variance. ``sv_10_often``: 10% of the SVs are causal. A seed has the same causal
   records, draws and noise in all of them; the heritability stays the same, so more for the SVs is less for the rest.
+- ``cases_50``, ``cases_10``, ``cases_2``: ``annotated`` on the liability scale, with that many percent cases. A seed has the
+  same liability in all three, and only the threshold differs.
 
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
@@ -53,7 +55,8 @@ OPEN_SEEDS = {*range(10), *range(20, 30), *range(40, 64)}
 """Every other seed of these scenarios is kept for a final table of the contest (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
-SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS)
+CASE_SCENARIOS = {"cases_50": 0.5, "cases_10": 0.1, "cases_2": 0.02}
+SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS)
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -68,7 +71,7 @@ ZERO_NODE = -40.0
 """The log variance, relative to a causal record's, that stands for no effect."""
 TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
-PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2}
+PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS}
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
 RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
@@ -113,7 +116,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
         scale += np.log(20.0) * (table["sv_length"] >= 50)
     elif name == "sv_per_base":
         scale += 0.5 * length
-    elif name in ("annotated", "structured", "binary_5", "binary_20"):
+    elif name in ("annotated", "structured", *PREVALENCE):
         scale += 2.5 * np.exp(-0.5 * np.square((length - np.log(1000.0)) / 2.0)) - 0.3 * (table["log_tss_distance"] - np.log(10_000.0)) + 1.5 * table["in_exon"]
     elif name == "wrong":
         scale += 1.5 * np.sin(2.0 * length) + 2.0 * (table["log_tss_distance"] < np.log(5_000.0))
@@ -159,8 +162,8 @@ FIT_ANNOTATIONS = ("sv_length", "in_exon", "in_gene", "log_tss_distance", "noise
 
 
 def stream(scenario: str) -> int:
-    """The number a scenario's random draws are seeded with: one for all of SV_SCENARIOS."""
-    return SCENARIOS.index(next(iter(SV_SCENARIOS)) if scenario in SV_SCENARIOS else scenario)
+    """The number a scenario's random draws are seeded with: one for all of SV_SCENARIOS, and one for all of CASE_SCENARIOS."""
+    return SCENARIOS.index(next((next(iter(group)) for group in (SV_SCENARIOS, CASE_SCENARIOS) if scenario in group), scenario))
 
 
 def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.ndarray, heritability: float) -> dict:
