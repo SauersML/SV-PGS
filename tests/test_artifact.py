@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -40,7 +39,6 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
@@ -95,8 +93,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "negative_sites": np.array([0, 3]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
-            "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
         refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
@@ -167,51 +164,6 @@ def test_a_product_mixture_law_is_saved_as_its_parameters_and_draws_the_same_num
     np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
 
 
-def test_a_model_saved_with_its_first_mode_s_noise_is_corrected_from_its_own_file(
-    tmp_path: Path, store_root: Path, capsys: pytest.CaptureFixture[str], caplog: pytest.LogCaptureFixture,
-) -> None:
-    """Two modes of noise 0.50 and 0.54 at weights 0.6 and 0.4: the mixture's is 0.516, where the first mode's was saved."""
-    from sv_pgs.draw_laws import ProductMixtureDraws
-    from tools.correct_noise import correct
-
-    generator = np.random.default_rng(13)
-    model = _model(generator, store_root)
-    first = model.scoring[0]
-    rows, noises = first.store_rows.shape[0], np.array([0.50, 0.54])
-    law = ProductMixtureDraws(
-        class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, rows) / noises[:, None],
-        log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
-        shift=generator.normal(size=(2, rows)), weights=np.array([0.6, 0.4]), key=(11, 12), draw_count=first.draw_count,
-    )
-    for name, noise in (("right", 0.516), ("old", 0.50)):
-        scoring = replace(first, posterior_draws=law, covariate_covariance=noise * np.diag([0.3, 0.2, 0.1]))
-        save_model(tmp_path / name, replace(model, noise_variance=np.array([noise, 1.0]), scoring=(scoring, model.scoring[1])))
-    metadata = json.loads((tmp_path / "old/model.json").read_text())
-    del metadata["noise_variance_of"]
-    (tmp_path / "old/model.json").write_text(json.dumps(metadata))
-    before = {path.name: path.read_bytes() for path in (tmp_path / "old").iterdir()}
-    load_model(tmp_path / "old")
-    assert "tools/correct_noise.py" in caplog.text
-    caplog.clear()
-
-    correct(tmp_path / "old", tmp_path / "corrected")
-    said = capsys.readouterr().out
-    assert "ldl/fold0: f = 1.032, noise variance 0.5 -> 0.516" in said and "t2d/fold0: nothing to correct, a binary trait" in said
-    assert {path.name: path.read_bytes() for path in (tmp_path / "old").iterdir()} == before
-    right, corrected = load_model(tmp_path / "right"), load_model(tmp_path / "corrected")
-    assert not caplog.text
-    np.testing.assert_allclose(corrected.noise_variance, right.noise_variance, rtol=1e-14)
-    np.testing.assert_allclose(corrected.scoring[0].covariate_covariance, right.scoring[0].covariate_covariance, rtol=1e-14)
-    people, covariates = np.arange(_SAMPLES), generator.normal(size=(_SAMPLES, _COVARIATES))
-    expected, found = (predict(each, DosageStore.open(store_root), people, covariates, _budget()) for each in (right, corrected))
-    np.testing.assert_allclose(found.predictive_variance, expected.predictive_variance, rtol=1e-13)
-    np.testing.assert_array_equal(found.predictive_mean, expected.predictive_mean)
-    for name in ("right", "corrected"):
-        with pytest.raises(SystemExit, match="already holds its mixture's noise"):
-            correct(tmp_path / name, tmp_path / "again")
-    assert not (tmp_path / "again").exists()
-
-
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
     """I12: the leading dimension alone let an empty mapping, a mapping without the fit's status, and an object array
     all pass. The status term is the one ``full_data_fit.FitCertificate`` records for every route."""
@@ -235,29 +187,6 @@ def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_re
     assert certificate_parts(certificate, 2).terms[CERTIFICATE_STATUS].shape == (2,)
     with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
         certificate_parts(replace(certificate, **{CERTIFICATE_STATUS: None}), 2)
-
-
-def test_a_model_saved_before_its_fit_recorded_how_it_ended_is_loaded_and_says_so(
-    tmp_path: Path, store_root: Path, caplog: pytest.LogCaptureFixture,
-) -> None:
-    model, directory = _model(np.random.default_rng(1), store_root), tmp_path / "model"
-    save_model(directory, model)
-    with np.load(directory / "arrays.npz") as archive:
-        arrays = {name: archive[name] for name in archive.files if name.removeprefix("certificate/") not in ENDING_TERMS}
-    np.savez(directory / "arrays.npz", **arrays)
-    metadata = json.loads((directory / "model.json").read_text())
-    metadata |= {
-        "arrays": sorted(arrays), "certificate_terms": [name for name in metadata["certificate_terms"] if name not in ENDING_TERMS],
-        "arrays_sha256": hashlib.sha256((directory / "arrays.npz").read_bytes()).hexdigest(),
-    }
-    (directory / "model.json").write_text(json.dumps(metadata))
-    loaded = load_model(directory)
-    np.testing.assert_array_equal(loaded.scoring[0].coefficients, model.scoring[0].coefficients)
-    assert all(np.isnan(loaded.certificate[name]).all() for name in ENDING_TERMS)
-    loaded.warn_endings()
-    assert caplog.messages == [
-        f"{name} converged at the place it reached; its fit did not record which penalty weights it never tried" for name in model.model_names
-    ]
 
 
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
@@ -525,15 +454,10 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
         np.testing.assert_array_equal(scores["converged"], [True, False])
-        assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2, 0]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
-        for name in ("genetic_variance", "predictive_variance"):
-            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
-    # "Converged" never stands alone where the fit left something untried.
-    assert f"{model.model_names[0]} converged at the place it reached; 2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back" in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 

@@ -182,7 +182,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 8, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "fit": 4, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -3543,17 +3543,13 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
             record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
-            record.update(_endings(fitted), fit_key=key)
+            record[CERTIFICATE_STATUS] = [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])]
+            record["fit_key"] = key
             if expected_offsets is not None:
                 record["offset_digests"] = expected_offsets
             if record != json.loads(record_path.read_text(encoding="utf-8")):
                 _write_json(record_path, record)
             del fitted
-
-
-def _endings(fitted: Any) -> dict[str, list[Any]]:
-    """Per model of a trait's fit, whether it converged and, beside that, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "penalty_weights", "never_tried")}
 
 
 def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
@@ -3806,7 +3802,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                             # Each checkpointed model's share of its group's time, by its index among the cohort's models.
                             "completed_fold_timings": [timing for timing in timings if timing["model_index"] in models],
                             "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
-                            **_endings(fitted),
+                            CERTIFICATE_STATUS: [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])],
                             "refusals": [str(refusal) for refusal in fitted.refusals],
                             # model_acceptance's verdict, recorded when the fit ends so the summary names an uncertified
                             # trait at once and the score step leaves out an unscorable one before reading the store.
