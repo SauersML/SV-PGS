@@ -1423,8 +1423,8 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_progress_budget(monkeypatch):
     """A walk outside every basin (no state the loop reaches has a certified value: the whole-genome arms' plans at
     "gain nan, state error inf" [real]) has no ending of its own until x halves to double precision: the no-progress
-    budget ends it after ``EB_STALL_TRIALS`` trials, or ``EB_STALL_HOURS``, uncertified where it stands, with the
-    reason as its certificate's refusal and the oracle at the point it returns."""
+    budget ends it after ``EB_STALL_TRIALS`` trials, uncertified where it stands, with the reason as its certificate's
+    refusal and the oracle at the point it returns."""
     # Normal means, whose exact fixed point is the tilted law itself; no state is certified. Each fixed point's moves
     # are inflated past the certificate's resolution, so no step reads as unmoved outside every basin (an ending of
     # its own, ``fixed point unmoved``) and only the budget can end the walk.
@@ -1451,8 +1451,8 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
     # The start's solve, the three trials, and at most one more, at the returned point.
     assert 4 <= len(solved) <= 5
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
-    # A budget of no hours ends the search before its first trial, at its start.
-    monkeypatch.setattr(engine, "EB_STALL_HOURS", 0.0)
+    # A budget of no trials ends the search at its start.
+    monkeypatch.setattr(engine, "EB_STALL_TRIALS", 0)
     solved.clear()
     start = initial_hyperparameters(prior)
     (stopped,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
