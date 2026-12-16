@@ -26,7 +26,7 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.artifact import named_digest
+from sv_pgs.artifact import code_digest, named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint, value_digest
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
@@ -896,10 +896,10 @@ def _fit_group(
         watched = None if monitor is None else monitor.view([genetic[column] for column in columns])
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
-            # What the stages of this fit share, beside each one's own start: the engine's source, Stage 0's unit (the store,
+            # What the stages of this fit share, beside each one's own start: the package's source, Stage 0's unit (the store,
             # the rows, the covariates and the targets), the models, and the route, so a fit on the other one starts cleanly.
             keep = None if inference != "mean_field" else Kept(restart, group, value_digest((
-                unit_digests()["model"], stage0_unit[1]["id"], tuple(int(genetic[column]) for column in columns), trait_type, draw_count, str(seed), repr(float(kappa)), on_band,
+                code_digest(), stage0_unit[1]["id"], tuple(int(genetic[column]) for column in columns), trait_type, draw_count, str(seed), repr(float(kappa)), on_band,
             )))
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
