@@ -2225,16 +2225,19 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
 
 
 def test_a_weight_at_infinity_is_released_wherever_v_is_higher_in_its_range(monkeypatch):
-    """300 quadratic models with five axes each, whose V along the range is known: a hill higher than twice the tolerance is
-    found wherever it lies, one within the tolerance is none, and the way takes few places."""
+    """Quadratic models whose V along the range is known: the first with a hill of .8 nats and, 11 log units further down, one of
+    13, then 300 with five random axes. The place found has at least half the gain of the range's highest, wherever that lies, a
+    gain within the tolerance is none, and the way takes few places."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     rng, tolerance = np.random.default_rng(3), _EVIDENCE_TOLERANCE
     weights, everything = np.zeros(len(prior.smoothing_blocks)), frozenset(range(len(prior.smoothing_blocks)))
     size = engine._restricted_prior(prior, everything - {0})[1].shape[1]
     released, off_centre, visited = 0, 0, []
+    models = [(np.ones(2), np.array([1.0, np.exp(8.0)]), np.array([2.0, np.sqrt(40.0)]))]
     for _model in range(300):
         data, penalty = np.exp(rng.uniform(-3.0, 3.0, 5)), np.exp(rng.uniform(-3.0, 3.0, 5))
-        pull = np.sqrt(data) * rng.normal(size=5) * rng.choice([1.0, 3.0])
+        models.append((data, penalty, np.sqrt(data) * rng.normal(size=5) * rng.choice([1.0, 3.0])))
+    for data, penalty, pull in models:
 
         def evidence(rho):
             total = data + np.exp(rho) * penalty
@@ -2254,13 +2257,13 @@ def test_a_weight_at_infinity_is_released_wherever_v_is_higher_in_its_range(monk
         )
         highest = max(evidence(rho).value for rho in np.linspace(lower, upper, 3001))
         visited.append(len(places))
-        if found is None:
-            assert highest <= 2.0 * tolerance
-        else:
-            assert evidence(found[0]).value > tolerance
+        gain = tolerance if found is None else evidence(found[0]).value
+        assert highest <= 2.0 * gain
+        if found is not None:
+            assert gain > tolerance
             released += 1
             off_centre += evidence(0.5 * (lower + upper)).value <= tolerance
-    assert 0 < off_centre < released < 300
+    assert 0 < off_centre < released < len(models)
     assert np.mean(visited) < 20.0, visited
 
 

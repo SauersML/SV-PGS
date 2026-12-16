@@ -3778,18 +3778,20 @@ def _release(
     prior: ScaleMixturePrior, position: int, weights: F64Array, infinite: frozenset[int], starts: Sequence[F64Array], value: float, lower: float, upper: float,
     cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
 ) -> tuple[float, F64Array] | None:
-    """The first place on the way down weight ``position``'s range, the others held, where V is above ``value``, its V at
-    infinity, by more than the tolerance: the log weight and x there. None where the range has none.
+    """The best place on the way down weight ``position``'s range, the others held: the log weight and x there. None where V is
+    nowhere above ``value``, its V at infinity, by more than the tolerance.
 
-    The way starts at the upper end, where V is still the one at infinity, and each step is as long as no hill higher than
-    twice the tolerance can lie within it (``_reach``). x is followed from place to place in every basin found, and the two
-    structural starts look for others at each: x can jump on the way. The line integrals are taken only where the Laplace V is
-    above ``value`` itself: they nearly always lower it (on bench-real chr22 [real] 2 of 89 raised it, by at most .55 nats), and
-    are most of a fit's time."""
+    The way starts at the upper end, where V is still the one at infinity. Each step is as long as V cannot rise within it to
+    more than twice the best gain so far, or twice the tolerance before there is one (``_reach``): so the place returned has at least
+    half the gain of any other in the range, and on the flank of a high hill the steps double the gain, not add a tolerance to it. x is
+    followed from place to place in every basin found, and the two structural starts look for others at each: x can jump on the way.
+    The line integrals are taken only where the Laplace V is above the best so far: they nearly always lower it (on bench-real chr22
+    [real] 2 of 89 raised it, by at most .55 nats), and are most of a fit's time."""
     view, allowed = _restricted_prior(prior, infinite - {position})
     finite = [other for other in range(weights.shape[0]) if other == position or other not in infinite]
     column = finite.index(position)
     here, step = upper, 0.5 * (upper - lower)
+    best, found = value + tolerance, None
     structural = [allowed.T @ start for start in starts]
     followed: list[F64Array] = []
     while True:
@@ -3798,18 +3800,18 @@ def _release(
         places = [
             evidence
             for basin in _basins(view, at, [*followed, *structural], cavity, correction, working_bytes, tolerance)
-            if (evidence := basin if basin.value <= value + tolerance else _corrected(view, at, basin, cavity, correction, working_bytes, tolerance)) is not None
+            if (evidence := basin if basin.value <= best else _corrected(view, at, basin, cavity, correction, working_bytes, tolerance)) is not None
         ]
         if places:
             highest = max(places, key=lambda place: place.value)
-            if highest.value > value + tolerance:
-                return here, allowed @ highest.coefficients
-            step = min(_reach(place, column, value + 2.0 * tolerance - place.value, here - lower) for place in places)
+            if highest.value > best:
+                best, found = highest.value, (here, allowed @ highest.coefficients)
+            step = min(_reach(place, column, 2.0 * best - value - place.value, here - lower) for place in places)
             if step == here - lower:
-                return None
-            followed = [place.coefficients - step * place.responses[:, column] for place in places]
+                return found
+            followed = [place.coefficients for place in places]
         elif here == lower:
-            return None
+            return found
         # Without a certified maximum at a place nothing bounds V there, and the last step is taken again.
         here = max(here - step, lower)
 
