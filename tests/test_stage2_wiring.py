@@ -715,36 +715,3 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
             assert any("the lattice refit's quadratic failed" in reason for reason in refusals)
         elif not first_certified:
             assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
-
-
-def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A seeded fit whose quadratic fails keeps the seed's reason and fits from the prior on the same lattice."""
-    from sv_pgs import scale_mixture_ep, stage2_wiring
-
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)
-    monkeypatch.setattr(stage2_wiring.warm_seeds, "warm_start", lambda seed, prior, *arguments: SimpleNamespace(
-        hyperparameters=scale_mixture_ep.initial_hyperparameters(prior), noise=1.0, mean=np.zeros(prior.variant_count),
-        note="the test's seed",
-    ))
-
-    engine = stage2_wiring.fit_full_data
-    calls = []
-
-    def fitting(**arguments):
-        calls.append(arguments)
-        assert len(calls) <= 2
-        if len(calls) == 1:
-            assert "starts" in arguments
-            raise np.linalg.LinAlgError("the seeded quadratic failed")
-        assert "starts" not in arguments
-        return engine(**arguments)
-
-    monkeypatch.setattr(stage2_wiring, "fit_full_data", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.0, 0.5))
-    fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5, seeds=[object()])
-    assert len(calls) == 2
-    assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
-    assert any("fitted from the prior: the seeded quadratic failed" in reason for reason in fitted.certificate.refusals)

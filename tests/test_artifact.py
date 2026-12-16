@@ -151,7 +151,7 @@ def test_the_sweeps_draws_are_saved_with_the_fixed_point_they_started_from(tmp_p
     generator = np.random.default_rng(5)
     law = SweepDraws(
         class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), log_density=np.log(np.full((1, 7), 1.0 / 7.0)),
-        log_variance_grid=np.linspace(-6.0, 2.0, 7), shift=generator.normal(size=rows), omega=generator.uniform(50.0, 100.0, rows),
+        log_variance_grid=np.linspace(-6.0, 2.0, 7),
         values=generator.normal(size=(rows, draws)).astype(np.float32),
     )
     save_model(tmp_path / "model", replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:])))

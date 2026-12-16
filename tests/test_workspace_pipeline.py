@@ -2837,8 +2837,8 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
 def _mixture_law(classes: np.ndarray, log_scale: np.ndarray, log_density: np.ndarray, grid: np.ndarray) -> SweepDraws:
     members = classes.shape[0]
     return SweepDraws(
-        class_index=classes, log_scale=log_scale, log_density=log_density, log_variance_grid=grid, shift=np.zeros(members),
-        omega=np.zeros(members), values=np.zeros((members, 4), dtype=np.float32),
+        class_index=classes, log_scale=log_scale, log_density=log_density, log_variance_grid=grid,
+        values=np.zeros((members, 4), dtype=np.float32),
     )
 
 

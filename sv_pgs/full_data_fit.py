@@ -3382,8 +3382,7 @@ def scoring_models(
             coefficient_mean, draws = oracle.gibbs(model, fit.hyperparameters[model], draw_count, seed_key(seed, model))
             law = SweepDraws(
                 class_index=class_index, log_scale=log_scale(prior, coefficients), log_density=class_log_density(prior, coefficients),
-                log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=fit.member_shift[:, model].copy(),
-                omega=fit.member_omega[:, model].copy(), values=draws,
+                log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), values=draws,
             )
             effects = np.column_stack([coefficient_mean, draws])
             if trait_type == TraitType.BINARY and oracle.sites[model] is not None:

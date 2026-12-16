@@ -44,7 +44,6 @@ from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.units import remove_tree
-from sv_pgs.warm_seeds import Seed, content_digest
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64
@@ -104,11 +103,7 @@ class FitRequest:
     record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
     what a restart goes on from (``units``: Stage 0 and its LD store, the band, the codes and the finished models) is kept in
     ``restart_dir``, by default ``work_dir``/restart, which a caller places outside any directory an edit can set aside
-    (a study's: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
-    ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
-    certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
-    identity names each seed's saved model (``Seed.digest``), so a completed model is never taken for the fit from
-    another start.
+    (a study's: the run's restart/<arm>).
 
     The fit has no measurement-object and no target-variance term: the measurement model enters as the records'
     ``log_variance_offset`` (and as the store's own recalibrated dosages), and every target is taken as measured
@@ -138,8 +133,6 @@ class FitRequest:
     # reliability); False, the simpler prior of the class densities, the frequency function and the reliability alone.
     annotated_prior: bool = True
     restart_dir: Path | None = None
-    # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
-    seeds: tuple[Seed | None, ...] | None = None
 
     def __post_init__(self) -> None:
         """Check every field's rank, kind, values and agreement, and only then convert.
@@ -226,11 +219,6 @@ class FitRequest:
                 if trait_type != TraitType.BINARY or not 0.0 < prevalence < 1.0:
                     raise InputError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
             set_field(self, "population_prevalence", prevalences)
-        if self.seeds is not None:
-            seeds = tuple(self.seeds)
-            if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
-                raise InputError("seeds needs one warm_seeds.Seed or None per model.")
-            set_field(self, "seeds", seeds)
         set_field(self, "store_columns", columns)
         set_field(self, "covariates", covariate_matrix)
         set_field(self, "targets", target_matrix)
@@ -257,8 +245,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     never taken from the older engine), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
-    form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
-    (``warm_seeds.content_digest``: a unit holds the fit from its start). The deployment prevalences are applied to the
+    form. The deployment prevalences are applied to the
     returned models later and are not part of it."""
     identity = {
         "source": code_digest(),
@@ -267,8 +254,6 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
-    if request.seeds is not None and any(seed is not None for seed in request.seeds):
-        identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
     return identity
 
 
@@ -277,7 +262,6 @@ def fit(request: FitRequest) -> FittedModel:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    seeds = request.seeds
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
@@ -294,7 +278,6 @@ def fit(request: FitRequest) -> FittedModel:
         annotated_prior=request.annotated_prior,
         restart=request.restart_dir,
         identity=identity,
-        seeds=seeds,
     )
     parts = certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)

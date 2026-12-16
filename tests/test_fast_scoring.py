@@ -382,7 +382,7 @@ def test_the_sweeps_draws_score_to_their_dense_reference():
     rows = base.store_rows.shape[0]
     law = SweepDraws(
         class_index=np.zeros(rows, dtype=np.int64), log_scale=np.full(rows, -4.0), log_density=np.log(np.full((1, 5), 0.2)),
-        log_variance_grid=np.linspace(-4.0, 2.0, 5), shift=np.zeros(rows), omega=np.full(rows, 40.0),
+        log_variance_grid=np.linspace(-4.0, 2.0, 5),
         values=random_generator.normal(size=(rows, 6)).astype(np.float32),
     )
     model = replace(base, posterior_draws=law, covariate_draws=np.repeat(base.alpha[:, None], 6, axis=1))

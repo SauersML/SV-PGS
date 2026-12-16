@@ -49,7 +49,7 @@ def _law(rows: int = 97, draws: int = 13) -> SweepDraws:
     generator = np.random.default_rng(1)
     return SweepDraws(
         class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows), log_density=np.log(np.full((2, 9), 1.0 / 9.0)),
-        log_variance_grid=np.linspace(-7.0, 1.0, 9), shift=generator.normal(0.0, 3.0, rows), omega=generator.uniform(20.0, 200.0, rows),
+        log_variance_grid=np.linspace(-7.0, 1.0, 9),
         values=generator.normal(size=(rows, draws)).astype(np.float32),
     )
 
@@ -62,7 +62,7 @@ def test_the_sweeps_draws_are_the_same_numbers_by_tile_by_subset_and_from_their_
     chosen = np.array([3, 40, 41, 96])
     part = law.subset(chosen)
     np.testing.assert_array_equal(part.tile(0, 4), whole[chosen])
-    np.testing.assert_array_equal(part.shift, law.shift[chosen])
+    np.testing.assert_array_equal(part.log_scale, law.log_scale[chosen])
     np.testing.assert_array_equal(np.asarray(law_from_arrays(law.kind, law.arrays())), whole)
     assert tile_rows(law, 1) == 1 and tile_rows(DenseDraws(whole), 8 * 13 * 5) == 5
 
@@ -71,7 +71,7 @@ def test_the_sweeps_draws_are_checked_when_they_are_made():
     arrays = _law().arrays()
     for name, wrong in (
         ("values", arrays["values"].astype(np.float64)), ("values", arrays["values"][:-1]), ("values", np.full_like(arrays["values"], np.nan)),
-        ("shift", arrays["shift"][:-1]), ("omega", -arrays["omega"]), ("class_index", arrays["class_index"] + 1), ("log_variance_grid", np.zeros(8)),
+        ("log_scale", arrays["log_scale"][:-1]), ("class_index", arrays["class_index"] + 1), ("log_variance_grid", np.zeros(8)),
     ):
         with pytest.raises(ValueError):
             SweepDraws(**{**arrays, name: wrong})

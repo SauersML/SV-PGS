@@ -68,7 +68,7 @@ def _prior_tables(directory: Path, trait: str) -> dict:
     count = index.shape[0]
     law = SweepDraws(
         class_index=index, log_scale=0.4 * np.log(lengths), log_density=np.log(np.full((3, 4), 0.25)), log_variance_grid=np.linspace(-10.0, -4.0, 4),
-        shift=np.zeros(count), omega=np.zeros(count), values=np.zeros((count, 4), dtype=np.float32),
+        values=np.zeros((count, 4), dtype=np.float32),
     )
     unit = np.ones(count)
     prior = prior_moments(SimpleNamespace(posterior_draws=law), unit)

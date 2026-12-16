@@ -5,7 +5,7 @@ and the scorer needs only one block's rows of every draw at a time:
 
 - ``DenseDraws``: a rows x K matrix (the full-data EP route's perturb-and-solve draws; the small-n routes').
 - ``SweepDraws``: the mean-field route's, its effects after evenly spaced Gibbs sweeps
-  (``full_data_fit._FullDataMeanField.gibbs``), with the learned prior and the fixed point the sweeps started from.
+  (``full_data_fit._FullDataMeanField.gibbs``), with the learned prior.
 
 Reproducibility. The sweeps' uniforms come from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random
 numbers: as easy as 1, 2, 3"), a counter-based generator: the 128-bit output is a fixed function of the key (the model's
@@ -134,17 +134,13 @@ class DenseDraws:
 @dataclass(frozen=True)
 class SweepDraws:
     """A mean-field model's draws: its effects after evenly spaced Gibbs sweeps (``values``, members x K, float32: its
-    rounding is far below the draws' own scatter). With them what a later fit starts from (``warm_seeds``) and the
-    prior's tables read: per member ``class_index`` and ``log_scale`` log u_j, per class the lattice's ``log_density``
-    (classes x nodes) on ``log_variance_grid``, and the fixed point the sweeps started from, each member's ``shift`` h
-    and ``omega`` ||x_j||^2 / sigma^2."""
+    rounding is far below the draws' own scatter), with the learned prior: per member ``class_index`` and ``log_scale``
+    log u_j, and per class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``."""
 
     class_index: I64Array
     log_scale: F64Array
     log_density: F64Array
     log_variance_grid: F64Array
-    shift: F64Array
-    omega: F64Array
     values: np.ndarray
     kind: str = "sweeps"
 
@@ -153,12 +149,10 @@ class SweepDraws:
         members = np.shape(self.class_index)
         if values.ndim != 2 or values.dtype != np.float32 or values.shape[:1] != members or not np.all(np.isfinite(values)):
             raise ValueError("the sweeps' draws must be a finite float32 [members, draws] matrix.")
-        if any(np.shape(getattr(self, name)) != members for name in ("log_scale", "shift", "omega")):
-            raise ValueError("log_scale, shift and omega need one entry per member.")
+        if np.shape(self.log_scale) != members:
+            raise ValueError("log_scale needs one entry per member.")
         if density.ndim != 2 or density.shape[1] != np.shape(self.log_variance_grid)[0] or int(np.max(self.class_index, initial=-1)) >= density.shape[0]:
             raise ValueError("log_density must be classes x nodes on log_variance_grid, with a row for every member's class.")
-        if not (np.all(np.isfinite(self.shift)) and np.all(np.isfinite(self.omega)) and np.all(np.asarray(self.omega) >= 0.0)):
-            raise ValueError("the fixed point's shifts must be finite and its precisions non-negative.")
 
     @property
     def shape(self) -> tuple[int, int]:
@@ -172,14 +166,11 @@ class SweepDraws:
 
     def subset(self, rows: np.ndarray) -> "SweepDraws":
         """The draws of ``rows`` (indices or a mask)."""
-        members = {name: np.asarray(getattr(self, name))[rows] for name in ("class_index", "log_scale", "shift", "omega", "values")}
+        members = {name: np.asarray(getattr(self, name))[rows] for name in ("class_index", "log_scale", "values")}
         return replace(self, **members)
 
     def arrays(self) -> dict[str, np.ndarray]:
-        return {
-            name: np.asarray(getattr(self, name))
-            for name in ("class_index", "log_scale", "log_density", "log_variance_grid", "shift", "omega", "values")
-        }
+        return {name: np.asarray(getattr(self, name)) for name in ("class_index", "log_scale", "log_density", "log_variance_grid", "values")}
 
     def __array__(self, dtype=None, copy=None) -> np.ndarray:
         return np.asarray(self.values, dtype=np.float64 if dtype is None else dtype)
