@@ -295,10 +295,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         draw_tolerance=np.full(1, 1.0 / draw_count),
         noise_gain=np.zeros(1),
         mean_error=np.zeros(1),
-        information_bound=np.zeros(1),
-        information_tolerance=np.zeros(1),
-        undecided_blocks=0,
-        negative_sites=np.zeros(1, dtype=np.int64),
         # p_eff = 0: there are no effects, so the prediction tolerance p_eff / K is 0 and the move is 0 with it.
         effective_effects=np.zeros(1),
         outer_iterations=np.zeros(1, dtype=np.int64),
@@ -561,10 +557,8 @@ def _band(
 
 
 def _fitted_cavity(fit: FullDataFit, model: int) -> Cavity:
-    """Model ``model``'s cavity at the fitted state: mean field's pseudo-likelihoods, or EP's own cavities."""
-    if fit.member_omega is not None:
-        return Cavity(precision=fit.member_omega[:, model], shift=fit.member_shift[:, model])
-    return Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model])
+    """Model ``model``'s cavity at the fitted state: mean field's pseudo-likelihoods."""
+    return Cavity(precision=fit.member_omega[:, model], shift=fit.member_shift[:, model])
 
 
 def _fit_group(
@@ -579,7 +573,6 @@ def _fit_group(
     draw_count: int,
     models: I64Array,
     trait_type: TraitType = TraitType.QUANTITATIVE,
-    inference: str = "mean_field",
     annotated_prior: bool = True,
     restart: RestartStore | None = None,
     group: str = "group",
@@ -721,7 +714,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     nodes, floor, top = _covering_lattice([stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)])
-    seeded = seeds is not None and inference == "mean_field" and not binary
+    seeded = seeds is not None and not binary
     if seeded:
         nodes = warm_seeds.seed_lattice([seeds[model] for model in genetic], nodes)
     prior = scale_mixture_prior(
@@ -776,10 +769,8 @@ def _fit_group(
             log("stage2 wiring: far field: reused its restart unit")
         kappa, kappa_error, pairs = json.loads((far_unit[0] / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
-    if not binary and inference == "mean_field":
-        # The summary band is the mean-field route's; EP runs over the samples, its windows cut at the LD extent read
-        # against the same kappa (``null_scale``). The band route's band is read from its restart unit where an earlier
-        # run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
+    if not binary:
+        # The band route's band is read from its restart unit where an earlier run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
         # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
         band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=False)
         laid_out = band_store is None
@@ -825,10 +816,9 @@ def _fit_group(
             covariates=covariates,
             # The dual solver reads the Grams' blocks and links only, never their metric's scale.
             grams=block_grams(statistics),
-            # The probes estimate the variance map's traces, which only the EP route reads: the mean-field route's
-            # responses are the dual solver's solves, so its iterates carry no probe columns (each solved to
-            # sqrt(eps) relative, draw_count of them per model, at every fixed point).
-            probe_count=draw_count if inference == "ep" else 0,
+            # The probes estimate the variance map's traces, which this fit doesn't read: its responses are the dual
+            # solver's solves, so its iterates carry no probe columns.
+            probe_count=0,
             seed=_seed(seed, 0),
             probe_sample_indices=training_columns if fitted_samples != store.n_samples else None,
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
@@ -840,7 +830,7 @@ def _fit_group(
             "starts": [entry.hyperparameters for entry in starting], "start_noise": np.array([entry.noise for entry in starting]),
             "start_mean": np.column_stack([entry.mean for entry in starting]),
         }
-        if mode_orders is not None and inference == "mean_field" and not binary:
+        if mode_orders is not None and not binary:
             # The seeded search's starts (``warm_seeds.start_components``): the mode seeds' in their order, which both arms
             # share, then the model's own seed's where it is none of them.
             records = int(np.asarray(table.variant_class).shape[0])
@@ -906,7 +896,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, **continuation) -> FullDataFit:
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, solver_band=fit_band, mode_orders=mode_orders,
+                sites=fit_sites, band=fit_band, solver_band=fit_band, mode_orders=mode_orders,
                 **continuation,
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
@@ -919,14 +909,12 @@ def _fit_group(
                 fit_band.release()
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, solver_band=fit_band, starts=fit.hyperparameters,
+                    sites=fit_sites, band=None, solver_band=fit_band, starts=fit.hyperparameters,
                     start_noise=fit.main_noise, start_mean=fit.member_mean,
                     mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
             return fit
 
-        # ``inference``'s fixed points: the mean-field route by default until the EP route (with its double loop, which
-        # passes the wiring store EP refused 59 of 65 calls on) is measured on bench-sim.
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
         # derived from the start's single-variant likelihoods only. Each model whose check passes is finished from the fit
         # as it stands; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
@@ -1081,7 +1069,6 @@ def fit_models(
     work_dir: Path,
     seed: int,
     draw_count: int,
-    inference: str = "mean_field",
     checkpoint_key: str | None = None,
     annotated_prior: bool = True,
     restart: RestartStore | None = None,
@@ -1091,9 +1078,7 @@ def fit_models(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> FittedModels:
-    """Every model of ``fit_model.fit``, a group at a time (``model_groups``; see the module docstring); ``inference``
-    names the fixed point (``full_data_fit.fit_full_data``): the mean-field route until the EP route (structured-genome's
-    genome-scale EP) is measured on bench-sim, which then replaces it.
+    """Every model of ``fit_model.fit``, a group at a time (``model_groups``; see the module docstring).
 
     Each model's completed fit is checkpointed on its own under ``checkpoint_key`` in ``restart`` (by default a store in
     ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
@@ -1157,7 +1142,6 @@ def fit_models(
                         draw_count,
                         group,
                         trait_types[first],
-                        inference,
                         annotated_prior,
                         restart,
                         group_dir.name,

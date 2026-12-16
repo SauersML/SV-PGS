@@ -120,7 +120,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
     def walking(prior, starts, oracle, working_bytes, tolerance):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", recorded)
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
@@ -132,7 +132,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
     assert continued[:2] == [True, False]
     assert not bool(walked.certificate["outer_criterion_met"][0])
     assert any(
-        "so it was fitted from the prior: the Newton-B step makes no certified progress at the EP fixed point (the test's)" in refusal
+        "so it was fitted from the prior: the Newton-B step makes no certified progress at the fixed point (the test's)" in refusal
         for refusal in walked.refusals
     )
     assert any("the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)
