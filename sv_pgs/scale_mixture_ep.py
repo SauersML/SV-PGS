@@ -3253,10 +3253,13 @@ def _lines(
 
 
 def _line_log_integrals(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float,
+    limits: F64Array,
 ) -> F64Array:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
-    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log.
+    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log. It raises where the objective
+    rises more than the direction's ``limits`` above ``value`` at a node: the integral is then another hill's, or the
+    local model's own (an indefinite C lets its quadratic climb without end), and x is no maximum along that line.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3306,6 +3309,8 @@ def _line_log_integrals(
             lows, highs, signs = intervals[column]
             halves = 0.5 * (highs - lows)
             points = points_of[column]
+            if np.max(evaluated[column]) - value > limits[column]:
+                raise FloatingPointError("the objective rises past its value at x along a direction by more than x has left to gain")
             with np.errstate(over="ignore", invalid="ignore"):
                 folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
                 kronrod_value = folded @ kronrod
@@ -3453,7 +3458,7 @@ def _laplace_corrections_once(
     standardized = _standardized(prior, log_smoothing, evidence.coefficients, cavity, working_bytes)
     if standardized is None:
         raise FloatingPointError("the Schur complement of -H is not positive definite at x")
-    value, terms, directions = standardized
+    value, terms, directions, gains = standardized
     corrections = np.zeros(directions.shape[1])
     order = np.argsort(-np.abs(terms))
     # Remaining sums from the smallest term up: the replaced set is the shortest prefix of ``order`` whose
@@ -3462,20 +3467,23 @@ def _laplace_corrections_once(
     replaced = order[: int(np.argmax(remaining <= 0.5 * tolerance))]
     share = 0.5 * tolerance / max(replaced.shape[0], 1)
     if replaced.shape[0]:
-        corrections[replaced] = _line_log_integrals(prior, log_smoothing, evidence.coefficients, directions[:, replaced], value, cavity, working_bytes, share)
+        corrections[replaced] = _line_log_integrals(
+            prior, log_smoothing, evidence.coefficients, directions[:, replaced], value, cavity, working_bytes, share, gains[replaced] + tolerance,
+        )
     return corrections, terms, directions
 
 
 def _standardized(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int
-) -> tuple[float, F64Array, F64Array] | None:
-    """(penalized value, Tierney-Kadane terms, standardized directions) at x: the eigenvectors of -H's Schur
+) -> tuple[float, F64Array, F64Array, F64Array] | None:
+    """(penalized value, Tierney-Kadane terms, standardized directions, remaining gains) at x: the eigenvectors of -H's Schur
     complement on the complement of the profiled null space, each moved with the null coordinates' first-order
     response and scaled to unit curvature, and each one's O(1) term k4/8 + 5 k3^2/24 from exact third and fourth
-    derivatives. None where the Schur complement is not positive definite (x is not inside a basin)."""
+    derivatives. A direction's remaining gain is the quadratic model's, (g'b)^2 / 2 at unit curvature: zero at a
+    maximum. None where the Schur complement is not positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, _gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+    value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
     negative = -hessian
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
@@ -3492,23 +3500,26 @@ def _standardized(
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
     directions = moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
     third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions
+    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, 0.5 * np.square(directions.T @ gradient)
 
 
 def _correction_value(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, count: int, share: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, count: int, share: float, tolerance: float
 ) -> float | None:
     """The corrections' sum at x with the ``count`` largest terms replaced (``_corrected``'s rule at a fixed count),
-    each line integral resolved to ``share`` in its log; None where x is not inside a basin or an integral fails."""
+    each line integral resolved to ``share`` in its log, on a line that rises at most V's ``tolerance`` past x's own
+    remaining gain; None where x is not inside a basin or an integral fails."""
     standardized = _standardized(prior, log_smoothing, coefficients, cavity, working_bytes)
     if standardized is None:
         return None
-    value, terms, directions = standardized
+    value, terms, directions, gains = standardized
     if count == 0:
         return 0.0
     chosen = np.argsort(-np.abs(terms))[:count]
     try:
-        return float(np.sum(_line_log_integrals(prior, log_smoothing, coefficients, directions[:, chosen], value, cavity, working_bytes, share)))
+        return float(np.sum(_line_log_integrals(
+            prior, log_smoothing, coefficients, directions[:, chosen], value, cavity, working_bytes, share, gains[chosen] + tolerance,
+        )))
     except FloatingPointError:
         return None
 
@@ -3566,7 +3577,9 @@ def _correction_slopes(
             # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
             slopes[position], errors[position] = 0.0, np.inf
             continue
-        centre = _correction_value(view, weights, evidence.coefficients, cavity, working_bytes, count, share)
+        # The tolerance V itself was corrected to (``_corrected``'s split of it).
+        tolerance = 2.0 * count * evidence.replaced_share
+        centre = _correction_value(view, weights, evidence.coefficients, cavity, working_bytes, count, share, tolerance)
         if centre is None:
             slopes[position], errors[position] = 0.0, np.inf
             continue
@@ -3575,7 +3588,7 @@ def _correction_slopes(
             for multiple in (-1.0, -0.5, 0.5, 1.0):
                 length = multiple * step
                 values[multiple] = _correction_value(
-                    view, weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], cavity, working_bytes, count, share
+                    view, weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], cavity, working_bytes, count, share, tolerance
                 )
             if all(values[multiple] is not None for multiple in values):
                 differences = [(values[1.0] - values[-1.0]) / (2.0 * step), (values[0.5] - values[-0.5]) / step]
