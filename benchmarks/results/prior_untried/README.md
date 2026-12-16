@@ -43,6 +43,38 @@ criterion itself rejects the SVs' own density. The criterion over the whole rang
 **What was known before.** On 14 seeds of `sv_10_often` the default prior and one density give the same r2 to five decimals in most traits, and most of
 those fits name a weight that was never tried. No fit with the change had been made.
 
+**Added on 2026-12-16, before any of these fits was read.** In 47 converged default fits of `sv_10` and `sv_10_often`, the weights that were never tried
+are those of the annotations and no others. The first search, which has no annotations, did try the classes' weights and left them at infinity. So the change
+can switch on annotations in such fits, but it gives the SVs' own density no new chance. The rule and the prediction stay as they were.
+
+## The second part: is one try in the middle enough?
+
+A weight at infinity is tried once, in the middle of its range, and only where the Laplace form of the criterion V is already above its value at infinity.
+On 16 traits of `sv_10_often` (seeds 0 to 15), fitted with the change, V is calculated for each weight that ended at infinity: at 17 places from one end of
+the range to the other, and at two beyond the upper end. The other weights and the fixed point are held. `range.tsv` will hold every value.
+
+| What is found | What follows |
+|---|---|
+| In more than one of ten weights V is higher somewhere than at infinity, by more than the fit's tolerance, and the middle misses it | a weight has to be tried where V is highest |
+| The middle is higher, but its Laplace form is not | the Laplace form may not decide whether a weight is tried |
+| V differs from its value at infinity at the upper end | the range ends too early |
+| V is higher than at infinity for the SVs with a weight of their own, but not with the one that all classes share (below) | each class gets its own weight |
+| None of these | the criterion itself prefers one density. Then the SVs' own density has to come from another kind of prior and not from the search |
+
+**Expected.** Take a weight l on one direction, with penalty l s x^2 / 2 and a log likelihood g x - a x^2 / 2, and let z^2 = g^2 / a. V is highest at
+l s = a / (z^2 - 1), if z^2 > 1, and is (z^2 - 1 - log z^2) / 2 above its value at infinity. The middle of the range is about l s = a, where V is higher
+than at infinity once z^2 > 2 log 2. So with one direction the middle misses at most .03 nats. The best place is above the middle where the signal is weak
+(z^2 < 2), as in a class with few records. Only a penalty on many unequal directions can hide more. We expect that the middle misses a gain in at most one of
+ten weights, and that V at the upper end is that at infinity.
+
+**One weight for all classes.** How far a class's density may be shifted or widened against the common one is held by a single weight for all classes
+together. In V, freeing a weight l costs log(1 + a / l) / 2 for each direction with curvature a. The other classes have thousands of records, so their a is
+large, and at the weight that the SVs need they pay for a freedom they don't use. On the same 16 fits V is therefore also calculated with one weight for each
+class, over the same places, the others at infinity. At infinity both forms are the same model.
+
+**Expected.** With a weight of their own, V is higher for the SVs than at infinity in at least half of the 16 traits. With the shared weight it is in fewer
+than a quarter.
+
 ## What this can't show
 
 - That these curves are learned as well as they could be. It only asks whether they are tried.
