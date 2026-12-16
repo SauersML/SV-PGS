@@ -202,9 +202,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('store_converter.py', '_round_dosages'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', '_probability_gaps'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', 'TWO_DECIMAL_UNIT_MILLI'): ('spec', frozenset({10}), 'one unit of a value written to 2 decimals, in thousandths: Beagle 5 writes DS and GP to 2 decimals'),
-    ('sv_fusion.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
-    ('sv_fusion.py', 'MINIMUM_CALIBRATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
-    ('sv_fusion.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
+    ('sv_pairs.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
+    ('sv_pairs.py', 'MINIMUM_CORRELATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
+    ('sv_pairs.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
@@ -242,7 +242,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): (frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
     ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): (frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
     ('annotation_design.py', 'spline_basis'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
-    ('sv_fusion.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'fusion acceptance: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
+    ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
 

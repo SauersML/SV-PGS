@@ -116,6 +116,7 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
                              log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
                              weights=np.array([.999, .001]), key=(1, 2), draw_count=1)
     center = np.array([.001])
-    variance, positive = law.marginal_summary(0, 1, center)
+    variance, positive, negative = law.marginal_summary(0, 1, center)
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
+    np.testing.assert_allclose(negative, 1. - positive)
