@@ -169,7 +169,8 @@ loop's own endings do not bound a walk outside every basin: the whole-genome arm
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget."""
+and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
+stays within their errors of the place it last rose to."""
 
 
 @dataclass(frozen=True)
@@ -4593,6 +4594,11 @@ def hyper_step(
     # The weights, evidence and check before a band move (below), until the check after it has judged it.
     band: tuple[F64Array, _Evidence, _Stationarity] | None = None
     recheck_structure = False
+    # The highest V the search was certified to have reached. V is read again at a place it moved to, and a second reading can
+    # lie below the first by more than their errors: judged from the last reading alone, moves can then all rise while the
+    # search goes round. A move has to rise above this too, and V is bounded, so the search ends. Two readings that agree
+    # within their errors never come to this: the second one's upper bound is above it.
+    reached = -np.inf
     while not released:
         interior = (weights > lower) & (weights < upper)
         check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance)
@@ -4606,6 +4612,8 @@ def hyper_step(
                 break
             band = None
         moved = check.better
+        if moved is not None and not moved[1].value - moved[1].error > reached + tolerance:
+            break
         structural_retry = False
         if moved is None and check.gain <= tolerance:
             if not recheck_structure:
@@ -4646,13 +4654,15 @@ def hyper_step(
                 # The gain's lower bound (both values at their certified bounds, as ``_stationarity``'s better side) must
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
                 # gain per move bounds the number of moves by V's range, so the search ends.
-                if trial is not None and trial.value - trial.error > evidence.value + evidence.error + tolerance:
+                least = -np.inf if trial is None else trial.value - trial.error
+                before = max(evidence.value + evidence.error, reached)
+                if least > before + tolerance:
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and trial is not None and trial.value - trial.error > evidence.value + evidence.error:
+                if step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4660,6 +4670,7 @@ def hyper_step(
         if moved is None:
             break
         weights, evidence = moved
+        reached = max(reached, evidence.value - evidence.error)
         if check.better is None and not structural_retry:
             recheck_structure = True
             continue
@@ -5084,6 +5095,15 @@ def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Ar
     return gain, abs(end_correction) + start.error + end.error
 
 
+def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
+    """The gain that may be left at ``state``: ``predicted``, from V there to the end of the weights' search, the model's
+    measured error on such a prediction, and what more work can lower. Infinite where that end lies below the state for
+    certain: the search began at the state, so it did not end at the maximum of V's model, and a fall bounds no gain."""
+    if predicted + state.error + step.evidence_error < -tolerance:
+        return np.inf
+    return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move whose realized gain is ``gain`` with ``resolution`` (``_path_gain``: both states' errors) raises
     V(rho) by more than ``tolerance`` at its lower bound.
@@ -5280,6 +5300,10 @@ def fit_hyperparameters(
     # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
     # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
+    # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
+    # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
+    # not move at all, and a search that takes such a step after every refused trial would never use up its trials.
+    risen: list[tuple[float, float, int]] = [(-np.inf, 0.0, 0)] * count
     # The certified state a polish left where x's decrement was within half its error. A walk that finds no basin
     # again ends there, as a stalled release ends at its anchor, rather than returning the uncertified departure.
     departures: list[tuple | None] = [None] * count
@@ -5439,8 +5463,8 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
-        remaining = predicted + fixed + resolvable
-        if not (predicted + fixed < tolerance < remaining) or not 0.0 < resolvable < np.inf:
+        remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
+        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
             return state, step, predicted, remaining
         theta = (tolerance - predicted - fixed) / resolvable
         if state.tail > 0.0:
@@ -5474,7 +5498,7 @@ def fit_hyperparameters(
                 # further, to the resolution their share asks (a continued search, warm from these weights).
                 weight_tolerances[model] = min(weight_tolerances[model], share)
         predicted = step.evidence - state.value
-        return state, step, predicted, predicted + fixed + state.tail + state.error + step.evidence_error + step.stationarity_gain
+        return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
@@ -5553,6 +5577,14 @@ def fit_hyperparameters(
             uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
                         "planned twice from one state")
             return None
+        if state.polished and np.isfinite(state.offset):
+            level, (highest, known, rounds) = state.value + state.offset, risen[model]
+            risen[model] = (level, state.error, 0) if level - highest > state.error + known else (highest, known, rounds + 1)
+            if remaining > tolerance and risen[model][2] >= EB_STALL_TRIALS:
+                histories[model].append(float(remaining))
+                uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
+                            f"no certain rise of V over {EB_STALL_TRIALS} polished places")
+                return None
         histories[model].append(float(remaining))
         released = frozenset(
             int(position) for position in np.flatnonzero(np.isfinite(step.hyperparameters.log_smoothing) & ~np.isfinite(hyperparameters[model].log_smoothing))
@@ -5783,7 +5815,7 @@ def fit_hyperparameters(
                             iterations[model] += 1
                             progressed(model)
                             continue
-                        measured = entry.predicted + remainders[model] + unjudged[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
+                        measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
