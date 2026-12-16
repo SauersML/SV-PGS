@@ -41,7 +41,6 @@ import json
 import os
 import threading
 import time
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -552,7 +551,7 @@ def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
     values = np.empty(shape, dtype=np.float32)
     if broker is not None:
         lease = broker.reserve(HOST, int(values.nbytes), "a Stage 0 Gram block")
-        weakref.finalize(values, lease.release)
+        lease.release_with(values)
     return ld.read_gram(block, values) if kind == "within" else ld.read_adjacent(block + 1, values)
 
 

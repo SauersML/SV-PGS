@@ -17,6 +17,7 @@ import ctypes
 import platform
 import sys
 import threading
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -57,6 +58,12 @@ class Lease:
     def release(self) -> None:
         self.broker._release(self)
 
+    def release_with(self, owner: Any) -> None:
+        """Release this lease once ``owner`` is freed. Its finalizer holds the lease weakly: a lease holds its ledger, and the ledger
+        every cache by its ``evict``, which often leads back to ``owner``, so a finalizer that held the lease would keep them all for
+        good. A live lease is held by its ledger."""
+        weakref.finalize(owner, _release_held, weakref.ref(self))
+
     @contextmanager
     def in_use(self) -> Iterator["Lease"]:
         """While inside, a cache lease is not evicted: its holder is reading what it holds."""
@@ -73,6 +80,12 @@ class Lease:
 
     def __exit__(self, *_exc: object) -> None:
         self.release()
+
+
+def _release_held(lease: weakref.ref[Lease]) -> None:
+    held = lease()
+    if held is not None:
+        held.release()
 
 
 @dataclass

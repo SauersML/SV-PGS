@@ -787,7 +787,7 @@ class _FullDataMeanField:
                 + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * self.sample_count
             )
             lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
         # update. Every metric-bound array (the projector, the column squares, the projected targets, the panel Grams)
@@ -1050,7 +1050,7 @@ class _FullDataMeanField:
         """``state``'s arrays charged to the ledger for as long as the state lives."""
         if self._broker is not None:
             lease = self._broker.reserve(HOST, state.nbytes, "a mean-field model snapshot")
-            weakref.finalize(state, lease.release)
+            lease.release_with(state)
         return state
 
     def _state(self, model: int) -> _ModelState:
