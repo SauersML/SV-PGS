@@ -4,8 +4,8 @@ Nothing here is needed to use the package. Run a benchmark from a checkout, as `
 docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
 `uv run --with msprime` for the simulated cohorts.
 
-`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from and checks each against the one our
-results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and Beagle with its genetic map, and
+checks each against the one our results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
 
 | Question | Where | Data |
 |---|---|---|
