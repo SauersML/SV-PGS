@@ -12,7 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit, restart_store, stage2_wiring
+from sv_pgs import fit_model, full_data_fit, restart_store, stage2_wiring
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import compute_genotype_statistics
@@ -223,12 +223,14 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's eighth call; its
-    restart store is pushed to a mirror and restored into a fresh run directory, where the same request runs again in a
-    fresh work directory: Stage 0, the far field and the band are read, not made, and the fit is the undisturbed one to
-    the last bit. (Continued from its best state alone, a fit stopped at the eighth call ended at another optimum, its
-    coefficients correlating 0.998 with these; stopped before the eighth, it still ended here.) A third run finds the
-    completed model checkpointed, and a fit whose engine changed is made again with the change logged."""
+    """A request of one model on the band route is preempted at its oracle's eighth call; its restart store is pushed to a
+    mirror and restored into a fresh run directory, where the same request runs again in a fresh work directory: Stage 0,
+    the far field and the band are read, not made, and the fit is the undisturbed one to the last bit. A third run finds
+    the completed model checkpointed, and a fit whose engine changed is made again with the change logged.
+
+    The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here. The eighth call is
+    late enough: continued from its best state alone, a fit stopped there ended at another optimum, one stopped earlier
+    still at this one."""
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
     from tests.test_full_data_fit import _store
@@ -237,16 +239,15 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     samples = store.n_samples
     training = (np.arange(samples) < samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
-    identity = facts({"source": "engine", "problem": "synthetic"})
 
-    def fit(run: Path, work: str, named: dict[str, str] = identity):
+    def fit(run: Path, work: str):
         (run / work).mkdir(parents=True)
-        return stage2_wiring.fit_models(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.column_stack([np.ones(samples), covariate]),
-            covariate_columns=np.ones((1, 2), dtype=bool), targets=np.where(training, targets[:, None], 0.0), training=training,
-            trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=run / work, seed=5, draw_count=16,
-            checkpoint_key=unit_key(named), restart=RestartStore(run / "restart" / "snv"), identity=named, store_key="store",
-        )
+        return fit_model.fit(fit_model.FitRequest(
+            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
+            covariate_columns=np.ones((1, 1), dtype=bool), targets=targets[:, None], training=training, model_names=("trait",),
+            trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{row}" for row in range(samples)), log_variance_offset=None,
+            budget=_budget(), work_dir=run / work, restart_dir=run / "restart" / "snv", seed=5,
+        ))
 
     reference = fit(tmp_path / "reference", "work")
     original_call = full_data_fit._FullDataMeanField.__call__
@@ -278,10 +279,11 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
         assert message in messages
     np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
     np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
-    assert resumed.certificate.refusals == reference.certificate.refusals
+    assert resumed.refusals == reference.refusals
     # The group is checkpointed: its Stage 0, far field and band are released, its checkpoint kept.
     second = RestartStore(tmp_path / "second" / "restart" / "snv")
-    assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 1]
+    assert [kind for kind in restart_store.KINDS if second.units(kind)] == ["checkpoints"]
+    ((checkpoint, _record),) = second.units("checkpoints")
 
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("fitted a checkpointed group again"))
     again = fit(tmp_path / "second", "third-work")
@@ -295,8 +297,9 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
 
     monkeypatch.setattr(stage2_wiring, "_fit_group", covariates_alone)
     capsys.readouterr()
-    edited = facts({"source": "edited engine", "problem": "synthetic"})
-    fit(tmp_path / "second", "edited-work", edited)
+    monkeypatch.setattr(fit_model, "code_digest", lambda: "edited engine")
+    fit(tmp_path / "second", "edited-work")
     assert "restart store: checkpoints of request made again: source changed since unit" in capsys.readouterr().err
-    assert [path.name for path, _record in second.units("checkpoints")] == [unit_key(edited)]
+    ((remade, _record),) = second.units("checkpoints")
+    assert remade.name != checkpoint.name
     store.close()
