@@ -54,7 +54,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, WarmStart, facts, load_statistics, save_statistics, unit_key,
+    REQUEST, CodeCache, RestartStore, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.step_code import unit_digests
@@ -581,7 +581,6 @@ def _fit_group(
     restart: RestartStore | None = None,
     group: str = "group",
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     evaluation: GroupEvaluation | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
@@ -607,11 +606,10 @@ def _fit_group(
       model's own seed's, the ridge start and that many orders (``full_data_fit._mode_mixture``).
     - ``evaluation``: the rows the EB monitor scores (``eb_monitor``). Nothing of the fit reads them, and a Stage 0 reused
       from its restart unit leaves them unscored.
-    - ``restart``: Stage 0, the far-field scale, the band, the codes and each model's best state are units of ``group``
+    - ``restart``: Stage 0, the far-field scale, the band and the codes are units of ``group``
       there, each reused where its key matches (``restart_store``). A ``store_key`` of None keys them to this call alone."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
-    request_key = request_key if request_key is not None else uuid.uuid4().hex
     # No variant is filtered by rarity or any threshold. Only a derived bound may leave one out.
     config = ModelConfig(minimum_minor_allele_frequency=0.0)
     binary = trait_type == TraitType.BINARY
@@ -901,7 +899,6 @@ def _fit_group(
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                 inference=inference, sites=fit_sites, band=None, null_scale=kappa, monitor=watched, mode_orders=mode_orders,
-                warm_start=WarmStart(restart, group, request_key),
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
@@ -929,10 +926,9 @@ def _fit_group(
                     position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
                     for position, entry in enumerate(starting)
                 }
-                # Not from the restart store's states either: the seeded fit kept its own there, under this prior's key. The
-                # seeded search keeps its mode starts.
+                # The seeded search keeps its mode starts.
                 modes = {} if mode_orders is None else modes
-                fit = solve(fit_prior, on_band, warm_start=None, **modes)
+                fit = solve(fit_prior, on_band, **modes)
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
@@ -1089,7 +1085,6 @@ def fit_models(
     restart: RestartStore | None = None,
     identity: Mapping[str, str] | None = None,
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
@@ -1168,7 +1163,6 @@ def fit_models(
                         restart,
                         group_dir.name,
                         store_key,
-                        request_key,
                         None if seeds is None else [seeds[int(model)] for model in group],
                         group_evaluation,
                         **({} if mode_orders is None else {
@@ -1186,7 +1180,7 @@ def fit_models(
                     # Each model's share of its group's time, so the shares sum to the fit's.
                     save_checkpoint(checkpoint, fit, checkpoint_key, elapsed / group.shape[0])
             log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
-        # Its models are checkpointed: no restart reads the group's Stage 0, band, codes or EB starts again.
+        # Its models are checkpointed: no restart reads the group's Stage 0, band or codes again.
         restart.release(group_dir.name)
         # The group's Stage 0 LD blocks and band (its projected Grams, O(p x block cap) bytes on disk) are read by no
         # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work

@@ -806,7 +806,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
         if len(calls) == 1:
             assert "starts" in arguments
             raise np.linalg.LinAlgError("the seeded quadratic failed")
-        assert "starts" not in arguments and arguments["warm_start"] is None
+        assert "starts" not in arguments
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)

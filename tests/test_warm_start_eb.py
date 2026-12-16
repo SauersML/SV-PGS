@@ -138,18 +138,17 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
     assert np.all(np.isfinite(scores)) and float(np.std(scores)) > 0.0
 
 
-def test_a_seed_keys_the_completed_models_but_not_the_starts_a_retry_resumes(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The seeds name the fit's checkpoints (a completed model is the fit from its start), not the restart store's
-    empirical Bayes starts (``request_key``), which a preempted fit resumes whatever seed its retry chose; a request
-    whose every seed is None keeps the cold fit's identity."""
+def test_a_seed_keys_the_completed_models(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The seeds name the fit's checkpoints (a completed model is the fit from its start); a request whose every seed is
+    None keeps the cold fit's identity."""
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    keys: list[tuple[str, str]] = []
+    keys: list[str] = []
 
     class _Keyed(Exception):
         pass
 
     def keyed(**keywords):
-        keys.append((keywords["checkpoint_key"], keywords["request_key"]))
+        keys.append(keywords["checkpoint_key"])
         raise _Keyed
 
     monkeypatch.setattr(fit_model, "fit_models", keyed)
@@ -158,8 +157,8 @@ def test_a_seed_keys_the_completed_models_but_not_the_starts_a_retry_resumes(arm
             fit_model.fit(fit_model.FitRequest(
                 **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_keys"), seeds=chosen,
             ))
-    (cold_checkpoint, cold_request), (seeded_checkpoint, seeded_request) = keys
-    assert seeded_checkpoint != cold_checkpoint and seeded_request == cold_request
+    cold, seeded = keys
+    assert seeded != cold
     unseeded = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_keys"), seeds=(None,),
     )
