@@ -425,7 +425,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
     work_dir.mkdir(exist_ok=True)
-    log(f"fit: working in {work_dir}")
+    log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
         model = fit(
             FitRequest(
