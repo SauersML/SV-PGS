@@ -131,7 +131,11 @@ Points to know:
   `converged` says, per model, whether every stage of its fit reached its own stopping criterion, which does not include
   the numerical error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not
   its solution, and both variances are NaN, so no interval can be made from them; `fit` and `score` both print a warning
-  with the reason and the stage.
+  with the reason and the stage. Where it is true, the fit converged at the place it reached, which need not be the best
+  one. Each part of the prior, such as an annotation, starts switched off, and its penalty weight can release it.
+  `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release: it says nothing about
+  these parts, and the same warning gives the count. A try is one look at the middle of a weight's range, not a search over
+  it, so a part that was tried and stayed off can still have something to add.
 - **Models saved before `model.json` had `noise_variance_of`.** Their `predictive_variance` is wrong for a quantitative
   trait whose fit found several modes. `uv run python tools/correct_noise.py MODEL CORRECTED` writes a corrected copy.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
