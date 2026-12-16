@@ -7,6 +7,7 @@ around ``full_data_fit.fit_models``; the driver's own accuracy is tested with it
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -396,6 +397,21 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=float(np.max(rounding)))
     assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
     assert len(driver.calls) == 1
+
+
+def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+
+    def busy(path: Path) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr(fit_model.shutil, "rmtree", busy)
+    with pytest.raises(OSError, match="Directory not empty"):
+        fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
+    assert load_model(tmp_path / "model").model_names == cohort.model_names
 
 
 @pytest.mark.parametrize("change, message", [

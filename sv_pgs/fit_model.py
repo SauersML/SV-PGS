@@ -441,6 +441,6 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
                 seed=cohort_seed(store_path, research_ids),
             )
         )
+        save_model(target, model)
     finally:
         shutil.rmtree(work_dir)
-    save_model(target, model)
