@@ -229,8 +229,8 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
         yield
 
 
-def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[float], seeds: int) -> list[Path]:
-    return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in range(seeds)]
+def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[float], seeds: list[int]) -> list[Path]:
+    return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in seeds]
 
 
 @dataclass(frozen=True)
@@ -584,7 +584,7 @@ def main() -> None:
     fit.add_argument("--train-seed", type=int, default=0)
     fit.add_argument("--scenarios", nargs="+", choices=traits.SCENARIOS, required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
-    fit.add_argument("--seeds", type=int, default=5)
+    fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
     fit.add_argument("--out", type=Path, required=True)
     commands.add_parser("table").add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
