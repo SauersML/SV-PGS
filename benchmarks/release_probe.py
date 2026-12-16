@@ -14,7 +14,7 @@ Last, Newton from that state with the weights held and B taken again at every st
 does not rise: if it settles, the state is no harder than its steps, and what does not settle is the outer loop's control.
 
 With ``--refusals N`` the fit runs on instead until its Nth state without a certified value. Every state says which test it failed,
-and every step what the quadratic model promised for it.
+and every step what the quadratic model promised for it. ``--start`` and ``--width`` are ``scale_fit``'s.
 
 With ``--steps N`` the first N steps the outer loop refuses are solved again from the state they left, at fractions of their length:
 the evidence at each one's own fixed point beside the loop's own test, the mean of the slopes at both ends. A step that passes when it
@@ -408,6 +408,8 @@ def main() -> None:
     parser.add_argument("--calls", type=int, default=12)
     parser.add_argument("--refusals", type=int)
     parser.add_argument("--steps", type=int)
+    parser.add_argument("--start", type=float, default=1.0)
+    parser.add_argument("--width", type=float)
     parser.add_argument("--path", type=float, nargs="*", metavar="FRACTION")
     parser.add_argument("--searches", type=Path, help="the folder for the last search's saved states")
     given = parser.parse_args()
@@ -472,7 +474,7 @@ def main() -> None:
     else:
         stage2_wiring.GramBand = Band
         full_data_fit._FullDataMeanField.__call__ = watched
-    scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None, "samples")
+    scale_fit.fit(given.folder, given.out, given.people, "quantitative", given.start, None, "samples", width=given.width)
     print(f"PROBE never reached: the fit ended after {solved[0]} fixed points at a finite weight", flush=True)
 
 

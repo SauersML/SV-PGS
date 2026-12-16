@@ -5,7 +5,8 @@
     python -m benchmarks.scale_fit compare OUT_A OUT_B
 
 ``fit`` trains on the cohort's first ``--people`` training people through the command line's own entry and scores the test
-people. ``--start`` multiplies the moment start's prior variance, for a second starting point. ``--route`` says where a
+people. ``--start`` multiplies the moment start's prior variance and ``--width`` replaces its log-normal's width, in steps of
+the lattice, for a second starting point. ``--route`` says where a
 quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``--cap`` is
 the widest LD block, in variants, where the machine would allow a wider one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. The progress log on stderr holds the times by phase.
@@ -35,7 +36,7 @@ def cohort(folder: Path, arguments) -> None:
     print(f"store written in {time.time() - started:.0f} s", flush=True)
 
 
-def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None) -> None:
+def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None) -> None:
     from sv_pgs import full_data_fit, stage2_wiring
     from sv_pgs.artifact import load_model
     from sv_pgs.cli import main
@@ -61,6 +62,21 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     np.savez(out / "test.npz", sample_indices=test, covariates=covariates[test], covariate_names=people["covariate_names"])
     moments = full_data_fit.moment_starts
     full_data_fit.moment_starts = lambda *given: [replace(moment, mean_variance=start * moment.mean_variance) for moment in moments(*given)]
+    if width is not None:
+        begin = full_data_fit.initial_hyperparameters
+
+        def narrower(prior, mean_variance):
+            nodes = prior.log_variance_grid
+            deviation = width * (nodes[1] - nodes[0])
+            # A log-normal's mean is e^(centre + deviation^2 / 2).
+            quadratic = -0.5 * np.square((nodes - np.log(mean_variance) + 0.5 * deviation**2) / deviation)
+            hyperparameters = begin(prior, mean_variance)
+            coefficients = np.zeros_like(hyperparameters.coefficients)
+            coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (quadratic - quadratic.mean())
+            print("START", json.dumps({"mean_variance": float(mean_variance), "width": width}), flush=True)
+            return replace(hyperparameters, coefficients=coefficients)
+
+        full_data_fit.initial_hyperparameters = narrower
     measured = stage2_wiring.pass_costs
 
     def forced(*given) -> tuple[float, float]:
@@ -85,7 +101,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     model = load_model(out / "model")
     report = {
-        "people": count, "trait": trait, "route": route, "start": start, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "people": count, "trait": trait, "route": route, "start": start, "width": width, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
         "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
         "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
         "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
@@ -131,6 +147,7 @@ if __name__ == "__main__":
     fitting.add_argument("--people", type=int, required=True)
     fitting.add_argument("--trait", choices=["quantitative", "binary"], default="quantitative")
     fitting.add_argument("--start", type=float, default=1.0)
+    fitting.add_argument("--width", type=float)
     fitting.add_argument("--heritability", type=float)
     fitting.add_argument("--route", choices=["samples", "band"], required=True)
     fitting.add_argument("--cap", type=int)
@@ -141,6 +158,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width)
     else:
         compare(given.left, given.right)
