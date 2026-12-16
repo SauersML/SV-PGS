@@ -2,14 +2,16 @@
 
 ``acceptance`` certifies a returned state: its outer criterion met, no unresolved returned state, no open quadrature
 check. A model that misses certification is still scored and reported, since held-out accuracy measures it whatever its
-convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model that cannot be scored:
-non-finite or non-positive scoring parameters, or a group whose fit failed and returned its covariates alone.
+convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
+returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
 
 from collections.abc import Sequence
 
 import numpy as np
+
+from sv_pgs.data import InputError
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -35,7 +37,7 @@ def acceptance(model) -> dict:
         issues.append({"code": code, "severity": severity, "detail": detail})
 
     for key, required in (("outer_criterion_met", True),
-                          ("budget_unresolved", False), ("restored_best", False)):
+                          ("budget_unresolved", False), ("restored_best", False), ("far_field_scale", False)):
         if key not in terms:
             issue("missing_" + key, "fatal", "Returned-state diagnostic is absent")
             continue
@@ -51,7 +53,7 @@ def acceptance(model) -> dict:
             issue("invalid_trial_count", "fatal", "Invalid unresolved-trial history")
         elif np.any(values):
             issue("unresolved_trials", "info", "Some refused trial states had no fixed point")
-    for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move"):
+    for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move", "far_field"):
         if key in terms and not np.all(np.isfinite(terms[key])):
             issue(key, "fatal", "Non-finite returned-state diagnostic")
     for reason in model.refusals:
@@ -61,29 +63,18 @@ def acceptance(model) -> dict:
             issue("quadrature_unresolved", "fatal", reason)
         else:
             issue("fit_note", "info", reason)
-    for scoring in model.scoring:
-        for name in ("coefficients", "signed_means", "signed_scales", "alpha"):
-            if not np.all(np.isfinite(getattr(scoring, name))):
-                issue("nonfinite_" + name, "fatal", "Invalid scoring parameters")
-        if np.any(np.asarray(scoring.signed_scales) <= 0):
-            issue("invalid_scale", "fatal", "Scoring scales must be positive")
     issue("approximate_inference", "info", "Local numerical acceptance does not establish posterior coverage or an exact evidence bound")
     return {"schema": "svpgs-acceptance-v1", "accepted": not any(i["severity"] == "fatal" for i in issues),
             "deployment_validated": False, "issues": issues}
 
 
-UNSCORABLE = frozenset({"fit_failed", "nonfinite_coefficients", "nonfinite_signed_means", "nonfinite_signed_scales",
-                        "nonfinite_alpha", "invalid_scale"})
-"""The fatal codes under which a model has no score: every other fatal code leaves it uncertified but scored."""
-
-
 def unscorable_codes(decision: dict) -> list[str]:
-    """The fatal codes of an ``acceptance`` verdict that stop the model being scored."""
-    return sorted({i["code"] for i in decision["issues"] if i["severity"] == "fatal" and i["code"] in UNSCORABLE})
+    """The codes of an ``acceptance`` verdict that stop the model being scored: every other fatal code leaves it
+    uncertified but scored."""
+    return sorted({i["code"] for i in decision["issues"]} & {"fit_failed"})
 
 
 def require_scorable(model) -> None:
     codes = unscorable_codes(acceptance(model))
     if codes:
-        raise ValueError(f"Model cannot be scored: {', '.join(codes)}")
-
+        raise InputError(f"Model cannot be scored: {', '.join(codes)}")

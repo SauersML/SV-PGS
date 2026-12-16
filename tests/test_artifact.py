@@ -14,6 +14,7 @@ from sv_pgs.artifact import (
     CERTIFICATE_STATUS,
     MODEL_FORMAT,
     FittedModel,
+    NonFinitePredictions,
     Provenance,
     cohort_digest,
     code_digest,
@@ -31,9 +32,9 @@ from sv_pgs.artifact import (
 )
 from sv_pgs.cli import main
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
+from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.data import InputError
-from sv_pgs.dosage_store import DosageStore
+from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
 from sv_pgs.fast_scoring import ScoringModel, posterior_predictive_probability
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
@@ -64,7 +65,6 @@ def _scoring(generator: np.random.Generator, trait_type: TraitType, rows: np.nda
         alpha=alpha,
         covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
         covariate_covariance=np.zeros((alpha.size, alpha.size)),
-        gaussian_posterior=True,
         trait_type=trait_type,
         predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
     )
@@ -92,7 +92,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "negative_sites": np.array([0, 3]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
+            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
         refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
@@ -132,7 +132,6 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
         for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "posterior_draws", "alpha", "covariate_draws", "covariate_covariance"):
             np.testing.assert_array_equal(np.asarray(getattr(restored, field_name)), np.asarray(getattr(original, field_name)))
         assert restored.predictive_intercept_shift == original.predictive_intercept_shift
-        assert restored.gaussian_posterior == original.gaussian_posterior
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
         np.testing.assert_array_equal(restored.coefficients, original.coefficients)
         np.testing.assert_array_equal(restored.log_smoothing, original.log_smoothing)
@@ -208,8 +207,42 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     metadata["format"] = MODEL_FORMAT
     metadata["arrays"] = metadata["arrays"][1:]
     metadata_path.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError, match="exactly the arrays"):
+    with pytest.raises(InputError, match="must hold"):
         load_model(tmp_path / "model")
+    # Damaged arrays, and a model whose checksum is gone.
+    arrays = tmp_path / "model" / "arrays.npz"
+    whole = arrays.read_bytes()
+    arrays.write_bytes(whole[:-1] + bytes([whole[-1] ^ 1]))
+    with pytest.raises(InputError, match="damaged"):
+        load_model(tmp_path / "model")
+    del metadata["arrays_sha256"]
+    metadata_path.write_text(json.dumps(metadata))
+    with pytest.raises(InputError, match="arrays_sha256"):
+        load_model(tmp_path / "model")
+    metadata_path.write_text(json.dumps(metadata)[:-1])
+    with pytest.raises(InputError, match="model.json is damaged"):
+        load_model(tmp_path / "model")
+    # So is one that parses but does not hold a model: any key gone, or a value no fit writes.
+    save_model(tmp_path / "whole", _model(np.random.default_rng(3), store_root))
+    whole_path = tmp_path / "whole" / "model.json"
+    whole = json.loads(whole_path.read_text())
+    for name in sorted(set(whole) - {"acceptance"}):
+        whole_path.write_text(json.dumps({key: value for key, value in whole.items() if key != name}))
+        with pytest.raises(InputError, match="whole"):
+            load_model(tmp_path / "whole")
+    for name, value in (("trait_types", ["quantitative", "ordinal"]), ("trait_types", ["quantitative"]), ("draw_laws", ["dense", "gamma"]),
+                        ("model_names", ["one", "one"]), ("model_names", ["one"]), ("provenance", {}), ("arrays", 3)):
+        whole_path.write_text(json.dumps(whole | {name: value}))
+        with pytest.raises(InputError, match="model.json is damaged"):
+            load_model(tmp_path / "whole")
+    whole_path.write_text(json.dumps(whole))
+    assert load_model(tmp_path / "whole").model_names == tuple(whole["model_names"])
+    whole_path.write_text(json.dumps([whole]))
+    with pytest.raises(InputError, match="model.json is damaged"):
+        load_model(tmp_path / "whole")
+    # The command says so in one line, and so it does when the model given is a file.
+    for path in (tmp_path / "model", metadata_path):
+        assert main(["score", str(path), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 1
     save_model(tmp_path / "changed", _model(np.random.default_rng(3), store_root))
     with np.load(tmp_path / "changed" / "arrays.npz") as archive:
         arrays = dict(archive)
@@ -278,7 +311,7 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
     prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, _budget())
-    means = prediction.genetic.means
+    means = prediction.genetic
     np.testing.assert_allclose(means[:, 2] + means[:, 3], means[:, 1], rtol=0.0, atol=1e-12 * float(np.max(np.abs(means[:, 1]))))
 
 
@@ -324,12 +357,50 @@ def test_prediction_refuses_people_it_would_misread(store_root: Path, samples, c
         predict(_model(np.random.default_rng(6), store_root), DosageStore.open(store_root), samples, covariates, _budget())
 
 
-def test_prediction_refuses_a_store_with_another_variant_layout(tmp_path: Path, store_root: Path) -> None:
+def test_a_person_s_prediction_is_the_same_in_any_order_and_company(store_root: Path) -> None:
+    generator = np.random.default_rng(12)
+    model, store = _model(generator, store_root), DosageStore.open(store_root)
+    covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
+    everyone = predict(model, store, np.arange(_SAMPLES), covariates, _budget())
+    for samples in (generator.permutation(_SAMPLES), np.array([17, 4, 30]), np.array([39])):
+        some = predict(model, store, samples, covariates[samples], _budget())
+        assert np.array_equal(some.genetic.means, everyone.genetic.means[samples])
+        np.testing.assert_allclose(some.predictive_mean, everyone.predictive_mean[samples], rtol=1e-12)
+        np.testing.assert_allclose(some.predictive_variance, everyone.predictive_variance[samples], rtol=1e-12)
+
+
+def _rewrite(root: Path, **columns: list[int]) -> None:
+    """Give the store's first records these values, and its manifest the checksum of the sites they make."""
+    directory = root / "variants" / "chr22"
+    for name, values in columns.items():
+        column, _attributes = open_column(directory / name, writable=True)
+        column[: len(values)] = values
+        column.flush()
+    manifest = json.loads((root / MANIFEST_FILE).read_text())
+    manifest["sites_md5"]["chr22"] = sites_md5(*(open_column(directory / name)[0] for name in ("pos", "ref_len", "alt_len")))
+    (root / MANIFEST_FILE).write_text(json.dumps(manifest))
+
+
+_COPY_NUMBER = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
+
+
+@pytest.mark.parametrize("trained, scored", [
+    pytest.param({"ref_len": [3]}, {"alt_len": [3]}, id="swapped alleles"),
+    pytest.param({"variant_class": [_COPY_NUMBER]}, {"variant_class": [_COPY_NUMBER], "codes_per_unit": [63]}, id="dosage units"),
+    pytest.param({}, {"pos": [200, 100]}, id="order"),
+    pytest.param({}, None, id="missing variant"),
+    pytest.param({}, {}, id="other people"),
+])
+def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: Path, store_root: Path, trained: dict, scored: dict | None) -> None:
+    _rewrite(store_root, **trained)
     model = _model(np.random.default_rng(7), store_root)
-    other_root = tmp_path / "other"
-    _write_store(other_root, [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(_VARIANTS + 1, _SAMPLES))}])
-    with pytest.raises(ValueError, match="variant layout"):
-        predict(model, DosageStore.open(other_root), np.arange(4), np.zeros((4, _COVARIATES)), _budget())
+    records = _VARIANTS - 1 if scored is None else _VARIANTS
+    _write_store(tmp_path / "other", [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(records, _SAMPLES))}])
+    _rewrite(tmp_path / "other", **(scored or {}))
+    # The same records in another store, which names no alleles: whether they are swapped cannot be known.
+    message = "does not record its alleles" if scored == {} else "variant layout"
+    with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match=message):
+        predict(model, store, np.arange(4), np.zeros((4, _COVARIATES)), _budget())
 
 
 def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: Path, store_root: Path, capsys) -> None:
@@ -384,10 +455,27 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         np.testing.assert_array_equal(scores["converged"], [True, False])
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        for name in ("genetic_variance", "predictive_variance"):
+            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
+
+
+def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
+    model = _model(np.random.default_rng(6), store_root)
+    model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))
+    with DosageStore.open(store_root) as store, np.errstate(over="ignore", invalid="ignore"), pytest.raises(NonFinitePredictions):
+        predict_models([model], store, np.arange(2), np.full((2, len(model.covariate_names)), 1e200), _budget())
+    # Without covariates the predictor is the intercept, near 1e200; only its square, in the variance, overflows.
+    save_model(tmp_path / "model", model)
+    for size, message in ((1e200, "a prediction is not finite"), (0.0, "a variance is not finite")):
+        people = tmp_path / f"{size}.npz"
+        np.savez(people, sample_indices=np.arange(2), covariates=np.full((2, _COVARIATES), size), covariate_names=np.array(model.covariate_names))
+        with np.errstate(over="ignore", invalid="ignore"):
+            assert main(["score", str(tmp_path / "model"), str(store_root), str(people), str(tmp_path / "scores.npz")]) == 1
+        assert f"sv-pgs score: {message}" in capsys.readouterr().err and not (tmp_path / "scores.npz").exists()
 
 
 def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:
@@ -402,7 +490,7 @@ def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -
             store_rows=np.array([0], dtype=np.int64), signed_means=np.array([mean]), signed_scales=np.array([scale]),
             coefficients=np.zeros(1), posterior_draws=beta_draws, alpha=np.zeros(3), trait_type=TraitType.QUANTITATIVE,
             predictive_intercept_shift=0., covariate_draws=np.vstack([np.zeros(4), -beta_draws, np.zeros(4)]),
-            covariate_covariance=np.diag([0.2, 0.3, 0.]), gaussian_posterior=True,
+            covariate_covariance=np.diag([0.2, 0.3, 0.]),
         )
         model = replace(model, model_names=(model.model_names[0],), scoring=(scoring,), covariate_columns=model.covariate_columns[:1],
                         noise_variance=model.noise_variance[:1], hyperparameters=model.hyperparameters[:1],

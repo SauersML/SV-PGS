@@ -19,7 +19,7 @@ def _fit(seed, mixture=False):
     law = _law(rng, rows=3, draws=8) if mixture else rng.normal(size=(3, 8))
     scoring = ScoringModel(
         np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), law,
-        np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)), False,
+        np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return stage2_wiring._ModelFit(
         scoring, 1.0, MixtureHyperparameters(np.zeros(2), np.zeros(1)), _certificate(1, rng), "prior",

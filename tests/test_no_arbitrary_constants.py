@@ -5,7 +5,8 @@ below with the reason it is not a choice:
 
 - exempt: 0, 1, -1, 2 and halves; indices and slices; square, cube and
   inverse exponents; ``axis=``-style arguments; values that only appear inside
-  a formatted string (display, never results);
+  a formatted string (display, never results); the version tables, whose numbers
+  name what a step or unit writes and enter no result;
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
@@ -30,6 +31,7 @@ from tests.sources import SOURCES
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
 EXEMPT_KEYWORDS = frozenset({"axis", "ndim", "ord", "stacklevel", "maxsplit", "indent"})
+VERSION_TABLES = frozenset({"STEP_VERSIONS", "UNIT_VERSIONS"})
 
 CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config", "unit"})
 
@@ -134,9 +136,13 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('resident_codes.py', 'read_tile_rows'): ('derived', frozenset({3}), "byte accounting of CodeBlockTile._codes_times: the fp64 total and two recombination terms per row"),
     ('fast_scoring.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127.0}), '8-bit store code offset'),
     ('fast_scoring.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
+    ('fast_scoring.py', '_TILE_ROWS'): ('derived', frozenset({32}), '32 rows x 64 samples of fp64 are 16 KB, half the L1 data cache of an x86-64 core; no result depends on it'),
+    ('fast_scoring.py', '_TILE_SAMPLES'): ('derived', frozenset({64}), '32 rows x 64 samples of fp64 are 16 KB, half the L1 data cache of an x86-64 core; no result depends on it'),
+    ('fast_scoring.py', '_ROWS_AT_ONCE'): ('derived', frozenset({4}), 'one load and one store of a running sum per 4 products; no result depends on it'),
+    ('fast_scoring.py', '_WORKER_ROWS'): ('derived', frozenset({1024}), 'measured: 8 workers scored faster with more rows each from 64 to 1,024, and no faster at 2,048, 4,096 and 7,500; no result depends on it'),
     ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
     ('fast_scoring.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('logistic_ep.py', '_LOG_SIGMOID_CURVATURE_BOUND'): ('math', frozenset({0.25}), 'max of sigmoid(w) sigmoid(-w), the curvature of -log sigmoid, attained at w = 0'),
+    ('binary_likelihood.py', 'BernoulliSites.updated'): ('math', frozenset({0.25}), 'second-order gain of a precision change D in a Gaussian: (tr(D S) - log det(I + D S)) / 2 = tr((D S)^2) / 4'),
     ('genotype_buffers.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127}), '8-bit store code offset'),
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
@@ -237,7 +243,6 @@ PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('all_of_us.py', 'ACUTE_HEPATOBILIARY'): ('phenotypes', frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria.plausible_range'): ('phenotypes', frozenset({50.0, 300.0, 1500.0, 3.0, 20.0, 0.2, 0.1, 30000.0}), 'kept on the lab-criterion path only (lead ruling): the disease measurement model replaces it with a learned unit-confusion component'),
     ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): ('phenotypes', frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
-    ('fast_scoring.py', '_READ_AHEAD_BUFFERS'): ('speed-io', frozenset({3}), 'I/O concurrency from a measurement'),
     ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): ('speed-io', frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
     ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): ('speed-io', frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
     ('genotype_buffers.py', '_ROW_ALIGNMENT'): ('speed-io', frozenset({16}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
@@ -324,7 +329,8 @@ class _LiteralFinder(ast.NodeVisitor):
             self._visit_as(value, ".".join([*self.scope, ",".join(ast.unparse(target) for target in targets)]))
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        self._assigned(node.targets, node.value)
+        if self.function_depth or self.scope or ast.unparse(node.targets[0]) not in VERSION_TABLES:
+            self._assigned(node.targets, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value is not None:

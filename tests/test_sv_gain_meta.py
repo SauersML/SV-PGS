@@ -196,6 +196,21 @@ def test_the_permutation_p_ranks_the_observed_statistic_computed_on_the_swaps_re
     assert np.isclose(common["lower_95"], common["estimate"] - sv_gain_meta.UPPER * common["standard_error"])
 
 
+def test_no_printed_count_gives_back_1_to_20_people_beside_an_exact_or_another_printed_one() -> None:
+    counts = range(400)
+    printed = {text: [count for count in counts if sv_gain_meta.shown(count) == text] for text in map(sv_gain_meta.shown, counts)}
+
+    def gives_back(wholes: list[int], parts: list[int]) -> bool:
+        # What a reader knows of whole less part, from every pair that prints so and has the part within the whole.
+        rest = {whole - part for whole in wholes for part in parts if part <= whole}
+        return bool(rest) and rest <= set(range(1, 21))
+
+    assert gives_back([108], [100])
+    for part in printed.values():
+        assert not any(gives_back([whole], part) for whole in counts)
+        assert not any(gives_back(whole, part) for whole in printed.values())
+
+
 def test_excluded_people_leave_every_per_person_array() -> None:
     run = _run("gout", ["a", "b", "c"], np.array([1.0, 2.0, 3.0]), np.zeros(3), np.ones(3))
     kept, lost = sv_gain_meta.excluded(run, {"b", "z"})

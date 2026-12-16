@@ -62,7 +62,8 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.ones(model_count, dtype=bool), unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
+                  far_field=np.zeros(model_count), far_field_scale=np.zeros(model_count), far_field_scale_error=np.zeros(model_count))
     return FitCertificate(**values)
 
 
@@ -114,7 +115,6 @@ class _StubDriver:
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
                     covariate_covariance=np.zeros((alpha.size, alpha.size)),
-                    gaussian_posterior=True,
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
                 )
@@ -390,9 +390,8 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
             np.testing.assert_allclose(scores["linear_predictor"][:, index], linear, rtol=0.0, atol=float(np.max(rounding)))
     expected = predict(model, DosageStore.open(store_root), cohort.store_columns[held_out], cohort.covariates[held_out], _budget())
     with np.load(tmp_path / "scores.npz") as scores:
-        # The command and this call reduce the same sums in whatever order their thread counts give them (the command
-        # took 128 threads on a compute node where this call takes the budget's 1), so they agree to the reduction's
-        # rounding, not bit for bit: eps per variant of the size the sum reaches.
+        # The command's blocks follow the machine's threads and this call's its budget's, so a binary mean, which reads
+        # the draws' variance, agrees to its sums' rounding: eps per variant of the size the sum reaches.
         rounding = np.finfo(np.float64).eps * _VARIANTS * np.maximum(np.abs(expected.predictive_mean), 1.0)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=float(np.max(rounding)))
     assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
@@ -418,7 +417,7 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     with pytest.raises(RuntimeError, match="stopped"):
         main(command)
     assert not (tmp_path / "model").exists()
-    assert f"goes on from {tmp_path / '.model.work'}: finished models, stages and orders are kept, the running one starts again" in capsys.readouterr().err
+    assert f"goes on from {tmp_path / '.model.work'}: finished models are kept, the others start again" in capsys.readouterr().err
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
@@ -451,7 +450,7 @@ def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
         np.savez(tmp_path / "changed.npz", **{**arrays, **change})
     assert main(["fit", str(store_root), str(tmp_path / "changed.npz"), str(tmp_path / "model")]) == 1
     assert message in capsys.readouterr().err
-    assert not (tmp_path / "model").exists() and driver.calls == []
+    assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]
 
 
 def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
@@ -468,19 +467,15 @@ def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, s
         dataclasses.replace(request, annotated_prior=1)
 
 
-def test_the_prior_switches_reach_the_driver_and_their_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    # The hierarchical length-by-type prior and the LD function are off unless asked for; on, each is passed through to
-    # the fit, and its checkpoints never stand in for the prior without it.
+def test_the_length_curves_per_class_reach_the_driver_and_their_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+    # The hierarchical length-by-type prior is off unless asked for; on, it is passed through to the fit, and its
+    # checkpoints never stand in for the prior without it.
     cohort = _cohort(np.random.default_rng(1))
     fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "shared", 11))
     request = dataclasses.replace(_request(store_root, cohort.arguments(), tmp_path / "by_class", 11), length_by_class=True)
     fit_model.fit(request)
-    fit_model.fit(dataclasses.replace(_request(store_root, cohort.arguments(), tmp_path / "ld", 11), ld_score_prior=True))
-    shared, by_class, ld = driver.calls
-    assert shared["length_by_class"] is False and by_class["length_by_class"] is True and ld["length_by_class"] is False
-    assert shared["ld_score_prior"] is False and by_class["ld_score_prior"] is False and ld["ld_score_prior"] is True
-    assert len({shared["checkpoint_key"], by_class["checkpoint_key"], ld["checkpoint_key"]}) == 3
+    shared, by_class = driver.calls
+    assert shared["length_by_class"] is False and by_class["length_by_class"] is True
+    assert shared["checkpoint_key"] != by_class["checkpoint_key"]
     with pytest.raises(ValueError, match="length_by_class"):
         dataclasses.replace(request, length_by_class=1)
-    with pytest.raises(ValueError, match="ld_score_prior"):
-        dataclasses.replace(request, ld_score_prior=1)

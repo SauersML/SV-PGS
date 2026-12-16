@@ -79,7 +79,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         candidate = mean - gap / (1.0 + kappa * moments[2])
         if not lower < candidate < upper:
             candidate = 0.5 * (lower + upper)
-        if candidate == lower or candidate == upper:
+        if not lower < candidate < upper:  # also where the shift, and so the gap, is NaN
             break
         mean = candidate
         moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
@@ -163,8 +163,9 @@ class SweepResult:
 
 class GramBand:
     """Stage 0's banded Gram, read block by block on demand: R_b within each block and R_{b,b+1} between genome-adjacent
-    blocks (float32, as stored) and the groups' squares ||x_g||^2 (R's diagonal, float32-exact), which every target of
-    Stage 0 shares, and per target (a column each) the projected scores s (float64, groups x targets) and y'Py.
+    blocks (float32, as stored), the groups' squares ||x_g||^2 (R's diagonal, float32-exact) and the covariates'
+    cross-products X'C, which every target of Stage 0 shares, and per target (a column each) the projected scores s
+    (float64, groups x targets), y'Py and C'y for the covariate coefficients.
 
     ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
     charged to the shared ledger for as long as its array lives, and kept for later passes only as a ledger cache
@@ -172,7 +173,7 @@ class GramBand:
 
     def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
         # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
-        # else Stage 0's own blocks; the scores and squares are Stage 0's either way.
+        # else Stage 0's own blocks; the scores, squares and covariate products are Stage 0's either way.
         ld = statistics.ld
         grams = ld if store is None else store
         self.ld = grams
@@ -188,15 +189,17 @@ class GramBand:
         blocks = [ld.block(block) for block in range(int(ld.block_count))]
         target_count = int(np.shape(statistics.target_gram)[0])
         self.scores = np.concatenate([np.asarray(block.projected_score, dtype=np.float64) for block in blocks]) if blocks else np.zeros((0, target_count))
+        self.covariate_cross = np.concatenate([np.asarray(block.covariate_cross, dtype=np.float64) for block in blocks], axis=0)
         del blocks
         # R_jj stored in float32, kept as R_jj / n in float64: n times it rounds back to the stored float32 exactly (its
         # relative error, two float64 roundings, is far below float32's half unit).
         self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
         covariate_target = np.asarray(statistics.covariate_target, dtype=np.float64)
-        pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
+        self.covariate_target = covariate_target
+        self.covariate_pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
         target_gram = np.asarray(statistics.target_gram, dtype=np.float64)
         self.target_square = np.array([
-            float(target_gram[target, target] - covariate_target[:, target] @ pseudo_inverse @ covariate_target[:, target])
+            float(target_gram[target, target] - covariate_target[:, target] @ self.covariate_pseudo_inverse @ covariate_target[:, target])
             for target in range(target_count)
         ])
         self.band_width = max(
@@ -214,6 +217,7 @@ class GramBand:
     @classmethod
     def from_arrays(
         cls, within: list, cross: list, scores: F64Array, target_square: float, sample_count: int, residual_dimension: float, working_bytes: int,
+        covariate_cross: F64Array | None = None, covariate_target: F64Array | None = None, covariate_pseudo_inverse: F64Array | None = None,
     ) -> "GramBand":
         """A band held in memory: ``within[b]`` R_b and ``cross[b]`` R_{b,b+1} (None where no Gram links the blocks),
         the rest as ``__init__`` reads it from Stage 0 for one target (tests, and callers with their own Grams)."""
@@ -230,6 +234,9 @@ class GramBand:
         band.scores = np.asarray(scores, dtype=np.float64)[:, None]
         band.squares = np.concatenate([np.asarray(_host(values.diagonal()), dtype=np.float64) for values in within])
         band.target_square = np.array([target_square], dtype=np.float64)
+        band.covariate_cross = np.zeros((band.group_count, 0)) if covariate_cross is None else np.asarray(covariate_cross, dtype=np.float64)
+        band.covariate_target = np.zeros((0, 1)) if covariate_target is None else np.asarray(covariate_target, dtype=np.float64)[:, None]
+        band.covariate_pseudo_inverse = np.zeros((0, 0)) if covariate_pseudo_inverse is None else np.asarray(covariate_pseudo_inverse, dtype=np.float64)
         band.band_width = max(
             (int(widths[block]) + (int(widths[block - 1]) if block and band.linked[block - 1] else 0)
              + (int(widths[block + 1]) if block + 1 < band.block_count and band.linked[block] else 0)
@@ -545,66 +552,14 @@ def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
     return ld.read_gram(block, values) if kind == "within" else ld.read_adjacent(block + 1, values)
 
 
-def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, float]:
-    """Seconds per pass over the design in sample space (the store's codes: ``dual_solve``'s tiles) and in Gram space
-    (the band), each measured on the first LD block and scaled to every block: its read by the bytes (n x |b| codes;
-    |b| (|b| + |b+1|) float32 Grams) and its products by the work (n |b|; |b| (|b| + 2 |b+1|)). Every sweep, product
-    and solve of the fit is a whole number of such passes in either space, so the cheaper pass is the cheaper fit. The
-    samples' read counts only where the devices cannot hold the codes (``holds_codes``): a held set is read from the
-    store once, and every later pass is its products alone."""
-    xp = array_module
-
-    def synchronized() -> float:
-        if xp is not np:
-            xp.cuda.Stream.null.synchronize()
-        return time.perf_counter()
-
-    own = band.span(0)
-    width = own.stop - own.start
-    following = band.cross(0, np) is not None
-    started = synchronized()
-    within = band.within(0, xp)
-    cross = band.cross(0, xp)
-    gram_read = synchronized() - started
-    values = xp.ones((band.group_count, 1))
-
-    def gram_products() -> None:
-        band._times(within, values[own], xp)
-        if cross is not None:
-            later = band.span(1)
-            band._times(cross, values[later], xp)
-            band._times(cross, values[own], xp, transposed=True)
-
-    gram_products()
-    started = synchronized()
-    gram_products()
-    gram_compute = synchronized() - started
-    widths = np.diff(band.starts)
-    next_widths = np.concatenate([widths[1:], [0]]) * np.concatenate([band.linked, [False]])
-    read_total = float(np.sum(widths * (widths + next_widths)))
-    work_total = float(np.sum(widths * (widths + 2 * next_widths)))
-    first_next = float(next_widths[0]) if following else 0.0
-    gram_seconds = gram_read * read_total / (width * (width + first_next)) + gram_compute * work_total / (width * (width + 2.0 * first_next))
-    del within, cross
-
-    blocks = iter(source.blocks())
-    started = synchronized()
-    start, stop, tile = next(blocks)
-    sample_read = synchronized() - started
-    left = xp.ones((int(source.sample_count), 1))
-    right = xp.ones((stop - start, 1))
-    tile.rmatmat(left)
-    tile.matmat(right)
-    started = synchronized()
-    tile.rmatmat(left)
-    tile.matmat(right)
-    sample_compute = synchronized() - started
-    held = bool(source.holds_codes())
-    close = getattr(blocks, "close", None)
-    if close is not None:
-        close()
-    sample_seconds = ((0.0 if held else sample_read) + sample_compute) * float(band.group_count) / float(stop - start)
-    return sample_seconds, gram_seconds
+def pass_costs(band: GramBand | None, source: Any, array_module: Any) -> tuple[float, float]:
+    """What a fit costs over the samples and over the band, as the order of the two: the samples, on every data set, machine
+    and day. A sweep of the band reads no genotypes, but a fit's sweeps are the smaller part of its reads: the dual solves
+    and the responses read the genotypes on either route, a solve on the band reads them for its far field, and its fit is
+    then continued on the samples. Over nine simulated traits (500 to 40,000 people, 600 to 4,000 records) the band's
+    empirical Bayes, with the fits made again on the samples after it, read the genotypes 0.92 to 4.03 times as often as
+    the samples', 1.44 times in all."""
+    return 0.0, float("inf")
 
 
 _BAND_INDEX = "band.json"
@@ -728,9 +683,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
     over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
 
-    The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
-    parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
+    The parts are laid out here, every one's place in its file; ``BandStore.complete`` writes them."""
     from sv_pgs.lag_profiles import lag_pairs
     from sv_pgs.marginal_variances import extent_from_profile
 
@@ -788,16 +741,13 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     }
     _write_index(directory, index)
     band = BandStore(directory, ld)
-    # What pass_costs reads: part 0's Gram and part 1's Gram with it.
-    for part in range(min(2, band.block_count)):
-        band._written(part)
     values = np.array([entry["extent"] for entry in extents])
     log(
         f"summary band: {len(extents)} Stage 0 blocks re-cut into {len(widths)} parts by their LD extents against kappa {float(null_scale):.4g} / n "
         f"(median {np.median(values):.0f}, "
         f"90% {np.quantile(values, 0.9):.0f}, max {values.max()} variants; blocks at their full width: "
         f"{sum(entry['extent'] >= entry['width'] for entry in extents)}), {stored / 1e9:.2f} GB against Stage 0's {ld.stored_bytes / 1e9:.2f} GB, "
-        f"{band.written_bytes / 1e9:.2f} GB of it written for the route's pricing, in {time.perf_counter() - started:.0f} s"
+        f"laid out in {time.perf_counter() - started:.0f} s"
     )
     for entry in extents:
         log(f"summary band: block {entry['block']}: {entry['width']} columns, LD extent {entry['extent']}, {entry['parts']} parts")

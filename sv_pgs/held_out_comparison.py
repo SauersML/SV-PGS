@@ -132,15 +132,15 @@ def paired_delta_r2(
 
 
 class RecalibrationSeparationError(ValueError):
-    """A logistic recalibration has no finite maximum because its score separates the labels."""
+    """A logistic recalibration has no finite maximum: its score separates the labels, or they hold one class."""
 
 
 def logistic_recalibration_coefficients(score: NDArray, labels: NDArray) -> NDArray:
     """Maximum-likelihood (a, b) of logit P(y=1) = a + b*score.
 
-    The maximum is finite and unique unless the score separates the labels (Albert and Anderson 1984),
-    which is refused. A constant score has an intercept-only fit with slope zero.
-    Damped Newton ascends the strictly concave log-likelihood and stops once the
+    The maximum is finite and unique unless the score separates the labels (Albert and Anderson 1984)
+    or they hold one class, which is refused (``RecalibrationSeparationError``). A constant score has an
+    intercept-only fit with slope zero. Damped Newton ascends the strictly concave log-likelihood and stops once the
     Newton decrement, half of which estimates the remaining gain, is below the fp64 resolution of the
     log-likelihood. The maximum is equivariant under an affine map of the score, and the Newton decrement
     is invariant under it, so the fit runs on the standardized score, where the linear predictor carries
@@ -151,7 +151,7 @@ def logistic_recalibration_coefficients(score: NDArray, labels: NDArray) -> NDAr
     labels, score = _binary_inputs(labels, score)
     positive = labels == 1.0
     if not positive.any() or positive.all():
-        raise ValueError("recalibration needs both cases and controls")
+        raise RecalibrationSeparationError("a logistic recalibration needs both cases and controls")
     prevalence = float(np.mean(positive))
     if np.ptp(score) == 0.0:
         # Only the intercept is identifiable. The zero slope represents the
@@ -340,8 +340,8 @@ def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, 
     with one every score's residual is a multiple of the target's, so its r^2 is 1 whatever the score. The partial
     r^2 is therefore NaN where the rows drawn exceed A's rank by fewer than two, or where the target's or the score's
     residual variance is rounding. Such resamples are common in a small cell with many covariates: with 43 people and
-    21 covariates, 1.5-2% of resamples drew 22 people or fewer, and before this rule they gave 1 or values far outside
-    [0, 1] (up to 240) and bootstrap standard errors up to 5 [sim]. Where the partial r^2 is defined, Cauchy-Schwarz
+    21 covariates, 1.5-2% of resamples draw 22 people or fewer, and without this rule they give 1 or values far outside
+    [0, 1] (up to 240) and bootstrap standard errors up to 5. Where the partial r^2 is defined, Cauchy-Schwarz
     bounds S_0m^2 by S_00 S_mm up to S's rounding, so a value can pass 1 only by that rounding, which no table's six
     digits show. It is not clipped, since a clip would also hide an excess that is not rounding."""
     basis = column_basis(covariates)

@@ -1510,6 +1510,34 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     assert any(" (x and weights) " in line and line.endswith((": accepted", ": refused")) for line in trials), "\n".join(trials)
 
 
+def test_the_density_sums_to_one_however_large_its_coefficients():
+    # Two neighbouring nodes share the mass and every other lies 2e6 or more below them, so the log weights and their log
+    # sum are of the size of 1e7. Rounded at that size, the density summed to one only to 1e-10.
+    prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
+    bowl = -1e6 * np.square(np.arange(10) - 4.5)
+    log_weights = np.concatenate([np.tile(bowl - bowl.mean(), prior.class_count), np.zeros(prior.scale_size)])
+    coefficients = np.linalg.lstsq(prior.coefficient_map, log_weights, rcond=None)[0]
+    density = np.exp(class_log_density(prior, coefficients))
+    np.testing.assert_allclose(density[:, 4:6], 0.5, rtol=1e-6)
+    np.testing.assert_allclose(density.sum(axis=1), 1.0, rtol=0.0, atol=10 * engine._EPSILON)
+    # Every other weight is 0 in double precision, so the curvature along a direction d of the log weights is exactly
+    # (d_4 - d_5)^2 (sum_j r_j (1 - r_j) - p / 4), r_j the share of node 4 in variant j's likelihood: none along a constant
+    # or along the bowl itself, where the lost digits showed curvature of either sign.
+    hessian = _data_objective(prior, coefficients, cavity, _WORKING_BYTES).hessian
+    variance = np.exp(prior.log_variance_offset[:, None] + prior.log_variance_grid[None, 4:6])
+    ratio = 1.0 + variance * cavity.precision[:, None]
+    log_likelihood = 0.5 * np.square(cavity.shift)[:, None] * variance / ratio - 0.5 * np.log(ratio)
+    share = 1.0 / (1.0 + np.exp(log_likelihood[:, 1] - log_likelihood[:, 0]))
+    for position, rows in enumerate(prior.class_rows):
+        block = hessian[10 * position : 10 * (position + 1), 10 * position : 10 * (position + 1)]
+        between = np.sum(share[rows] * (1.0 - share[rows])) - 0.25 * rows.shape[0]
+        rounding = 100 * rows.shape[0] * engine._EPSILON
+        for direction in (np.ones(10), bowl / np.max(np.abs(bowl)), np.arange(10) / 9.0):
+            exact = (direction[4] - direction[5]) ** 2 * between
+            assert abs(direction @ block @ direction - exact) <= rounding + 1e-6 * abs(exact)
+        assert between < -1e-3
+
+
 def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects():
     prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
     coefficients = _hyperparameters(prior, 49).coefficients
@@ -1930,7 +1958,7 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     steps = np.array([-40.0, -2.0, -0.3, 0.0, 0.7, 3.0, 40.0])
     log_density = generator.normal(size=(steps.shape[0], grid.shape[0]))
     log_density[:, :3] = -np.inf
-    log_density -= engine._log_sum_exp(log_density, axis=1, keepdims=True)
+    log_density = engine._log_normalized(log_density, axis=1)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     slopes = generator.normal(scale=3.0, size=rows)
@@ -1994,7 +2022,7 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
-    log_density -= float(engine._log_sum_exp(log_density, axis=0))
+    log_density = engine._log_normalized(log_density, axis=0)
     density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
@@ -2193,11 +2221,14 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
 
 def test_the_device_kernels_set_their_error_flag_atomically():
     """Every thread that finds an improper cavity sets its launch's one error flag; plain stores of the same value from
-    many threads race in CUDA's memory model, so each is an atomic exchange. Read from the
-    kernels' source here: they run only on a device (``test_engine_kernels_cuda``)."""
-    source = engine.engine_kernels._SOURCE
-    assert "*improper = 1" not in source
-    assert source.count("atomicExch(improper, 1)") == 4
+    many threads race in CUDA's memory model, so each kernel's is an atomic exchange. ``node_terms`` marks its caller's
+    local variable, by a plain store: an atomic on a thread's own memory faults the device. Read from the kernels' source
+    here: they run only on a device (``test_engine_kernels_cuda``)."""
+    helpers, *kernels = engine.engine_kernels._SOURCE.split('extern "C" __global__ void ')
+    assert len(kernels) == 3 and "*improper = 1" in helpers and "atomicExch(" not in helpers
+    for kernel in kernels:
+        assert kernel.count("atomicExch(improper, 1)") == 1 and "*improper = 1" not in kernel
+        assert kernel.count("node_terms(") == kernel.count("&log_root, &bad)") > 0
 
 
 def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monkeypatch):
@@ -2436,6 +2467,27 @@ def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypat
     assert len(calls) == 1
 
 
+def test_an_ascent_above_the_datas_ceiling_ends_at_its_first_point_there(monkeypatch):
+    # The local model's quadratic has no upper bound where its curvature is indefinite, and log Z has one: a point whose
+    # objective is above it is refused, and so is every later one, so the ascent takes none beyond the first.
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start, mapping = initial_hyperparameters(prior), prior.coefficient_map
+    outward = CurvatureCorrection(coefficient_map=mapping, matrix=-10.0 * mapping.T @ mapping)
+    anchored = engine._anchored(prior, outward, np.zeros(mapping.shape[0]))
+    ceiling, penalized, above = engine._data_ceiling(cavity) + _EVIDENCE_TOLERANCE, engine._penalized, []
+
+    def recorded(*arguments):
+        result = penalized(*arguments)
+        if result[0] > ceiling:
+            above.append(arguments[-1])
+        return result
+
+    monkeypatch.setattr(engine, "_penalized", recorded)
+    weights = np.zeros(len(prior.smoothing_blocks))
+    assert engine._evidence_once(anchored, weights, start.coefficients, cavity, outward, _WORKING_BYTES, _EVIDENCE_TOLERANCE) is None
+    assert above and all(np.array_equal(point, above[0]) for point in above)
+
+
 @pytest.mark.parametrize("search", ["coefficients", "weights"])
 def test_a_nan_trust_radius_ends_the_local_ascent(monkeypatch, search):
     from types import SimpleNamespace
@@ -2596,3 +2648,44 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
+
+
+@pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
+@pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
+def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
+    """The plan frees one penalty weight, or moves it to its edge, and nothing else has a gain. The move has no fixed
+    point, so its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left. A
+    promised loss takes nothing off."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    first = 0.0 if edge else np.inf
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), first))
+    size, moved = start.coefficients.size, []
+
+    def fixed_points(hyperparameters):
+        moved.append(hyperparameters[0].log_smoothing[0] != first)
+        return [None if moved[-1] else FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
+        moves = 0 not in (held_finite if edge else held_edges)
+        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
+        return engine.HyperStep(
+            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=promised if moves else 0.0, evidence_error=0.0,
+            smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: engine._State(
+        value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, polished=True,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0)

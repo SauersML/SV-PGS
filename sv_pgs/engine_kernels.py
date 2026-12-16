@@ -49,7 +49,7 @@ __device__ __forceinline__ void node_terms(
     if (!(scale_exp >= tiny && scale_exp <= huge && node_exp >= tiny && node_exp <= huge && variance >= tiny && variance <= huge))
         variance = exp(log_scale_value + node);
     const double ratio = variance * precision;
-    if (ratio <= -1.0) atomicExch(improper, 1);
+    if (ratio <= -1.0) *improper = 1;  // the thread's own flag: an atomic on local memory faults the device
     *retained = 1.0 / (1.0 + ratio);
     if (fabs(ratio) * tiny < 0.5) {
         *ratio_retained = ratio * *retained;

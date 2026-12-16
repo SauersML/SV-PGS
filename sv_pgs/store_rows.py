@@ -4,12 +4,13 @@ A whole genome's fitted records are about 1 in 127 of the store's, so nearly eve
 one reads. A zstd store decodes an inner chunk whole, so the wanted rows of one chunk are one read, from the first to
 the last, and a chunk is decoded once however many of its rows are wanted. The chunks are read on the store's reader
 threads at once, which keeps the decoders and the disk's queue busy; one chunk-wide buffer a thread is all the memory
-that adds.
+that adds, charged to the current ledger for the reader's lifetime.
 """
 
 from __future__ import annotations
 
 import threading
+import weakref
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from typing import Any
 
@@ -17,6 +18,7 @@ import numpy as np
 
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
+from sv_pgs.memory_broker import HOST, current_broker
 
 
 def row_chunks(chromosome_starts: I64Array, rows: I64Array) -> I64Array:
@@ -40,8 +42,13 @@ class StoreRowReader:
         self._store = store
         self._columns = columns
         self._width = int(store.n_samples if columns is None else columns.shape[0])
-        self._pool = ThreadPoolExecutor(max_workers=int(store.reader_threads), thread_name_prefix="store-rows")
+        threads = int(store.reader_threads)
+        self._pool = ThreadPoolExecutor(max_workers=threads, thread_name_prefix="store-rows")
         self._buffers = threading.local()
+        broker = current_broker()
+        if broker is not None:
+            lease = broker.reserve(HOST, threads * DEFAULT_INNER_CHUNK_ROWS * self._width, "the store row reader's chunk buffers")
+            weakref.finalize(self, lease.release)
 
     def start(self, rows: I64Array, out: U8Array, shift: int = 0) -> list[Future[None]]:
         """Begin filling ``out[k]`` with the codes of row ``rows[k]`` less ``shift``, modulo 256; ``finish`` the reads

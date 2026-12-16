@@ -33,7 +33,9 @@ uv run sv-pgs score model store people.npz scores.npz
 ```
 
 Neither command overwrites its output. The script below writes `store`, `cohort.npz` and `people.npz` for simulated
-people. It shows the formats; it is not a benchmark, and its fit time has not been measured.
+people. It shows the formats; it is not a benchmark. On 12 CPU threads its fit took 29 seconds with
+`OPENBLAS_NUM_THREADS=1` set and 68 to 76 seconds without it, with the same scores; scoring took 5 to 7 seconds. A
+larger fit (12,000 people, 8,000 records, 4 CPU threads) got further in the same time without it.
 
 ```python
 import numpy as np
@@ -113,9 +115,9 @@ Points to know:
   should be left out of training too; the fit does not check for them.
 - **One store for everyone.** Put the people you will score in the same store as the training people. A model scores
   another store only when both were built by the pipeline below, name their genome build, and hold the same variants
-  and alleles.
+  and alleles in the same order and dosage units. Anything else is refused, never scored in part.
 - **Covariates by name.** `people.npz` names its covariates, so that columns in another order are put right. A model
-  without covariates needs no `covariate_names`. `score` refuses an older file without them and prints the line to add,
+  without covariates needs no `covariate_names`. `score` refuses a file without them and prints the line to add,
   `covariate_names=np.array([...])` with the model's names in the model's order. If the file's columns are in another
   order, give the names in that order.
 - **Missing genotypes.** The store holds no missing value. Fill a no-call before writing it, for example with the
@@ -124,8 +126,12 @@ Points to know:
 - **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
   `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
   `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
-  `converged` says, per model, whether its fit reached its own stopping criterion. Where it is false, the scores are the
-  best state the fit reached, not its solution; `fit` and `score` both print a warning with the reason.
+  `genetic_variance` is an estimate from 64 random draws of the effects, which alone leaves it uncertain by about 18%,
+  and by more where a few large effects make up the score.
+  `converged` says, per model, whether every stage of its fit reached its own stopping criterion, which does not include
+  the numerical error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not
+  its solution, and both variances are NaN, so no interval can be made from them; `fit` and `score` both print a warning
+  with the reason and the stage.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline
@@ -138,7 +144,8 @@ every trait with and without structural variants, and compares the two on held-o
 so a rerun resumes where the last one stopped.
 
 - The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
-- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
+- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json).
+  It leaves `direct_sv` null: a directly called variant that few people have a call for is still read as measured exactly.
 - The other commands: `uv run sv-pgs --help`
 
 ## Tests

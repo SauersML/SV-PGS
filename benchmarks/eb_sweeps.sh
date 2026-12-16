@@ -103,5 +103,5 @@ PY
 if [[ "$1" == spec ]]; then
     cat "$spec"
 else
-    gcloud batch jobs submit "$JOB_ID" --project="$PROJECT_ID" --location="$REGION" --config="$spec"
+    python3 "$(dirname "${BASH_SOURCE[0]}")/../launcher/workspace/budget_guard.py" submit --job "$JOB_ID" --spec "$spec"
 fi

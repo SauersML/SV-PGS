@@ -76,6 +76,7 @@ def load_run(name):
             destination.symlink_to(step)
     config = remap(raw)
     config['run_directory'] = str(view)
+    config.pop('accept_steps_from', None)
     config['marker_directory'] = str(WORK / 'markers' / name)
     path = WORK / 'views' / (name + '.json')
     path.write_text(json.dumps(config))
@@ -201,7 +202,8 @@ def main():
     import os
     import subprocess
     from benchmarks.bench_real import extra_test_people as extra
-    from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report, shown
+    from benchmarks.bench_real.sv_gain_meta import shown
+    from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.workspace_pipeline import _read_cohort, _final_store, structural_records
 

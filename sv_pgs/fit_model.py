@@ -44,7 +44,6 @@ from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
-from sv_pgs.step_code import unit_digests
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -144,9 +143,6 @@ class FitRequest:
     # The hierarchical length-by-type prior: True gives each variant class its own learned deviation from the shared
     # length smooth (``annotation_design``'s ``by_class``); False, one length curve shared by every class.
     length_by_class: bool = False
-    # The LD function: True adds each record's Stage 0 LD score as a learned smooth of its prior variance
-    # (``annotation_design.ld_score_annotation``); False, the prior without it.
-    ld_score_prior: bool = False
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
     seeds: tuple[Seed | None, ...] | None = None
@@ -179,8 +175,6 @@ class FitRequest:
             raise InputError("annotated_prior must be True or False.")
         if not isinstance(self.length_by_class, bool):
             raise InputError("length_by_class must be True or False.")
-        if not isinstance(self.ld_score_prior, bool):
-            raise InputError("ld_score_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
             raise InputError("seed must be an integer.")
         if self.seed < 0:
@@ -271,9 +265,9 @@ class FitRequest:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the engine's
-    source (what ``fit`` reaches: an edit outside it, to the workspace's steps, the mirror or the launcher, keeps every
-    completed model), the store's content (``store_key``), the records' offsets, the
+    """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the
+    package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again,
+    never taken from the older engine), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
@@ -281,7 +275,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     it had). The deployment prevalences are applied to the returned models after the checkpoints and are not part of
     it."""
     identity = {
-        "source": unit_digests()["model"],
+        "source": code_digest(),
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
         "problem": problem_digest(
@@ -291,10 +285,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
             covariates=request.covariates, targets=request.targets, training=request.training,
             draw_count=DRAW_COUNT, seed=request.seed,
         ),
-        "prior_form": (
-            f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else "")
-            + (" ld_score_prior=True" if request.ld_score_prior else "")
-        ),
+        "prior_form": f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else ""),
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
         identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
@@ -332,7 +323,6 @@ def fit(request: FitRequest) -> FittedModel:
         checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
         length_by_class=request.length_by_class,
-        ld_score_prior=request.ld_score_prior,
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
         identity=identity,
         store_key=store_key,
@@ -390,7 +380,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
 
     The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
     that leaves it, and the same command goes on from its restart units (``restart_store``: each is keyed by its inputs,
-    so none made from other ones is read): finished models, stages and orders are kept, the running one starts again. One command at a time fits
+    so none made from other ones is read): finished models are kept, the others start again. One command at a time fits
     a model path.
     """
     target = Path(model_path)
@@ -410,31 +400,28 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
-    work_dir.mkdir(exist_ok=True)
-    log(f"fit: working in {work_dir}; if it stops, the same command goes on from there")
+    request = FitRequest(
+        store=store,
+        store_columns=arrays["store_columns"],
+        covariates=arrays["covariates"],
+        covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
+        covariate_columns=arrays["covariate_columns"],
+        targets=arrays["targets"],
+        training=arrays["training"],
+        model_names=tuple(str(name) for name in arrays["model_names"]),
+        trait_types=tuple(arrays["trait_types"].tolist()),
+        research_ids=research_ids,
+        log_variance_offset=None,
+        budget=budget,
+        work_dir=work_dir,
+        seed=cohort_seed(store_path, research_ids),
+    )
+    work_dir.mkdir(parents=True, exist_ok=True)
+    log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        model = fit(
-            FitRequest(
-                store=store,
-                store_columns=arrays["store_columns"],
-                covariates=arrays["covariates"],
-                covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
-                covariate_columns=arrays["covariate_columns"],
-                targets=arrays["targets"],
-                training=arrays["training"],
-                model_names=tuple(str(name) for name in arrays["model_names"]),
-                trait_types=tuple(arrays["trait_types"].tolist()),
-                research_ids=research_ids,
-                log_variance_offset=None,
-                budget=budget,
-                work_dir=work_dir,
-                seed=cohort_seed(store_path, research_ids),
-            )
-        )
-        save_model(target, model)
+        save_model(target, fit(request))
     except BaseException:
-        log(f"fit: stopped; the same command goes on from {work_dir}: finished models, stages and orders are kept, the running one starts again")
+        log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     remove_tree(work_dir)

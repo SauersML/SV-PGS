@@ -533,7 +533,6 @@ _LD_ARRAYS = {
     "score": ("ld_projected_scores.f64", np.float64),
     "cross": ("ld_covariate_cross.f64", np.float64),
     "diagonal": ("ld_diagonal.f64", np.float64),
-    "ld_score": ("ld_score.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
     # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the EP windows) and
@@ -580,9 +579,9 @@ class LdGramStore:
     """The projected LD blocks of one fit on disk (memory-mapped, read by Stage 2).
 
     Block b's LD is ``block(b).projected_gram / n`` = X~_b^T X~_b / n, with
-    the per-column diagonal and within-block LD scores computed once in Stage 0, and the sums the fit would otherwise
-    read every Gram again for: each block's lag profile (``lag_excess``) and its squared Grams' sums (``square_columns``,
-    ``adjacent_square_rows``, ``adjacent_square_columns``, ``square_sum``, ``adjacent_square_sum``).
+    the per-column diagonal computed once in Stage 0, and the sums the fit would otherwise read every Gram again for: each
+    block's lag profile (``lag_excess``) and its squared Grams' sums (``square_columns``, ``adjacent_square_rows``,
+    ``adjacent_square_columns``, ``square_sum``, ``adjacent_square_sum``).
     """
 
     def __init__(self, directory: Path) -> None:
@@ -711,14 +710,7 @@ class LdGramStore:
 
     def ld_diagonal(self) -> NDArray[np.float64]:
         """``R_jj`` for every reduced column, in reduced order."""
-        return self._in_reduced_order("diagonal")
-
-    def ld_scores(self) -> NDArray[np.float64]:
-        """``sum_i R_ij^2`` within its block for every reduced column, in reduced order."""
-        return self._in_reduced_order("ld_score")
-
-    def _in_reduced_order(self, name: str) -> NDArray[np.float64]:
-        return np.concatenate([self._vector(name, block, self.block_width(block)) for block in range(self.block_count)])
+        return np.concatenate([self._vector("diagonal", block, self.block_width(block)) for block in range(self.block_count)])
 
 
 class _LdGramWriter:
@@ -946,7 +938,6 @@ def _project_block(
     buffer.parallel_rows(project, kept.shape[0])
     # nothing after this reads the correlation; its memory serves the squares below
     del correlation
-    ld_score = xp.empty(kept.shape[0], dtype=xp.float64)
 
     def mirror_lower(start: int, stop: int) -> None:
         """Copy the lower triangle over the upper one (panels write disjoint upper parts),
@@ -956,12 +947,7 @@ def _project_block(
         index = xp.arange(stop - start)
         square[...] = xp.where(index[:, None] <= index[None, :], square.T, square)
 
-    def score_rows(start: int, stop: int) -> None:
-        correlation_rows = gram[start:stop].astype(xp.float64) / count
-        ld_score[start:stop] = (correlation_rows * correlation_rows).sum(axis=1)
-
     buffer.parallel_rows(mirror_lower, kept.shape[0])
-    buffer.parallel_rows(score_rows, kept.shape[0])
     kept_count = int(kept.shape[0])
     stored_diagonal = xp.diagonal(gram).astype(xp.float64)
     # The block's lag profile from the Gram as stored, in the row chunks ``ld_lag_profiles`` takes
@@ -1026,7 +1012,6 @@ def _project_block(
         "score": projected_score,
         "cross": covariate_cross,
         "diagonal": stored_diagonal / count,
-        "ld_score": ld_score,
         "adjacent": adjacent,
         "lag_excess": lag_excess,
         "square_columns": square_columns,

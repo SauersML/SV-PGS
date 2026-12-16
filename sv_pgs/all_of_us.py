@@ -2385,7 +2385,7 @@ def _reported_trait_counts(summary: Mapping[str, Any]) -> dict[str, Any]:
     """The trait summary's participant counts as its metadata and log write them: the persons with analyte rows split
     by what became of them and the kept ones by their occasions' source (reportable_partition), and each exclusion
     reason's and unit label's persons on their own (reportable_count). A count of rows or occasions is written only
-    beside a written count of the participants it belongs to, as the census writes neither below it."""
+    beside a written count of the participants it belongs to."""
     persons = reportable_count(summary["n_persons_with_analyte_rows"])
     reported: dict[str, Any] = {"n_persons_with_analyte_rows": persons} | reportable_partition(persons, {
         name: summary[name]
@@ -2409,130 +2409,6 @@ def _reported_trait_counts(summary: Mapping[str, Any]) -> dict[str, Any]:
 def _beside(participants: str, count: int) -> str:
     """A count of rows or occasions, written only beside a written count of the participants it belongs to."""
     return str(count) if participants.isdigit() else "suppressed"
-
-
-def build_all_of_us_measurement_census_sql() -> str:
-    """Participants and rows per trait, matched concept and unit label, over
-    every catalogue trait at once: the first query to run on a new CDR, to
-    replace estimated availability and extend the unit tables. A row counts
-    under its standard concept when that is one of the trait's, else under
-    its source concept."""
-    dataset = _require_env("WORKSPACE_CDR")
-    return f"""
-WITH analyte_codes AS (
-  SELECT
-    trait_name,
-    @census_loinc_codes[OFFSET(code_position)] AS concept_code
-  FROM UNNEST(@census_loinc_traits) AS trait_name WITH OFFSET AS code_position
-),
-analyte_concepts AS (
-  SELECT analyte_codes.trait_name, concept.concept_id, concept.vocabulary_id, concept.concept_code
-  FROM analyte_codes
-  JOIN `{dataset}.concept` AS concept
-    ON concept.vocabulary_id = 'LOINC'
-    AND concept.concept_code = analyte_codes.concept_code
-  UNION ALL
-  SELECT
-    trait_name,
-    @census_physical_measurement_concept_ids[OFFSET(concept_position)],
-    'PPI',
-    CAST(@census_physical_measurement_concept_ids[OFFSET(concept_position)] AS STRING)
-  FROM UNNEST(@census_physical_measurement_traits) AS trait_name WITH OFFSET AS concept_position
-),
-matched_rows AS (
-  SELECT
-    measurement.person_id,
-    COALESCE(standard_match.trait_name, source_match.trait_name) AS trait_name,
-    COALESCE(standard_match.vocabulary_id, source_match.vocabulary_id) AS vocabulary_id,
-    COALESCE(standard_match.concept_code, source_match.concept_code) AS concept_code,
-    standard_match.concept_id IS NOT NULL AS matched_on_standard_concept,
-    CASE
-      WHEN measurement.unit_concept_id IS NULL OR measurement.unit_concept_id = 0 THEN '{NO_UNIT_LABEL}'
-      ELSE COALESCE(
-        LOWER(unit.concept_name),
-        CONCAT('unit_concept_id=', CAST(measurement.unit_concept_id AS STRING))
-      )
-    END AS unit_label
-  FROM `{dataset}.measurement` AS measurement
-  LEFT JOIN analyte_concepts AS standard_match
-    ON standard_match.concept_id = measurement.measurement_concept_id
-  LEFT JOIN analyte_concepts AS source_match
-    ON source_match.concept_id = measurement.measurement_source_concept_id
-  LEFT JOIN `{dataset}.concept` AS unit
-    ON unit.concept_id = measurement.unit_concept_id
-  WHERE measurement.value_as_number IS NOT NULL
-    AND (standard_match.concept_id IS NOT NULL OR source_match.concept_id IS NOT NULL)
-)
-SELECT
-  trait_name,
-  vocabulary_id,
-  concept_code,
-  matched_on_standard_concept,
-  unit_label,
-  COUNT(DISTINCT person_id) AS participant_count,
-  COUNT(*) AS row_count
-FROM matched_rows
-GROUP BY trait_name, vocabulary_id, concept_code, matched_on_standard_concept, unit_label
-ORDER BY trait_name, concept_code, participant_count DESC
-""".strip()
-
-
-def build_all_of_us_measurement_census_query_parameters() -> dict[str, tuple[str, Any]]:
-    loinc_codes = [
-        (definition.canonical_name, code) for definition in MEASUREMENT_DEFINITIONS for code in definition.loinc_codes
-    ]
-    physical_measurements = [
-        (definition.canonical_name, concept_id)
-        for definition in MEASUREMENT_DEFINITIONS
-        for concept_id in definition.physical_measurement_concept_ids
-    ]
-    return {
-        "census_loinc_traits": ("STRING", [trait for trait, _code in loinc_codes]),
-        "census_loinc_codes": ("STRING", [code for _trait, code in loinc_codes]),
-        "census_physical_measurement_traits": ("STRING", [trait for trait, _concept_id in physical_measurements]),
-        "census_physical_measurement_concept_ids": (
-            "INT64",
-            [concept_id for _trait, concept_id in physical_measurements],
-        ),
-    }
-
-
-def prepare_all_of_us_measurement_census(
-    output_path: str | Path,
-    *,
-    client: bigquery.Client | None = None,
-) -> Path:
-    """Write the census as TSV. Cells below MINIMUM_REPORTED_PARTICIPANTS
-    participants keep their labels but report neither count."""
-    active_client = _active_bigquery_client(client)
-    rows = list(_query_rows(
-        active_client,
-        build_all_of_us_measurement_census_sql(),
-        _query_config(build_all_of_us_measurement_census_query_parameters()),
-    ))
-    for row in rows:
-        suppressed = int(row["participant_count"]) < MINIMUM_REPORTED_PARTICIPANTS
-        row["suppressed_below_minimum"] = suppressed
-        if suppressed:
-            row["participant_count"] = None
-            row["row_count"] = None
-    census_path = Path(output_path)
-    census_path.parent.mkdir(parents=True, exist_ok=True)
-    _write_tsv(
-        census_path,
-        (
-            "trait_name",
-            "vocabulary_id",
-            "concept_code",
-            "matched_on_standard_concept",
-            "unit_label",
-            "participant_count",
-            "row_count",
-            "suppressed_below_minimum",
-        ),
-        rows,
-    )
-    return census_path
 
 
 def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:

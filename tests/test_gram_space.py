@@ -16,7 +16,7 @@ from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store, _two_trait_oracle
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -149,39 +149,12 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
-    sample_seconds, gram_seconds = pass_costs(band, source, np)
-    assert sample_seconds > 0.0 and gram_seconds > 0.0
+    assert pass_costs(band, source, np) == (0.0, np.inf)
     fits = [
         fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic
-
-
-def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
-    """Against the standardized training codes X and least squares, on both routes: ||Xp d||^2 from the residuals a solve
-    starts and ends with (the samples' r, the band route's fields Xp'r), and the covariates' coefficients of y - X m from
-    Stage 0's X'C."""
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.full_data_fit import _GramMeanField
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    samples = oracle_of([0, 1])
-    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, _DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
-    store = DosageStore.open(tmp_path / "store")
-    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :_TRAINING].astype(np.float64) - 127.0
-    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
-    covariates, targets = (np.asarray(values)[:_TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
-    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
-    for oracle in (samples, band):
-        began = [values.copy() for values in oracle.residual]
-        assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
-        for model in range(2):
-            dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
-            assert dense > 1.0
-            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
-            alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
-            np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
 
 
 def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
@@ -191,27 +164,28 @@ def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
 
 
 def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
-    """The exact route's fit is the sample-space fit's model: its fixed points solved to the fit's resolution, and its
-    predictions those of the sample-space fit. The two reach their fixed points by different paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
+    """The exact route's fit is the sample-space fit's model: no far field left out, its fixed points solved to the
+    fit's resolution, and its predictions those of the sample-space fit. The two reach their fixed points by different
+    paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
     mean field has several modes they may settle in different ones, and their outer loops end at different gains."""
-    assert exact_fit.certificate.budget_unresolved[0] == 0
+    assert exact_fit.certificate.far_field[0] == 0.0 and exact_fit.certificate.budget_unresolved[0] == 0
     assert exact_fit.certificate.mean_move[0] <= exact_fit.certificate.draw_tolerance[0]
     sample, exact = _held_out_predictions([sample_fit, exact_fit], statistics, store)
     print("exact route: remaining gains", sample_fit.certificate.remaining_gain[0], exact_fit.certificate.remaining_gain[0], "prediction correlation", np.corrcoef(sample, exact)[0, 1])
     assert np.corrcoef(sample, exact)[0, 1] > 0.99
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path) -> None:
     # One block per chromosome, and the chromosomes' cross-Gram is chance LD only: the band is G but for the chance
     # coupling of the two chromosomes and float32's rounding of the stored Gram, which the refinement corrects.
     (sample_fit, exact_fit), statistics, store, _genetic = _fits(tmp_path, 256)
     assert statistics.ld.block_count == 2
     _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    assert sample_fit.certificate.budget_unresolved[0] == 0
+    assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> None:
     (sample_fit, exact_fit), statistics, store, genetic = _fits(tmp_path, _BLOCK_CAP)
     assert statistics.ld.block_count > 2
@@ -223,11 +197,11 @@ def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> N
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.9
 
 
-@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on acl42
+@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on one cluster node
 def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # One chromosome in one Stage 0 block: the band route re-cuts it by its measured LD extent and sweeps the band, its
     # far field corrected from the samples, and the sample route sweeps the samples; both are the one full-data
-    # likelihood (timing picks the route; ``stage2_wiring``), so the two fits predict alike [own-sim]. On this store a
+    # likelihood, so the two fits predict alike [own-sim]. On this store a
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
@@ -357,3 +331,6 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
         for delta in (1e-3, 1e-2, 1e-1):
             assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
         assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
+    # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
+    for h in (np.nan, np.inf):
+        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))

@@ -3,12 +3,12 @@
 One driver, restartable step by step. A step writes into
 ``<run>/<step>.partial`` and is complete once that directory, holding ``_COMPLETE.json`` with the
 step's key, is renamed to ``<run>/<step>``. The key is a digest of the configuration the step
-reads, the keys of the steps it depends on, and the source of the code it runs. A rerun:
+reads, the keys of the steps it depends on, and the step's version (``STEP_VERSIONS``). A rerun:
 
 - skips every step whose key is unchanged;
 - resumes a partial step from its sub-checkpoints (the store's decoded batches and finished
   chromosomes);
-- moves a step whose key changed aside as ``<step>.superseded-<key>``.
+- moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops at a finished store whose key changed.
 
 Nothing is deleted except the store step's own decoded batch files and the direct_sv step's blocks
 of rows, once their chromosome is written.
@@ -64,11 +64,12 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import csv
 import dataclasses
 from dataclasses import dataclass
+import functools
 import glob
 import gzip
 import hashlib
 import importlib
-import inspect
+import itertools
 import json
 import logging
 import multiprocessing
@@ -76,11 +77,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
-import sys
-import tempfile
 import time
-from types import ModuleType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from cyvcf2 import VCF
@@ -118,7 +115,7 @@ from sv_pgs.cohort import (
     read_predicted_ancestry,
     resolve_cohort_rows,
 )
-from sv_pgs.artifact import CERTIFICATE_STATUS, cohort_digest, model_part, model_subset, sites_digest
+from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
@@ -174,17 +171,56 @@ from sv_pgs.store_converter import (
     unbreakable_group_first,
     write_store_manifest,
 )
-from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
 from sv_pgs.restart_store import RestartStore
-from sv_pgs.step_code import BEFORE_FIT, SOURCE_TREE, STEP_ROOTS, code_digests, left_out
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
+STEP_VERSIONS = {
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 6, "score": 2, "report": 2, "effects": 2, "export": 2,
+}
+"""The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
+and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
+no other: without that, a run goes on from what the old code wrote; with it, the step and all that read it are made
+again. The phenotypes step has a version for each of the config's lists, so a change to how diseases are prepared makes no
+trait's run again; what a definition or its query changes is in the step's inputs (``phenotype_fingerprint``)."""
+FIRST_VERSIONS = {
+    "samples": (
+        "db0b8fffe3ed721365b1620ef0354a789907a1f7b1237007860b1c673ebef4c3",
+        "dc4d513953a2c30c90848854b502c846b33703eee408f54b904e068bbf3f87bc",
+        "5faca24835812d153f7d6dcef3463143bb31c156dc83e61e6e638b1aaa8c93df",
+    ),
+    "store": (
+        "d01908eb899e3904ecd814bc432387166ca903abdedea1e28d91a97a9631a995",
+        "c6a1085f52e67ad25aed6b430d2e6f8f83cd78ab329e6fc16c1a64c12d9002b6",
+    ),
+    "phenotypes of diseases": ("d5aa40f017b00ec3d7bc836a43417064efe0699675c03aa25117cd222c9aa89e",),
+    "cohort": (
+        "fc386b451add278c262e9bde9cbfcdfc3da3334e4b6716473886f152ced01ff6",
+        "8cc8d00451e4591e6075b87738da28933b86b4dcb92a2840281becdb15d2ec48",
+    ),
+    "measurement": (
+        "3e55d943cd08a557847711c57f1e6fdafb904f1406f61ba16da531c205d50a24",
+        "3a23cb36baa757ea2ad4bfc4fc1f95a55a06c6f18b0e9c50907693b5eecf5cb0",
+        "1df3826578f1a9b2604476f50a83c231b2bacd6b33197d1b48ac887290bc5bb6",
+        "fd2c0395e6a5f4c6e5f939f30223f255b39653ff67cd39b859f5e5fa71b66f39",
+    ),
+    "direct_sv": (
+        "0f0a351c341b1b814b162187c37d6ee9738378d49b9fd57a6018991bc196df48",
+        "097ba5586603a08005ce92bd147f0e367ddda66204aec91acd7969d70ae58077",
+        "81af132ee2ae8a2942b378dc3e6cfb0fef4c67d9d85cad15e6f74175c0cac4c7",
+        "52c5d6f0bc4410246008ade88b96dee4100f36aa39ca40e406a894de78829a7b",
+        "170daa240257b1ebaf4167e072e3e790946ed5e1ac1556e8d5b07de3d39b9c72",
+    ),
+}
+"""What stands for version 1 in a step's key: the digests of its source that keyed it before steps had versions. A step
+is keyed by the first, and a finished step whose record is keyed by any of them is kept: each is of source that writes
+the same (every state of the repository's history was compared). A step's lines go when its version is raised."""
 ARMS = ("snv_indel", "with_sv")
 """The study's two arms, fitted on the same people, folds and seeds so that their held-out predictions are paired.
 ``snv_indel`` fits every record shorter than a structural variant (``COMMUNITY_SV_MINIMUM_LENGTH``: SNVs, short indels
@@ -200,8 +236,8 @@ STRUCTURAL_PART = "structural"
 genetic score the score step writes beside the model's own for the effects step's variance decomposition."""
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
-"""The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: an edit that sets
-the fit step aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
+"""The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: a fit step
+set aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
@@ -414,9 +450,6 @@ class WorkspaceConfig:
     """The hierarchical length-by-type prior (``fit_model.FitRequest.length_by_class``): each variant class's own learned
     deviation from the shared length smooth, shrunk to it where the class's records resolve little; False (the default)
     keeps one length curve for every class, the prior of the runs so far."""
-    ld_score_prior: bool = False
-    """The LD function (``fit_model.FitRequest.ld_score_prior``): each record's Stage 0 LD score as a learned smooth of its
-    prior variance; False (the default) leaves it out, as in the runs so far."""
     panel: PanelInputs | None = None
     cross_fit: bool = True
     """True: one model per fold, each scored on the fold it left out, and an all-rows model per trait. False: a single
@@ -482,11 +515,6 @@ class WorkspaceConfig:
     search is then its start components (its seed's and ``mode_seed_models``'), the ridge start and this many orders,
     alike in both arms, in place of the whole-budget search of DRAW_COUNT orders; None keeps that search. In the fit
     step's key."""
-    accept_steps_from: str | None = None
-    """A source tree (a staged one, such as /mnt/disks/ops/svpgs/<run>/source on a job's ops mount) whose completed
-    steps before the fit this run may keep although their records hold keys of the earlier key formula, which listed
-    whole modules (``_accepted``). Such a step is kept where that tree made it from this run's inputs and runs the same
-    code by today's formula (``step_code``). It is in no key."""
 
     @classmethod
     def read(cls, path: str | Path) -> WorkspaceConfig:
@@ -496,9 +524,9 @@ class WorkspaceConfig:
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
         missing = sorted(set(CONFIG_KEYS) - set(raw))
         unknown = sorted(set(raw) - set(CONFIG_KEYS) - {
-            "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "length_by_class", "ld_score_prior", "panel", "cross_fit",
+            "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "length_by_class", "panel", "cross_fit",
             "fit_variant_sites", "fit_region", "fit_regions", "test_fold", "locus_panel", "baseline_directory", "warm_start_models",
-            "mode_seed_models", "mode_orders", "accept_steps_from", *_FIT_FILTER_KEYS,
+            "mode_seed_models", "mode_orders", *_FIT_FILTER_KEYS,
         })
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -509,9 +537,8 @@ class WorkspaceConfig:
             raise ValueError("disease_likelihood must be gaussian_working or bernoulli")
         if not isinstance(raw.get("annotated_prior", True), bool):
             raise ValueError("annotated_prior must be a boolean")
-        for key in ("length_by_class", "ld_score_prior"):
-            if not isinstance(raw.get(key, False), bool):
-                raise ValueError(f"{key} must be a boolean")
+        if not isinstance(raw.get("length_by_class", False), bool):
+            raise ValueError("length_by_class must be a boolean")
         if not isinstance(raw.get("cross_fit", True), bool):
             raise ValueError("cross_fit must be a boolean")
         for key in _FIT_FILTER_KEYS:
@@ -541,8 +568,6 @@ class WorkspaceConfig:
             raise ValueError(f"mode_orders must be a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search")
         if mode_patterns and mode_orders is None:
             raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
-        if raw.get("accept_steps_from") is not None and (not isinstance(raw["accept_steps_from"], str) or not raw["accept_steps_from"]):
-            raise ValueError("accept_steps_from must be a source tree's path or null")
         for key, minimum in (("fold_count", 2), ("seed", 0)):
             value = raw[key]
             if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
@@ -626,7 +651,6 @@ class WorkspaceConfig:
             calibration_fraction=float(raw.get("calibration_fraction", 0.0)),
             annotated_prior=raw.get("annotated_prior", True),
             length_by_class=raw.get("length_by_class", False),
-            ld_score_prior=raw.get("ld_score_prior", False),
             panel=PanelInputs.from_mapping(raw.get("panel"), diseases + traits, int(raw["fold_count"])),
             cross_fit=raw.get("cross_fit", True),
             fit_minimum_minor_allele_frequency=float(raw.get("fit_minimum_minor_allele_frequency", 0.0)),
@@ -640,7 +664,6 @@ class WorkspaceConfig:
             warm_start_models=tuple(raw.get("warm_start_models", [])),
             mode_seed_models=tuple(raw.get("mode_seed_models", [])),
             mode_orders=raw.get("mode_orders"),
-            accept_steps_from=raw.get("accept_steps_from"),
         )
 
     def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
@@ -768,9 +791,11 @@ def _file_digest(path: Path) -> str:
 
 
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
-    """Size and complete content hash, including same-size interior edits."""
-    from sv_pgs.content_identity import file_digest
+    """Size and complete content hash, including same-size interior edits, of a file that is whole: the records a cut one lost
+    are missed nowhere else where the site list comes from files cut alike, or, as for a call set, there is none."""
+    from sv_pgs.content_identity import file_digest, require_whole_vcf
 
+    require_whole_vcf(path)
     return path.stat().st_size, file_digest(path)
 
 
@@ -874,17 +899,14 @@ class _Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
     """The arms this run's fit step fits, or None for every one (``run_pipeline``'s ``fit_arms``)."""
-    inputs: dict[str, Any] = dataclasses.field(default_factory=dict)
-    """Each step's inputs as this run keyed it (``_Step.inputs``), by name."""
-    kept: set[str] = dataclasses.field(default_factory=set)
-    """The steps this run kept as it found them (skipped or accepted), not made again."""
-    codes: dict[str, str] | None = None
-    """This source tree's code digest of each step (``step_code.code_digests``), once read."""
-    earlier: dict[str, Any] | None = None
-    """What ``_accepted`` reads of ``accept_steps_from``'s tree, once read (``_earlier``)."""
+    recorded: dict[str, str] = dataclasses.field(default_factory=dict)
+    """The key in each finished step's record: its key in ``keys``, or the one it was finished under before steps had
+    versions (``FIRST_VERSIONS``), which keys the steps finished after it then."""
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
+    refit: bool = False
+    """Whether saved fits under another key are set aside and fitted again (``run_pipeline``'s ``refit``)."""
     parts: set[str] = dataclasses.field(default_factory=set)
     """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
@@ -910,122 +932,41 @@ class _Step:
     inputs: Callable[[WorkspaceConfig], Any]
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
-    """Whether the step reads the run's trait definitions, which key it in the tables' place (``_definition_entries``)."""
+    """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
 
 
-def _definition_entries(definitions: ModuleType, diseases: Sequence[str], traits: Sequence[str]) -> list[str]:
-    """The trait definitions a run's phenotypes step reads from ``definitions`` (``all_of_us``'s tables, which no key
-    holds whole, ``step_code.UNKEYED_TABLES``): each disease's, the lab measurements its criteria name, and each
-    trait's, as their reprs. The same function reads an earlier tree's (``_earlier``)."""
-    resolved = [definitions.resolve_disease_definition(name) for name in diseases]
-    named = [definitions.resolve_lab_criterion_measurement(criterion) for definition in resolved for criterion in definition.lab_criteria]
-    return [repr(definition) for definition in [*resolved, *named, *(definitions.resolve_measurement_definition(name) for name in traits)]]
+def _definition_entries(config: WorkspaceConfig) -> list[str]:
+    """The trait definitions the phenotypes step reads: each disease's, the lab measurements its criteria name, and each
+    trait's. A definition added for one study moves no other run's key."""
+    diseases = [resolve_disease_definition(name) for name in config.diseases]
+    named = [all_of_us.resolve_lab_criterion_measurement(criterion) for definition in diseases for criterion in definition.lab_criteria]
+    return [repr(definition) for definition in [*diseases, *named, *map(resolve_measurement_definition, config.traits)]]
 
 
-def _step_code(run: _Run, step: _Step) -> str:
-    """The code part of ``step``'s key: the digest of what its roots reach in this source tree (``step_code``), with the
-    trait definitions it reads."""
-    if run.codes is None:
-        run.codes = code_digests(SOURCE_TREE, STEP_ROOTS, left_out(_list_config(run.config)))
-    return _digest([run.codes[step.name], _definition_entries(all_of_us, run.config.diseases, run.config.traits) if step.definitions else None])
+def step_versions(step: _Step, config: WorkspaceConfig) -> dict[str, int]:
+    """The versions (``STEP_VERSIONS``) of what ``step`` writes for ``config``."""
+    names = [f"{step.name} of {name}" for name in ("diseases", "traits") if getattr(config, name)] if step.definitions else [step.name]
+    return {name: STEP_VERSIONS[name] for name in names}
 
 
-def _list_config(config: WorkspaceConfig) -> dict[str, list[str]]:
-    """The config's lists ``step_code.left_out`` reads, as a run config spells them."""
-    return {"diseases": list(config.diseases), "traits": list(config.traits)}
+def step_codes(step: _Step, config: WorkspaceConfig) -> list[str]:
+    """What stands for ``step``'s code in its key, its versions with the trait definitions it reads, and then what may
+    stand for it in the key of a step finished before steps had versions (``FIRST_VERSIONS``): each digest with those
+    definitions, and alone, as the first drivers keyed it."""
+    versions = step_versions(step, config)
+    if set(versions.values()) == {1}:
+        version, *earlier = FIRST_VERSIONS[" and ".join(versions)]
+    else:
+        version, *earlier = [", ".join(f"{name}: version {number}" for name, number in versions.items())]
+    if not step.definitions:
+        return [version, *earlier]
+    entries = _definition_entries(config)
+    return [*(_digest([code, entries]) for code in (version, *earlier)), *earlier]
 
 
-_EARLIER = """
-from __future__ import annotations
-import json
-import sys
-from sv_pgs import all_of_us, workspace_pipeline as pipeline
-{entries}
-steps = {{}}
-for step in pipeline._STEPS:
-    try:
-        code = pipeline._source_digest(step.code)
-    except (AttributeError, TypeError, OSError):
-        code = None
-    steps[step.name] = {{"upstream": list(step.upstream), "code": code}}
-lists = json.loads(sys.argv[1])
-try:
-    entries = _definition_entries(all_of_us, lists["diseases"], lists["traits"])
-except ValueError:
-    entries = None
-print(json.dumps({{"file": pipeline.__file__, "steps": steps, "entries": entries}}))
-"""
-
-
-def _earlier(run: _Run) -> dict[str, Any]:
-    """What ``_accepted`` reads of the tree ``accept_steps_from`` names: each of its steps' upstream names and code
-    digest under the formula it keys by (``_source_digest`` of its listed code; None where that is not its formula),
-    the trait definitions it holds for this run (``_definition_entries``; None where it lacks one, a trait defined
-    since) and its code digest of each step before the fit by today's formula (``step_code``). The first three come from a Python process that imports that tree's
-    sv_pgs, writing no bytecode and keeping numba's cache in a directory removed afterwards. A tree that cannot be read
-    stops the run before any step is set aside: a run told to keep an earlier tree's steps never makes them again
-    unasked."""
-    if run.earlier is None:
-        tree = Path(run.config.accept_steps_from or "")
-        script = _EARLIER.format(entries=inspect.getsource(_definition_entries))
-        try:
-            with tempfile.TemporaryDirectory() as scratch:
-                environment = {**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1", "NUMBA_CACHE_DIR": scratch}
-                shown = subprocess.run(
-                    [sys.executable, "-c", script, json.dumps(_list_config(run.config))], cwd=scratch, env=environment, capture_output=True,
-                    check=True, text=True,
-                )
-            read = json.loads(shown.stdout.strip().splitlines()[-1])
-            if not Path(read["file"]).resolve().is_relative_to(tree.resolve()):
-                raise ValueError(f"its import found another sv_pgs, {read['file']}")
-            read["codes"] = code_digests(tree, {name: STEP_ROOTS[name] for name in BEFORE_FIT}, left_out(_list_config(run.config)))
-        except (OSError, ValueError, KeyError, IndexError, LookupError, SyntaxError, subprocess.CalledProcessError) as error:
-            detail = getattr(error, "stderr", None) or ""
-            raise RuntimeError(f"accept_steps_from names {tree}, which this driver cannot read: {error} {detail[-2000:]}".strip()) from error
-        run.earlier = read
-    return run.earlier
-
-
-def _earlier_key(run: _Run, name: str, earlier: dict[str, Any]) -> str | None:
-    """The key the earlier tree gave ``name``'s step from this run's inputs, by its own formula and its own steps'
-    upstream; None where it cannot be told (a step it lacks or does not key by its listed code, or one this run did not
-    key)."""
-    step = earlier["steps"].get(name)
-    if step is None or step["code"] is None or name not in run.inputs:
-        return None
-    upstream = {}
-    for before in step["upstream"]:
-        upstream[before] = _earlier_key(run, before, earlier)
-        if upstream[before] is None:
-            return None
-    return _digest({"step": name, "inputs": run.inputs[name], "upstream": upstream, "code": step["code"]})
-
-
-def _accepted(run: _Run, step: _Step, record: dict[str, Any]) -> bool:
-    """Whether a completed step whose record holds another key is kept as this run's. Only a step before the fit
-    qualifies, with ``accept_steps_from`` set and every step it follows kept by this run, where:
-    - the earlier tree made it from this run's inputs: its key there (``_earlier_key``) is the record's;
-    - its code there is this tree's by today's formula (``step_code``, the trait definitions it reads included), so a
-      step that reads a trait definition the earlier tree lacks is made again.
-    The earlier formula keyed a step by whole modules, so the live whole-genome runs' phenotypes, cohort, measurement
-    and direct_sv steps took other keys for an edit to another trait's definition or to ``progress``, which none of
-    them runs. The record is left as it is, as the base run's mirror holds it (``run_mirror``'s BASE_RUN), so each job
-    of the run decides again, from the same tree, the same way."""
-    if run.config.accept_steps_from is None or step.name not in BEFORE_FIT or not set(step.upstream) <= run.kept:
-        return False
-    earlier = _earlier(run)
-    if _earlier_key(run, step.name, earlier) != record["key"]:
-        LOGGER.info("workspace pipeline: %s was not made by %s from this run's inputs", step.name, run.config.accept_steps_from)
-        return False
-    if step.definitions and earlier["entries"] is None:
-        LOGGER.info("workspace pipeline: %s reads a trait definition %s does not hold", step.name, run.config.accept_steps_from)
-        return False
-    code = _digest([earlier["codes"][step.name], earlier["entries"] if step.definitions else None])
-    if code != _step_code(run, step):
-        LOGGER.info("workspace pipeline: %s runs other code in %s than here", step.name, run.config.accept_steps_from)
-        return False
-    LOGGER.info("workspace pipeline: %s, made by %s from these inputs and this code, is kept", step.name, run.config.accept_steps_from)
-    return True
+def step_key(step: _Step, inputs: Any, upstream: Mapping[str, str], code: str) -> str:
+    """The key of ``step``: the digest of its ``inputs``, the keys of the steps it reads and its ``code``."""
+    return _digest({"step": step.name, "inputs": inputs, "upstream": {name: upstream[name] for name in step.upstream}, "code": code})
 
 
 def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
@@ -1035,6 +976,13 @@ def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
     if not root.is_dir():
         return []
     return sorted((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns) for path in root.rglob("*") if path.is_file() for status in [path.stat()])
+
+
+def _finished_fit(directory: Path, key: str) -> RuntimeError:
+    return RuntimeError(
+        f"{directory} holds fitted models under another key, {key[:16]}: their input files, their config or the fit's version (STEP_VERSIONS) are not this run's. A fit "
+        "takes hours on a GPU, so none is repeated unasked: give --refit (launcher/workspace/submit.sh: REFIT=1) to set these aside and fit again."
+    )
 
 
 def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
@@ -1047,31 +995,29 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``_each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
-    run.inputs[step.name] = step.inputs(run.config)
-    key = _digest(
-        {
-            "step": step.name,
-            "inputs": run.inputs[step.name],
-            "upstream": {name: run.keys[name] for name in step.upstream},
-            "code": _step_code(run, step),
-        }
-    )
+    inputs, codes = step.inputs(run.config), step_codes(step, run.config)
+    key = step_key(step, inputs, run.keys, codes[0])
     timing(f"{step.name}_key", time.perf_counter() - started)
     root = run.config.run_directory
     final = root / step.name
     if (final / COMPLETE_FILE).is_file():
         record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        kept = "skipped" if record["key"] == key else "accepted" if _accepted(run, step, record) else None
-        if kept is not None:
+        if record["key"] in {step_key(step, inputs, upstream, code) for upstream in (run.keys, run.recorded) for code in codes}:
             # A completed fit was checked when its partial was finalized (below); checking it again here would load
             # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name] = key
-            run.kept.add(step.name)
-            _mark(run.config, step.name, kept)
+            run.keys[step.name], run.recorded[step.name] = key, record["key"]
+            _mark(run.config, step.name, "skipped")
             timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
             return dict(record["summary"])
         if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
             raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
+        if step.name == "fit" and not run.refit:
+            raise _finished_fit(final, record["key"])
+        if step.name == "store":
+            raise RuntimeError(
+                f"{final} is complete under another key, {record['key'][:16]}: its input files, its config or its version (STEP_VERSIONS) are "
+                "not what it was made from. A store takes days to convert, so none is made over a finished one: move it away first if that is meant."
+            )
         _set_aside(final, record["key"])
     elif final.exists():
         raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
@@ -1089,6 +1035,8 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
                 "or config than this finishing run, which makes none of them."
             )
         if written_key != key:
+            if step.name == "fit" and not run.refit and any((partial / "models").glob("*/*")):
+                raise _finished_fit(partial, written_key)
             _set_aside(partial, written_key)
     partial.mkdir(parents=True, exist_ok=True)
     (partial / KEY_FILE).write_text(key, encoding="utf-8")
@@ -1112,7 +1060,7 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
                 _check_fit_records(run, partial, key)
     except StepPart:
         # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = key
+        run.keys[step.name] = run.recorded[step.name] = key
         run.parts.add(step.name)
         _mark(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -1121,9 +1069,9 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
         _mark(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
-    _write_json(partial / COMPLETE_FILE, {"key": key, "summary": summary, "finished": _utc()})
+    _write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": _utc()})
     os.rename(partial, final)
-    run.keys[step.name] = key
+    run.keys[step.name] = run.recorded[step.name] = key
     _mark(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -1553,7 +1501,7 @@ def _fit_cohort(run: _Run) -> _Cohort:
 def _read_cohort(run: _Run) -> _Cohort:
     """The cohort step's cohort with its own masks, the final split's, which the steps before the fit read: measurement
     and direct SV read only its fit rows' genotypes, never a label, so a validation split (``WorkspaceConfig.test_fold``)
-    reuses them. Its code is the one the earlier whole-genome runs' steps ran, which keeps them (``_accepted``)."""
+    reuses them."""
     directory = run.output("cohort")
     arrays = np.load(directory / "cohort.npz")
     record = json.loads((directory / "cohort.json").read_text(encoding="utf-8"))
@@ -3422,7 +3370,7 @@ families, whose scores and labels are independent of the outer evaluation labels
 
 def fit_request(
     cohort: _Cohort, store: DosageStore, log_variance_offset: F64Array, budget: ComputeBudget, work_dir: Path, seed: int,
-    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True, length_by_class: bool = False, ld_score_prior: bool = False,
+    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True, length_by_class: bool = False,
 ) -> FitRequest:
     """Every trait's models (each trait's folds' and its all-rows model, in the cohort's model order) as one fit, on the
     rows any of them trains on, so the models of different traits that share their training rows and covariates are
@@ -3458,7 +3406,6 @@ def fit_request(
         seed=seed,
         annotated_prior=annotated_prior,
         length_by_class=length_by_class,
-        ld_score_prior=ld_score_prior,
     )
 
 
@@ -3504,8 +3451,8 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     resubmission cannot spend hours replacing a model that merely has not arrived. A directory saved just before a
     preemption, without its record yet, is left for the fit step to record without fitting it again.
 
-    This validation belongs to the driver boundary, outside _fit_step's source digest: a post-fit validation fix
-    does not change a fitted coefficient. The fit's existing key still checks every engine and input dependency.
+    This validation is the driver's, not the fit's: it changes no fitted coefficient, so no fix to it raises the fit's
+    version.
 
     Each arm's expected record offsets are read from the store once, by the run that fitted the arm, and written into
     each record it checks in a partial (``offset_digests``, both arms'), so a run finishing the step from two arms' runs
@@ -3524,14 +3471,12 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     for arm in ARMS:
         root = directory / "models" / arm
         present = [name for name in cohort.trait_names if (root / name).exists() or (root / (name + ".json")).exists()]
-        if len(present) != len(cohort.trait_names) and (not directory.name.endswith(".partial") or (present and not (directory / "work" / arm).is_dir())):
+        if present and len(present) != len(cohort.trait_names) and not (directory / "work" / arm).is_dir():
             missing = sorted(set(cohort.trait_names) - set(present))
             raise ValueError(f"incomplete {arm} model transfer: missing traits {missing}; restore them before finalizing.")
         for trait, name in enumerate(cohort.trait_names):
             folder, record_path = root / name, root / (name + ".json")
             if not record_path.is_file():
-                if not directory.name.endswith(".partial"):
-                    raise ValueError(f"completed fit is missing model record {record_path}.")
                 continue
             if not folder.is_dir():
                 raise ValueError(f"model record {record_path} has no model directory; restore it before finalizing.")
@@ -3578,14 +3523,11 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
             record[CERTIFICATE_STATUS] = [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])]
-            if directory.name.endswith(".partial"):
-                record["fit_key"] = key
-                if expected_offsets is not None:
-                    record["offset_digests"] = expected_offsets
-                if record != json.loads(record_path.read_text(encoding="utf-8")):
-                    _write_json(record_path, record)
-            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8"))["acceptance"]:
-                raise ValueError(f"completed model record {record_path} disagrees with its saved model.")
+            record["fit_key"] = key
+            if expected_offsets is not None:
+                record["offset_digests"] = expected_offsets
+            if record != json.loads(record_path.read_text(encoding="utf-8")):
+                _write_json(record_path, record)
             del fitted
 
 
@@ -3594,7 +3536,7 @@ def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified
     filters), the same fitting problem, an accepted fit, then the newer."""
     provenance = metadata["provenance"]
     return (
-        provenance["offset_digest"] == offsets, provenance["problem_digest"] == problem,
+        provenance.get("offset_digest") == offsets, provenance.get("problem_digest") == problem,
         bool(metadata.get("acceptance", {}).get("accepted", False)), modified,
     )
 
@@ -3623,6 +3565,28 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
     return name in metadata.get("model_names", ()) and metadata.get("provenance", {}).get("cohort_digest") == people
 
 
+def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
+    """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
+    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    found: dict[str, Mapping[str, Any]] = {}
+    for pattern in patterns:
+        for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
+            try:
+                metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
+                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
+                    raise ValueError("another store's sites, or no mean-field model")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
+                continue
+            found.setdefault(folder, metadata)
+    return found
+
+
+def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
+    """``read_seeds`` of a folder, read once."""
+    return functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
+
+
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
     """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
     ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
@@ -3635,32 +3599,16 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     sites = sites_digest(store.root)
     modes: list[list[Seed]] = [[] for _name in request.model_names]
     for trait, trait_name in enumerate(cohort.trait_names):
-        folders: dict[str, Mapping[str, Any]] = {}
-        for pattern in run.config.mode_seed_models:
-            for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
-                try:
-                    metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                    if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                        LOGGER.info("workspace pipeline: %s is no mode seed (another store's sites, or no mean-field model)", folder)
-                        continue
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    LOGGER.info("workspace pipeline: %s is no mode seed (%s)", folder, error)
-                    continue
-                folders.setdefault(folder, metadata)
-        read: dict[str, dict[str, Seed]] = {}
-        used: list[str] = []
+        folders, read = _saved_models(run.config.mode_seed_models, sites, arm, trait_name), _seed_reader(run)
+        used: dict[str, None] = {}
         for model in cohort.trait_models(trait).tolist():
             name, people = request.model_names[model], _request_people(request, model)
             for folder, metadata in folders.items():
                 if not _seed_compatible(metadata, name, people):
                     LOGGER.info("workspace pipeline: %s is no mode seed of %s (no model of that name, or a fit over other people)", folder, name)
-                    continue
-                if folder not in read:
-                    read[folder] = read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads)
-                if name in read[folder]:
-                    modes[model].append(read[folder][name])
-                    if folder not in used:
-                        used.append(folder)
+                elif name in read(folder):
+                    modes[model].append(read(folder)[name])
+                    used[folder] = None
         LOGGER.info("workspace pipeline: the %s fit of %s starts its mode search from %d saved models: %s", arm, trait_name, len(used), ", ".join(used))
     return tuple(tuple(entry) for entry in modes)
 
@@ -3685,29 +3633,14 @@ def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     offsets = fit_model.offset_digest(request.log_variance_offset)
     seeds: list[Seed | None] = [None] * len(request.model_names)
     for trait, trait_name in enumerate(cohort.trait_names):
-        candidates: list[tuple[tuple, str, Mapping[str, Any]]] = []
-        for pattern in run.config.warm_start_models:
-            for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
-                path = Path(folder) / "model.json"
-                try:
-                    metadata = json.loads(path.read_text(encoding="utf-8"))
-                    if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                        continue
-                    candidates.append((_seed_rank(metadata, problem, offsets, path.stat().st_mtime), folder, metadata))
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    LOGGER.info("workspace pipeline: %s is no seed (%s)", folder, error)
-        ranked = sorted(candidates, key=lambda candidate: candidate[0], reverse=True)
-        read: dict[str, dict[str, Seed]] = {}
+        candidates, read = _saved_models(run.config.warm_start_models, sites, arm, trait_name), _seed_reader(run)
+        ranked = sorted(
+            candidates, key=lambda folder: _seed_rank(candidates[folder], problem, offsets, (Path(folder) / "model.json").stat().st_mtime), reverse=True,
+        )
         for model in cohort.trait_models(trait).tolist():
             name, people = request.model_names[model], _request_people(request, model)
-            compatible = [folder for _rank, folder, metadata in ranked if _seed_compatible(metadata, name, people)]
-            for folder in compatible:
-                if folder not in read:
-                    read[folder] = read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads)
-                if name in read[folder]:
-                    seeds[model] = read[folder][name]
-                    break
-            seed = seeds[model]
+            compatible = [folder for folder in ranked if _seed_compatible(candidates[folder], name, people)]
+            seed = seeds[model] = next((read(folder)[name] for folder in compatible if name in read(folder)), None)
             if seed is None:
                 LOGGER.info("workspace pipeline: no warm seed for the %s fit of %s among %d candidates (%d trained on its training people alone)",
                             arm, name, len(candidates), len(compatible))
@@ -3718,11 +3651,10 @@ def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
 
 
 def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
-    """The fit step's summary, as ``_fit_step`` gives it, where its partial records every arm's models, so the step ends
-    without the fit's body, which opens the store and loads the measurement model before it finds nothing to fit. None
-    where an arm this run fits has a trait to fit; StepPart where only another run's arms (``fit_arms``) are missing;
-    and a finishing run (``finish``), which fits nothing, stops at a missing arm. Outside the fit's key, as
-    ``_check_fit_records`` is: it changes no fitted value."""
+    """The fit step's summary where its partial records every arm's models: read before the fit's body, which opens the
+    store and loads the measurement model before it finds nothing to fit, and at that body's end. None where an arm this
+    run fits has a trait to fit; StepPart where only another run's arms (``fit_arms``) are missing; and a finishing run
+    (``finish``), which fits nothing, stops at a missing arm."""
     cohort = _fit_cohort(run)
     missing = [arm for arm in ARMS if not all((directory / "models" / arm / (name + ".json")).is_file() for name in cohort.trait_names)]
     if missing and run.finish:
@@ -3736,7 +3668,6 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
         arm: {name: json.loads((directory / "models" / arm / (name + ".json")).read_text(encoding="utf-8")) for name in cohort.trait_names}
         for arm in ARMS
     }
-    # _fit_step's summary, whose source its key covers.
     return {
         "arms": {
             arm: {
@@ -3769,8 +3700,8 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
     step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
-    them), and a completed model's checkpoint, keyed by the engine's own source and its inputs (``fit_model.fit_identity``),
-    survives an edit that sets this step aside without changing the engine. Once an arm's models are saved, its units
+    them), and a completed model's checkpoint, keyed by its inputs and the package's source (``fit_model.fit_identity``),
+    survives where this step is set aside for another reason. Once an arm's models are saved, its units
     but the completed checkpoints are released.
 
     The arms run in ARMS order, each whole before the next, so a run its budget stops (``launcher/workspace``: each
@@ -3784,7 +3715,6 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     # dosages in the measurement step). The fit has no term for its residual variances or its leakage maps, and none for
     # a target variance, so it is not handed either.
     measurement = run.bindings.load_measurement_model(_final_measurement_model(run))
-    records: dict[str, dict[str, Any]] = {arm: {} for arm in ARMS}
     fitted_seconds: list[float] = []
     trait_model_names = {trait: tuple(cohort.model_names[model] for model in cohort.trait_models(trait)) for trait in range(len(cohort.trait_names))}
     loaded = time.perf_counter()
@@ -3793,12 +3723,10 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
         # measurement model and the store's variant table here, each arm's filters and request below; the store's
         # digest has its own line (``content_identity.tree_digest``).
         timing("fit_open", time.perf_counter() - opened, load=loaded - opened)
-        others = []
         for position, arm in enumerate(ARMS):
             targets = [directory / "models" / arm / trait_name for trait_name in cohort.trait_names]
             unrecorded = [trait for trait, target in enumerate(targets) if not target.with_name(target.name + ".json").is_file()]
-            if unrecorded and run.fit_arms is not None and arm not in run.fit_arms:
-                others.append(arm)
+            if run.fit_arms is not None and arm not in run.fit_arms:
                 continue
             if unrecorded:
                 work = directory / "work" / arm
@@ -3815,7 +3743,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     )
                     request = dataclasses.replace(fit_request(
                         cohort, store, arm_log_reliability(store.variant_table, kept, arm), run.budget, work, run.config.seed,
-                        run.config.disease_likelihood, run.config.annotated_prior, run.config.length_by_class, run.config.ld_score_prior,
+                        run.config.disease_likelihood, run.config.annotated_prior, run.config.length_by_class,
                     ), restart_dir=run.config.run_directory / RESTART_DIRECTORY / arm)
                     timing("fit_filter", time.perf_counter() - filtering)
                     # Earlier fits' saved models as the models' starts, where configured and found (``_warm_seeds``).
@@ -3862,27 +3790,10 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     )
                 _remove_own(work, directory)
                 RestartStore(run.config.run_directory / RESTART_DIRECTORY / arm).release()
-            for target, trait_name in zip(targets, cohort.trait_names):
-                records[arm][trait_name] = json.loads(target.with_name(target.name + ".json").read_text(encoding="utf-8"))
-    if others:
-        raise StepPart(f"the fit holds its arms but {others}, which are another run's.")
-    _remove_own(directory / "work", directory)
-    return {
-        "arms": {
-            arm: {
-                "models": sum(len(record["models"]) for record in by_trait.values()),
-                "outer_criterion_met": sum(sum(record[CERTIFICATE_STATUS]) for record in by_trait.values()),
-                "refusals": sum(len(record["refusals"]) for record in by_trait.values()),
-                "uncertified": [trait_name for trait_name, record in by_trait.items() if not record["acceptance"]["accepted"]],
-            }
-            for arm, by_trait in records.items()
-        },
-        "measurement_terms": (
-            "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
-            "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "
-            "target is taken as measured exactly, and none for the measurement model's residual variances or leakage maps"
-        ),
-    }
+    summary = _recorded_fit(run, directory)
+    if summary is None:
+        raise RuntimeError(f"the fit ended without a record of every arm's models under {directory}.")
+    return summary
 
 
 @dataclass(frozen=True, slots=True)
@@ -3953,77 +3864,22 @@ def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[
     """The scorer's workspace after the loaded arrays and its caller's unmetered temporaries are accounted for.
 
     The saved-file batching limit alone leaves the scorer entitled to the full host again. Its plan can hold a
-    concatenation, a unique-work copy, the union and per-model positions; the prediction wrapper holds fixed design,
-    linear variances and the three prediction arrays beside the scorer's result. During variance reduction the
-    scorer's draw deviations stay live beside the wrapper's deviations and squared deviations: two draw-wide
-    temporaries beyond the one the scorer accounts for. The remaining host is shared by the scorer's ledger and
-    the store reader's ledger, which are separate outside a memory scope. This leaves the reader room for its thread-dependent ring even where it is wider than the scorer's assumed ring.
+    concatenation, a unique-work copy, the union and per-model positions; the prediction holds the covariates and the
+    linear predictors beside the scorer's result. The remaining host is shared by the scorer's ledger and the store
+    reader's ledger, which are separate outside a memory scope.
     """
     scorings = [scoring for model in models for scoring in model.scoring]
     plan_bytes = 4 * sum(scoring.store_rows.nbytes for scoring in scorings)
-    prediction_columns = 4 * len(scorings)
-    reduction_columns = 2 * max((scoring.draw_count for scoring in scorings), default=0)
-    wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (prediction_columns + reduction_columns + cohort.covariates.shape[1])
+    wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (len(scorings) + cohort.covariates.shape[1])
     remaining = budget.host_bytes - _array_bytes((cohort, models, columns, structural)) - plan_bytes - wrapper_bytes
     if remaining <= 0:
         raise MemoryError("loaded models and prediction arrays leave no host memory for scoring; use a smaller model batch.")
     return dataclasses.replace(budget, host_bytes=remaining // 2)
 
 
-class GatheredRows:
-    """The store records ``rows`` (ascending store rows) as a store of their own, its row i the store's row rows[i]:
-    what ``predict_models`` reads for models whose rows are renumbered to match (``gathered_models``).
-
-    The scorer reads each run of consecutive store rows its models use as a block of its own (``fast_scoring.ScoringPlan.
-    read_ranges``), and forms each block's weights, draw-law tiles and device products once per block. A fit's records
-    are rarely adjacent, so from the store itself those blocks would hold a row or two each. Renumbered, the used rows
-    are one run, which the scorer reads in its widest blocks.
-
-    The scores are the store rows' scores: the same codes, weights and draws (a draw's number depends on its row, never
-    on the tile it is drawn in, ``draw_laws``), summed over other blocks, so they agree to rounding. ``root`` is the
-    store's, so ``predict_models`` checks the models' variant layout against the store itself."""
-
-    def __init__(self, store: DosageStore, rows: I64Array) -> None:
-        self.store = store
-        self.rows = np.asarray(rows, dtype=np.int64)
-        self.root = store.root
-        self.n_samples = store.n_samples
-
-    def iter_codes(self, row_ranges: Sequence[tuple[int, int]], sample_indices: NDArray | None, budget: ComputeBudget) -> Iterator[tuple[int, int, U8Array]]:
-        """Yield (start, stop, codes[stop - start, all samples]) for each range of gathered rows, in order, as
-        ``DosageStore.iter_codes`` does for store rows. A yielded block stays valid until the next is asked for: one
-        block buffer, which the scorer's host plan covers (a source that reads through its own buffers is charged
-        ``fast_scoring``'s read-ahead rows, more than this one block)."""
-        if sample_indices is not None:
-            raise ValueError("gathered rows are read on the store's whole sample axis.")
-        ranges = [(int(start), int(stop)) for start, stop in row_ranges]
-        if not ranges:
-            return
-        block = np.empty((max(stop - start for start, stop in ranges), self.n_samples), dtype=np.uint8)
-        reader = StoreRowReader(self.store)
-        for start, stop in ranges:
-            finish(reader.start(self.rows[start:stop], block[: stop - start]))
-            yield start, stop, block[: stop - start]
-
-
-def gathered_models(models: Sequence[Any], store: DosageStore) -> tuple[list[Any], GatheredRows]:
-    """``models`` with every scoring model's store rows renumbered to their places among the rows any of them uses,
-    and those rows as a store (``GatheredRows``). Only the row numbers change: each scoring model keeps its means,
-    scales, coefficients and draw law, whose draws are numbered by the model's own rows."""
-    used = [scoring.store_rows for model in models for scoring in model.scoring]
-    rows = np.unique(np.concatenate(used)) if used else np.zeros(0, dtype=np.int64)
-    gathered = [
-        dataclasses.replace(model, scoring=tuple(
-            dataclasses.replace(scoring, store_rows=np.searchsorted(rows, scoring.store_rows).astype(np.int64)) for scoring in model.scoring
-        ))
-        for model in models
-    ]
-    return gathered, GatheredRows(store, rows)
-
-
 def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[str] = ARMS) -> dict[str, list[str]]:
     """From the acceptance each fit record holds (written when the fit ended): with ``unscorable``, the traits that
-    cannot be scored (``model_acceptance.unscorable_codes``: non-finite parameters, or a fit that failed and returned its
+    cannot be scored (``model_acceptance.unscorable_codes``: a fit that failed and returned its
     covariates alone), else the traits with an uncertified fit; each with its arms and their models' fatal codes. A trait
     is compared across the arms, so an unscorable model in either arm takes the trait out of every table. An uncertified
     trait is scored and reported like any other: held-out accuracy measures a fit whatever its convergence. ``arms``
@@ -4039,8 +3895,8 @@ def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[s
     return found
 
 
-SCORE_COLUMNS = ("predictive_mean", "predictive_variance", "linear_predictor", "genetic_mean")
-"""The prediction's columns the score step keeps for every model of each arm."""
+SCORE_COLUMNS = ("linear_predictor", "genetic_mean")
+"""The columns the score step keeps for every model of each arm: posterior means, which draw nothing."""
 ARM_SCORES = "arm.json"
 """An arm's record in the score step's partial (``arm_scores``)."""
 
@@ -4106,10 +3962,8 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
     predictions. Once every batch is made, the arm's record (``arm_scores``) lists them, so a run that holds them reads
     the same values with no store (``_opened_store``). Each arm is batched on its own, in the same order in every run, so
     a run scoring both arms and two runs scoring one each make the same batches, with the same memory, and the same
-    float64 values. A batch's read of the store is kept part way through as well (``postfit_checkpoint.batch_reads``),
-    so a restart reads only its rest and scores it to the bit; its kept reads go once the batch is committed."""
+    float64 values."""
     from sv_pgs.phase_timer import timing
-    from sv_pgs.postfit_checkpoint import batch_reads, discard_reads
 
     begun = time.perf_counter()
     traits = _scored_traits(run, cohort, arm)
@@ -4143,7 +3997,6 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
                 model_structural[:, part_models] = arrays["model_structural"]
             made.append(batch)
             restored_batches += 1
-            discard_reads(directory, checkpoint)
             continue
         store = _opened_store(run, f"the {arm} scores of {[cohort.trait_names[trait] for trait in batch_traits]}")
         started = time.perf_counter()
@@ -4171,70 +4024,44 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
                 if cohort.model_traits[index] == traits[position]:
                     held_parts[index] = model_part(model, cohort.model_names[index], structural, f"{cohort.model_names[index]}/{STRUCTURAL_PART}")
         models = [*fitted, *parts.values(), *held_parts.values()]
-        # Scored on their used rows gathered into one run (``GatheredRows``); the renumbered models share every
-        # array with ``models`` but their row numbers, which the budget counts with the gathered rows themselves.
-        gathered, reader = gathered_models(models, store)
         try:
-            budget = _prediction_budget(run.budget, cohort, gathered, columns, (structural_genetic, model_structural, models, reader.rows))
+            budget = _prediction_budget(run.budget, cohort, models, columns, (structural_genetic, model_structural))
         except MemoryError:
             if len(batch) == 1:
                 raise
             batches.extend([position] for position in batch)
-            del fitted, parts, held_parts, models, model, gathered, reader
+            del fitted, parts, held_parts, models, model
             continue
         try:
             loaded = time.perf_counter()
-            failure = None
-            try:
-                prediction = run.bindings.predict(gathered, reader, cohort.store_columns, cohort.covariates[:, 1:], budget, checkpoint=batch_reads(checkpoint))
-            except MemoryError:
-                raise
-            except Exception as error:
-                # A non-finite prediction is the models' own, whichever rows they are read on (quarantined below).
-                if isinstance(error, ValueError) and str(error).startswith("Non-finite predictions"):
-                    raise
-                failure = f"{type(error).__name__}: {error}"
-            if failure is not None:
-                # Any other failure of the gathered read must not cost a job its attempt: the batch is scored as it was
-                # before GatheredRows, from the store's own rows with its own budget, once the failed read's frames (its
-                # buffers and device arrays) are gone with the exception.
-                LOGGER.warning("workspace pipeline: scoring on gathered rows failed (%s); scoring the batch from the store's rows", failure)
-                gathered = reader = None
-                budget = _prediction_budget(run.budget, cohort, models, columns, (structural_genetic, model_structural))
-                prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget, checkpoint=batch_reads(checkpoint))
+            prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget)
             # Production prediction checks these too; bindings must obey the same contract. A failed fused read
             # is retried one trait at a time so one overflow cannot hide the other traits' valid predictions.
-            values_to_check = (prediction.predictive_mean, prediction.predictive_variance, prediction.linear_predictor, prediction.genetic.means)
+            values_to_check = (prediction.linear_predictor, prediction.genetic)
             expected_shape = (shape[0], sum(len(model.model_names) for model in models))
             if any(np.shape(values) != expected_shape for values in values_to_check):
                 raise ValueError("misaligned prediction columns")
-            if any(not np.all(np.isfinite(values)) for values in values_to_check) or np.any(prediction.predictive_variance < 0):
-                raise ValueError("Non-finite predictions or invalid predictive variances")
+            if any(not np.all(np.isfinite(values)) for values in values_to_check):
+                raise NonFinitePredictions("the predictions are not finite.")
             predicted = time.perf_counter()
-        except ValueError as error:
-            if not str(error).startswith("Non-finite predictions"):
-                raise
+        except NonFinitePredictions:
             if len(batch) > 1:
                 batches.extend([position] for position in batch)
             else:
                 invalid.append(cohort.trait_names[batch_traits[0]])
             # A previous successful iteration must not keep a model or prediction alive into the retry.
             prediction, values_to_check = None, ()
-            del fitted, parts, held_parts, models, model, gathered, reader
+            del fitted, parts, held_parts, models, model
             continue
-        for name, values in (
-            ("predictive_mean", prediction.predictive_mean), ("predictive_variance", prediction.predictive_variance),
-            ("linear_predictor", prediction.linear_predictor), ("genetic_mean", prediction.genetic.means),
-        ):
-            columns[name][:, targets] = np.asarray(values, dtype=np.float64)[:, : len(targets)]
-        means = np.asarray(prediction.genetic.means, dtype=np.float64)
+        means = np.asarray(prediction.genetic, dtype=np.float64)
+        columns["genetic_mean"][:, targets] = means[:, : len(targets)]
+        columns["linear_predictor"][:, targets] = np.asarray(prediction.linear_predictor, dtype=np.float64)[:, : len(targets)]
         structural_genetic[:, list(parts)] = means[:, len(targets) : len(targets) + len(parts)]
         model_structural[:, list(held_parts)] = means[:, len(targets) + len(parts) :]
-        del fitted, parts, held_parts, prediction, models, model, values, values_to_check, means, gathered, reader
+        del fitted, parts, held_parts, prediction, models, model, values_to_check, means
         with checkpoint.write() as temporary:
             np.savez(temporary / "predictions.npz", **{name: values[:, targets] for name, values in columns.items()},
                      structural_genetic=structural_genetic[:, part_traits], model_structural=model_structural[:, part_models])
-        discard_reads(directory, checkpoint)
         made.append(batch)
         # The batch's models loaded (and checked), then read from the store in one prediction, then committed.
         timing("score_batch", time.perf_counter() - started, models=len(batch), load=loaded - started, predict=predicted - loaded)
@@ -4255,7 +4082,10 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
 def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     """Every model of both arms scored for the whole cohort (``predict_models``), an arm at a time (``_arm_scores``). An
     unscorable trait (``_fit_verdicts``) is not read: its scores stay NaN, and the step's summary names it with its codes
-    under ``quarantined``; the summary names each uncertified trait, scored like the rest, under ``uncertified``.
+    under ``quarantined``; the summary names each uncertified trait, scored like the rest, under ``uncertified``. A
+    disease model whose reserved families give no finite calibration (no case or no control among them, or a score that
+    separates the two) keeps its scores and has no probabilities: its calibrated logits stay NaN, and the summary names
+    it with its arms under ``uncalibrated``.
 
     A run that fitted some arms (``fit_arms``), whose fit stopped after its part, scores those arms here while their
     store is on its disk, and stops after that part (StepPart): their records and batches are what a run holding every
@@ -4264,16 +4094,12 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Final calibration and held-out assembly run again from the batches' float64 values; neither the prediction call
     nor its arithmetic changes."""
-    from sv_pgs.postfit_checkpoint import discard_reads
-
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
     cohort = _fit_cohort(run)
     if "fit" in run.parts:
         arms = tuple(run.fit_arms or ARMS)
         for arm in arms:
             _arm_scores(run, directory, step_key, cohort, arm)
-        # A batch split after a failed read leaves that read's kept part behind.
-        discard_reads(directory)
         raise StepPart(f"the score step holds the scores of {list(arms)}; the run that holds every arm joins them.")
     quarantined = _fit_verdicts(run, cohort, unscorable=True)
     uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in quarantined}
@@ -4298,7 +4124,6 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
                 quarantined.setdefault(trait_name, []).append(f"{arm} (invalid_predictions)")
                 uncertified.pop(trait_name, None)
         prediction_batches += batches
-    discard_reads(directory)
     # Comparisons need the same trait in both arms. If one arm cannot be scored or failed during prediction, erase the
     # other arm's computed columns too; every downstream table uses this trait-wide quarantine.
     for trait, name in enumerate(cohort.trait_names):
@@ -4318,11 +4143,11 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
             own[:, rows, trait] = values[:, rows, model]
         return own
 
-    predictive_mean = columns["predictive_mean"]
     linear_predictor = columns["linear_predictor"]
     genetic_mean = columns["genetic_mean"]
     calibrated_logits = np.full_like(linear_predictor, np.nan)
     calibrators = []
+    uncalibrated: dict[str, list[str]] = {}
     from sv_pgs.probability_calibration import FrozenCalibration
     if run.config.calibration_fraction:
         for model, trait in enumerate(cohort.model_traits):
@@ -4332,7 +4157,12 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
             if np.any(reserved & (cohort.training[:, model] | cohort.held_out[:, model])):
                 raise ValueError("Calibration overlaps training or evaluation")
             for arm_index, arm in enumerate(ARMS):
-                calibration = FrozenCalibration.fit(linear_predictor[arm_index, reserved, model], cohort.targets[reserved, trait])
+                try:
+                    calibration = FrozenCalibration.fit(linear_predictor[arm_index, reserved, model], cohort.targets[reserved, trait])
+                except held_out_comparison.RecalibrationSeparationError as error:
+                    LOGGER.warning("workspace pipeline: %s has no probabilities in %s: %s", cohort.model_names[model], arm, error)
+                    uncalibrated.setdefault(cohort.model_names[model], []).append(arm)
+                    continue
                 calibrated_logits[arm_index, :, model] = calibration.logits(linear_predictor[arm_index, :, model])
                 calibrators.append({"arm": arm, "model": cohort.model_names[model], **dataclasses.asdict(calibration),
                                     "source": "independent_development_families", "evaluation_labels_used": False})
@@ -4341,11 +4171,8 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
         directory / "predictions.npz",
         arms=np.array(ARMS),
         model_names=np.array(cohort.model_names),
-        predictive_mean=predictive_mean,
-        predictive_variance=columns["predictive_variance"],
         linear_predictor=linear_predictor,
         genetic_mean=genetic_mean,
-        held_out_predictive_mean=held_out(predictive_mean),
         held_out_linear_predictor=held_out(linear_predictor),
         held_out_genetic=held_out(genetic_mean),
         structural_genetic=structural_genetic,
@@ -4356,6 +4183,7 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     return {
         "arms": list(ARMS), "models": len(ARMS) * sum(len(cohort.trait_models(trait)) for trait in reported), "prediction_batches": prediction_batches,
         "scored_rows": int(cohort.store_columns.shape[0]), "quarantined": quarantined, "uncertified": uncertified,
+        "uncalibrated": uncalibrated,
     }
 
 
@@ -4449,7 +4277,8 @@ records' share from the scores themselves."""
 GENETIC_VARIANCE_COLUMNS = ("trait", "n", "quantity", "value")
 """Per trait, the variance of its all-rows ``with_sv`` model's genetic score over the trait's observed cohort rows (n of
 them), split between the score's structural part and the rest (``genetic_variance_decomposition``), one quantity a
-row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows shows neither its count nor a value."""
+row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows, of the cohort or of one fold, shows
+neither its count nor a value (``genetic_variance_lines``)."""
 LENGTH_CORRELATION_COLUMNS = ("trait", "arm", "variant_class", "variants", "quantity", "spearman_rho", "interpretation")
 """Per (trait, arm, structural class, and every structural record together), Spearman's rho between log length and
 the absolute fitted mean and uncertainty separately. Descriptive only: LD and prior features invalidate an independent-record significance claim."""
@@ -4458,7 +4287,7 @@ PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
 PRIOR_BY_LENGTH_COLUMNS = (
     "trait", "arm", "variant_class", "length_bin", "variants", "prior_variance", "prior_variance_geometric", "prior_expected_absolute_effect",
     "prior_enrichment", "posterior_second_moment", "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low",
-    "posterior_enrichment_ci_high", "jackknife_blocks",
+    "posterior_enrichment_ci_high",
 )
 """``prior_by_length.tsv``: the learned prior by (trait, arm, class, length bin), read from the fitted model
 (``prior_moments``), as means over the bin's fitted records: the prior variance of a record's effect on its standardized
@@ -4473,7 +4302,7 @@ PRIOR_ENRICHMENT_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "prior_variance", "prior_enrichment", "prior_share", "posterior_second_moment",
     "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low", "posterior_enrichment_ci_high",
     "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment",
-    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high", "jackknife_blocks",
+    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high",
 )
 """``prior_enrichment.tsv``: per (trait, arm, class, and every structural record together), the mean prior variance of
 the standardized effect and its enrichment over SNVs, the class's share of the summed prior variance, the same three of
@@ -4510,8 +4339,7 @@ Commun 10:790, alpha about -0.38 across UK Biobank traits, negative selection ma
 FREQUENCY_ALPHA_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "frequency_bins", "prior_alpha", "posterior_alpha",
     "posterior_alpha_standard_error", "posterior_alpha_ci_low", "posterior_alpha_ci_high", "alpha_minus_snv",
-    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "jackknife_blocks",
-    "interpretation",
+    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "interpretation",
 )
 """``frequency_alpha.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, and every structural record
 together) alpha, the slope of log mean per-allele effect variance on log mean 2p(1 - p) across the row's shown
@@ -4559,11 +4387,10 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     )
 
 
-def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float, int]:
+def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
     """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the rows
-    (fewer where there are fewer rows), and the block count. The error is NaN where deleting a block leaves either set
-    empty."""
+    relative to their sum), and its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the
+    rows (fewer where there are fewer rows). The error is NaN where deleting a block leaves either set empty."""
     count = values.shape[0]
     blocks = min(blocks, count)
     block = jackknife_blocks(count, blocks)
@@ -4581,8 +4408,8 @@ def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, b
             (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
         )
     if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float(estimate), float("nan"), blocks
-    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2))), blocks
+        return float(estimate), float("nan")
+    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
 
 def _hidden_records(count: int) -> str:
@@ -4627,9 +4454,9 @@ def effect_summaries(
     until the hidden ones hold 0 or more than 20 (``suppressed_levels``); a hidden structural part hides its bins. So no
     mean over 1 to 20 records follows from the shown means and counts. Where every structural record together, or every
     shorter one, is 1 to 20 records, nothing relative to every fitted record is shown (the heritability enrichment and the
-    variant share would give back their count), and where the SNVs' part is hidden nothing is shown relative to them. A
-    bin's positive and negative counts are parts of its records with the zero means beside them, suppressed the same
-    way."""
+    variant share would give back their count, and the other side's share of a variance theirs). Where the SNVs' part is
+    hidden nothing is shown relative to them. A bin's positive and negative counts are parts of its records with the zero
+    means beside them, suppressed the same way."""
     structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
     structural_classes = sorted(set(classes[structural].tolist()))
     short_counts = Counter(classes[~structural].tolist())
@@ -4700,11 +4527,11 @@ def effect_summaries(
             lines["prior_by_length.tsv"].append((trait, arm, name, level, _hidden_records(int(member.sum())), *length_blanks))
             continue
         variance = prior.variance[member]
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
         lines["prior_by_length.tsv"].append((
             trait, arm, name, level, int(member.sum()), _number(variance.mean()), _number(np.exp(np.mean(np.log(variance)))),
             _number(prior.absolute_effect[member].mean()), _number(variance.mean() / prior_reference), _number(second[member].mean()),
-            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error), blocks,
+            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error),
         ))
     class_blanks = ("",) * (len(PRIOR_ENRICHMENT_COLUMNS) - PRIOR_ENRICHMENT_COLUMNS.index("prior_variance"))
     for name, member, hidden in summary_class_rows(classes, lengths):
@@ -4712,14 +4539,14 @@ def effect_summaries(
         if hidden:
             lines["prior_enrichment.tsv"].append((trait, arm, name, _hidden_records(members), *class_blanks))
             continue
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
-        share, share_error, _blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False)
-        heritability, heritability_error, blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan, blocks)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
+        share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
+        heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
         lines["prior_enrichment.tsv"].append((
             trait, arm, name, members, _number(prior.variance[member].mean()), _number(prior.variance[member].mean() / prior_reference),
-            _number(prior.variance[member].sum() / prior.variance.sum()), _number(second[member].mean()), _number(enrichment),
+            _number(prior.variance[member].sum() / prior.variance.sum()) if totals_shown else "", _number(second[member].mean()), _number(enrichment),
             _number(standard_error), *interval(enrichment, standard_error), _number(share), *interval(share, share_error),
-            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error), blocks,
+            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error),
         ))
     return lines
 
@@ -4835,7 +4662,7 @@ def frequency_dependence(
         lines["frequency_alpha.tsv"].append((
             trait, arm, name, members, len({level for level in bins[read].tolist()}), _number(learned), _number(whole), _number(error),
             _number(whole - quantile * error), _number(whole + quantile * error), _number(difference), _number(difference_error),
-            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), blocks, interpretation,
+            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), interpretation,
         ))
     return lines
 
@@ -4946,6 +4773,16 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
         "covariance_term": 2.0 * float(covariance[0, 1]),
         "structural_share": float(covariance[0, 0] + covariance[0, 1]) / total_variance if total_variance > 0.0 else float("nan"),
     }
+
+
+def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> list[tuple[Any, ...]]:
+    """One trait's ``genetic_variance.tsv`` lines, from its observed rows' ``folds`` and its ``decomposition``.
+    ``accuracy.tsv`` leaves out a fold it can read no metric on, so where a fold has 1 to 20 of the rows their count here
+    less the one there could be that fold's, and nothing is shown."""
+    count, per_fold = folds.shape[0], np.bincount(folds)
+    shown = _shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    text = str(count) if shown else _hidden_counts(count, False)[0]
+    return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
 
 
 @dataclass(frozen=True, slots=True)
@@ -5102,13 +4939,10 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     variance_lines: list[tuple[Any, ...]] = [GENETIC_VARIANCE_COLUMNS]
     for trait, trait_name in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
-        count = observed.shape[0]
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        variance_lines.extend(
-            (trait_name, reportable_count(count), quantity, f"{value:.6g}" if _shown(count, None) else "") for quantity, value in decomposition.items()
-        )
+        variance_lines.extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
     summaries: dict[str, list[tuple[Any, ...]]] = {
         "effects_by_class.tsv": [EFFECT_SUMMARY_COLUMNS], "effect_length_correlation.tsv": [LENGTH_CORRELATION_COLUMNS],
         "prior_by_length.tsv": [PRIOR_BY_LENGTH_COLUMNS], "prior_enrichment.tsv": [PRIOR_ENRICHMENT_COLUMNS],
@@ -5132,7 +4966,8 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     for name, lines in summaries.items():
         with (directory / name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, list(summaries))
+    passed, refused = _checked_exportable([directory / name for name in summaries])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable, "not_exportable": refused,
@@ -5248,6 +5083,15 @@ def _shown(count: int, cases: int | None) -> bool:
     if count < MINIMUM_REPORTED_PARTICIPANTS:
         return False
     return cases is None or min(cases, count - cases) >= MINIMUM_REPORTED_PARTICIPANTS
+
+
+def _shown_counts(count: int, cases: int | None, hidden: str | None) -> tuple[tuple[str, str], bool]:
+    """A cell's rows and a disease's cases as the report writes them, and whether its values may stand beside them.
+    ``hidden`` is what ``_partition_hidden`` hides of the cell so that no count of 1 to 20 follows from the total less
+    the other cells' counts, None where it hides nothing."""
+    if hidden is not None:
+        return _hidden_counts(count, cases is not None, hidden), False
+    return (reportable_count(count), _cases_text(count, cases)), _shown(count, cases)
 
 
 def _cases_text(count: int, cases: int | None) -> str:
@@ -5519,7 +5363,8 @@ def partial_r2_tables(
     ``seed``, so resample r weights the same families in every trait, and the meta-analysis reads the traits'
     covariance from them (traits observed on overlapping people, or genetically correlated, are not independent), as the
     test of a difference between ancestry groups reads the groups'. A cell's counts are those of the folds its partial
-    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, so the two tables never differ by a dropped fold."""
+    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, and none where those folds are too few people to show
+    a value: the whole cell's count less accuracy.tsv's would be the dropped folds', which can be 1 to 20."""
     # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
     # the families), each in its fold's stratum.
     span = int(families.max(initial=0)) + 1
@@ -5548,11 +5393,15 @@ def partial_r2_tables(
             if (cell, level) in hidden:
                 read.append((cell, level, _hidden_counts(held.count, trait.binary, hidden[(cell, level)]), []))
                 continue
-            selected = _scored_folds(held, trait.targets, trait.binary) if _shown(held.count, cases) else []
+            if not _shown(held.count, cases):
+                read.append((cell, level, (reportable_count(held.count), _cases_text(held.count, cases)), []))
+                continue
+            selected = _scored_folds(held, trait.targets, trait.binary)
             used, used_cases = _evaluated_counts(selected, trait.targets, trait.binary)
-            shown = bool(selected) and _shown(used, used_cases)
-            counts = (reportable_count(used), _cases_text(used, used_cases)) if shown else (reportable_count(held.count), _cases_text(held.count, cases))
-            read.append((cell, level, counts, selected if shown else []))
+            if _shown(used, used_cases):
+                read.append((cell, level, (str(used), _cases_text(used, used_cases)), selected))
+            else:
+                read.append((cell, level, _hidden_counts(held.count, trait.binary), []))
         methods = []
         for method, values in trait.scores.items():
             if all(np.all(np.isfinite(values[rows])) for _cell, _level, _counts, selected in read for rows in selected):
@@ -5787,7 +5636,9 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
     w'z / sqrt(w'Rw), one-sided, with the frozen weights and R the correlation of the traits' family-summed influences
     (``held_out_comparison.panel_z``, ``influence_correlation``); the per-trait p-values are Hommel-adjusted across the
     panel. A trait whose statistic is undefined on the fold (one outcome class, no variance), or that the score step left
-    out as unscorable, leaves the panel, and the summary names it."""
+    out as unscorable, leaves the panel, and the summary names it. A trait's row shows what ``accuracy.tsv`` shows of its
+    primary fold: where the fold is hidden there, beside a small fold (``_partition_hidden``), its counts are hidden here
+    and its test's values are blank, though the panel's z still counts it."""
     panel = run.config.panel
     assert panel is not None
     weights = dict(panel.weights)
@@ -5804,7 +5655,9 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
         genetic = scores.held_out_genetic[:, rows, trait]
         frozen = scores.held_out_calibrated_logits[:, rows, trait]
         covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
-        row: list[Any] = [name, reportable_count(rows.shape[0]), _cases_text(rows.shape[0], cases), metric, "", "", "", "", "", f"{weights[name]:.6g}"]
+        hidden = _partition_hidden(_cells(cohort, trait, run.config.fold_count), targets, binary)
+        counts, shown = _shown_counts(rows.shape[0], cases, hidden.get(("fold", str(panel.primary_fold))))
+        row: list[Any] = [name, *counts, metric, "", "", "", "", "", f"{weights[name]:.6g}"]
         if name in quarantined:
             row[3] = "quarantined"
             table.append(row)
@@ -5817,7 +5670,7 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
                 influence = np.zeros(cohort.targets.shape[0])
                 influence[rows] = _primary_influence(metric, targets[rows], linear, genetic, frozen, covariates)
                 tested.append((name, comparison.z_score, influence))
-                if _shown(rows.shape[0], cases):
+                if shown:
                     row[4:8] = [f"{comparison.estimate:.6g}", f"{comparison.standard_error:.6g}", f"{comparison.z_score:.6g}", f"{stats.norm.sf(comparison.z_score):.6g}"]
         table.append(row)
     names = [entry[0] for entry in tested]
@@ -5897,13 +5750,8 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         cells = _cells(cohort, trait, fold_count)
         hidden = _partition_hidden(cells, targets, binary)
         for cell, level, held in cells:
-            count = held.count
             cases = int(sum(int(targets[rows].sum()) for rows in held.folds)) if binary else None
-            counts = (reportable_count(count), _cases_text(count, cases))
-            shown = _shown(count, cases)
-            if (cell, level) in hidden:
-                # Hidden with its family's other small levels, so that no count of 1 to 20 follows from "all" less them.
-                counts, shown = _hidden_counts(count, binary, hidden[(cell, level)]), False
+            counts, shown = _shown_counts(held.count, cases, hidden.get((cell, level)))
             scored = _scored_folds(held, targets, binary) if shown else []
             proper = _proper_folds([rows for rows in held.folds if rows.shape[0]], scored, targets, binary) if shown else []
 
@@ -5922,7 +5770,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                         (rows.shape[0], _held_out_metric(metric, targets[rows], linear[arm_index, rows], genetic[arm_index, rows], frozen[arm_index, rows], covariates[rows]))
                         for rows in selected
                     ]
-                    accuracy.append((name, arm, cell, level, *metric_counts, metric, f"{_fold_weighted(values):.6g}" if values else ""))
+                    accuracy.append((name, arm, cell, level, *metric_counts, metric, _number(_fold_weighted(values))))
             # The paired comparison per cell of all held-out rows and per ancestry group (a fold is one term of
             # every cell's sum, and the halves are a measurement split rather than a population).
             if cell not in ("all", "ancestry"):
@@ -5946,7 +5794,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                 else:
                     z_text, p_text, inference = "", "", "undefined"
                 comparison.append((
-                    name, cell, level, *metric_counts, metric, f"{combined.estimate:.6g}", f"{combined.standard_error:.6g}",
+                    name, cell, level, *metric_counts, metric, _number(combined.estimate), _number(combined.standard_error),
                     z_text, p_text, inference,
                 ))
     baselines, refused_baselines = _baseline_scores(run, cohort)
@@ -5981,7 +5829,8 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     for file_name, lines in tables:
         with (directory / file_name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, [file_name for file_name, _lines in tables])
+    passed, refused = _checked_exportable([directory / file_name for file_name, _lines in tables])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable,
@@ -6007,12 +5856,15 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class ExportRule:
     """The columns the export check reads in one table (``check_exportable``): ``sizes``, the counts whose suppression
-    hides the row's ``values``; and ``partitions``, each a shown count with the counts of its parts, shown or suppressed
-    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20."""
+    hides the row's ``values``; ``partitions``, each a shown count with the counts of its parts, shown or suppressed
+    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20; and ``cell``,
+    the report cell and level whose participants every row counts in a table without those columns, the level empty where
+    the table does not name it."""
 
     sizes: tuple[str, ...] = ()
     values: tuple[str, ...] = ()
     partitions: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    cell: tuple[str, str] | None = None
 
 
 def export_rules() -> dict[str, ExportRule]:
@@ -6025,7 +5877,7 @@ def export_rules() -> dict[str, ExportRule]:
         "comparison.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_value")),
         "quarantined.tsv": ExportRule(),
         "uncertified.tsv": ExportRule(),
-        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel")),
+        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel"), cell=("fold", "")),
         "partial_r2.tsv": ExportRule(participants, PARTIAL_R2_COLUMNS[PARTIAL_R2_COLUMNS.index("partial_r2") :]),
         "paired_differences.tsv": ExportRule(participants, PAIRED_DIFFERENCE_COLUMNS[PAIRED_DIFFERENCE_COLUMNS.index("estimate") :]),
         "meta_analysis.tsv": ExportRule(),
@@ -6035,7 +5887,7 @@ def export_rules() -> dict[str, ExportRule]:
             ("variants",), EFFECT_SUMMARY_COLUMNS[EFFECT_SUMMARY_COLUMNS.index("expected_positive") :], (("variants", ("positive_mean", "negative_mean")),)
         ),
         "effect_length_correlation.tsv": ExportRule(("variants",), ("spearman_rho",)),
-        "genetic_variance.tsv": ExportRule(("n",), ("value",)),
+        "genetic_variance.tsv": ExportRule(("n",), ("value",), cell=("all", "all")),
         "prior_by_length.tsv": ExportRule(("variants",), PRIOR_BY_LENGTH_COLUMNS[PRIOR_BY_LENGTH_COLUMNS.index("prior_variance") :]),
         "prior_enrichment.tsv": ExportRule(("variants",), PRIOR_ENRICHMENT_COLUMNS[PRIOR_ENRICHMENT_COLUMNS.index("prior_variance") :]),
         "effect_by_frequency.tsv": ExportRule(("variants",), EFFECT_BY_FREQUENCY_COLUMNS[EFFECT_BY_FREQUENCY_COLUMNS.index("heterozygosity") :]),
@@ -6045,16 +5897,44 @@ def export_rules() -> dict[str, ExportRule]:
         # Its record counts are not participants', and every record in a value has 21 or more expected carriers.
         "locus_variance.tsv": ExportRule(),
         # benchmarks/bench_real/aou_compare.py's comparison of the arms and LDpred2 on the same held-out people.
-        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper")),
+        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper"), cell=("all", "all")),
     }
 
 
-def check_exportable(path: Path) -> None:
+def _shown_participants(row: Mapping[str, str]) -> tuple[int | None, int | None, int | None]:
+    """A row's (rows, cases, controls) as it shows them; None where it does not."""
+    count = int(row["n"]) if (row.get("n") or "").isdigit() else None
+    cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
+    return count, cases, None if count is None or cases is None else count - cases
+
+
+def _shown_by_cell(paths: Sequence[Path]) -> dict[tuple[str, int], dict[tuple[str, str], set[int]]]:
+    """Every participant count the tables of ``paths`` show, by trait and kind (``_shown_participants``' place) and then by
+    report cell and level. A table that counts no participants has none."""
+    shown: dict[tuple[str, int], dict[tuple[str, str], set[int]]] = {}
+    for path in paths:
+        rule = export_rules()[Path(path).name]
+        if "n" not in rule.sizes:
+            continue
+        for row in _read_table(path):
+            cell = rule.cell or (row.get("cell") or "", row.get("level") or "")
+            for kind, count in enumerate(_shown_participants(row)):
+                if count is not None:
+                    shown.setdefault((row["trait"], kind), {}).setdefault(cell, set()).add(count)
+    return shown
+
+
+def check_exportable(path: Path, beside: Sequence[Path] = ()) -> None:
     """Refuse a table no export rule names (``export_rules``), or one whose rule's counts show a count of 1 to 20, a
     value beside a suppressed count or beside a count of 0, a partition whose shown parts leave a rest of 1 to 20, or,
     in a table of cells, an all cell whose count (rows, a disease's cases or its controls) less one grouping's shown
     levels' is 1 to 20. Rows are compared within the rows that agree on every column but the cell, the counts and the
-    values (one trait's one arm and metric, say), as a reader would set them side by side."""
+    values (one trait's one arm and metric, say), as a reader would set them side by side.
+
+    A table that counts participants is read together with the tables ``beside`` it, which this check has passed. Two
+    counts of one cell can be those of different folds, so the table is refused where two counts shown for one cell differ
+    by 1 to 20, or where a trait's all cell less one grouping's levels, each at the largest count any of the tables
+    shows, is 1 to 20."""
     rule = export_rules().get(Path(path).name)
     if rule is None:
         raise ValueError(f"{path}: no export rule names this table, so nothing says which of its columns count.")
@@ -6083,6 +5963,20 @@ def check_exportable(path: Path) -> None:
                 shown = sum(int(row[member]) for member in members if (row.get(member) or "").isdigit())
                 if leaves(int(row[total]) - shown):
                     raise ValueError(f"{path}: the parts of {total} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+    for cells in _shown_by_cell((path, *beside)).values() if "n" in rule.sizes else ():
+        pairs = [pair for counts in cells.values() for pair in itertools.combinations(counts, 2)]
+        levels: dict[str, int] = {}
+        for grouping in {cell for cell, _level in cells} - {"all"}:
+            named = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
+            # A table that names no level counts one of the levels shown, or one the others hide.
+            unnamed = [count for count in cells.get((grouping, ""), ()) if count not in named]
+            pairs += itertools.product(unnamed, named)
+            levels[grouping] = sum(named) + sum(unnamed)
+        if any(leaves(abs(one - other)) for one, other in pairs):
+            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+        for grouping, shown in levels.items():
+            if any(leaves(total - shown) for total in cells.get(("all", "all"), ())):
+                raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     if not rows or not {"cell", "level", "n"} <= set(rows[0]):
         return
     key_columns = [column for column in rows[0] if column not in {"cell", "level", *rule.sizes, *parts, *rule.values}]
@@ -6090,34 +5984,28 @@ def check_exportable(path: Path) -> None:
     for row in rows:
         groups.setdefault(tuple(row[column] for column in key_columns), []).append(row)
 
-    def counted(row: dict[str, str]) -> tuple[int | None, int | None, int | None]:
-        # (rows, cases, controls) as the row shows them; None where it does not.
-        count = int(row["n"]) if row["n"].isdigit() else None
-        cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
-        return count, cases, None if count is None or cases is None else count - cases
-
     for members in groups.values():
         for whole in (row for row in members if row["cell"] == "all"):
             for grouping in {row["cell"] for row in members} - {"all"}:
-                levels = [counted(row) for row in members if row["cell"] == grouping]
-                for index, total in enumerate(counted(whole)):
+                levels = [_shown_participants(row) for row in members if row["cell"] == grouping]
+                for index, total in enumerate(_shown_participants(whole)):
                     if total is not None and leaves(total - sum(level[index] or 0 for level in levels)):
                         raise ValueError(f"{path}: the all cell less the {grouping} levels it shows leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
 
 
-def _checked_exportable(directory: Path, names: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """The tables of ``names`` in ``directory`` that the export check passes (``check_exportable``), and why it refuses
-    each of the others: a refused table stays in the step's directory and is never listed for export."""
-    passed: list[str] = []
+def _checked_exportable(paths: Sequence[Path]) -> tuple[list[Path], dict[str, str]]:
+    """The tables of ``paths`` that the export check passes (``check_exportable``), each beside those passed before it,
+    and by name why it refuses each of the others: a refused table stays in its step's directory and is never staged."""
+    passed: list[Path] = []
     refused: dict[str, str] = {}
-    for name in names:
+    for path in paths:
         try:
-            check_exportable(directory / name)
+            check_exportable(path, passed)
         except ValueError as error:
-            LOGGER.warning("workspace pipeline: %s is not exportable: %s", name, error)
-            refused[name] = str(error)
+            LOGGER.warning("workspace pipeline: %s is not exportable: %s", path.name, error)
+            refused[path.name] = str(error)
         else:
-            passed.append(name)
+            passed.append(path)
     return passed, refused
 
 
@@ -6126,15 +6014,18 @@ EXPORT_SOURCES = ("report", "effects")
 
 
 def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
-    exportable = {
-        name: run.output(step) / name
-        for step in EXPORT_SOURCES
-        for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
-    }
+    """The config's tables, copied out of the steps that list them. Every listed table is checked beside those before it,
+    in EXPORT_SOURCES' order, whether or not this config stages them: they may leave the workspace at different times and
+    are read together all the same."""
+    passed, refused = _checked_exportable([
+        run.output(step) / name for step in EXPORT_SOURCES for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
+    ])
+    exportable = {path.name: path for path in passed}
     for name in run.config.export:
+        if name in refused:
+            raise ValueError(refused[name])
         if name not in exportable:
             raise ValueError(f"{name!r} is not a report output; only {sorted(exportable)} can be staged.")
-        check_exportable(exportable[name])
         shutil.copy2(exportable[name], directory / name)
     return {"staged": list(run.config.export), "sent": "nothing: moving a staged file out of the workspace is the user's action"}
 
@@ -6149,31 +6040,32 @@ _STEPS = (
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
     _Step("store", (), _store_inputs, _store_step),
-    # The targets come from the occasion model (``phenotype_measurement``, on ``scale_mixture_ep``'s lattice), which the
-    # step's roots reach; the trait definitions it reads key it in the tables' place.
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
-        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()), _cohort_step,
+        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()),
+        _cohort_step,
     ),
     _Step("measurement", ("samples", "cohort", "store"), lambda config: None, _measurement_step),
     _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, _direct_sv_step),
-    # A validation split (test_fold) names its fold in the fit's key; the final split's key is as it was.
+    # What a config leaves unset adds nothing to the fit's key, so a new option moves no finished fit's.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
-        config.length_by_class, config.ld_score_prior,
+        config.length_by_class,
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
     ), _fit_step),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
-    # The live round held its held-out comparison behind the per-record effects tables [real]. The report reads
-    # cohort and score alone; export still follows both report and effects.
+    # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     _Step("report", ("cohort", "score"), _report_inputs, _report_step),
     _Step(
-        "effects", ("cohort", "fit", "score"),
-        lambda config: None if config.locus_panel is None else _file_digest(Path(config.locus_panel)), _effects_step,
+        "effects", ("cohort", "fit", "score"), lambda config: {
+            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
+            "locus_panel": None if config.locus_panel is None else _file_digest(Path(config.locus_panel)),
+        },
+        _effects_step,
     ),
     _Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
@@ -6216,7 +6108,7 @@ def _steps(run: _Run, steps: Sequence[_Step], through: str | None, label: str) -
 
 def run_pipeline(
     config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget, *, through: str | None = None, store_shard: int | None = None,
-    fit_arms: Sequence[str] | None = None, finish: bool = False,
+    fit_arms: Sequence[str] | None = None, finish: bool = False, refit: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Run every step in order, through ``through`` when given, resuming from the run directory's checkpoints.
 
@@ -6233,6 +6125,8 @@ def run_pipeline(
     cohort steps' files and the others' records (FINISH_INPUTS, ``run_mirror.restore``'s ``finishing``), and runs on any
     machine.
 
+    Saved fits under another key stop the run, unless ``refit`` says to set them aside and fit again.
+
     With ``fit_regions`` the steps before the fit are made once, in the run directory, and each region's fit and the
     steps after it in the region's own, in the config's order (``_region_steps``); a region's summaries are named
     REGIONS_DIRECTORY/<name>/<step>."""
@@ -6247,7 +6141,7 @@ def run_pipeline(
         raise ValueError("a finishing run neither converts a store shard nor fits an arm.")
     run = _Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],), None if fit_arms is None else tuple(fit_arms),
-        finish=finish,
+        finish=finish, refit=refit,
     )
     if config.fit_regions is None:
         return _steps(run, _STEPS, through, "")
@@ -6274,7 +6168,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, refit=shared.refit)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

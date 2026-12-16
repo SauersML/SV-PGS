@@ -18,7 +18,7 @@ every trait's held-out people. People are matched across runs by research id, an
 any run puts them in one family (``union_clusters``). Every trait's gain is read from the same resamples, so the
 correlation R of the traits' gains (shared people, correlated outcomes) is read from them too.
 
-The analysis was fixed before any combined value was computed (~/svpgs-watch/JOURNAL.txt, 2026-10-22). The unit is one
+The analysis was fixed on 2026-10-22, before any combined value was computed. The unit is one
 test per trait on all its held-out people. It was amended at 17:40 PDT that day (benchmarks/bench_real/SV_GAIN_PRESPEC.txt),
 when only aou-wl15 (LDL) had been scored, to the primary below. It weights LDL, the one result seen, the most.
 - Primary (amended): the common relative gain g, the gains regressed on the arms' mean partial r^2 through the origin
@@ -64,8 +64,8 @@ many as each replicate uses. That yields:
 - the permutation p of the observed statistics.
 
 Inputs: the per-person arrays of ``PairedTrait`` (``analyse``). ``main`` reads them inside the All of Us workspace from
-each named pairing run's cohort and score steps; only aggregates are printed, and every count of 1 to 20 is shown as
-<=20.
+each named pairing run's cohort and score steps; only aggregates are printed, and every count of people as ``shown``
+writes it.
 
     python sv_gain_meta.py RUN [RUN ...] [--exclude IDS] [--permutations N] [--resamples N]
 """
@@ -120,10 +120,18 @@ class PairedTrait:
     candidate: np.ndarray
 
 
+MINIMUM_SHOWN = 40
+"""No count below this is printed from All of Us, only that it is below it (stricter than the program's own rule, 1 to
+20)."""
+COUNT_UNIT = 50
+"""Every other count is printed to the nearest multiple of this, which leaves a range wider than 20."""
+
+
 def shown(count: int) -> str:
-    """A count as a table may show it: 1 to 39 as <40 (the user's rule for All of Us counts, stricter than All of Us's
-    own 1 to 20)."""
-    return "<40" if 1 <= count < 40 else str(count)
+    """A count of people as it may be printed: <40, or rounded. An exact one would give back a count of 1 to 20 beside
+    another: everybody less the ancestry groups printed, or a run's own tables less the people left after an exclusion.
+    From a rounded one such a difference is known only to a range that holds 0 or a number above 20."""
+    return f"<{MINIMUM_SHOWN}" if count < MINIMUM_SHOWN else f"~{COUNT_UNIT * round(count / COUNT_UNIT)}"
 
 
 def union_clusters(memberships: Sequence[tuple[np.ndarray, np.ndarray]], size: int) -> np.ndarray:
@@ -410,7 +418,8 @@ def pooled_lines(label: str, absolute: dict[str, object], relative: dict[str, ob
 
 
 def report(result: dict[str, object], traits: Sequence[PairedTrait], contrast: str = "arms") -> list[str]:
-    """The printed lines: aggregates only, every count of 1 to 20 shown as <=20; the ablation's under ABLATION_LABEL."""
+    """The printed lines: aggregates only, every count of people as ``shown`` writes it; the ablation's under
+    ABLATION_LABEL."""
     names = result["traits"]
     lines = [ABLATION_LABEL] if contrast == "ablation" else []
     lines += ["per trait: trait n cases snv_indel_r2 gain(x1e-4) CI SE z p_two p_one at_most(x1e-4) relative_gain(%) relative_SE(%) at_most(%)"]
@@ -532,7 +541,7 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _fit_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
-    run_directory, source = Path(f"{OPS}/{name}/run"), config.get("accept_steps_from")
+    run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)
     cohort_directory = run_directory / "cohort"
     base = base_run_of(name)
     if not (cohort_directory / "cohort.npz").exists() and base:
