@@ -77,11 +77,12 @@ def ceilings(paths: list[Path], root: Path, commit: str, by_group: bool) -> tupl
         key = line["trait"], line["seed"], line["heritability"], line["people"], line["european"]
         same = {"scenario": line["trait"], "seed": line["seed"], "heritability": line["heritability"], "trained": "EUR" if line["european"] else "all", "people": line["people"]}
         apart = float(np.ptp(line["chains_r2"]))
-        same_fit = {**{name: line[name] for name in ("seconds", "python", "processor")}, "commit": commit,
+        same_fit = {"seconds": line["seconds"], "commit": commit,
                     "records": structural.size - (int(structural.sum()) if line["arm"] == "without" else 0), "variants": EXACT[line["arm"]], "cores": 1}
         for scored, r2, slope in [("all", line["r2"], line["slope"]), *((name, value, None) for name, value in line["groups"].items() if by_group)]:
             fits.append({**same, **same_fit, "method": "exact", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
-                         "chains_differ_by": apart, "sv_share": shares[key][0] if key in shares else None, "sv_share_beyond_snps": shares[key][1] if key in shares else None})
+                         "chains_differ_by": apart, "sv_share": shares[key][0] if key in shares else None, "sv_share_beyond_snps": shares[key][1] if key in shares else None,
+                         **({name: line[name] for name in ("python", "processor")} if scored == "all" else {})})
         for sv in line["svs"] if line["arm"] == "with" else []:
             own = min(max(sv["beyond"], 0.0), 1.0)
             svs.append({**same, "record": sv["record"], "people_x_h2": line["people"] * sv["explains"], "r2_from_snps": 1.0 - own, "near_copies": sv["tags"], "others_causal": sv["others_causal"],
@@ -90,8 +91,8 @@ def ceilings(paths: list[Path], root: Path, commit: str, by_group: bool) -> tupl
     return fits, svs
 
 
-def package(results: Path, commit: str, wanted: set[tuple], groups: list[str]) -> list[dict]:
-    """The package's own fits of the traits that have a ceiling."""
+def package(results: Path, commit: str, wanted: dict[tuple, dict], groups: list[str]) -> list[dict]:
+    """The package's own fits of the traits that have a ceiling, each with what ``wanted`` says of its trait."""
     rows = []
     for path in sorted(results.glob("*/*/result.json")):
         record = json.loads(path.read_text())
@@ -102,7 +103,7 @@ def package(results: Path, commit: str, wanted: set[tuple], groups: list[str]) -
         if key not in wanted or kind not in METHODS:
             continue
         same = {**dict(zip(("scenario", "seed", "heritability", "trained", "people"), key)), "records": record["records"], **dict(zip(("method", "variants"), METHODS[kind])), "commit": commit,
-                "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record["cores"], "fitted_together": record.get("fitted_together")}
+                "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record["cores"], "fitted_together": record.get("fitted_together"), **wanted[key]}
         if record.get("failed"):
             rows += [{**same, "scored": name, "note": "ended without a score"} for name in ("all", *groups)]
             continue
@@ -209,7 +210,8 @@ def main() -> None:
     args = parser.parse_args()
     fits, svs = ceilings(args.ceilings, args.cohort, args.commit, not args.all_only)
     if args.fits:
-        fits += package(args.fits, args.fits_commit, {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")) for row in fits},
+        traits = {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")): {name: row[name] for name in ("sv_share", "sv_share_beyond_snps")} for row in fits}
+        fits += package(args.fits, args.fits_commit, traits,
                         [str(name) for name in np.load(args.cohort / "samples.npz")["group_names"]])
     if args.fits_svs:
         package_svs(args.fits_svs, svs)

@@ -6,9 +6,6 @@ explains) is 3 to 10, it holds .18 (standard error .10) of an SV and the best sc
 both hold all of it, and below 3 there is little to hold. With a signal about as weak as a real trait's (heritability .0008 here), the best score's r2 is
 .062 instead of .013 where 10% of the SVs have an effect; where 1% do, the gain of .027 (.018) isn't clear of chance.
 
-*The 64 fresh traits further down have been run and are being read by the rule given there. A first table of theirs was seen before that, after the rule
-was fixed; it used the measure that the rule had already dropped.*
-
 ## What is compared
 
 The best score anybody can make is the exact posterior mean of the effects, given the prior they were drawn from. A sampler that keeps exact zeros
@@ -24,7 +21,8 @@ variant.
 120,000 simulated people of five ancestry groups, mosaics of the public 1000 Genomes haplotypes; 10,000 of them train and 20,001 are held out.
 10,000 records in 5 Mb of chromosome 22, among them all 176 SVs, but only one in seven of the others. A causal SV's effect has 10 times the
 variance of another causal record's. 1% of the records are causal (`sv_10`), or 10% of the SVs and 1% of the others (`sv_10_often`). There are 32
-traits of each kind, each at heritability 0.05 and again with a weaker signal, 0.005 and 0.0008.
+traits of each kind, each at heritability 0.05 and again with a weaker signal, 0.005 and 0.0008. At 0.05 there are also 32 with 30 times the variance
+(`sv_30`). What the best score holds of an SV that has near copies is in `../sv_copies`, with 64 other traits.
 
 ## The tables
 
@@ -56,31 +54,6 @@ now counts by the variance of that part (`weight`).
 - That guessing the SVs from their neighbours would bring less than a tenth of the gain. It brings 27% (`sv_10`) and 39% (`sv_10_often`) at a
   heritability of 0.05.
 - That a simple formula gives the gain: h(1 - R2), reached at the rate of a single causal record (`benchmarks/sv_value.py`). It gives about half of it.
-
-## Written down before the fresh traits were seen
-
-*This part has stood here since commit 54b1ec4e. Since then only the two forms' names in `svs.tsv` were added, and the paragraph about the corrected
-measure moved up to the tables. That correction was made before these traits were seen, too.*
-
-**The traits:** seeds 100 to 163, drawn by `ceiling.py --draw 64 --first-seed 100`, with a causal SV's variance 10, 30 and 1 times
-another record's, at heritability 0.05, 0.005 and 0.0008, 10,000 people in training.
-
-**The question:** what does the best score hold of a causal SV that has near copies among its neighbours? Two forms are compared, both
-calculated for each SV at its real effect by the same program:
-
-- **One causal record** (`one`, in `svs.tsv` `one_causal_record`): the SV and its neighbours compete to be the one record with an effect. Close copies
-  can't be told apart, so part of the effect goes to them.
-- **Averaged neighbours** (`one_by_q1`, in `svs.tsv` `averaged_neighbours`): the neighbours only take away the part of the signal that a ridge
-  regression with their average variances gives them.
-
-They part where a causal SV explains at least 10 / people of the variance the noise leaves, less than 4 / people of it beyond what the
-neighbours predict, has at least one neighbour with r2 above 0.9, and no second causal record among those with r2 of at least 0.1.
-
-**The reading:** the mean over these SVs of what the exact posterior recovers, less each form's value for the same SVs, with the error
-taken over the seeds. A form holds if this difference is within 2 standard errors of 0 and the other form's isn't. Anything else is
-"not decided".
-
-**What had been seen when this was written:** the same comparison in the two finished sets, where it isn't decided.
 
 ## Run it again
 
