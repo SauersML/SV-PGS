@@ -2,6 +2,10 @@
 
 *The fits are running. Everything on this page was written before any of their results was seen.*
 
+**Correction, 16 December 2026.** The "true prior" behind the .306 below wasn't the true one. These traits are drawn on the liability scale, and the fit
+works in log odds. One unit of liability is worth 1.75 in log odds at 20% cases and 2.17 at 5%, so the variances it was given were 3.1 and 4.7 times too
+small. The value with the right variances is being measured. Whatever uses the true overall level here has to be made again.
+
 **Question.** With the true prior given, SV-PGS predicts traits with 20% cases at an r2 of .306. With the prior it learns, it reaches .252. Which part of
 the learned prior loses the difference, and does the fit miss a better prior or prefer a worse one?
 
