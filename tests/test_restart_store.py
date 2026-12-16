@@ -233,12 +233,12 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A request of one model on the band route (``fit_model.fit``, so nothing a fit keeps between runs is out of the
-    test's sight) is preempted at its oracle's sixth call; its restart store is pushed to a mirror and restored into a fresh run directory, where the same request runs again in a
-    fresh work directory: Stage 0, the far field and the band are read, not made, and the fit is the undisturbed one to
-    the last bit. (Continued from its best state alone, this fit ended at another optimum, its fitted values 0.42 noise
-    variances away in squared length.) A third run finds the completed model checkpointed, and a fit whose engine
-    changed is made again with the change logged."""
+    """A request of one model on the band route is preempted at its oracle's sixth call; its restart store is pushed to
+    a mirror and restored into a fresh run directory, where the same request runs again in a fresh work directory: Stage 0,
+    the far field and the band are read, not made, and the fit is the undisturbed one to the last bit. (Continued from its
+    best state alone, this fit ended at another optimum, its fitted values 0.42 noise variances away in squared length.)
+    It goes through ``fit_model.fit``, so whatever a fit keeps between runs is in the test. A third run finds the completed
+    model checkpointed, and a fit whose engine changed is made again with the change logged."""
     from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
