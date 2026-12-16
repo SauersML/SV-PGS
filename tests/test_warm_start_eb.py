@@ -141,16 +141,16 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
 
 
 def test_a_seed_keys_the_completed_models(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The seeds name the fit's checkpoints (a completed model is the fit from its start); a request whose every seed is
+    """The seeds name the fit (a finished model is the fit from its start); a request whose every seed is
     None keeps the cold fit's identity."""
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    keys: list[str] = []
+    keys: list[dict[str, str]] = []
 
     class _Keyed(Exception):
         pass
 
     def keyed(**keywords):
-        keys.append(keywords["checkpoint_key"])
+        keys.append(keywords["identity"])
         raise _Keyed
 
     monkeypatch.setattr(fit_model, "fit_models", keyed)

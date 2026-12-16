@@ -289,19 +289,22 @@ class BernoulliSites:
 class SiteAscent:
     """The site updates of one solve (module docstring), for any solver that can put back an earlier state.
 
-    ``bound`` is L at the last accepted solution and ``pending`` the gain left there: the smaller of its new sites' bound
-    (``BernoulliSites.updated``) and the gain the last step predicted, over its length.
+    ``bound`` is L at the last accepted solution and ``pending`` an estimate of the gain left there.
 
-    **The length.** A step of length t starts at L and its quadratic objective ends P above it. That objective's slope
-    along the step is 2 P at its start, so the parabola through L's start, that slope and L's realized rise D has its
-    vertex at the fraction P / (2 P - D) of the step, which is the next step's length, at most one: a step that realizes
-    its prediction keeps its length, and one that falls short, or lowers L and is retaken, is shortened."""
+    **The curvature.** Interpolated sites have the fraction t of L's gradient where the step starts, so a step of length
+    t whose quadratic objective ends P higher has slope 2 P / t in L. The parabola with that slope and L's realized rise
+    D bends c = 2 / t - D / P times as much as the sites' quadratic. Its vertex, the next step's length, is 1 / c, at
+    most one (a longer step could leave a weight negative). The full step's quadratic gain, at most the smaller of the
+    new sites' bound (``BernoulliSites.updated``) and P / t^2, is 1 / c of L's own: where L bends less than its sites,
+    as under a wide prior on nearly separated labels, many updates of that size are still to come. c is measured along the
+    last step, and L can bend less in other directions, so ``pending`` can be below what is left."""
 
     tolerance: float
     bound: float = -np.inf
     pending: float = np.inf
     _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
     _length: float = 1.0
+    _curvature: float = 1.0
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
@@ -310,17 +313,18 @@ class SiteAscent:
         """The next sites to solve at, or None at the joint fixed point. The solver is at its solution for ``sites``: the
         quadratic objective ``value`` with its ``rounding``, ``remaining`` still to gain, and q's predictor ``moments``.
         L starts at ``bound`` under the sites returned; after an overshoot ``restore`` has put back the state they began at."""
-        proposal, correction, self.pending = sites.updated(*moments)
+        proposal, correction, gain = sites.updated(*moments)
         bound = value + float(np.sum(correction))
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
         predicted, rise = value - self.bound, bound - self.bound
-        self.pending = min(self.pending, max(predicted, 0.0) / self._length)
+        if self._taken is not None:
+            self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
+        self.pending = min(gain, max(predicted, 0.0) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
         if remaining + self.pending <= self.tolerance and rise >= -rounding:
             self.bound = bound
             return None
-        if self._taken is not None:
-            self._length = min(1.0, self._length * predicted / (2.0 * predicted - rise)) if rise < 2.0 * predicted else 1.0
+        self._length = 1.0 / max(1.0, self._curvature)
         if rise > 0.0:
             self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
         elif self._taken is None or not self._length > _EPSILON:

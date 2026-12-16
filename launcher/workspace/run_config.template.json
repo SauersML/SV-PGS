@@ -48,9 +48,12 @@
       "prostate_cancer": 0.049917
     }
   },
+  "fit_memory_gb": {"host": ${FIT_HOST_GB}, "card": ${FIT_CARD_GB}},
   "fold_count": 5,
   "seed": ${FOLD_SEED},
   "codec": "zstd",
   "export": [],
-  "direct_sv": null
+  "direct_sv": {
+    "gatksv_calls": "/mnt/disks/cdr/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz"
+  }
 }

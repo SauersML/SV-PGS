@@ -17,7 +17,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -91,8 +91,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
@@ -160,8 +159,7 @@ def _mean_field_fit(tmp_path: Path):
 
     def fit(**continuation):
         gaussian = DualGaussian(
-            source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-            grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+            source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
         )
         return fit_full_data(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
@@ -393,8 +391,8 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
 
 def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) -> None:
-    # ``_ridge_mean``: the dual solver at uniform Gaussian sites against the dense posterior mean
-    # D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the covariate-projected training rows.
+    # ``_ridge_mean`` against the dense posterior mean D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the
+    # covariate-projected training rows, with variants of large prior variance: the mean needs no factor of the dual solver's.
     store, covariate, targets, _genetic = _store(tmp_path / "store", 5)
     training = np.arange(_TRAINING)
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
@@ -407,6 +405,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     mask = np.zeros((_SAMPLES, 1))
     mask[training, 0] = 1.0
     offsets = np.random.default_rng(3).normal(scale=0.5, size=member_count)
+    offsets[::20] += 6.0
     start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
     prior = scale_mixture_prior(
@@ -415,11 +414,11 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
+    assert gaussian.resolved_count == 0 and gaussian._duals is None
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
     projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
@@ -430,37 +429,6 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / _DRAWS
-
-
-def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    from sv_pgs.full_data_fit import block_grams
-    from sv_pgs.marginal_variances import window_working_bytes
-
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
-    training = np.arange(_TRAINING)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    shared = block_grams(statistics)
-    model = replace(shared, scale=1.0 / 0.7)
-    # The same arrays, not copies, and Stage 0's float32 storage.
-    assert all(first is second for first, second in zip(shared.within, model.within))
-    assert all(first is second for first, second in zip(shared.next_cross, model.next_cross))
-    assert all(np.asarray(values).dtype == np.float32 for values in shared.within)
-    ld = statistics.ld
-    for block_index in range(ld.block_count):
-        # The model's metric enters as its scale, 1 / sigma^2, multiplying the promoted float32 values.
-        expected = np.asarray(ld.block(block_index).projected_gram, dtype=np.float64) * (1.0 / 0.7)
-        assert np.array_equal(model.within_block(block_index), expected)
-    assert window_working_bytes(model) > 0
 
 
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
@@ -489,8 +457,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
@@ -513,10 +480,10 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         )
 
 
-def _two_trait_oracle(tmp_path: Path):
+def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
-    the prior."""
+    the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise."""
     from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
@@ -524,12 +491,13 @@ def _two_trait_oracle(tmp_path: Path):
     generator = np.random.default_rng(3)
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])
     training = np.arange(_TRAINING)
+    twins = [] if twin is None else [covariate + twin * generator.standard_normal(_SAMPLES)]
+    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate, *twins])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, store_covariates[training],
         traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
     mask = np.zeros((_SAMPLES, 2))
     mask[training] = 1.0
     offsets = np.zeros(member_count)
@@ -544,8 +512,7 @@ def _two_trait_oracle(tmp_path: Path):
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=source, training=mask[:, columns], targets=traits[:, columns], offsets=np.zeros((_SAMPLES, len(columns))),
-            covariates=store_covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11,
+            source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
         return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
 
@@ -723,14 +690,14 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
     moved = [MixtureHyperparameters(coefficients=start.coefficients * 0.9, log_smoothing=start.log_smoothing.copy()) for start in starts]
     assert all(point is not None for point in oracle([moved[0], starts[1]]))
     first[0].restore()
-    solve_model = oracle._solve_model
+    steps = oracle._solve_steps
     solved: list[int] = []
 
-    def counted(model, hyperparameters, pass_budget=None):
+    def counted(model, hyperparameters, pass_budget):
         solved.append(model)
-        return solve_model(model, hyperparameters, pass_budget)
+        return steps(model, hyperparameters, pass_budget)
 
-    monkeypatch.setattr(oracle, "_solve_model", counted)
+    monkeypatch.setattr(oracle, "_solve_steps", counted)
     second = oracle([starts[0], moved[1]])
     assert second[0] is first[0] and second[1] is not None
     assert solved == [1, 1]
@@ -767,18 +734,16 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     # Per oracle, each solve's (budget, passes, outcome, ELBO).
     solves: dict[int, list[tuple[int | None, int, str, float]]] = {id(skipping): [], id(running): []}
     for oracle in (skipping, running):
-        solve_model = oracle._solve_model
-
-        def counted(model, hyperparameters, pass_budget=None, oracle=oracle, solve_model=solve_model):
+        def counted(model, hyperparameters, pass_budget, oracle=oracle, steps=oracle._solve_steps):
             before = oracle.passes
             try:
-                solve_model(model, hyperparameters, pass_budget)
+                yield from steps(model, hyperparameters, pass_budget)
             except _PassBudget:
                 solves[id(oracle)].append((pass_budget, oracle.passes - before, "abandoned", float(oracle.elbo[model])))
                 raise
             solves[id(oracle)].append((pass_budget, oracle.passes - before, "solved", float(oracle.elbo[model])))
 
-        monkeypatch.setattr(oracle, "_solve_model", counted)
+        monkeypatch.setattr(oracle, "_solve_steps", counted)
         assert oracle([starts[0]])[0] is not None
     assert skipping._cold_need[0] == solves[id(skipping)][0][1] > 0
     unreachable = np.iinfo(np.int64).max

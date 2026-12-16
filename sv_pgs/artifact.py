@@ -29,7 +29,7 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import tree_digest
+from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
@@ -118,22 +118,6 @@ def offset_digest(log_variance_offset: np.ndarray | None) -> str:
     """SHA-256 of the records' little-endian float64 log reliabilities; of no bytes when the store's own were used."""
     values = b"" if log_variance_offset is None else np.asarray(log_variance_offset, dtype="<f8").tobytes()
     return hashlib.sha256(values).hexdigest()
-
-
-def named_digest(parts: Mapping[str, Any]) -> str:
-    """SHA-256 over named parts in name order: each name, then either a string's bytes or an array's dtype, shape and
-    contiguous bytes. Naming the dtype and shape keeps two different arrays with the same bytes apart."""
-    hasher = hashlib.sha256()
-    for name in sorted(parts):
-        value = parts[name]
-        hasher.update(name.encode())
-        if isinstance(value, str):
-            hasher.update(value.encode())
-            continue
-        array = np.ascontiguousarray(value)
-        hasher.update(f"{array.dtype.str}{array.shape}".encode())
-        hasher.update(array.tobytes())
-    return hasher.hexdigest()
 
 
 def problem_digest(

@@ -10,7 +10,8 @@ from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
+from sv_pgs.units import discard
 from tests.test_dosage_store import _two_half_dosage, _write_store
 
 cupy = _try_import_cupy()
@@ -56,8 +57,22 @@ def _bits(array) -> np.ndarray:
     return np.ascontiguousarray(host).view(np.uint64)
 
 
+def test_a_block_s_codes_are_found_by_the_store_the_rows_the_samples_and_their_padding(tmp_path: Path) -> None:
+    rows, samples = [np.arange(3), np.arange(3, 5)], np.arange(4)
+    cache = CodeCache(tmp_path / "codes", "store")
+    first, second = cache.names(rows, samples, 8)
+    codes = np.arange(24, dtype=np.int8).reshape(3, 8)
+    cache.save(first, codes)
+    file = cache.file(first)
+    assert file is not None and np.array_equal(np.load(file), codes) and cache.file(second) is None
+    for other in (CodeCache(cache.folder, "another store").names(rows, samples, 8), cache.names(rows, samples[::-1], 8), cache.names(rows, samples, 16)):
+        assert cache.file(other[0]) is None
+    discard(file.parent)
+    assert cache.file(first) is None
+
+
 def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A job's device arrays do not survive a preemption; the gathered codes do, as restart units (``restart_store``). A
+    """A job's device arrays do not survive a preemption; the gathered codes do, as units (``sv_pgs.units``). A
     fresh source over a store whose every block has its unit reads them, with its own means and scales, and gives
     exactly the products of the source that read the store; one block without its unit sends the whole read back to
     the store, which completes the set."""
@@ -65,16 +80,14 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
         pytest.skip("needs a CUDA device")
     import shutil
 
-    from sv_pgs.restart_store import CodeCache, RestartStore
-
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     selected = np.arange(_signed_store_codes(_two_half_dosage()).shape[1], dtype=np.int64)[::2]
-    cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store contents")
+    cache = CodeCache(tmp_path / "codes", "store contents")
     first, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     first._code_cache = cache
     left = cupy.asarray(np.random.default_rng(56).normal(size=(selected.size, 3)))
     expected = [cupy.asnumpy(tile.rmatmat(left)) for _, tile in first._iter_streamed(0)]
-    assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
+    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
     second, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     second._code_cache = cache
 
@@ -86,11 +99,11 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
     assert len(found) == len(expected)
     for actual, reference in zip(found, expected):
         np.testing.assert_array_equal(actual, reference)
-    shutil.rmtree(cache.store.units("codes")[0][0])
+    shutil.rmtree(next(cache.folder.iterdir()))
     third, _, _, _ = _source(tmp_path / "store", "cuda", selected)
     third._code_cache = cache
     assert [cupy.asnumpy(tile.rmatmat(left)).tobytes() for _, tile in third._iter_streamed(0)] == [values.tobytes() for values in expected]
-    assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
+    assert len(list(cache.folder.iterdir())) == len(BLOCK_ROWS)
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
@@ -212,6 +225,33 @@ def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path,
 
     monkeypatch.setattr(source._reader._store, "read_codes", no_read)
     assert np.array_equal(_bits(image()), _bits(first))
+
+
+@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.parametrize("fault", ["two variants exchanged", "one code off by one"])
+def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Path, monkeypatch, fault: str) -> None:
+    """Not the first read only: here the ledger refuses the resident set at first and the codes stream, healthy, before
+    a wrong copy fills the set that every later read would take."""
+    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    source, signed, _means, _scales = _source(tmp_path / "store", "cuda")
+    tile_of, row = source._tile, 1 if fault == "one code off by one" else 0
+
+    def faulty(block_index: int, slot: int) -> CodeBlockTile:
+        codes = source._signed[slot]
+        if block_index == 1 and row:
+            codes[1, 7] += 1 if signed[44, 7] < 127 else -1
+        elif block_index == 1:
+            codes[:2] = codes[1::-1].copy()
+        return tile_of(block_index, slot)
+
+    admit = source._admit_resident
+    monkeypatch.setattr(source, "_admit_resident", lambda: False)
+    assert len(list(source.iter_tiles())) == len(BLOCK_ROWS) and source._resident is None
+    monkeypatch.setattr(source, "_admit_resident", admit)
+    monkeypatch.setattr(source, "_tile", faulty)
+    with pytest.raises(RuntimeError, match=f"block 1: .* {1 if row else 2} of its 6 variants .* store row {BLOCK_ROWS[1][row]}[.]"):
+        source.fill()
+    assert not source.resident_complete
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")

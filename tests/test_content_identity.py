@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from sv_pgs import content_identity
-from sv_pgs.content_identity import GCS_MOUNTS, file_digest
+from sv_pgs.content_identity import GCS_MOUNTS, file_digest, mounted
 
 
 class _Bucket:
@@ -48,6 +48,13 @@ def test_a_file_on_a_mounted_bucket_is_its_object_generation_without_reading_a_b
 def test_a_missing_object_is_refused(bucket_objects) -> None:
     with pytest.raises(FileNotFoundError, match="gs://cdr-bucket/v8/absent.vcf.gz"):
         file_digest("/mnt/disks/cdr/absent.vcf.gz")
+
+
+def test_the_mirror_is_found_on_the_bucket_mount_that_shows_it(monkeypatch) -> None:
+    monkeypatch.setenv(GCS_MOUNTS, '{"/mnt/disks/ops": "gs://ops", "/mnt/disks/cdr": "gs://cdr/v8"}')
+    assert mounted("gs://ops/svpgs/run1/run") == Path("/mnt/disks/ops/svpgs/run1/run")
+    assert mounted("gs://cdr/v8/svpgs") == Path("/mnt/disks/cdr/svpgs")
+    assert mounted("gs://cdr/v7/svpgs") is None and mounted("gs://other/run") is None
 
 
 def test_a_file_off_the_mounts_is_hashed_byte_by_byte(bucket_objects, tmp_path: Path) -> None:

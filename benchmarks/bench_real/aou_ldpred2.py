@@ -22,15 +22,19 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
+from all_of_us.config import WorkspaceConfig, workspace_bindings
+from all_of_us.direct_sv import final_measurement_model, final_store
+from all_of_us.fit import arm_log_reliability, fit_filtered
+from all_of_us.held_out import partial_r2, write_baseline_scores
+from all_of_us.people import read_cohort
+from all_of_us.report import fold_weighted
+from all_of_us.run import COMPLETE_FILE, Run, STEP_NAMES
 from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
-from sv_pgs.config import TraitType
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.workspace_pipeline import (
-    COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _fold_weighted, _partial_r2, _fit_cohort,
-    _Run, _shown, arm_log_reliability, fit_filtered, workspace_bindings, write_baseline_scores,
-)
+from sv_pgs.output_tables import cases_text, values_shown
 
 CHROMOSOME_SPACING_CM = 1e4
 """Each chromosome's genetic positions are offset by its number times this: longer than any chromosome's map (chr1's
@@ -122,7 +126,7 @@ def _digest(values: np.ndarray) -> str:
     return hashlib.sha256(np.ascontiguousarray(values)).hexdigest()
 
 
-def run_identity(run: _Run) -> dict[str, object]:
+def run_identity(run: Run) -> dict[str, object]:
     """What every fold's fit of this run reads beyond its own rows: the keys of the run's finished steps through the one
     whose store it reads (direct_sv's), and the code: this module, the bench-sim LDpred2 arm, its R script and the two
     arms it borrows from (the band window and covariate basis, the row and GEMM helpers)."""
@@ -155,7 +159,7 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
     """LDpred2-auto on each evaluated model's own training and held-out rows: the trait's aggregate line, and its held-out
     cohort rows with their scores, each person's by the model that left them out. As in the report, the folds' partial
     r^2 are averaged by their row counts; pooling scores of different scales would answer another question. Empty and
-    suppressed cells start no fit, and ``_cases_text`` decides whether a disease's cases are shown."""
+    suppressed cells start no fit, and ``cases_text`` decides whether a disease's cases are shown."""
     models = cohort.trait_models(trait) if hasattr(cohort, "trait_models") else (cohort.all_rows_model(trait),)
     evaluated = [(model, np.flatnonzero(cohort.held_out[:, model] & np.isfinite(cohort.targets[:, trait]))) for model in models]
     evaluated = [(model, rows) for model, rows in evaluated if rows.size]
@@ -165,21 +169,21 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
         return sum(rows.size for _, rows in evaluated), int(sum(cohort.targets[rows, trait].sum() for _, rows in evaluated)) if binary else None
 
     count, cases = counts()
-    if _shown(count, cases):
+    if values_shown(count, cases):
         evaluated = [(model, rows) for model, rows in evaluated if
                      (min(int(cohort.targets[rows, trait].sum()), rows.size - int(cohort.targets[rows, trait].sum())) >= 2
                       if binary else np.ptp(cohort.targets[rows, trait]) > 0.0)]
         count, cases = counts()
     values, held_rows, held_scores = [], [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
-    if _shown(count, cases):
+    if values_shown(count, cases):
         for model, rows in evaluated:
             held = np.zeros(cohort.targets.shape[0], dtype=bool)
             held[rows] = True
             test, score = _fold_fit(store, records, cohort, trait, model, held, units)
-            values.append((test.n_samples, _partial_r2(test.phenotype, score, test.covariates)))
+            values.append((test.n_samples, partial_r2(test.phenotype, score, test.covariates)))
             held_rows.append(cohort_rows(cohort, held))
             held_scores.append(score)
-    value = _fold_weighted(values)
+    value = fold_weighted(values)
     line: dict[str, object] = {
         "trait": cohort.trait_names[trait],
         "held_out_rows": count if count == 0 or count >= SMALLEST_SHOWN_COUNT else f"<{SMALLEST_SHOWN_COUNT}",
@@ -187,7 +191,7 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
         "pgs_partial_r2": value if np.isfinite(value) else None,
     }
     if binary:
-        line["cases"] = _cases_text(count, cases)
+        line["cases"] = cases_text(count, cases)
     return line, np.concatenate(held_rows), np.concatenate(held_scores)
 
 
@@ -239,20 +243,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.from_scores is None and (args.out is None or args.scores is None):
         parser.error("--out and --scores are required unless --from-scores names the scores to write.")
     config = WorkspaceConfig.read(args.config)
-    run = _Run(config, workspace_bindings(), detect_compute_budget(), {})
+    run = Run(config, workspace_bindings(), detect_compute_budget(), {})
     units = None if args.units is None else FoldUnits(pathlib.Path(args.units), run_identity(run))
-    cohort = _fit_cohort(run)
+    cohort = read_cohort(run)
     if args.baselines is not None:
         config = dataclasses.replace(config, baseline_directory=args.baselines)
     regions = config.region_runs() or (("", config),)
     if args.from_scores is not None:
         write_baselines(regions, cohort, from_scores(args.from_scores, cohort, regions))
         return 0
-    measurement = run.bindings.load_measurement_model(_final_measurement_model(run))
+    measurement = run.bindings.load_measurement_model(final_measurement_model(run))
     lines = []
     scores = np.full((len(regions), len(cohort.research_ids), len(cohort.trait_names)), np.nan)
     variants = np.zeros(len(regions), dtype=np.int64)
-    with DosageStore.open(_final_store(run)) as store:
+    with DosageStore.open(final_store(run)) as store:
         table = store.variant_table
         for index, (name, region) in enumerate(regions):
             kept = fit_filtered(

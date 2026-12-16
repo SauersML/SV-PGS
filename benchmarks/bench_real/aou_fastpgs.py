@@ -5,7 +5,7 @@ methods (``--methods``) are LDpred2-auto, as aou_ldpred2.py fits it; lassosum2 a
 with thresholding. The last two take their GWAS outside a slice of the training families and choose their parameters by
 the partial r^2 in it, by one rule in both arms (``tuning_slice``). No held-out person enters a fit or a choice.
 
-``--out`` gets one line per arm and method, aggregates only, nothing shown for few people (``_shown``). ``--scores`` gets
+``--out`` gets one line per arm and method, aggregates only, nothing shown for few people (``values_shown``). ``--scores`` gets
 each held-out person's scores and what fastpgs_meta.py's paired tests read beside them; it stays in the workspace.
 ``--units`` keeps each trait's fitted effects, so a task that was preempted only scores. A run's traits share one read of
 the codes, which are held in memory at a byte per record and person.
@@ -28,6 +28,12 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy import stats
 
+from all_of_us.config import WorkspaceConfig, workspace_bindings
+from all_of_us.direct_sv import final_measurement_model as _final_measurement_model, final_store as _final_store
+from all_of_us.fit import arm_log_reliability, fit_filtered
+from all_of_us.held_out import partial_r2 as _partial_r2
+from all_of_us.people import read_cohort as _cohort_of
+from all_of_us.run import Run as _Run
 from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
 from benchmarks.bench_sim.submissions.ldpred2_auto import WINDOW_CM
 from benchmarks.bench_sim.submissions.ldpred2_auto_allvar import Adjuster
@@ -37,15 +43,7 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.held_out_comparison import auc_components, residualized
-from sv_pgs.workspace_pipeline import (
-    WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, _shown, arm_log_reliability, fit_filtered,
-    workspace_bindings,
-)
-
-try:
-    from sv_pgs.workspace_pipeline import _fit_cohort as _cohort_of
-except ImportError:  # a tree from before validation splits: its fit reads the cohort step's own split
-    from sv_pgs.workspace_pipeline import _read_cohort as _cohort_of
+from sv_pgs.output_tables import cases_text, values_shown
 
 ARMS = ("snv_indel", "with_sv")
 METHODS = ("ldpred2_auto", "lassosum2", "ct")
@@ -270,7 +268,7 @@ class Units:
 
 def step_keys(run: _Run) -> dict[str, str]:
     """The keys of the run's finished steps through direct_sv, whose store is read (``aou_ldpred2.run_identity``)."""
-    from sv_pgs.workspace_pipeline import COMPLETE_FILE, STEP_NAMES
+    from all_of_us.run import COMPLETE_FILE, STEP_NAMES
 
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
     return {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
@@ -464,8 +462,8 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
     target, covariates = np.asarray(cohort.targets[held, trait], dtype=np.float64), np.asarray(cohort.covariates[np.ix_(held, own)], dtype=np.float64)
     scores = np.full((len(methods), len(ARMS), held.shape[0]), np.nan)
     cases = int(target.sum()) if binary else None
-    shown = _shown(held.shape[0], cases)
-    tuning_shown = _shown(tuning_rows.shape[0], int(cohort.targets[tuning_rows, trait].sum()) if binary else None)
+    shown = values_shown(held.shape[0], cases)
+    tuning_shown = values_shown(tuning_rows.shape[0], int(cohort.targets[tuning_rows, trait].sum()) if binary else None)
     lines = []
     for (arm, method), index in sorted(chosen.items()):
         scores[methods.index(method), ARMS.index(arm)] = held_scores[:, index]
@@ -485,7 +483,7 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
                 "long_read_panel": "not excluded, preliminary",
             }
             if binary:
-                line["cases"] = _cases_text(held.shape[0], cases)
+                line["cases"] = cases_text(held.shape[0], cases)
                 line["held_out_auc"] = None if index is None or not shown else auc_components(target, held_scores[:, index]).auc
             lines.append(line)
     arrays = {

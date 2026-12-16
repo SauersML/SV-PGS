@@ -21,7 +21,7 @@ reads the band once, never the n samples:
 
 The far field. Whatever LD lies beyond the band (G - G_band: blocks two apart, and other chromosomes) is left out of
 the band. True LD between blocks two apart is what Stage 0's partition cuts at the LD's minimum, and its reach is the
-data's (``marginal_variances.ld_extent``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
+data's (``lag_profiles.extent_from_profile``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
 over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
@@ -461,13 +461,12 @@ class GramBand:
     def _device_sweep(self, cupy, member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped) -> SweepResult:
         import cupyx
 
-        from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, _kernel, step_threads
+        from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, CudaPanelKernels
 
-        kernel = _kernel(cupy)
-        log_density_device = cupy.asarray(np.ascontiguousarray(log_density))
         node_count = int(grid.shape[0])
-        # The step kernel's per-(member, node) scratch (``device_sweep.sweep_piece``): one panel's worth each.
-        scratch = [cupy.empty(PANEL * node_count, dtype=cupy.float64) for _name in ("conditional", "base", "weight")]
+        kernels = CudaPanelKernels(cupy, node_count)
+        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
+        noise_device = cupy.full(1, float(noise))
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)
         divergence = weighted_variance = sizes = quadratic = quadratic_size = 0.0
@@ -477,13 +476,17 @@ class GramBand:
             field = self._block_field(block, device_grouped, cupy, within)
             local = cupy.asarray(group[members] - own.start)
             signs = cupy.asarray(sign[members])
-            log_node_variance = cupy.ascontiguousarray(cupy.asarray(scales[members])[:, None] + cupy.asarray(grid)[None, :])
-            node_variance = cupy.exp(log_node_variance)
-            state = [cupy.asarray(np.ascontiguousarray(values[members])) for values in (mean, variance, shift, third, fourth)]
+            count = members.shape[0]
+            state = [cupy.empty(count) for _name in ("mean", "variance", "shift", "third", "fourth")]
+            state[0][...] = cupy.asarray(mean[members])
             member_squares = squares[own][local]
-            classes = cupy.asarray(np.ascontiguousarray(class_index[members]))
-            pieces = cupy.zeros((members.shape[0], PIECE_COLUMNS))
+            pieces = cupy.empty((count, PIECE_COLUMNS))
             moved = cupy.zeros(own.stop - own.start)
+            conditional, base = cupy.empty((count, node_count)), cupy.empty((count, node_count))
+            kernels.node_terms(
+                log_scale=cupy.asarray(scales[members]), squares=member_squares, classes=cupy.asarray(class_index[members]), log_density=log_density_device,
+                grid=grid_device, noise=noise_device, first=0, width=count, conditional=conditional, base=base,
+            )
             for first in range(0, members.shape[0], PANEL):
                 last = min(first + PANEL, members.shape[0])
                 rows, panel_signs = local[first:last], signs[first:last]
@@ -492,21 +495,19 @@ class GramBand:
                 panel_gram = cupy.ascontiguousarray(gram_rows[:, rows] * panel_signs[:, None] * panel_signs[None, :])
                 projection = cupy.ascontiguousarray(field[rows] * panel_signs)
                 step = cupy.empty(last - first, dtype=cupy.float64)
-                kernel(
-                    (1,), (step_threads(kernel),),
-                    (
-                        panel_gram, projection, cupy.ascontiguousarray(member_squares[first:last]), classes[first:last], log_density_device,
-                        np.int32(node_count), node_variance[first:last], log_node_variance[first:last], np.float64(float(noise)),
-                        np.int32(last - first),
-                        state[0][first:last], state[1][first:last], state[2][first:last], state[3][first:last], state[4][first:last], step, pieces[first:last],
-                        *scratch,
-                    ),
+                kernels.given_panel(
+                    projection=projection, gram=panel_gram, noise=float(noise), conditional=conditional[first:last], base=base[first:last],
+                    squares=member_squares[first:last], mean=state[0][first:last], shift=state[2][first:last], steps=step,
                 )
                 signed_step = step * panel_signs
                 # c_b -= R_b[:, g_P] s_P dm_P: R_b's rows g_P (its columns, R_b symmetric), transposed.
                 field -= gram_rows.T @ signed_step
                 cupyx.scatter_add(moved, rows, signed_step)
                 del gram_rows
+            kernels.node_moments(
+                conditional=conditional, base=base, squares=member_squares, noise=noise_device, first=0, width=count, mean=state[0], variance=state[1],
+                shift=state[2], third=state[3], fourth=state[4], pieces=pieces,
+            )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = cupy.asnumpy(piece)
             device_grouped[own] += moved
@@ -724,8 +725,8 @@ def _write_index(directory: Path, index: dict) -> None:
 
 def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null_scale: float = 1.0) -> BandStore:
     """Stage 0's Grams (``ld``, an ``LdGramStore``) as the summary band: each Stage 0 block's LD extent read from its
-    own lag profile (``LdGramStore.lag_excess``, summed by Stage 0 from the block's Gram as
-    ``marginal_variances.ld_extent`` sums it: the whole tail's test within the block, the lag beyond which its pairs'
+    own lag profile (``LdGramStore.lag_excess``, summed by Stage 0 from the block's
+    Gram; ``extent_from_profile``: the whole tail's test within the block, the lag beyond which its pairs'
     excess r^2 is within its null resolution), the block cut into near-equal consecutive parts no wider than it, and
     each part's Gram with itself and with the next part (across a block's end from Stage 0's adjacent Gram; none
     across a chromosome's end). Every pair closer than its block's extent is then within one part or two neighbouring
@@ -738,8 +739,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
     parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
     rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
-    from sv_pgs.lag_profiles import lag_pairs
-    from sv_pgs.marginal_variances import extent_from_profile
+    from sv_pgs.lag_profiles import extent_from_profile, lag_pairs
 
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
