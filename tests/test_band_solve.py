@@ -47,8 +47,8 @@ def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray
     (point,) = oracle([hyperparameters])
     coefficients = hyperparameters.coefficients
     correction = curvature_correction(prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-9 * coefficients.shape[0])
-    identity = np.eye(coefficients.shape[0])
-    return correction.on(prior.coefficient_map) - _data_objective(prior, coefficients, point.cavity, 1 << 22).hessian @ identity
+    mapping = prior.coefficient_map
+    return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).hessian @ mapping
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
@@ -81,7 +81,7 @@ def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Pa
         held.restore()
         (point,) = dual([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
         assert point is not None, dual.refusals
-        return directions.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient
+        return directions.T @ (prior.coefficient_map.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient)
 
     def difference(step: float) -> np.ndarray:
         return np.column_stack([
