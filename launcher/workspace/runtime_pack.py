@@ -4,9 +4,9 @@ unpack) instead of extracting env.tar and running uv sync again. A venv is not r
 name the paths it was built at, which every job's run disk shares (/mnt/disks/run), and the editable sv-pgs install
 names $RUN/source, which every job copies from the staged source before it starts.
 
-One tar read in one stream over the bucket mount is bound by that stream; PARTS of them read at once are not. Every
-directory goes in the first part (run_step.sh's tar creates a missing parent anyway), and every file and symlink in the
-part with the fewest bytes so far, largest first. It writes only under --into; run_step.sh names a new directory there
+One tar read in one stream over the bucket mount is bound by that stream; PARTS of them read at once are not. Every part
+starts with all the directories: GNU tar fails on a file whose missing parent another tar makes just before it would.
+Every file and symlink goes in the part with the fewest bytes so far, largest first. It writes only under --into; run_step.sh names a new directory there
 for each publishing job, so two jobs publishing at once never write the same file.
 
   python launcher/workspace/runtime_pack.py --root /mnt/disks/run --into /mnt/disks/ops/svpgs/_runtime/<key>/<job>
@@ -55,8 +55,7 @@ def parts_of(entries: list[tuple[str, int]], parts: int) -> list[list[str]]:
 
 def pack(root: Path, into: Path, parts: int = PARTS) -> None:
     directories, entries = members(root)
-    groups = parts_of(entries, parts)
-    groups[0] = directories + groups[0]
+    groups = [directories + group for group in parts_of(entries, parts)]
     into.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as listed:
         running = []

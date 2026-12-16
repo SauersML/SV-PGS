@@ -1059,7 +1059,7 @@ def test_a_class_of_null_columns_reaches_the_other_classes_only_through_the_lear
     its own cavity's tilted law, so at the two-class fit's hyperparameters (the new class's deviation zero, every other
     coordinate kept) the first two classes' posteriors are the two-class fit's exactly: asserted to the tilted moments'
     rounding. Everything the null class moves is then the empirical-Bayes refit of the prior, a different model's
-    evidence (lead ruling): reported, not bounded, split by which part of the prior carries it (the shared density
+    evidence: reported, not bounded, split by which part of the prior carries it (the shared density
     eta_bar, the kept classes' deviations, the annotation term)."""
     base = _invariance_inputs(seed, (50, 30))
     extended = _invariance_inputs(seed, (50, 30, 40), null_classes=(2,))

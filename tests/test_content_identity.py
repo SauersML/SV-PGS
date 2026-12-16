@@ -92,6 +92,18 @@ def test_a_restored_file_is_known_by_its_restored_digest_until_it_changes(tmp_pa
     assert hashed == ["variants/chr1/position"]
 
 
+def test_a_tree_digest_reads_every_byte_whatever_the_files_stamps_say(tmp_path: Path, monkeypatch) -> None:
+    for name, data in (("MANIFEST.json", b"{}"), ("dosage/shard", b"abcd" * 1000), ("annotation", b"1")):
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(data)
+    # Coarse or remote metadata: every stamp the same, before and after a write.
+    monkeypatch.setattr(content_identity, "_stamp", lambda path: (1, 1, 1, 1, 1))
+    before = content_identity.tree_digest(tmp_path)
+    assert before == _serial_tree_digest(tmp_path)
+    (tmp_path / "annotation").write_bytes(b"2")
+    assert content_identity.tree_digest(tmp_path) == _serial_tree_digest(tmp_path) != before
+
+
 def test_restored_digests_are_kept_only_where_the_launcher_names_their_directory_and_a_disputed_one_is_ignored(tmp_path: Path, monkeypatch) -> None:
     path = tmp_path / "codes"
     path.write_bytes(b"codes")

@@ -2,75 +2,40 @@
 
 Each annotation becomes one named ``AnnotationGroup`` of the scale-mixture prior (``scale_mixture_ep.scale_mixture_prior``):
 columns of the class-centred design d_j that enter the raw-unit log prior variance a_j = d_j' theta (added to the
-unit offset, ``imputation_reliability.ColumnMeasurement``), and a penalty whose weight the empirical Bayes learns with
+unit offset, ``imputation_reliability``), and a penalty whose weight the empirical Bayes learns with
 the rest of the hyperparameters. Nothing here is chosen by hand:
 
-- A continuous annotation f(x) is a cubic spline on a local-support B-spline basis over its observed range, penalized
-  by its roughness as a function, the integral of f''(x)^2 over that range (the O'Sullivan penalty; Wand and Ormerod,
-  "On semiparametric regression with O'Sullivan penalized splines", 2008), the basis and its exact penalty built by
-  gamfit (``gamfit.basis.bspline_basis``, ``smoothness_penalty``). The penalty's null space, the
-  linear functions, is handled explicitly: the constant is the class densities' (class centring removes it) and the
-  linear term is its own column, with a zero entry in the group's penalty (the prior gives the group's penalty null
-  space a ridge of its own learned weight, ``scale_mixture_prior``); the penalized part is the basis rotated onto the penalty's eigenvectors, so its
-  penalty is diagonal there and is the same function-space penalty, transformed with the basis (a change of basis
-  that drops the penalty's null directions changes no function's roughness). x is the annotation standardized over
-  its observed values; the knots are its interior quartiles (``_continuous_spline_knots``), where the
-  spline space refines toward the full smoothing spline as knots are added, and the penalty, not the knot count,
-  sets the smoothness.
-- A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per
-  distinct observed value, with an exchangeable Gaussian prior on the levels about their mean: the level indicators
-  times the closed-form orthonormal sum-to-zero (Helmert) basis, penalty identity, so the prior does not depend on
-  which level comes first and no dense level-by-level change of basis is formed (the rows are gathered from it).
-- A missing value is its own state, built apart from the numeric basis and kept whenever it is identified: the
-  numeric columns are 0 on a missing row, a continuous annotation gets a missing-state column, and a factor gets
-  a missing level. So an annotation constant where observed but missing elsewhere keeps its missing state (its
-  observed level is the missing state's complement after class centring), and a binary annotation's unknown stays
-  apart from its false.
+- A continuous annotation f(x) is a cubic spline over its observed range, with knots at the quartiles of its distinct
+  values, penalized by its roughness, the integral of f''(x)^2 (the O'Sullivan penalty; Wand and Ormerod, "On
+  semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space is the linear
+  functions: the constant belongs to the class densities (class centring removes it), and the linear term is its own
+  column, unpenalized here (the prior gives a group's penalty null space a ridge of its own learned weight). The rest
+  is the B-spline basis rotated onto the penalty's eigenvectors, where the penalty is diagonal.
+- A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per distinct
+  value, exchangeable about their mean: the level indicators times the orthonormal sum-to-zero (Helmert) basis,
+  penalty identity, so the prior does not depend on which level comes first.
+- A missing value is its own state: a continuous annotation's numeric columns are 0 there and it gets a missing-state
+  column, and a factor gets a missing level.
 
-The design is class-centred (the class densities carry each class's location) and rank-screened once, in the order
-the columns are built, against the class-centred Gram the prior itself tests (``scale_mixture_prior``: its least
-eigenvalue above eps p max(its largest, 1)): a column is dropped where it adds nothing resolvable to the ones before
-it, so an annotation constant within every class, a spline direction that too few distinct values support, or a
-nearly-all-zero column leaves nothing. A dropped column of a penalized group restricts that group's function space,
-and its penalty becomes the restriction of the quadratic form. Reliability columns are the unit contract's, not
-annotations, and the caller names them to leave out.
+The design is class-centred and rank-screened in the order its columns are built, at the bound the prior itself tests
+(``scale_mixture_prior``): a column enters where it adds something resolvable to the ones before it, and a dropped
+column of a penalized group restricts that group's quadratic form.
 
-Hierarchical class smooths (``by_class``, off unless the caller names an annotation there; ``BY_CLASS_ANNOTATIONS``
-for the run's length-by-type prior). Without them an annotation is one function shared by every variant class: a
-deletion's and an insertion's log prior variance bend with log length alike. An annotation named in ``by_class``
-keeps that shared smooth and gains a second group, ``<name>:by_class``: each variant class bends it by a deviation
-function in the same function space (the same linear term, spline directions and missing state), the deviations
-exchangeable about their mean, with their own learned roughness weight and their own ridge on their linear parts
-(the group's penalty null space, ``scale_mixture_prior``). Its columns are the annotation's columns times the
-orthonormal sum-to-zero (Helmert) basis over the classes whose values of them vary (``_sum_to_zero_rows``, as a
-factor's levels are coded), and its penalty is the annotation's on every contrast (P kron I), which is the sum over
-classes of each deviation's roughness, so relabelling the classes moves neither the column space nor the prior. This
-is the global smoother with group-level smoothers of one shared wiggliness (model "GS" of Pedersen, Miller, Simpson
-and Ross, "Hierarchical generalized additive models in ecology: an introduction with mgcv", PeerJ 2019) in its
-sum-to-zero form: with independent deviations about a shared curve, their mean is itself a shared curve, and moving
-it there leaves exchangeable deviations that sum to zero, an exact reparametrization whose shared curve's prior
-variance is the sum of the two parts, which the shared smooth's own learned weight covers. A class whose few members
-resolve little of its deviation is pulled to the shared curve by the deviations' learned penalty, and a class whose
-values are constant (the SNVs, all at length 1) has no deviation: class centring leaves its curve nothing to move.
+Class smooths (``by_class``). By default an annotation is one function shared by every variant class. An annotation
+named in ``by_class`` keeps that smooth and gains a second group, ``<name>:by_class``, in which each class bends it by
+a deviation in the same function space, the deviations exchangeable about their mean with their own learned weights
+(model "GS" of Pedersen, Miller, Simpson and Ross, "Hierarchical generalized additive models in ecology: an
+introduction with mgcv", PeerJ 2019, in sum-to-zero form). Its columns are the annotation's times the Helmert basis
+over the classes in which they vary, and its penalty is the annotation's on every contrast, P kron I, which is the sum
+over classes of each deviation's roughness; relabelling the classes changes neither.
 
-The deviations are identified against everything before them. Each class's column of a function is the shared
-column on that class's rows, so the shared smooth is their sum and only contrasts can be added, and class centring
-removes each class's constant, which its class density carries. A class whose rows support only part of the function
-space (copy numbers span longer lengths than insertions) leaves contrast directions that no row resolves or that only
-re-express a column before them; a screen in column order would fix those by dropping whichever contrast came last, a
-reference class the class order picks. Instead those directions are found as one subspace (``_unresolved_directions``:
-the right singular vectors of the deviations' residual on every column before them, at the prior's rank bound) and
-held at their smoothest given the rest (``_smoothest_complement``: the complement P-orthogonal to them, which for the
-roughness alone is their conditional mean, so the restriction is the exact marginal prior of what the rows resolve, and
-which keeps a slope deviation of a class that spans part of the range a straight line, charged no roughness for rows it
-never reaches), repeated on what that keeps until the screen's own test passes at the same bound
-(``_below_the_bound``), so the final screen keeps the group whole. Both are defined in the contrasts' own coordinates,
-where a class relabelling is a rotation that P commutes with, so the restriction picks no class; the group's penalty is
-the restriction of its quadratic form.
-The deviation groups follow every annotation's own columns, so an interaction enters only for what no main effect
-carries, and at their lambda = infinity edges the prior is the one without them: the nested empirical Bayes
-(``full_data_fit.fit_full_data``, ``scale_mixture_ep.embed_hyperparameters``) starts there and releases a deviation
-group only where its evidence rises.
+A class whose rows support only part of the function space leaves contrast directions that no row resolves. Dropping
+columns in order would make the last class a reference, so those directions are found as one subspace
+(``_unresolved_directions``, ``_below_the_bound``) and held at their smoothest given the rest
+(``_smoothest_complement``), which for the roughness is the exact marginal prior of what the rows resolve.
+
+The deviation groups follow every annotation's own columns, and at their lambda = infinity edges the prior is the one
+without them, where the nested empirical Bayes starts (``scale_mixture_ep.embed_hyperparameters``).
 """
 
 from __future__ import annotations
@@ -80,28 +45,22 @@ from typing import Mapping, Sequence
 
 import numpy as np
 from scipy import sparse
-from gamfit.basis import bspline_basis, smoothness_penalty
+from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
-# The roughness is the integral of the squared second derivative: its null space, the linear functions, is the
-# smooth's fixed part (the constant going to the class densities).
-_ROUGHNESS_DERIVATIVE = 2
 
-
-FREQUENCY = "log_genotype_variance"
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
-"""Annotations that enter the prior on their log scale: a record's length (bp, at least 1) is a learned smooth of log
-length, which spans 1 bp to megabases evenly. On raw base pairs the smooth was one
-cubic over [1, the longest SV], effectively linear across every SV a cohort has, so a length effect fitted between 50 bp
-and 5 kb gave a 2 Mb record hundreds of times its log-variance shift."""
-"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j), from the unit contract
-(``imputation_reliability.ColumnMeasurement.standardized_terms``)."""
+"""Annotations that enter the prior on their log scale: a record's length spans 1 bp to megabases, and on raw base
+pairs a smooth is one cubic over [1, the longest SV], effectively linear across every SV a cohort has."""
+FREQUENCY = "log_genotype_variance"
+"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j)
+(``imputation_reliability.standardized_terms``)."""
 BY_CLASS = ":by_class"
 """The suffix of an annotation's class-deviation group (``annotation_design``'s ``by_class``)."""
 BY_CLASS_ANNOTATIONS = ("sv_length",)
@@ -111,15 +70,10 @@ insertions and the other structural classes."""
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """{FREQUENCY: log Var(G_j)}: the frequency function h(log Var G_j), a learned smooth of the raw-unit log prior
-    variance, as its own named group. Its linear coefficient c spans the alpha models of frequency-dependent
-    architecture, Var(b_j) proportional to Var(G_j)^c: c = 0 is one prior per raw unit (per allele for a dosage,
-    mr.ash's scale), c = -1 one prior on true-genotype-standardized effects (whose standardized-dosage variance is then
-    r^2 tau^2, the SPEC's r^2-scaled prior), and its curvature departs from both where the data say so; the empirical
-    Bayes learns it from the training data alone. On the bench-real genes where SV-PGS trailed mr.ash most, the
-    per-unit end raised both the training ELBO and the held-out r2 (ENSG00000124613.9 0.21 -> 0.52,
-    ENSG00000237248.5 0.13 -> 0.44, loso/AFR [real]), which is why the unit offset sits there and this term moves away
-    from it. Any constant unit cancels in the class centring."""
+    """{FREQUENCY: log Var(G_j)}: the frequency function, a learned smooth of the raw-unit log prior variance. Its linear
+    coefficient c spans the alpha models of frequency-dependent architecture, Var(b_j) proportional to Var(G_j)^c: c = 0
+    is one prior variance per raw unit (per allele), c = -1 one per standardized true genotype. Any constant unit
+    cancels in the class centring."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -128,22 +82,12 @@ LD_SCORE = "log_ld_score"
 
 
 def ld_score_annotation(ld_scores: np.ndarray) -> dict[str, np.ndarray]:
-    """{LD_SCORE: log l_j}: the level of LD around each member as a learned smooth of its log prior variance, its own
-    named group (``stage2_wiring``'s ``ld_score_prior``). l_j = sum_i R_ij^2 over the member's Stage 0 block, R the
-    training rows' correlations after the covariates (``genotype_statistics.LdGramStore.ld_scores``, which Stage 0
-    computes with every block and nothing read before). A joint regression on tag columns spreads one causal signal
-    over every column in LD with it, so a column in high LD carries less effect variance each, the premise of the LDAK
-    weighting (Speed, Hemani, Johnson and Balding, "Improved heritability estimation from genome-wide SNPs", AJHG 2012),
-    and the level of LD predicts per-SNP heritability beyond frequency across complex traits (the baseline-LD model's
-    LLD annotation, lower LD with more heritability per SNP: Gazal et al., "Linkage disequilibrium-dependent
-    architecture of human complex traits shows action of negative selection", Nat Genet 2017). The smooth's linear
-    coefficient c spans the LDAK-like power family Var(b_j) proportional to l_j^c, c = 0 the prior without it, and its
-    curvature departs from it where the data say so; the nested empirical Bayes enters it only where the evidence
-    rises. The chance part of the sum, about the block's width over the training rows per member (0.4-1.1 at the
-    whole-genome fits' ~1e6 columns in ~55 blocks over 1.7e4-4.4e4 rows [real]), is left in, a near-constant shift
-    within a block where the sums reach tens. Stage 0 keeps one column per exact tie, so the sum counts a tie group
-    once and every member of it takes its column's score. A member whose column the covariates explain (R_jj = 0, no
-    LD at all) has no finite log and takes the smooth's missing state."""
+    """{LD_SCORE: log l_j}: the level of LD around each member as a learned smooth of its log prior variance
+    (``stage2_wiring``'s ``ld_score_prior``). l_j = sum_i R_ij^2 over the member's Stage 0 block, R the training rows'
+    correlations after the covariates (``genotype_statistics.LdGramStore.ld_scores``). A joint regression spreads one
+    causal signal over every column in LD with it, so a column in high LD carries less effect variance (the premise of
+    LDAK: Speed et al., AJHG 2012), and low-LD SNPs carry more heritability at a given frequency (Gazal et al., Nat
+    Genet 2017). A member whose column the covariates explain has no LD and no finite log: the smooth's missing state."""
     with np.errstate(divide="ignore"):
         return {LD_SCORE: np.log(np.asarray(ld_scores, dtype=np.float64))}
 
@@ -159,10 +103,10 @@ class AnnotationDesign:
 
 @dataclass
 class _Candidate:
-    """One annotation's candidate columns (dense, one row per variant), their names and the group's penalty."""
+    """One annotation's candidate columns [variants, columns], their names and the group's penalty."""
 
     name: str
-    columns: list[F64Array]
+    columns: F64Array
     names: list[str]
     penalty: F64Array
 
@@ -178,39 +122,27 @@ def _factor_candidate(name: str, level_of_row: I64Array, labels: Sequence[str]) 
     With levels l ~ N(0, (I - 11'/L) / lambda) (exchangeable about their mean, which the class densities carry), the
     coordinates c = H' l of the Helmert basis H are N(0, I / lambda) and row j's contribution is H[level_j] c."""
     present, level = np.unique(level_of_row, return_inverse=True)
-    if present.shape[0] < 2:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
-    contrasts = _sum_to_zero_rows(level, present.shape[0])
-    names = [f"{name}:contrast({labels[int(present[position + 1])]})" for position in range(present.shape[0] - 1)]
-    return _Candidate(name, [np.ascontiguousarray(contrasts[:, position]) for position in range(contrasts.shape[1])], names, np.eye(contrasts.shape[1]))
-
-
-def _continuous_spline_knots(standardized_values: NDArray) -> tuple[float, ...]:
-    """Distinct quartile knots strictly inside the data range; the rank screen drops any hinge a
-    nearby knot makes numerically dependent."""
-    candidate_knots = np.quantile(standardized_values, [0.25, 0.5, 0.75])
-    minimum_value = float(np.min(standardized_values))
-    maximum_value = float(np.max(standardized_values))
-    knot_values: list[float] = []
-    for knot_value in candidate_knots:
-        knot_float = float(knot_value)
-        if minimum_value < knot_float < maximum_value and (not knot_values or knot_float != knot_values[-1]):
-            knot_values.append(knot_float)
-    return tuple(knot_values)
+    # One level alone has no contrast: no column.
+    names = [f"{name}:contrast({labels[int(code)]})" for code in present[1:]]
+    return _Candidate(name, _sum_to_zero_rows(level, present.shape[0]), names, np.eye(len(names)))
 
 
 def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
     """(knots, B, S) of a cubic B-spline on ``standardized``'s range with interior knots at the quartiles of its
     distinct values: the basis at those points (n x K, local support: at most 4 nonzero per row) and the exact roughness
-    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K), both from gamfit (``gamfit.basis``). The knots follow the
-    distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
+    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K). The knots follow the distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
     minimum and left the spline with no interior knot at all."""
-    low, high = float(np.min(standardized)), float(np.max(standardized))
-    interior = np.asarray(_continuous_spline_knots(np.unique(standardized)), dtype=np.float64)
-    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, low), interior, np.full(_SPLINE_DEGREE + 1, high)])
-    basis = np.asarray(bspline_basis(np.clip(standardized, low, high), knots, degree=_SPLINE_DEGREE), dtype=np.float64)
-    penalty, _null_basis = smoothness_penalty(knots, degree=_SPLINE_DEGREE, order=_ROUGHNESS_DERIVATIVE)
-    return knots, basis, np.asarray(penalty, dtype=np.float64)
+    distinct = np.unique(standardized)
+    interior = np.quantile(distinct, [0.25, 0.5, 0.75])
+    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
+    basis = BSpline.design_matrix(standardized, knots, _SPLINE_DEGREE).toarray()
+    # B'' is linear between knots, so the two-point Gauss rule on each interval integrates the products exactly.
+    nodes, weights = np.polynomial.legendre.leggauss(2)
+    breaks = np.unique(knots)
+    half = 0.5 * np.diff(breaks)[:, None]
+    points = breaks[:-1, None] + half * (1.0 + nodes)
+    curvature = BSpline(knots, np.eye(basis.shape[1]), _SPLINE_DEGREE).derivative(2)(points.ravel())
+    return knots, basis, curvature.T @ ((half * weights).ravel()[:, None] * curvature)
 
 
 def _continuous_candidate(name: str, values: F64Array) -> _Candidate:
@@ -218,34 +150,25 @@ def _continuous_candidate(name: str, values: F64Array) -> _Candidate:
     space, penalty diagonal there) and, where it has missing values, a missing-state column; every numeric column
     is 0 on a missing row, and the missing state is built whatever the observed values are."""
     observed = np.isfinite(values)
-    columns: list[F64Array] = []
-    names: list[str] = []
-    penalty: list[float] = []
     finite = values[observed]
+    numeric = np.zeros((finite.shape[0], 0))
+    names: list[str] = []
+    penalty = np.zeros(0)
     if np.unique(finite).shape[0] >= 2:
-        mean, scale = float(finite.mean()), float(finite.std())
-        standardized = (finite - mean) / scale
-        linear = np.zeros(values.shape[0])
-        linear[observed] = standardized
-        columns.append(linear)
-        names.append(f"{name}:linear")
-        penalty.append(0.0)
+        standardized = (finite - finite.mean()) / finite.std()
         _knots, basis, roughness = spline_basis(standardized)
         eigenvalues, eigenvectors = np.linalg.eigh(roughness)
         # The penalty's null space is the linear functions (rank K - 2); its range directions carry the roughness.
-        rough = eigenvalues > _EPSILON * eigenvalues.shape[0] * max(float(eigenvalues[-1]), np.finfo(np.float64).tiny)
-        rotated = basis @ eigenvectors[:, rough]
-        for position in range(rotated.shape[1]):
-            column = np.zeros(values.shape[0])
-            column[observed] = rotated[:, position]
-            columns.append(column)
-            names.append(f"{name}:spline{position + 1}")
-        penalty.extend(eigenvalues[rough].tolist())
-    if not observed.all():
-        columns.append((~observed).astype(np.float64))
-        names.append(f"{name}:missing")
-        penalty.append(0.0)
-    return _Candidate(name, columns, names, np.diag(penalty))
+        rough = eigenvalues > _EPSILON * eigenvalues.shape[0] * eigenvalues[-1]
+        numeric = np.column_stack([standardized, basis @ eigenvectors[:, rough]])
+        names = [f"{name}:linear", *(f"{name}:spline{position + 1}" for position in range(numeric.shape[1] - 1))]
+        penalty = np.concatenate([[0.0], eigenvalues[rough]])
+    if observed.all():
+        return _Candidate(name, numeric, names, np.diag(penalty))
+    columns = np.zeros((values.shape[0], numeric.shape[1] + 1))
+    columns[observed, :-1] = numeric
+    columns[~observed, -1] = 1.0
+    return _Candidate(name, columns, [*names, f"{name}:missing"], np.diag(np.append(penalty, 0.0)))
 
 
 def _candidate(name: str, raw: np.ndarray, legend: Sequence[str] | None, variant_count: int) -> _Candidate:
@@ -265,10 +188,11 @@ def _candidate(name: str, raw: np.ndarray, legend: Sequence[str] | None, variant
     return _continuous_candidate(name, values)
 
 
-def _class_sums(columns: F64Array, classes: I64Array, class_count: int) -> F64Array:
-    """Each class's column sums (classes x columns): the sparse class incidence times the columns."""
-    incidence = sparse.csr_matrix((np.ones(classes.shape[0]), (classes, np.arange(classes.shape[0]))), shape=(class_count, classes.shape[0]))
-    return np.asarray(incidence @ columns)
+def _class_centred(columns: F64Array, classes: I64Array) -> F64Array:
+    """``columns`` less each class's column means."""
+    sizes = np.bincount(classes)
+    incidence = sparse.csr_matrix((np.ones(classes.shape[0]), (classes, np.arange(classes.shape[0]))))
+    return columns - (np.asarray(incidence @ columns) / np.maximum(sizes, 1)[:, None])[classes]
 
 
 def _on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
@@ -305,47 +229,34 @@ def annotation_design(
         _candidate(name, _on_its_scale(name, annotations[name]), annotation_legends.get(name), variant_count)
         for name in sorted(annotations) if name not in exclude
     ]
-    flat = [(position, index) for position, candidate in enumerate(candidates) for index in range(len(candidate.columns))]
-    if not flat:
-        return AnnotationDesign(design=np.zeros((variant_count, 0)), groups=(), names=())
-    design = np.column_stack([candidates[position].columns[index] for position, index in flat])
-    counts = np.bincount(classes, minlength=class_count).astype(np.float64)
-    centred = design - (_class_sums(design, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes]
+    design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
+    centred = _class_centred(design, classes)
     labels = [str(position) for position in range(class_count)] if class_labels is None else [str(label) for label in class_labels]
     if len(labels) != class_count:
         raise ValueError("class_labels needs one label per class index")
     deviations = [
-        deviation for deviation in (
-            _class_deviation_candidate(candidate, classes, class_count, labels) for candidate in candidates if candidate.name in by_class
-        ) if deviation.columns
+        deviation for deviation in (_class_deviation_candidate(candidate, classes, class_count, labels) for candidate in candidates if candidate.name in by_class)
+        if deviation.names
     ]
     # The rank bound of the whole candidate design where class deviations join it (``_restricted_deviations``), else
     # the screen's own.
     bound = None
     if deviations:
-        deviations, bound = _restricted_deviations(deviations, centred, classes, class_count, counts)
-        added = [(len(candidates) + position, index) for position, deviation in enumerate(deviations) for index in range(len(deviation.columns))]
-        candidates = [*candidates, *deviations]
-        if added:
-            block = np.column_stack([candidates[position].columns[index] for position, index in added])
-            design = np.column_stack([design, block])
-            centred = np.column_stack([centred, block - (_class_sums(block, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes]])
-            flat = [*flat, *added]
+        deviations, bound = _restricted_deviations(deviations, centred, classes)
+        candidates += deviations
+        block = np.column_stack([np.zeros((variant_count, 0)), *(deviation.columns for deviation in deviations)])
+        design, centred = np.column_stack([design, block]), np.column_stack([centred, _class_centred(block, classes)])
     kept = _screened(centred, bound)
     groups = []
-    names = []
-    for new_position, column in enumerate(kept):
-        names.append(candidates[flat[column][0]].names[flat[column][1]])
-    for position, candidate in enumerate(candidates):
-        members = [(new_position, flat[column][1]) for new_position, column in enumerate(kept) if flat[column][0] == position]
-        if members:
-            local = np.array([index for _new, index in members], dtype=np.int64)
-            groups.append(AnnotationGroup(
-                columns=np.array([new for new, _index in members], dtype=np.int64),
-                penalty=candidate.penalty[np.ix_(local, local)],
-                name=candidate.name,
-            ))
-    return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names))
+    stop = 0
+    for candidate in candidates:
+        start, stop = stop, stop + len(candidate.names)
+        columns = np.flatnonzero((kept >= start) & (kept < stop))
+        if columns.shape[0]:
+            local = kept[columns] - start
+            groups.append(AnnotationGroup(columns=columns, penalty=candidate.penalty[np.ix_(local, local)], name=candidate.name))
+    names = [name for candidate in candidates for name in candidate.names]
+    return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names[column] for column in kept))
 
 
 def smooth_shift_record(
@@ -353,12 +264,9 @@ def smooth_shift_record(
     class_labels: Sequence[str],
 ) -> str:
     """For a fit's log, the learned shift of each class's log prior variance by an annotation's smooth and its class
-    deviations (the groups ``name`` and ``name:by_class``), d_j' theta over their columns of the prior's class-centred
-    ``scale_design``, averaged over each class's members in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the
-    classes whose members reach two decades. Each class's shift has mean zero over its members (its class density
-    carries the level), so the record is the curve's shape within the class; empty where neither group is in the prior.
-    A member with no length (the smooth's missing state) is in no decade. Members are averaged, never counted, and no
-    participant enters it."""
+    deviations (the groups ``name`` and ``name:by_class``), averaged over the class's members in each decade
+    [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach two decades. A class's shift has mean zero over its
+    members, since its density carries the level. Empty where neither group is in the prior."""
     selected = [group.columns for group in groups if group.name in (name, f"{name}{BY_CLASS}")]
     if not selected:
         return ""
@@ -386,15 +294,13 @@ def _class_deviation_candidate(candidate: _Candidate, classes: I64Array, class_c
     penalty on every contrast, P kron I_(C-1): with deviations D = E H' (H the basis), sum_c d_c' P d_c = tr(E' P E)
     since H'H = I. Empty where fewer than two classes vary: one class's curve is the shared curve itself."""
     name = f"{candidate.name}{BY_CLASS}"
-    if not candidate.columns:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
-    columns = np.column_stack(candidate.columns)
+    columns = candidate.columns
     varying = [
         position for position in range(class_count)
         if np.any(classes == position) and bool(np.any(np.ptp(columns[classes == position], axis=0) > 0.0))
     ]
     if len(varying) < 2:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
+        return _Candidate(name, np.zeros((columns.shape[0], 0)), [], np.zeros((0, 0)))
     level = np.full(class_count, -1, dtype=np.int64)
     level[varying] = np.arange(len(varying))
     member = level[classes]
@@ -402,14 +308,14 @@ def _class_deviation_candidate(candidate: _Candidate, classes: I64Array, class_c
     suffixes = [column_name[len(candidate.name) + 1 :] for column_name in candidate.names]
     return _Candidate(
         name,
-        [np.ascontiguousarray(columns[:, function] * contrasts[:, contrast]) for function in range(columns.shape[1]) for contrast in range(contrasts.shape[1])],
+        (columns[:, :, None] * contrasts[:, None, :]).reshape(columns.shape[0], -1),
         [f"{name}({labels[varying[contrast + 1]]}):{suffixes[function]}" for function in range(columns.shape[1]) for contrast in range(contrasts.shape[1])],
         np.kron(candidate.penalty, np.eye(contrasts.shape[1])),
     )
 
 
 def _restricted_deviations(
-    deviations: Sequence[_Candidate], centred: F64Array, classes: I64Array, class_count: int, counts: F64Array,
+    deviations: Sequence[_Candidate], centred: F64Array, classes: I64Array,
 ) -> tuple[list[_Candidate], float]:
     """Each deviation group restricted to a complement of its contrast directions that add nothing resolvable to every
     column before it, the annotations' own (as the screen keeps them) and the earlier deviation groups'
@@ -426,16 +332,15 @@ def _restricted_deviations(
     each pass removes at least one direction, so it ends. The design then passes the final screen whole: its main
     columns are screened at the same bound as here, and every subset of the kept deviations passes by interlacing, so
     no column order picks a class."""
-    blocks = [np.column_stack(deviation.columns) for deviation in deviations]
-    centred_blocks = [block - (_class_sums(block, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes] for block in blocks]
+    centred_blocks = [_class_centred(deviation.columns, classes) for deviation in deviations]
     stacked = np.column_stack(centred_blocks)
     cross = centred.T @ stacked
     gram = np.block([[centred.T @ centred, cross], [cross.T, stacked.T @ stacked]])
     bound = _EPSILON * centred.shape[0] * max(float(np.linalg.eigvalsh(gram)[-1]), 1.0)
     previous = centred[:, _screened(centred, bound)]
     restricted: list[_Candidate] = []
-    for deviation, block, centred_block in zip(deviations, blocks, centred_blocks):
-        directions = np.eye(block.shape[1])
+    for deviation, centred_block in zip(deviations, centred_blocks):
+        directions = np.eye(centred_block.shape[1])
         while directions.shape[1]:
             candidate = centred_block @ directions
             unresolved = _unresolved_directions(previous, candidate, bound)
@@ -444,15 +349,15 @@ def _restricted_deviations(
             if not unresolved.shape[1]:
                 break
             directions = directions @ _smoothest_complement(unresolved, directions.T @ deviation.penalty @ directions)
-        if directions.shape[1] < block.shape[1]:
-            block, centred_block = block @ directions, centred_block @ directions
+        if directions.shape[1] < centred_block.shape[1]:
+            centred_block = centred_block @ directions
             deviation = _Candidate(
                 deviation.name,
-                [np.ascontiguousarray(block[:, position]) for position in range(block.shape[1])],
-                [f"{deviation.name}:direction{position + 1}" for position in range(block.shape[1])],
+                deviation.columns @ directions,
+                [f"{deviation.name}:direction{position + 1}" for position in range(directions.shape[1])],
                 directions.T @ deviation.penalty @ directions,
             )
-        if deviation.columns:
+        if deviation.names:
             restricted.append(deviation)
             previous = np.column_stack([previous, centred_block])
     return restricted, bound
@@ -521,14 +426,10 @@ def _smoothest_complement(unresolved: F64Array, penalty: F64Array) -> F64Array:
 
 
 def _screened(centred: F64Array, bound: float | None = None) -> I64Array:
-    """The columns of the class-centred design kept in order: a column enters when the Gram of the kept columns with
-    it passes the prior's exact test (``scale_mixture_prior``: its least eigenvalue above eps p max(largest, 1)),
-    with the largest eigenvalue of the whole candidate Gram in the bound, which is at least that of every subset's, so
-    the kept design passes the prior's test. A column is dropped only for what it adds to the ones before it: a test
-    run once on the whole kept set and failed by removing the latest columns dropped whole later annotations for an
-    earlier one's near-dependence (every log_tss_distance column on ENSG00000187605.16 [real], for the SV length
-    smooths' few rows). A given ``bound`` (the class deviations', ``_restricted_deviations``: the whole candidate
-    design's, at least the kept design's) stands in for its own."""
+    """The columns of the class-centred design kept, in order: a column enters when the Gram of the kept columns with it
+    has its least eigenvalue above the prior's bound, eps p max(largest, 1) (``scale_mixture_prior``), the largest taken
+    over the whole candidate Gram, which is at least every subset's. So a column is dropped only for what it adds to the
+    ones before it. ``bound`` replaces that bound (``_restricted_deviations``)."""
     count, size = centred.shape
     gram = centred.T @ centred
     if bound is None:

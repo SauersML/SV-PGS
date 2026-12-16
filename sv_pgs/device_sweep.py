@@ -1,6 +1,6 @@
 """The mean-field coordinate-ascent sweep on a CUDA device, for the streamed full-data route.
 
-The host sweep (``mean_field._sweep``) updates each q_j in order from c_j = x_j' r, then moves the residual r by
+The host sweep (``mean_field.sweep``) updates each q_j in order from c_j = x_j' r, then moves the residual r by
 x_j dm_j, which costs one pass over the n samples per coordinate twice over. Run on a streamed store it also needs the
 projected columns on the host: at 40,000 samples x 518k records, 166 GB copied off the device every sweep.
 

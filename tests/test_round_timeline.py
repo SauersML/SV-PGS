@@ -2,8 +2,8 @@
 every phase of its work, a rerun reuses every step and does no work, the fixture repeats its counts exactly, and a log
 with a step or a phase missing, a phase no rule knows or a reused step that did work is flagged.
 
-The lead runs this file after integrating each patch, and ``python -m benchmarks.round_timeline --fixture DIR --baseline
-BASE.json`` for the fixture's phase counts and seconds beside the last integration's."""
+``python -m benchmarks.round_timeline --fixture DIR --baseline BASE.json`` prints the fixture's phase counts and seconds
+beside an earlier run's."""
 from __future__ import annotations
 
 import dataclasses
