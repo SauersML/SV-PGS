@@ -1,4 +1,5 @@
-"""Numba kernels on the host: their scheduling, and the products of int8 genotype codes (``HostCodes``)."""
+"""Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), and those of dense blocks
+of sample-side columns (``cross``, ``add_product``)."""
 from __future__ import annotations
 
 import math
@@ -73,6 +74,13 @@ def row_kernel(kernel, node_visits: int, *arguments):
 def _blas() -> ThreadpoolController:
     """The process's BLAS libraries, the one Numba's ``np.dot`` calls (``cython_blas``, imported above) among them."""
     return ThreadpoolController()
+
+
+def _launch_blas(kernel, *arguments):
+    """``launch`` for a kernel whose workers call BLAS, on one thread each."""
+    # inside the launch lock: a limit that another thread's outlived would restore one thread for good
+    with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
+        kernel(*arguments)
 
 
 @cache
@@ -356,11 +364,6 @@ class HostCodes:
             raise ValueError(f"the operand must be [{rows}, K]")
         return operand
 
-    def _launch(self, kernel: Any, *arguments: Any) -> None:
-        # inside the launch lock: a limit that another thread's outlived would restore one thread for good
-        with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
-            kernel(*arguments)
-
     def back(self, left: Any) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K]."""
         operand = self._operand(left, self.samples)
@@ -385,7 +388,7 @@ class HostCodes:
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         side = _block_side()
-        self._launch(
+        _launch_blas(
             _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
         )
         return out
@@ -406,7 +409,7 @@ class HostCodes:
             return
         scaled, listed, side = np.ascontiguousarray(scaled), self._listed(columns), _block_side()
         rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
-        self._launch(
+        _launch_blas(
             _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
         )
 
@@ -418,3 +421,61 @@ class HostCodes:
         out = np.empty((index.shape[0], self.samples))
         launch(_standardize, self.codes, index, self.means, self.scales, out)
         return out.T
+
+
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _cross(left, right, rows, parts, out):
+    """out = left'right: each task's rows into its part, then the parts in the tasks' order."""
+    for task in numba.prange(parts.shape[0]):
+        start = np.int64(task) * rows
+        stop = min(left.shape[0], start + rows)
+        np.dot(left[start:stop].T, right[start:stop], parts[task])
+    for i in numba.prange(out.shape[0]):
+        out[i] = 0.0
+        for task in range(parts.shape[0]):
+            out[i] += parts[task, i]
+
+
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _add_product(left, right, rows, index, out):
+    """out[:, index] += left right."""
+    for task in numba.prange(-(-left.shape[0] // rows)):
+        start = np.int64(task) * rows
+        stop = min(left.shape[0], start + rows)
+        part = np.empty((stop - start, right.shape[1]))
+        np.dot(left[start:stop], right, part)
+        for i in range(stop - start):
+            for k in range(index.shape[0]):
+                out[start + i, index[k]] += part[i, k]
+
+
+def _one_block(values: NDArray[np.float64]) -> bool:
+    """Whether a block of sample-side columns fits one core's cache: its product is then one BLAS call, over before the workers
+    have started."""
+    return values.size <= _block_side() ** 2
+
+
+def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
+    """left' right [K, L] for left [n, K] and right [n, L]."""
+    (samples, first), second = left.shape, right.shape[1]
+    if right.shape[0] != samples:
+        raise ValueError(f"both operands must have {samples} rows")
+    if _one_block(left) and _one_block(right):
+        return left.T @ right
+    # A worker's even share, and no more tasks than keep their parts together within the size of an operand.
+    rows = max(-(-samples // numba.get_num_threads()), first, second, 1)
+    parts, out = np.empty((-(-samples // rows), first, second)), np.empty((first, second))
+    _launch_blas(_cross, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, parts, out)
+    return out
+
+
+def add_product(left: NDArray[np.float64], right: NDArray[np.float64], out: NDArray[np.float64], columns: Any) -> None:
+    """out[:, columns] += left right for left [n, K], right [K, L] and the L ``columns`` (each once) of out [n, C]."""
+    index = np.arange(out.shape[1])[columns]
+    if left.shape != (out.shape[0], right.shape[0]) or right.shape[1] != index.shape[0]:
+        raise ValueError(f"{left.shape} times {right.shape} does not fit {index.shape[0]} columns of {out.shape[0]} rows")
+    if _one_block(left) and out.shape[0] * index.shape[0] <= _block_side() ** 2:
+        out[:, columns] += left @ right
+        return
+    rows = _task_rows(out.shape[0], _block_side())
+    _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, index, out)

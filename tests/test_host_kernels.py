@@ -201,3 +201,38 @@ def test_operands_of_the_wrong_length_are_refused():
     for variant in (-1, 6):
         with pytest.raises(IndexError):
             block.columns([variant])
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("workers", [1, None])
+@pytest.mark.parametrize("samples, first, second", [(0, 2, 3), (4, 0, 3), (4, 3, 0), (1, 1, 1), (7, 1, 5), (40, 90, 3), (401, 37, 64)])
+def test_block_products_round_no_more_than_a_sum_does(monkeypatch, side, workers, samples, first, second):
+    # The small side sends all but the least products to the kernels; with the machine's own they stay with BLAS.
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(samples + first)
+
+    def block(rows, columns, order):
+        values = rng.standard_normal((rows, columns)) * 2.0 ** rng.integers(-40, 40, (rows, columns))
+        return {"C": values, "F": np.asfortranarray(values), "sliced": np.repeat(values, 2, axis=1)[:, ::2]}[order]
+
+    def close(found, left, right):
+        # n eps |A| |B|: what any order of summing n rounded products stays within
+        exact = np.asarray(left, np.longdouble) @ np.asarray(right, np.longdouble)
+        assert found.shape == exact.shape
+        assert np.all(np.abs(found - exact) <= left.shape[1] * np.finfo(float).eps * (np.abs(left) @ np.abs(right)))
+
+    all_workers = numba.get_num_threads()
+    numba.set_num_threads(workers or all_workers)
+    try:
+        for order in ("C", "F", "sliced"):
+            left, right, step = block(samples, first, order), block(samples, second, "C"), block(first, second, order)
+            close(host_kernels.cross(left, right), left.T, right)
+            out = np.zeros((samples, second + 2))
+            host_kernels.add_product(left, step, out, np.arange(second)[::-1] + 1)
+            close(out[:, 1 : second + 1][:, ::-1], left, step)
+            assert not out[:, [0, -1]].any()
+            host_kernels.add_product(left, -step, out, slice(second, 0, -1))
+            assert not out.any()
+    finally:
+        numba.set_num_threads(all_workers)
