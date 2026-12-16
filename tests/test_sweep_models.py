@@ -16,6 +16,7 @@ import pytest
 
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
+from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.mean_field import sweep as host_sweep
 from tests.panel_kernels import HostPanelKernels
 
@@ -71,15 +72,15 @@ def sweep_problem(
     # Two quantitative models' training masks and a binary model's root weights sqrt(omega) on its training rows.
     masks = np.stack([training[:, 0], training[:, 1], np.where(training[:, 0], rng.uniform(0.2, 0.5, samples), 0.0)]).astype(np.float64)
     models = masks.shape[0]
-    pinvs, projected, residuals = [], [], []
+    factors, projected, residuals = [], [], []
     for model in range(models):
         masked_covariates = covariates * masks[model][:, None]
-        pinv = np.linalg.pinv(masked_covariates.T @ masked_covariates)
-        pinvs.append(pinv)
+        factor = covariate_whitener(np, masked_covariates)
+        factors.append(factor)
 
-        def project(values, masked_covariates=masked_covariates, pinv=pinv, mask=masks[model]):
+        def project(values, masked_covariates=masked_covariates, factor=factor, mask=masks[model]):
             masked = values * mask.reshape((-1,) + (1,) * (values.ndim - 1))
-            return masked - masked_covariates @ (pinv @ (masked_covariates.T @ masked))
+            return masked - masked_covariates @ (factor @ (factor.T @ (masked_covariates.T @ masked)))
 
         projected.append(project(design))
         residuals.append(project(design @ np.where(rng.random(members) < 0.1, rng.normal(0.0, 0.3, members), 0.0) + rng.normal(size=samples)))
@@ -88,7 +89,7 @@ def sweep_problem(
     log_density -= np.log(np.exp(log_density).sum(axis=2, keepdims=True))
     return dict(
         tiles=tiles, bounds=bounds, devices=devices, member_blocks=member_blocks, group=group, sign=sign, classes=classes,
-        covariates=covariates, masks=masks, pinvs=pinvs, projected=projected, residuals=np.stack(residuals), grid=grid,
+        covariates=covariates, masks=masks, factors=factors, projected=projected, residuals=np.stack(residuals), grid=grid,
         log_density=log_density, log_scale=rng.normal(0.0, 0.3, (members, models)),
         squares=np.column_stack([np.sum(values * values, axis=0) for values in projected]), noise=np.array([0.9, 1.1, 1.0]),
     )
@@ -113,7 +114,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
         return PanelSweeps(
             xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns], grid=problem["grid"], log_scale=problem["log_scale"][:, columns],
-            squares=problem["squares"][:, columns], mean=mean, covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
+            squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
             gram_columns=lambda: _GRAM_COLUMNS,
         )
 
@@ -287,6 +288,26 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
             gaussian=oracle_of(models).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
             inference="mean_field",
         )
+
+
+def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A covariate within 1e-5 of the intercept: the sweeps' projection rounds with the covariates' condition number, not
+    its square, so thirty sweeps' residual passes the check at a solve's end."""
+    from tests import test_full_data_fit
+
+    store_of = test_full_data_fit._store
+
+    def nearly_collinear(*arguments, **keywords):
+        store, covariate, targets, genetic = store_of(*arguments, **keywords)
+        return store, 1.0 + 1e-5 * covariate, targets, genetic
+
+    monkeypatch.setattr(test_full_data_fit, "_store", nearly_collinear)
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle, kernels, requests = oracle_of([0, 1]), HostPanelKernels(2 * PANEL), {0: starts[0], 1: starts[1]}
+    for _sweep in range(30):
+        oracle._panel_sweeps(requests, kernels)
+    oracle._fetch_moments()
+    oracle._check_residuals([0, 1])
 
 
 def test_a_residual_that_is_not_finite_beside_finite_means_ends_the_fit(tmp_path: Path) -> None:

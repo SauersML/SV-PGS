@@ -589,7 +589,7 @@ class _DeviceState:
     ``MOMENTS``) and ELBO pieces a sweep writes, each member's prior scale and square, the models' masks (M x n), class
     densities, lattice and noise; a launch's block of ``threads`` samples and its ``blocks``; and what one launch leaves
     the next: the panel's steps, the covariates' steps, the blocks' partial sums, how many ``arrived`` by the ``counter``,
-    and the piece's node terms. ``metrics`` holds each model's masked covariates and (C'M^2 C)^+ once a Gram needed them."""
+    and the piece's node terms. ``metrics`` holds each model's masked covariates and their whitener once a Gram needed them."""
 
     mean: Any
     variance: Any
@@ -618,15 +618,15 @@ class _DeviceState:
 
 def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tuple[Any, Any, Any]], columns: int) -> list[tuple[Any, Any]]:
     """The panel Grams Xp_P' Xp_P and couplings A = (C'M^2 C)^+ C'M^2 X_P of a piece (members ``rows`` of ``tile``,
-    signed) for each of ``metrics``, a model's (M, M C, (C'M^2 C)^+): (panels, PANEL, PANEL) and (panels, k, PANEL), the
-    last panel zero beyond its members. The members' standardized codes, a row each, are formed once for all of
-    ``metrics``, ``columns`` members at a time (a multiple of PANEL).
+    signed) for each of ``metrics``, a model's (M, M C, F) with F F' = (C'M^2 C)^+: (panels, PANEL, PANEL) and (panels, k,
+    PANEL), the last panel zero beyond its members. The members' standardized codes, a row each, are formed once for all
+    of ``metrics``, ``columns`` members at a time (a multiple of PANEL).
 
-    Xp_P' Xp_P = (M X_P)'(M X_P) - (C'M^2 X_P)' A, whose rounding is that of the unprojected columns' products, as in
-    ``panel_step``'s own X_P' M r."""
+    With W = (X_P' M^2 C) F, Xp_P' Xp_P = (M X_P)'(M X_P) - W W' and A = F W'. F F' is never multiplied out: M C A would
+    then be off by the square of M C's condition number, and the residual would keep a part in the covariates' span."""
     width, samples = int(rows.shape[0]), int(metrics[0][0].shape[0])
     panels = -(-width // PANEL)
-    built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(pinv.shape[0]), PANEL))) for _mask, _covariates, pinv in metrics]
+    built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(factor.shape[0]), PANEL))) for _mask, _covariates, factor in metrics]
     means, factors = tile.means[rows], signs / tile.scales[rows]
     for first in range(0, width, columns):
         last = min(first + columns, width)
@@ -636,13 +636,12 @@ def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tu
         held = members[: last - first]
         xp.subtract(tile.aligned_codes[rows[first:last]][:, :samples], means[first:last, None], out=held)
         held *= factors[first:last, None]
-        for (mask, covariates, pinv), (grams, couplings) in zip(metrics, built):
+        for (mask, covariates, factor), (grams, couplings) in zip(metrics, built):
             masked = members * mask
-            products = masked @ covariates
-            coupling = (products @ pinv).reshape(shape).transpose(0, 2, 1)
+            whitened = (masked @ covariates @ factor).reshape(shape)
             masked = masked.reshape(shape)
-            grams[part] = xp.matmul(masked, masked.transpose(0, 2, 1)) - xp.matmul(products.reshape(shape), coupling)
-            couplings[part] = coupling
+            grams[part] = xp.matmul(masked, masked.transpose(0, 2, 1)) - xp.matmul(whitened, whitened.transpose(0, 2, 1))
+            couplings[part] = xp.matmul(factor, whitened.transpose(0, 2, 1))
     return built
 
 
@@ -652,8 +651,8 @@ class PanelSweeps:
 
     ``layout`` places the members. Per model: ``keys`` its panel Grams' name (model, metric), ``masks`` M (n),
     ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on the lattice ``grid``,
-    ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_pinvs`` (C'M^2 C)^+
-    (k x k), on the caller's device. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
+    ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_factors`` F (k x k),
+    F F' = (C'M^2 C)^+, on the caller's device. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own, in an order set by the samples, the members and the devices alone, so a model's sweep is
@@ -661,11 +660,11 @@ class PanelSweeps:
 
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
-        log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_pinvs: Sequence[Any],
+        log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
         gram_columns: Callable[[], int],
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
-        self._covariate_pinvs, self._gram_columns = covariate_pinvs, gram_columns
+        self._covariate_factors, self._gram_columns = covariate_factors, gram_columns
         self._residual: Any = np.array(residuals, dtype=np.float64)
         models, samples = masks.shape
         nodes, covariates = int(grid.shape[0]), int(layout.devices[0].covariates.shape[1])
@@ -753,7 +752,7 @@ class PanelSweeps:
         def metric(model: int) -> tuple[Any, Any, Any]:
             mask = state.masks[model]
             if model not in state.metrics:
-                state.metrics[model] = device.covariates * mask[:, None], moved(xp, self._covariate_pinvs[model], device.device_id)
+                state.metrics[model] = device.covariates * mask[:, None], moved(xp, self._covariate_factors[model], device.device_id)
             return mask, *state.metrics[model]
 
         def build(missing: list[tuple]) -> list[tuple[Any, Any]]:

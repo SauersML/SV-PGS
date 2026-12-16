@@ -2214,7 +2214,6 @@ class _FullDataMeanField:
                     xp, block_devices(source, xp), self.member_blocks, source.block_bounds, self.ties.group, self.sign, self.class_index, self._pieces,
                     self.gaussian.covariates,
                 )
-            factors = [self.models.covariate_factor[model] for model in models]
             self._swept = dict(requests), PanelSweeps(
                 xp, CudaPanelKernels(xp, prior.grid_size) if kernels is None else kernels, self._layout, grams=self._panel_grams,
                 keys=[(model, b"" if self.sites[model] is None else self.sites[model].key) for model in models], masks=self.root[:, models].T,
@@ -2223,10 +2222,8 @@ class _FullDataMeanField:
                 grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
                 log_scale=np.column_stack([log_scale(prior, requests[model].coefficients) for model in models]),
                 squares=self.member_squares[:, models], mean=self.mean[:, models],
-                # (C'WC)^+ from each model's whitener, as the host sweep's projector (``dual_solve.covariate_whitener``: F F'
-                # on the numerical column space of W^1/2 C, from its own SVD), not a pseudo-inverse of the Gram, whose squared
-                # condition number and other rank cutoff gave the device another projector on near-collinear covariates.
-                covariate_pinvs=[factor @ factor.T for factor in factors], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
+                # The host sweep's own whiteners (``dual_solve.covariate_whitener``), so its rank cutoff and its rounding.
+                covariate_factors=[self.models.covariate_factor[model] for model in models], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
             )
         # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
         swept, self._swept = self._swept, None
