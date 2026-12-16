@@ -26,7 +26,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
-from tests.test_study_budget import _UV, _fake_cloud, _task_environment, _whole_config
+from tests.test_study_budget import _UV, _configured, _fake_cloud, _refused, _staged, _submitted, _task_run
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 TRAITS = [("ldl_cholesterol", "l"), ("egfr_ckd_epi_2021", "e"), ("hypertension", "h"), ("asthma", "a"), ("type2_diabetes", "t"),
@@ -553,40 +553,18 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
 def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not_the_staged_one(tmp_path) -> None:
     """The rendered task script with STAGED_SOURCE, uv and sv-pgs stubbed as in test_study_budget: the run has no source
     of its own, the job copies and checks the round's, and a staged file changed since is refused before anything runs."""
-    launcher, environment = _fake_cloud(tmp_path)
-    environment.update(UV_EXTRAS="", STAGED_SOURCE="_rounds/r7/../x")
-    refused = subprocess.run(["bash", str(launcher), "fit"], env=environment, capture_output=True, text=True, check=False)
-    assert refused.returncode == 2 and "STAGED_SOURCE" in refused.stderr
-    environment["STAGED_SOURCE"] = "_rounds/r7"
-    submitted = subprocess.run(["bash", str(launcher), "fit"], env=environment, capture_output=True, text=True, check=False)
-    assert submitted.returncode == 0, submitted.stderr
-    script = json.loads((tmp_path / "objects.json").read_text())["gs://workspace/svpgs/study/launcher/pilot/run_step.sh"]
-    ops = tmp_path / "ops/svpgs/study"
-    ops.mkdir(parents=True)
-    (ops / "run_config.json").write_text(json.dumps(_whole_config(tmp_path / "pipeline")))
-    staging = tmp_path / "ops/svpgs/_rounds/r7"
-    (staging / "source/launcher/workspace").mkdir(parents=True)
-    (staging / "source/uv.lock").write_text("version = 1\n")
-    (staging / "source/pyproject.toml").write_text("[project]\nname = 'sv-pgs'\n")
+    environment = _fake_cloud(tmp_path)
+    _refused(environment, "STAGED_SOURCE", UV_EXTRAS="", STAGED_SOURCE="_rounds/r7/../x")
+    _spec, script = _submitted(environment, UV_EXTRAS="", STAGED_SOURCE="_rounds/r7")
+    ops, staging = tmp_path / "ops/svpgs/study", tmp_path / "ops/svpgs/_rounds/r7"
+    _configured(ops, tmp_path / "pipeline")
+    _staged(tmp_path, staging, _UV)
     (staging / "source.sha256").write_text(planner.manifest(planner.tree_files(staging / "source")))
-    tools = tmp_path / "tools"
-    (tools / "bin").mkdir(parents=True)
-    (tools / "bin/uv").write_text(_UV.format(python=sys.executable))
-    (tools / "python/cpython-3.12-linux/bin").mkdir(parents=True)
-    (tools / "python/cpython-3.12-linux/bin/python3.12").write_text("#!/bin/sh\n")
-    with tarfile.open(staging / "env.tar", "w") as archive:
-        for part in ("bin", "python"):
-            archive.add(tools / part, arcname=part)
     for job, changed in (("first", False), ("second", True)):
         if changed:
             (staging / "source/uv.lock").write_text("version = 2\n")
         run = tmp_path / job
-        run.mkdir()
-        task = tmp_path / f"{job}-launcher/run_step.sh"
-        task.parent.mkdir(parents=True)
-        task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
-        ran = subprocess.run(["bash", str(task)], env=_task_environment(), capture_output=True, text=True, timeout=120, check=False)
-        markers = sorted(path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir())
+        ran, markers = _task_run(script, ops, run)
         if changed:
             assert ran.returncode == 1 and "exit-source" in markers and not (run / "all-of-us-calls").exists()
         else:

@@ -1,20 +1,18 @@
 """What submit.sh says of a run's steps before it starts a job (launcher/workspace/run_steps.py), and its question before a
 finished fit is run again, against tests/test_study_budget.py's fake gcloud."""
 import json
-import os
-import pty
-import subprocess
 from pathlib import Path
 
 import pytest
 
 from launcher.workspace import round as planner
-from tests.test_study_budget import HOURLY, LAUNCHER, _fake_cloud, _ledger
+from tests import test_study_budget as study_budget
+from tests.test_study_budget import HOURLY, _fake_cloud, _ledger
 
 
 @pytest.fixture
 def cloud(tmp_path):
-    environment = _fake_cloud(tmp_path)[1]
+    environment = _fake_cloud(tmp_path)
     objects = json.loads((tmp_path / "objects.json").read_text())
     objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"diseases": ["gout"]})
     (tmp_path / "objects.json").write_text(json.dumps(objects))
@@ -35,16 +33,9 @@ def _finish(root: Path, run: str, steps, **versions) -> None:
 
 def _submit(environment: dict, answer=None, **changes) -> tuple:
     """(whether the job was submitted, what submit.sh printed), with ``answer`` typed at a terminal where given."""
-    command = ["bash", str(LAUNCHER / "submit.sh"), "fit"]
     root = Path(environment["FAKE_CLOUD"])
     before = (root / "submitted.jsonl").read_text() if (root / "submitted.jsonl").exists() else ""
-    person, terminal = pty.openpty()
-    try:
-        os.write(person, f"{answer}\n".encode())
-        done = subprocess.run(command, env={**environment, "THROUGH": "report", **changes}, stdin=subprocess.DEVNULL if answer is None else terminal, capture_output=True, text=True)
-    finally:
-        os.close(person)
-        os.close(terminal)
+    done = study_budget._submit({**environment, "THROUGH": "report"}, None if answer is None else [answer], **changes)
     submitted = (root / "submitted.jsonl").exists() and (root / "submitted.jsonl").read_text() != before
     assert submitted == (done.returncode == 0), done.stderr
     return submitted, done.stdout + done.stderr
