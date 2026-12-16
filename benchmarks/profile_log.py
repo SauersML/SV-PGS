@@ -1,36 +1,15 @@
-"""A run's phase timeline from its progress log, with each phase's GPU, CPU, disk, network and memory use, and its stalls.
+"""A run's phase timeline from its progress log, with what each phase used of the GPUs, CPU, disk, network and memory.
 
     python3 benchmarks/profile_log.py progress-task0.full.log [--all]
 
-The log is a Batch task's driver log as launcher/workspace/run_step.sh copies it beside the task log
-(progress-task<i>.full.log whole, progress-task<i>.log its last 300 lines) or the task log itself. It reads three kinds
-of line:
-- ``timing: <phase> <seconds> s [name=value ...]`` (sv_pgs/phase_timer.py, and the restore's from run_step.sh), each
-  written at its phase's end;
-- ``resources: ...`` once a minute (launcher/workspace/sample_resources.py): the GPUs' utilization, the CPU, the run
-  disk's and the network's MiB/s, the host memory in use, each over the minute before the line;
-- the driver's other progress lines: their resident memory (the ``| <n> MB]`` of each), the empirical Bayes'
-  ``eb curvature:`` and ``joint trial at fraction`` lines, and the quiet-stack lines (sv_pgs/progress.py) that name where
-  the driver's main thread was in a silent stretch.
-
-It prints, with every time an offset from the log's start (its first line, or the restore's start where that is
-earlier; never a clock time):
-1. the timeline: each phase's start, its seconds, the median and 95th percentile of the GPUs' mean utilization over the
-   resource lines inside it, its CPU share, its mean disk read and write and network receive rates, and its peak driver
-   resident memory; the repeated phases (each mean-field solve, empirical Bayes round, device sweep, scoring batch,
-   streamed store read, the mean-field oracle's dual iterate, its response solves and products) are summarized after
-   it instead (all of them listed with --all);
-2. the repeated phases: count, total, median, 95th percentile and largest seconds, and the medians of their extras;
-3. each empirical Bayes loop: its rounds and seconds split into the oracle's solves, the curvature (the round's
-   ``eb curvature:`` derivatives and responses), and the rest (the hyper steps and the trials' bookkeeping), and the
-   rounds that solved a halved step's trial (the line search) with their seconds;
-4. the stalls: each stretch longer than --stall-minutes with no progress line and the GPUs' utilization under
-   --idle-util percent at every resource line in it (or no resource line at all), the one still going at the log's end
-   included, with the innermost quiet-stack frames seen there and how often.
-
-Only durations, rates, sizes, shares and code locations are printed, never a line's other text: the extras shown are a
-fixed list of the timing lines' own (sweeps, seconds, GB, blocks, models, rounds, iterations, passes, solves), none of
-them a count of people. The standard library alone, on any Python 3.8 or later (the workspace app's).
+It reads the ``timing:`` lines (sv_pgs/phase_timer.py), the ``resources:`` line of each minute (launcher/workspace/
+sample_resources.py) and the lines that say where a silent driver is (sv_pgs/progress.py), and prints, in offsets from the
+log's start:
+1. each phase's start and seconds, its GPU use (median, 95th percentile), CPU share, transfer rates and peak memory;
+2. the phases that repeat: count, total, median, 95th percentile and largest seconds (--all lists each one under 1);
+3. each empirical Bayes loop's seconds in solves, in the curvature and in the rest, and its rounds with a halved step;
+4. the stalls: --stall-minutes without a progress line and with the GPUs under --idle-util percent, and the code there.
+No count of people and no other text of the log is printed. The standard library is enough, on Python 3.8 or later.
 """
 from __future__ import annotations
 
@@ -303,11 +282,9 @@ def _loops(profile: Profile) -> list:
 
 
 def _stalls(profile: Profile, stall_seconds: float, idle_util: float) -> list:
-    """Each stretch over ``stall_seconds`` without a progress line in which every resource line shows the GPUs under
-    ``idle_util`` percent (a line without GPUs counts as idle; a stretch with no resource line at all is listed too),
-    with the quiet-stack frames seen in it. The stretch from the last progress line to the log's end is one (an ongoing
-    stall of a live run). A resource line covers the minute before it, so a stretch runs from its gap's start, or from
-    the last busy line before it, to the gap's end, or to its own last idle line where a busy line follows."""
+    """Each stretch over ``stall_seconds`` without a progress line and without a busy resource line, with the quiet-stack
+    frames seen in it; the log's end closes the last one. A line is busy where the GPUs reach ``idle_util`` percent, and it
+    covers the minute before it."""
     rows = []
     activity = sorted(set(profile.activity))
     gaps = list(zip(activity, activity[1:]))

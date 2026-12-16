@@ -1,26 +1,13 @@
-"""The two arms and LDpred2-auto on the same held-out people: each score's partial r^2 and AUC with 95% intervals, and
-their paired differences.
+"""The two arms and LDpred2-auto on the same held-out people: partial r^2 and AUC with 95% intervals, and paired differences.
 
-Per trait, the people are those held out of its models (the report's cell "all"), each scored by the model that left
-their fold out: the snv_indel and with_sv genetic scores (the score step's ``held_out_genetic``) and the LDpred2 score
-(aou_ldpred2.py's ``--scores``). Each score is read as the report reads it: its partial r^2 (``_partial_r2``: the
-squared correlation with the outcome after both are residualized on the trait's covariates, the structure columns with
-the genetic PCs and the trait's own) and, for a disease, the AUC of the score alone (raw: no covariate enters it). The
-standard errors are the report's, family-clustered influence functions conditional on the fitted models: r^2's through
-the correlation's (``held_out_comparison.r2_influence``), the AUC's through DeLong's placements, and the paired differences are the
-report's comparisons (``paired_delta_r2``, ``paired_delta_auc``), positive where the
-first-named score is the better. As in the report, every value is read on each fold's own people, on the folds
-``_scored_folds`` keeps, and the folds are combined with weights n_f / n (``_fold_combined``): one fold in a single-split
-run, where the error is the fold's own; across several folds the error leaves out the folds' shared-training
-covariance and is descriptive. An interval is the estimate plus and minus the normal 97.5% quantile times its standard
-error.
+Each person is scored by the model that left their fold out: by both arms (the score step's ``held_out_genetic``) and by
+LDpred2 (aou_ldpred2.py's ``--scores``). Every value is made as the report makes it: partial r^2 given the trait's
+covariates, the AUC of the score alone, family-clustered standard errors for given fitted models, folds weighted by their
+people, and nothing shown for few people (``_shown``). The errors leave out that folds share training people, so across
+several folds they only describe. A difference is positive where the first-named score is the better.
 
-Only aggregates are written, with the report's suppression (``_shown``): a trait's values are shown only where its
-people, and a disease's cases and controls, number at least MINIMUM_REPORTED_PARTICIPANTS. The three scores must cover
-the same people wherever values are shown, so no count follows from this table less the report's.
-
-A run that fits regions (``WorkspaceConfig.fit_regions``) is compared region by region, each region's arms (its run
-directory's score step) beside its LDpred2 scores; the column "region" names it, and is empty for a run without them.
+The three scores must cover the same people wherever values are shown, so no count follows from this table less the
+report's. A run that fits regions is compared region by region (the column "region").
 """
 from __future__ import annotations
 
