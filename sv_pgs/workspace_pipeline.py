@@ -163,7 +163,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 2, "store of truth_calls": 2, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1,
-    "measurement": 2, "direct_sv": 2, "fit": 12, "score": 2, "report": 3, "effects": 4, "export": 2,
+    "measurement": 2, "direct_sv": 3, "fit": 12, "score": 2, "report": 3, "effects": 4, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -2428,10 +2428,6 @@ DIRECT_RELIABILITY = (
     "miscall: an upper bound) and of a filled no-call's prediction error; 0, a -inf offset that leaves the row out, for a "
     "row whose called samples share one value or a called copy number without a quality"
 )
-DIRECT_FUSION = (
-    "not applied: each one-to-one pair stays two columns, kept in one unbreakable "
-    "group (group_first) so that no engine block splits it"
-)
 _CALL_SET_BYTES_PER_ENTRY = np.dtype(np.uint8).itemsize + np.dtype(np.bool_).itemsize + np.dtype(np.uint16).itemsize
 """A call-set entry's bytes in a ``GatksvBlock``: its value, its no-call flag and its quality."""
 _MERGED_COPIES = 3
@@ -2848,7 +2844,8 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Each chromosome is a sub-checkpoint, merged in a process of its own with its share of the host, its blocks of rows
     removed once it is written. A direct row's reliability is
-    the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY); no pair is fused (DIRECT_FUSION).
+    the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY). The two records of a pair stay columns
+    of their own, in one unbreakable group (``group_first``), so that no engine block splits them.
     With ``direct_sv`` null the step adds nothing: the measurement step's store and model pass through unchanged, and the
     summary and certificate say so.
     """
@@ -2982,8 +2979,6 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         "reliability_source": DIRECT_RELIABILITY,
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
-        "direct_calls_fused": 0,
-        "fusion": DIRECT_FUSION,
         "measurement_model": direct_model.certificate,
     }
     _write_json(directory / "certificate.json", certificate)
@@ -2997,7 +2992,6 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         "reliability": DIRECT_RELIABILITY,
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
-        "fusion": DIRECT_FUSION,
         "no_call_fill": (
             "E_lin[B | ancestry group, DS] from the paired imputed DS with the largest Fisher z (a defined slope), else the "
             "observed mean of the person's ancestry group (the record's where the group has no call); never zero"
