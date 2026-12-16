@@ -4754,7 +4754,7 @@ class _Search:
         self.last_step: HyperStep | None = None
         self.history: list[float] = []
         self.accepted = self.halvings = self.unresolved = 0
-        # The trials since V's last certified rise (``EB_STALL_TRIALS``).
+        # The trials since V's last certified rise, or that of E - P on a release's way (``EB_STALL_TRIALS``).
         self.stalled = 0
         # |realized - predicted| of the last whole joint trial, the model's measured error, and whether that trial had no
         # certified value.
@@ -5289,18 +5289,20 @@ class _Search:
         if start is not None and end is not None:
             rise = end.level - start.level
         # A certified place is left for one without a value only where its error is mostly not x's decrement: no step of x
-        # then changes the certificate, and shorter ones would only halve.
-        departs = start is not None and end is None and np.isfinite(newton.decrement) and start.decrement <= 0.5 * start.error
-        if start is not None and not np.isfinite(rise) and not departs:
+        # then changes the certificate, and shorter ones would only halve. On a release's way V is not asked for: it is compared
+        # once, at the polished ends, and ``anchor`` is the way back. E - P has a value at every place, and is bounded at fixed
+        # weights, so steps that raise it above the highest it had on this walk come to an end.
+        climbs = self.anchor is not None and change > below + self.tolerance
+        departs = self.anchor is None and start is not None and end is None and np.isfinite(newton.decrement) and start.decrement <= 0.5 * start.error
+        if start is not None and not np.isfinite(rise) and not (departs or climbs):
             return "no certified value"
         if start is None and end is None:
             if self.last_step is not None and self._mean_move(point) <= 2.0 * self.tolerance:
                 return self._out_of_sight(newton, trial, point, "fixed point unmoved outside every basin")
-            if self.anchor is not None:
-                # A release is judged by V at its polished end, which steps without a value cannot reach.
+            if self.anchor is not None and not climbs:
                 return "no certified value"
-        # The radius grows on a measured gain of V, or while no certified place was ever held and there is none to measure.
-        grows = np.isfinite(rise) or (start is None and self.anchor is None and self.departure is None)
+        # The radius grows on a gain that is measured, or while no certified place was ever held and there is none to measure.
+        grows = np.isfinite(rise) or climbs or (start is None and self.anchor is None and self.departure is None)
         if departs:
             self.departure = self.place
         assert self.radius is not None
@@ -5316,6 +5318,8 @@ class _Search:
         self.walked = trial, max(below - change, 0.0)
         if end is not None:
             self._progressed()
+        elif climbs:
+            self.stalled = 0
         return "accepted"
 
     def _at_maximum(self, state: _State) -> None:
@@ -5365,7 +5369,7 @@ class _Search:
         search goes back there and plans no such release again."""
         assert self.anchor is not None
         left, gains, predicted = self.anchor
-        self.anchor = self.departure = None
+        self.anchor = None
         start, end = left.state, self.place.state
         assert start is not None
         realized = resolution = np.nan
