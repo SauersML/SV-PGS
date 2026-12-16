@@ -713,7 +713,11 @@ def laplace_evidence(
     allowed direction is profiled, so V is the log-likelihood there.
 
     The inner problem (the penalized marginal likelihood in x) is not concave in general: the observed
-    information of a scale mixture can be indefinite. So a strict maximum is required.
+    information of a scale mixture can be indefinite. So a strict maximum is required, and the Laplace V is not
+    corrected toward the exact integral here (the engine's Tierney-Kadane certification is not applied). The
+    engine's rounding test (Demmel's componentwise bound, computed on its profiled factor in the [N, C] basis) is
+    not applied either, since that factor is private to the engine, and the same bound on the full -H here is too
+    conservative to use.
     """
     if not np.all(np.isfinite(log_smoothing)):
         return log_likelihood
@@ -1092,7 +1096,7 @@ class _Model:
         return laplace_evidence(state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, expectation.log_likelihood, observed)
 
     def smoothing_range(self, state: _State, expectation: _Expectation) -> tuple[float, float]:
-        """The log weights double precision resolves (``empirical_bayes._WorkingModel._ranges``): below
+        """The log weights double precision resolves (``scale_mixture_ep._smoothing_bounds``): below
         lambda s = sqrt(eps) ||D|| the weakest penalized direction is lost in D's rounding, and above
         lambda s = ||D|| / sqrt(eps) every penalized coefficient is frozen to half of double precision."""
         masses = np.exp(class_log_density(state.prior, state.hyperparameters.coefficients)[0])
@@ -1108,7 +1112,7 @@ class _Model:
     def fit(self, start: _State) -> tuple[_State, _Expectation, float]:
         """The penalty weight maximizing the evidence (``bracketed_maximum`` over its resolvable range, each EM
         warm-started from the nearest weight fitted), moved to 0 or infinity exactly when the ascent reaches an
-        end of that range (the engine's edge rule, ``empirical_bayes.hyper_step``)."""
+        end of that range (the engine's edge rule, ``scale_mixture_ep._maximize_evidence``)."""
         if len(start.prior.smoothing_blocks) != 1:
             raise ValueError("the occasion noise density has one class and one roughness penalty")
         fits: dict[float, tuple[_State, _Expectation, float]] = {}

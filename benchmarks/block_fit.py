@@ -1,6 +1,6 @@
 """The engine's empirical Bayes on orthogonal LD blocks held as Gram matrices, with three posterior approximations.
 
-``BlockPoints`` answers ``empirical_bayes.fit_hyperparameters`` like the engine's own fixed points. "bound" is its
+``BlockPoints`` answers ``scale_mixture_ep.fit_hyperparameters`` like the engine's own fixed points. "bound" is its
 mean-field coordinate ascent (the engine's sweep kernel) with the evidence lower bound as evidence; "ep" is expectation
 propagation with every block's exact covariance. The noise is known or, for "bound", re-estimated as the engine does.
 """
@@ -13,11 +13,10 @@ import numba
 import numpy as np
 from scipy import linalg
 
-from sv_pgs.empirical_bayes import FixedPoint
 from sv_pgs.gram_space import _gram_sweep
-from sv_pgs.prior_curvature import GaussianPosterior
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_scale, prior_second_moment
-from sv_pgs.tilted_moments import _data_value, tilted_cumulants
+from sv_pgs.scale_mixture_ep import (
+    Cavity, FixedPoint, GaussianPosterior, MixtureHyperparameters, ScaleMixturePrior, _data_value, class_log_density, log_scale, prior_second_moment, tilted_cumulants,
+)
 
 BYTES = 1 << 32
 # The engine's kernel, compiled again without the interpreter's lock so that blocks run side by side.
@@ -180,7 +179,10 @@ class BlockPoints:
             span = self.spans[block]
             precision, shift = self.site_precision[span].copy(), self.site_shift[span].copy()
             for sweep in range(EP_SWEEPS + 1):
-                upper = linalg.cholesky(self.grams[block] / self.noise + np.diag(precision), lower=False, overwrite_a=True, check_finite=False)
+                try:
+                    upper = linalg.cholesky(self.grams[block] / self.noise + np.diag(precision), lower=False, overwrite_a=True, check_finite=False)
+                except np.linalg.LinAlgError:  # negative sites have left the Gaussian improper: no fixed point from here
+                    return precision, shift, shift, np.eye(shift.shape[0]), np.zeros((2, shift.shape[0])), np.nan, sweep, np.inf
                 covariance = linalg.lapack.dpotri(upper, lower=0)[0]
                 covariance = np.ascontiguousarray(np.triu(covariance) + np.triu(covariance, 1).T)
                 mean = covariance @ (self.scores[block] / self.noise + shift)

@@ -58,8 +58,9 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataFixedPoints, block_grams, covariate_residual_variance, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-    from sv_pgs.scale_mixture_ep import Cavity, initial_hyperparameters, log_scale, scale_mixture_prior
-    from sv_pgs.tilted_moments import moment_matched_prior_sites, tilted_cumulants, tilted_moments
+    from sv_pgs.scale_mixture_ep import (
+        Cavity, initial_hyperparameters, log_scale, moment_matched_prior_sites, scale_mixture_prior, tilted_cumulants, tilted_moments,
+    )
     from sv_pgs.marginal_variances import approximation_scale
     from sv_pgs.small_n import _Design, _new_profile, double_loop_sites
     from sv_pgs.store_block_source import StoreGenotypeBlockSource

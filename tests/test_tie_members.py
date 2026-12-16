@@ -99,7 +99,7 @@ def test_the_drivers_member_posterior_is_the_dense_member_posterior():
     # full_data_fit's responses over the members (Sigma R and -(Sigma o Sigma) W, for the total curvature) from the
     # solver's over the groups.
     from sv_pgs.full_data_fit import _member_posterior
-    from sv_pgs.prior_curvature import GaussianPosterior
+    from sv_pgs.scale_mixture_ep import GaussianPosterior
 
     reduced, members, group, sign, precision, shift, _target = _problem(9)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])

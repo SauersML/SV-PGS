@@ -44,8 +44,8 @@ from sv_pgs.scale_mixture_ep import (
     halved_lattice,
     log_scale,
     scale_mixture_prior,
+    tilted_moments,
 )
-from sv_pgs.tilted_moments import tilted_moments
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
 from tests.test_full_data_fit import _store, _StoreCodes
 

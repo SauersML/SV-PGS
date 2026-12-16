@@ -71,14 +71,15 @@ from sv_pgs.config import TraitType
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import (
+    _ROW_INTERMEDIATES,
     MixtureHyperparameters,
     ScaleMixturePrior,
+    _components,
     class_log_density,
     log_scale,
     scale_mixture_prior,
     transfer_hyperparameters,
 )
-from sv_pgs.tilted_moments import _ROW_INTERMEDIATES, _components
 
 _ROUNDING = float(np.sqrt(np.finfo(np.float64).eps))
 """The agreement of two evaluations of one prior's densities and scales from the same coefficients, written and read
@@ -313,7 +314,7 @@ def seed_lattice(seeds: list[Seed | None], nodes: F64Array) -> F64Array:
     """The lattice a group whose every model has a seed fits on: the seeds' one lattice where they share it and it
     covers ``nodes`` (the derived start lattice) at no wider a spacing, so the quadrature the seeds' fits refined or
     extended to is not made again; else ``nodes``. A lattice the start's covers and refines is checked at the fitted
-    state like any other (``tilted_moments.lattice_check``)."""
+    state like any other (``scale_mixture_ep.lattice_check``)."""
     start = np.asarray(nodes, dtype=np.float64)
     if not seeds or any(seed is None for seed in seeds):
         return start

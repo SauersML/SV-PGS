@@ -195,21 +195,27 @@ def test_no_remote_and_no_refit_are_hard_failures():
 
 
 def test_nonfinite_accepted_step_fails_and_hooks_are_restored():
-    """An accepted step with a nonfinite gain or a line the canary cannot read any more fails, and the hooks and the
-    environment are restored either way."""
-    original = canary.empirical_bayes.log
+    """A step accepted outside every basin (EB's design: gain nan, no state) passes; a broken step or a line the canary
+    cannot read any more fails, and the hooks and the environment are restored either way."""
+    original = canary.scale_mixture_ep.log
     workspace = {name: os.environ.get(name) for name in canary.SYNTHETIC_WORKSPACE}
-    line = "eb outer: model 0 trial at 1 of the step accepted: realized {} of {}"
-    sound = line.format("0.00678", "0.00551")
-    assert canary.accepted_step_problem(sound) is None
-    assert "nonfinite gain" in canary.accepted_step_problem(line.format("nan", "0.0055"))
-    assert "nonfinite gain" in canary.accepted_step_problem(line.format("0.0055", "inf"))
-    assert "no longer reads" in canary.accepted_step_problem("eb outer: model 0 trial of the step accepted: realized nan")
+    line = "eb outer: model 0 inner step accepted: length {} (radius 4.57e+03), decrement {} {}, gain {}, state error {} (decrement {})"
+    outside = line.format("0.536", "inf", "indefinite", "nan", "inf", "inf")  # the first CPU run's line [sim]
+    assert canary.accepted_step_problem(outside) is None
+    assert canary.accepted_step_problem(line.format("3.55e+03", "0.00551", "definite", "0.00678", "0.00148", "0.00139")) is None
+    for broken, problem in (
+        (line.format("nan", "0.0055", "definite", "0.0068", "0.0015", "0.0014"), "length or radius"),
+        (line.format("3.5", "inf", "definite", "0.0068", "0.0015", "0.0014"), "definite model"),
+        (line.format("3.5", "0.0055", "definite", "0.0068", "nan", "0.0014"), "state error"),
+        (line.format("3.5", "0.0055", "definite", "inf", "0.0015", "0.0014"), "nonfinite gain"),
+        ("eb outer: model 0 inner step accepted: gain nan, state error inf", "no longer reads"),
+    ):
+        assert problem in canary.accepted_step_problem(broken)
     with pytest.raises(canary.CanaryFailure, match="nonfinite"), canary.instrumentation(TINY, {}):
         assert {name: os.environ[name] for name in canary.SYNTHETIC_WORKSPACE} == canary.SYNTHETIC_WORKSPACE
-        canary.empirical_bayes.log(sound)
-        canary.empirical_bayes.log(line.format("nan", "0.0055"))
-    assert canary.empirical_bayes.log is original
+        canary.scale_mixture_ep.log(outside)
+        canary.scale_mixture_ep.log(line.format("inf", "0.0055", "definite", "0.0068", "0.0015", "0.0014"))
+    assert canary.scale_mixture_ep.log is original
     assert {name: os.environ.get(name) for name in canary.SYNTHETIC_WORKSPACE} == workspace
 
 

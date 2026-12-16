@@ -13,6 +13,7 @@ from dataclasses import dataclass
 import numba
 import numpy as np
 from scipy import linalg
+from scipy.special import logsumexp
 
 SWEEPS_PER_JOINT_DRAW = 10
 SWAP_CORRELATION = 0.3
@@ -143,13 +144,21 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
     return Posterior(**{name: np.array(values) for name, values in out.items()})
 
 
-def log_evidence(gram, score, noise, log_density, class_index, node_variance, sweeps: int, seed: int, chains: int = 2, points: int = 24, depth: float = 14.0) -> tuple[float, float]:
-    """log Z over the null model's, and its Monte Carlo error: the integral of d log Z / d log v over a common factor e^a on
-    every prior variance, a from -``depth`` (where the effects are nothing) to 0, by Gauss-Legendre points."""
+def log_evidence(gram, score, noise, log_density, class_index, node_variance, sweeps: int, seed: int, chains: int = 2, points: int = 64, depth: float = 14.0) -> tuple[float, float]:
+    """log Z over the null model's, and its Monte Carlo error: the likelihood is raised to a power e^a, a from -``depth`` to
+    0, along Gauss-Legendre points. d log Z / da is the mean of the tempered log likelihood, which integration by parts
+    turns into s'E beta / (2 noise) + sum_j d log Z / d log v_j, both conditional expectations of the sampler. At the start
+    the likelihood is nearly flat and the records are taken one by one. (A path that shrinks the prior instead does not
+    start at zero: a wide density keeps mass on large effects however far it is shrunk.)"""
     nodes, weights = np.polynomial.legendre.leggauss(points)
-    total, spread = 0.0, 0.0
+    first = np.exp(-depth) / noise
+    relative = 1.0 + node_variance * (first * np.diag(gram))[:, None]
+    singles = log_density[class_index] - 0.5 * np.log(relative) + 0.5 * (first * score)[:, None] ** 2 * node_variance / relative
+    total, spread = float(np.sum(logsumexp(singles, axis=1))), 0.0
     for index, (position, weight) in enumerate(zip(0.5 * depth * (nodes - 1.0), 0.5 * depth * weights)):
-        slopes = sample(gram, score, noise, log_density, class_index, node_variance * np.exp(position), sweeps, seed + index, chains).slope.sum(axis=1)
+        tempered = noise * np.exp(-position)
+        found = sample(gram, score, tempered, log_density, class_index, node_variance, sweeps, seed + index, chains)
+        slopes = 0.5 * found.mean @ score / tempered + found.slope.sum(axis=1)
         total += weight * float(slopes.mean())
         spread += weight**2 * float(slopes.var(ddof=1)) / chains
     return total, float(np.sqrt(spread))

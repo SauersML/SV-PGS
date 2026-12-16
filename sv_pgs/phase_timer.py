@@ -53,11 +53,11 @@ def timing(phase: str, seconds: float, **extra: object) -> None:
 
 
 class TimedOracle:
-    """An empirical Bayes oracle (``empirical_bayes.fit_hyperparameters``' ``fixed_points``) that times the outer loop's
+    """An empirical Bayes oracle (``scale_mixture_ep.fit_hyperparameters``' ``fixed_points``) that times the outer loop's
     rounds by its calls: the loop asks it once per pass, every model's trial solved together, so from one call's start to
     the next is one round, the call's own wall time that round's solve, and the rest its curvature, its hyper steps and
     its trials' bookkeeping. The curvature's share is in the round's ``eb curvature:`` lines, and whether the round was a
-    halving of a refused step (the line search) in its trial lines: benchmarks/profile_log.py
+    halving of a refused step (the line search) in its ``joint trial at fraction`` lines: benchmarks/profile_log.py
     reads both between one round's line and the next. A round's line is written at the next call; ``close`` writes the
     last and the loop's own total. The answers pass through unchanged, so the fit is the one an unwrapped oracle gives."""
 

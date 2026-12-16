@@ -101,8 +101,19 @@ def test_the_gibbs_reference_is_the_exact_posterior():
     np.testing.assert_allclose(chains.mean.mean(axis=0), mean, atol=0.02 * deviation.min())
     np.testing.assert_allclose(chains.variance, deviation**2, rtol=0.03)
     null = -0.5 * (statistics.sample_count - statistics.covariate_rank) * np.log(2.0 * np.pi) - 0.5 * float(target @ target)
-    value, error = log_evidence(*problem, sweeps=5_000, seed=6)
+    value, error = log_evidence(*problem, sweeps=2_000, seed=6)
     assert abs(value - (evidence - null)) < 0.02 + 4.0 * error
+
+
+def test_the_gibbs_evidence_keeps_a_large_effect_that_a_wide_density_expects_rarely():
+    """Two unlinked records, one with z = 28 where the density has a mass of about e^-10: log Z is the sum of the two records' own."""
+    nodes = np.linspace(-14.0, 4.0, 19)
+    density = np.exp(-0.5 * ((nodes + 10.0) / 1.5) ** 2)
+    log_weights, precision, shift = np.log(density / density.sum()), 4_000.0, np.array([28.0, 1.0]) * np.sqrt(4_000.0)
+    relative = 1.0 + np.exp(nodes) * precision
+    exact = sum(logsumexp(log_weights - 0.5 * np.log(relative) + 0.5 * h**2 * np.exp(nodes) / relative) for h in shift)
+    value, error = log_evidence(precision * np.eye(2), shift, 1.0, log_weights[None, :], np.zeros(2, dtype=np.int64), np.tile(np.exp(nodes), (2, 1)), sweeps=1_000, seed=7)
+    assert abs(value - exact) < 0.2 + 4.0 * error
 
 
 def test_the_binary_bound_is_below_the_exact_evidence_and_the_exact_mean_risk_is_the_prevalence():

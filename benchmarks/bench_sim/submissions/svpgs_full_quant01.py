@@ -26,7 +26,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.progress import log
-from sv_pgs.tilted_moments import device_scope
+from sv_pgs.scale_mixture_ep import device_scope
 from sv_pgs.stage2_wiring import fit_models
 
 

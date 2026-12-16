@@ -33,7 +33,7 @@ from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.model_acceptance import subset_refusals
 from sv_pgs.progress import log
-from sv_pgs.tilted_moments import device_scope
+from sv_pgs.scale_mixture_ep import device_scope
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.store_converter import overlap_group_first
 

@@ -18,8 +18,16 @@ from scipy.special import log_softmax
 
 from sv_pgs import engine_kernels
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.scale_mixture_ep import Cavity, class_log_density, initial_hyperparameters, log_scale, scale_mixture_prior
-from sv_pgs.tilted_moments import _components, _data_objective, _data_value, _kernel_terms, device_scope, tilted_moments
+from sv_pgs.scale_mixture_ep import (
+    Cavity,
+    _components,
+    _data_objective,
+    _data_value,
+    _kernel_terms,
+    class_log_density,
+    log_scale,
+    tilted_moments,
+)
 from tests.test_scale_mixture_ep import (
     _WORKING_BYTES,
     _hyperparameters,
@@ -49,7 +57,7 @@ def _class_bounds(log_density, scales, grid, class_rows, precision, shift):
     rounding amplified by exp, or the product of two exponentials, or a subnormal's spacing), of q, of 1 + q
     (u (1 + |q|) |r| from the sum, which a negative P amplifies, and q's), and of each product or reciprocal form.
     A node whose v overflowed at a finite log v takes both sides' limit, log sqrt(r) = -1/2 (log v + log P), c = 1/P
-    and q r = 1 (``tilted_moments._kernel_terms``, the audit's M18): its q and r are the limits 0 and 1 in the
+    and q r = 1 (``scale_mixture_ep._kernel_terms``, the audit's M18): its q and r are the limits 0 and 1 in the
     error terms below (no inf * 0), and its log(1 + q) error is the log-domain sum's. Every node takes its own
     variance v = u e^t (review-mathbugs N1: no flat kernel below the floor).
     """
@@ -191,8 +199,7 @@ def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> Non
     total's, is a few units of a step no larger than 2 max |x|), and its M2 within gamma_(8K + 6) of itself plus four
     times that mean error times max |x|."""
     host = _data_objective(prior, coefficients, cavity, _WORKING_BYTES)
-    with device_scope(cupy):
-        device = _data_objective(prior, coefficients, cavity, working_bytes)
+    device = _data_objective(prior, coefficients, cavity, working_bytes, cupy)
     u, t = _UNIT, _TRANSCENDENTAL
     node_count, variant_count = prior.grid_size, prior.variant_count
     welford = _gamma(8 * node_count + 4 * node_count**2)
@@ -343,8 +350,8 @@ def test_cuda_an_improper_cavity_is_an_error_as_on_the_host():
         tilted_moments(prior, hyperparameters, improper, _WORKING_BYTES)
     with pytest.raises(FloatingPointError):
         tilted_moments(prior, hyperparameters, improper, _WORKING_BYTES, cupy)
-    with pytest.raises(FloatingPointError), device_scope(cupy):
-        _data_objective(prior, hyperparameters.coefficients, improper, _WORKING_BYTES)
+    with pytest.raises(FloatingPointError):
+        _data_objective(prior, hyperparameters.coefficients, improper, _WORKING_BYTES, cupy)
 
 
 def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_run_out():
@@ -377,12 +384,42 @@ def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_ru
         np.testing.assert_array_equal(getattr(moments, name), getattr(expected, name))
 
 
+def test_the_line_values_stay_inside_a_tight_device_ledger():
+    """``_line`` on the device under a ledger whose device pool leaves 32 MiB, with a host budget of 16 GiB: its chunks
+    (fixed rows' kernels and the fused moving rows) are sized from the device's remainder, so no allocation is
+    refused, and the values are the host's (bench-sim chr22: chunks sized from the host's budget were refused)."""
+    from sv_pgs.compute_budget import ComputeBudget
+    from sv_pgs.memory_broker import memory_scope
+    from sv_pgs.scale_mixture_ep import device_scope
+    from tests.oracles import _line
+
+    prior, cavity = _problem(variant_count=20000, seed=51, node_count=40)
+    hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
+    moving = 0.3 * np.random.default_rng(53).standard_normal(prior.coefficient_size)
+    still = moving.copy()
+    still[prior.coefficient_size - prior.scale_size :] = 0.0
+    steps = np.array([-1.0, 0.0, 0.7])
+    host_bytes = 1 << 34
+    for direction in (moving, still):
+        expected = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, _WORKING_BYTES)(steps)
+        pool = cupy.get_default_memory_pool()
+        pool.free_all_blocks()
+        held = int(pool.total_bytes())
+        budget = ComputeBudget(
+            device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(held + (32 << 20),),
+            device_compute_capabilities=((0, 0),), host_bytes=host_bytes, cpu_threads=1,
+        )
+        with memory_scope(budget), device_scope(cupy):
+            got = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, host_bytes)(steps)
+        np.testing.assert_allclose(got, expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
+
+
 def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger():
     """``_variant_derivatives`` on the device (``engine_kernels.derivative_rows``), chunked from a ledger that leaves
     32 MiB on the device with a 16 GiB host budget, against its host twin."""
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
-    from sv_pgs.tilted_moments import _variant_derivatives, device_scope
+    from sv_pgs.scale_mixture_ep import _variant_derivatives, device_scope
 
     prior, cavity = _problem(variant_count=20000, seed=51, node_count=40)
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
@@ -406,9 +443,9 @@ def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger
 @pytest.mark.parametrize("layout", ["single", "contiguous", "interleaved"])
 def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(monkeypatch, layout):
     """Small chunks exercise direct downloads and the scattered-class fallback against one unchunked device
-    launch per class, bit for bit. Repeating the pass retains no device array;
+    launch per class, bit for bit. Repeating the pass with an open step cache retains only its shared inputs;
     every pass logs its chunk count once and reuses one uploaded lattice exponential across all its chunks."""
-    import sv_pgs.tilted_moments as engine
+    import sv_pgs.scale_mixture_ep as engine
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
@@ -417,11 +454,11 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
         np.arange(count) // (count // 2) if layout == "contiguous" else np.arange(count) % 2
     )
     nodes = np.linspace(-8.0, -1.0, 17)
-    prior = scale_mixture_prior(
+    prior = engine.scale_mixture_prior(
         class_index=classes, log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
         annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
     )
-    coefficients = initial_hyperparameters(prior).coefficients
+    coefficients = engine.initial_hyperparameters(prior).coefficients
     cavity = Cavity(precision=np.full(count, 100.0), shift=np.linspace(-20.0, 20.0, count))
     density, scales = class_log_density(prior, coefficients), log_scale(prior, coefficients)
     expected_fields = np.empty((count, len(engine._DERIVATIVE_FIELDS)))
@@ -449,25 +486,29 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
         device_kind="cuda", device_ids=(0,), device_names=("derivative chunks",), device_bytes=(int(pool.total_bytes()) + (2 << 20),),
         device_compute_capabilities=((0, 0),), host_bytes=1 << 26, cpu_threads=1,
     )
-    with memory_scope(budget), engine.device_scope(cupy):
-        held = None
-        for _ in range(3):
-            calls.clear()
-            got = engine._variant_derivatives(prior, coefficients, cavity, 1 << 16)
-            assert len(calls) > prior.class_count
-            assert sum(rows for rows, _ in calls) == count
-            assert len({pointer for _, pointer in calls}) == 1
-            np.testing.assert_array_equal(got.mean_by_density, expected_mean)
-            np.testing.assert_array_equal(got.second_by_density, expected_second)
-            for position, name in enumerate(engine._DERIVATIVE_FIELDS):
-                np.testing.assert_array_equal(getattr(got, name), expected_fields[:, position])
-            used = int(pool.used_bytes())
-            if held is not None:
-                assert used == held
-            held = used
-        assert len(messages) == 3
-        assert all("chunks" in message and "device bytes" in message for message in messages)
-        precision = cavity.precision.copy()
-        precision[-1] = -np.exp(-nodes[-1]) * 2.0
-        with pytest.raises(FloatingPointError, match="improper"):
-            engine._variant_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
+    token = engine._STEP_CACHE.set({})
+    try:
+        with memory_scope(budget), engine.device_scope(cupy):
+            held = None
+            for _ in range(3):
+                calls.clear()
+                got = engine._variant_derivatives(prior, coefficients, cavity, 1 << 16)
+                assert len(calls) > prior.class_count
+                assert sum(rows for rows, _ in calls) == count
+                assert len({pointer for _, pointer in calls}) == 1
+                np.testing.assert_array_equal(got.mean_by_density, expected_mean)
+                np.testing.assert_array_equal(got.second_by_density, expected_second)
+                for position, name in enumerate(engine._DERIVATIVE_FIELDS):
+                    np.testing.assert_array_equal(getattr(got, name), expected_fields[:, position])
+                used = int(pool.used_bytes())
+                if held is not None:
+                    assert used == held
+                held = used
+            assert len(messages) == 3
+            assert all("chunks" in message and "device bytes" in message for message in messages)
+            precision = cavity.precision.copy()
+            precision[-1] = -np.exp(-nodes[-1]) * 2.0
+            with pytest.raises(FloatingPointError, match="improper"):
+                engine._variant_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
+    finally:
+        engine._STEP_CACHE.reset(token)

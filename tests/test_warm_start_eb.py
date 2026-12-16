@@ -101,9 +101,11 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
     np.testing.assert_allclose(fallen.noise_variance, cold.noise_variance, rtol=0.05)
 
 
-def test_a_seeded_fit_whose_fit_from_the_prior_fails_too_is_scored_uncertified(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Where the outer loop's algebra fails from the seeded start and from the prior, the model is still fitted, scored and flagged: the fit from the prior returns
+def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_scored_uncertified(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where neither the seeded start's empirical Bayes nor the fit from the prior makes certified progress (each outer
+    loop raises ``NoCertifiedProgress``), the model is still fitted, scored and flagged: the fit from the prior returns
     its best-ELBO state, uncertified, and its certificate names both endings (``full_data_fit.fit_full_data``)."""
+    from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
     fit_full_data = stage2_wiring.fit_full_data
@@ -116,7 +118,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_fails_too_is_scored_uncertified(a
     def walking(prior, starts, oracle, working_bytes, tolerance):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise np.linalg.LinAlgError("no factorization (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", recorded)
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
@@ -128,10 +130,10 @@ def test_a_seeded_fit_whose_fit_from_the_prior_fails_too_is_scored_uncertified(a
     assert continued[:2] == [True, False]
     assert not bool(walked.certificate["outer_criterion_met"][0])
     assert any(
-        "so it was fitted from the prior: no factorization (the test's)" in refusal
+        "so it was fitted from the prior: the Newton-B step makes no certified progress at the EP fixed point (the test's)" in refusal
         for refusal in walked.refusals
     )
-    assert any("the outer loop's algebra failed, and every model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)
+    assert any("the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)
     scores = _held_out_scores(arms, walked)
     assert np.all(np.isfinite(scores)) and float(np.std(scores)) > 0.0
 

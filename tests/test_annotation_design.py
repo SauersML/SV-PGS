@@ -7,17 +7,10 @@ from scipy.integrate import quad
 
 from sv_pgs.annotation_design import FREQUENCY, LD_SCORE, annotation_design, frequency_annotation, ld_score_annotation, smooth_shift_record, spline_basis
 from sv_pgs.scale_mixture_ep import (
-    Cavity,
-    _sum_to_zero_basis,
-    _sum_to_zero_rows,
-    class_log_density,
-    derived_lattice,
-    embed_hyperparameters,
-    initial_hyperparameters,
-    scale_mixture_prior,
-    without_annotations,
+    Cavity, FixedPoint, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
+    hyper_step, initial_hyperparameters, scale_mixture_prior, tilted_moments, without_annotations,
 )
-from tests.oracles import normal_means_fit
+from tests.oracles import INDEPENDENT_EFFECTS, diagonal_posterior
 
 
 def _table(rng: np.random.Generator, count: int):
@@ -503,11 +496,11 @@ def test_the_nested_empirical_bayes_gives_each_class_its_length_slope_and_shrink
     shared = annotation_design({"sv_length": lengths}, {}, class_index=classes)
     by_class = annotation_design({"sv_length": lengths}, {}, class_index=classes, by_class=("sv_length",), class_labels=_LABELS)
     base = without_annotations(prior(shared))
-    base_fit = normal_means_fit(base, initial_hyperparameters(base), cavity, 1 << 20, 1.0 / 128.0)
+    base_fit = hyper_step(base, initial_hyperparameters(base), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0)
     fits = {}
     for name, design in (("shared", shared), ("by_class", by_class)):
         model = prior(design)
-        fits[name] = (model, normal_means_fit(model, embed_hyperparameters(base, model, base_fit.hyperparameters), cavity, 1 << 20, 1.0 / 128.0))
+        fits[name] = (model, hyper_step(model, embed_hyperparameters(base, model, base_fit.hyperparameters), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0))
     model, fit = fits["by_class"]
     assert fit.evidence > fits["shared"][1].evidence + 10.0
     names = [block.name for block in model.smoothing_blocks]
@@ -552,14 +545,50 @@ def _released_deviation(prior, hyperparameters) -> bool:
 
 @pytest.mark.slow
 def test_draw_two_releases_the_class_deviations_within_a_one_mebibyte_budget() -> None:
-    """The release of the class deviations on draw 2 is worth over 100 nats, whatever the working budget."""
+    """The release of the class deviations on draw 2 is worth 135 nats (V 3284.1 against the base's 3148.8). The
+    exact line integrals of its corrections need up to four open intervals a direction; charged as normalizers per
+    variant and step (2 x 29 x 1,206 x 8 bytes an interval), 1 MiB refused every integral past its first round, so no
+    deviation weight had a certified value and the search kept them all at their edge (V 3148.65). ``_lines`` holds
+    only each step's class log densities whole, its variants in pieces of the budget."""
     prior, cavity = _draw_two()
     base = without_annotations(prior)
-    base_fit = normal_means_fit(base, initial_hyperparameters(base), cavity, 1 << 20, 1.0 / 128.0)
-    fit = normal_means_fit(prior, embed_hyperparameters(base, prior, base_fit.hyperparameters), cavity, 1 << 20, 1.0 / 128.0)
+    base_fit = hyper_step(base, initial_hyperparameters(base), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0)
+    fit = hyper_step(prior, embed_hyperparameters(base, prior, base_fit.hyperparameters), cavity, INDEPENDENT_EFFECTS, 1 << 20, 1.0 / 128.0)
     assert _released_deviation(prior, fit.hyperparameters)
     assert fit.evidence > base_fit.evidence + 100.0
 
+
+@pytest.mark.slow
+def test_the_nested_outer_loop_takes_the_release_its_polished_state_plans() -> None:
+    """The fit's own route on draw 2 (``fit_hyperparameters``: the prior without annotations from its start, then the
+    annotated prior from that fit with every group at its lambda = infinity edge), with the exact normal-means fixed
+    point. Each stage's first plan predicts no gain from an unpolished state whose error clears it, so x polishes
+    first, is found at its maximum, and the state is marked polished; a polished state's hyper step frees the edges
+    an unpolished one holds, so its plan is a release. Read as the same plan made twice from one state, it ended both
+    stages uncertified with every deviation at its edge, V's lower bound at the returned state 3145.44 in each; the
+    plans from the polished states release a block in each stage and the annotated fit returns with the deviations'
+    null space freed, V's lower bound 3276.26 there (W 3286.63 less its error 10.38, still uncertified)."""
+    prior, cavity = _draw_two()
+    base = without_annotations(prior)
+
+    def fixed_points(model_prior):
+        def solve(hyperparameters):
+            points = []
+            for model in hyperparameters:
+                moments = tilted_moments(model_prior, model, cavity, 1 << 28)
+                points.append(FixedPoint(
+                    cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                    precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                    effective_effects=float(np.sum(cavity.precision * moments.variance)),
+                ))
+            return points
+        return solve
+
+    (base_fit,) = fit_hyperparameters(base, [initial_hyperparameters(base)], fixed_points(base), 1 << 28, 1.0 / 128.0)
+    start = embed_hyperparameters(base, prior, base_fit.hyperparameters)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points(prior), 1 << 28, 1.0 / 128.0)
+    assert base_fit.iterations >= 2 and fit.iterations >= 1
+    assert _released_deviation(prior, fit.hyperparameters)
 
 
 def test_the_fit_log_records_each_class_length_curve_by_decade() -> None:

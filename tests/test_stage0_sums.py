@@ -21,7 +21,7 @@ from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
 from sv_pgs.marginal_variances import ld_lag_profiles
-from sv_pgs.tilted_moments import device_scope
+from sv_pgs.scale_mixture_ep import device_scope
 from tests.stage0_support import InMemoryTileSource, mosaic_codes
 
 _SAMPLES = 160
