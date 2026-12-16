@@ -5,7 +5,8 @@ import numpy as np
 import pytest
 from scipy.special import expit, log_expit, logsumexp
 
-from benchmarks.exact_binary import approximate, polya_gamma, sampled
+from benchmarks.exact_binary import GRID, approximate, highest, package, polya_gamma, sampled
+from sv_pgs import binary_likelihood
 
 
 def test_the_series_has_the_polya_gamma_mean_and_variance():
@@ -38,3 +39,18 @@ def test_one_records_posterior_is_the_integral(prevalence):
     squares, effects = approximate(design, labels, variance, "bound")
     ratio = (squares - effects[0] ** 2) / (square - mean**2)
     assert ratio == pytest.approx(1.0, abs=0.05) if prevalence == 0.5 else ratio < 0.7
+
+
+def test_the_packages_own_ascent_is_the_arm_of_the_same_objective():
+    """The variance it learns and its effects, at even labels, where both objectives learn something."""
+    rng, count = np.random.default_rng(4), 60
+    records = rng.normal(size=(900, count))
+    labels = (rng.random(900) < expit(records @ (np.sqrt(1.5 / count) * rng.normal(size=count)))).astype(float)
+    design = np.column_stack([np.ones(900), records])
+    variance, effects = package(design, labels)
+    arm = "bound" if hasattr(binary_likelihood, "GaussianPriorStep") else "expected"
+    slopes = np.array([0.5 * (approximate(design, labels, value / count, arm)[0] / (value / count) - count) for value in GRID])
+    learned, _height = highest(slopes)
+    assert learned > 0.3
+    assert count * variance == pytest.approx(learned, rel=0.03)
+    np.testing.assert_allclose(effects, approximate(design, labels, variance, arm)[1], atol=2e-3)
