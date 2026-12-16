@@ -67,7 +67,7 @@ def _run(root: Path) -> Path:
     _write(root / "samples" / COMPLETE_FILE, '{"key": "a"}')
     _write(root / "store" / "store" / "chunk" / "0", np.arange(64, dtype=np.uint8).tobytes())
     _write(root / "store" / COMPLETE_FILE, '{"key": "b"}')
-    (root / "store" / "calibration").mkdir()
+    (root / "store" / "fill").mkdir()
     _write(root / "store.superseded-0123" / COMPLETE_FILE, '{"key": "old"}')
     partial = root / "fit.partial"
     _write(partial / KEY_FILE, "fitkey")
@@ -97,11 +97,11 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
     record = "fit.partial/models/snv_indel/asthma.json"
     expected[record] = (json.dumps({"fit_key": "fitkey", "model_files": {"model.pickle": len(b"model")}}, indent=2, sort_keys=True) + "\n").encode()
     assert _tree(restored) == expected
-    assert (restored / "store" / "calibration").is_dir()
+    assert (restored / "store" / "fill").is_dir()
 
 
 def test_store_shards_push_their_converted_chromosomes_into_one_partial_and_a_restore_takes_each_whole_one(tmp_path: Path) -> None:
-    """Each converted chromosome is a unit: its store arrays and its fill, reported and calibration files, its record
+    """Each converted chromosome is a unit: its store arrays and its fill and reported files, its record
     chromosomes/<chromosome>.json last. chr1's files are not chr10's, and a chromosome without its record, or a batch's
     decoded codes, stays behind."""
     remote = DirectoryRemote(tmp_path / "mirror")
@@ -116,7 +116,6 @@ def test_store_shards_push_their_converted_chromosomes_into_one_partial_and_a_re
             _write(partial / "store" / "loci" / chromosome / "tr_start" / "values", b"loci")
             for directory in ("fill", "reported"):
                 _write(partial / directory / f"{chromosome}.npy", chromosome.encode())
-            _write(partial / "calibration" / f"{chromosome}.npz", b"pairs")
             _write(partial / "batches" / chromosome / "batch0.codes.npy", b"decoded")
         _write(partial / "chromosomes" / f"{chromosomes[0]}.json", "{}")
         shards.append(partial.parent)
@@ -331,7 +330,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     run = _stores(tmp_path / "run", steps)
     for step in steps:
         _write(run / step / "summary.json", json.dumps({"step": step, "payload": step * len(step)}))
-        (run / step / "calibration").mkdir()
+        (run / step / "fill").mkdir()
     mirror, restored = tmp_path / "mirror", tmp_path / "restored"
     push(run, DirectoryRemote(mirror))
     # One worker, so the objects are read in the order they were queued.
@@ -375,7 +374,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     assert _followed(restored / "measurement") == _followed(run / "measurement")
     assert _tree(restored / "direct_sv") == _tree(run / "direct_sv")
     for step in steps:
-        assert (restored / step / "calibration").is_dir()
+        assert (restored / step / "fill").is_dir()
         payload = restored / step / "store"
         linked = mounted and step != "direct_sv"
         assert payload.is_symlink() == linked

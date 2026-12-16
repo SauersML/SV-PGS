@@ -2,17 +2,18 @@
 
     python -m benchmarks.prior_study.sv_gain --cohort <cohort/chr22> --results <arms' --out> --tagging <tagging.npz> --out <folder>
 
-Three arms on the same people, traits and noise: A, the default prior without the SVs; B, one density with them; C, the
-default prior with them. Four tables:
+Four arms on the same people, traits and noise: the default prior without the SVs (A) and with them (C), and one density
+for all records with them (B) and without them (D). Four tables:
 
-- ``gain.tsv``: per trait, training group and number of people the r2 with the true genetic value of the held-out people,
-  of all and of each ancestry group (``scored``),
-  C - A (what the SVs bring) and C - B (what the prior adds to that), paired by seed. Beside them what there was to gain:
-  the SVs' share of the genetic variance, the part of it that the other records don't predict, and people x variance per
-  causal record, the scale on which studies of different sizes compare. ``C-A_per_sv_share`` is the gain over that share,
-  each summed over the seeds: the share depends on how many of a set's records are SVs, this ratio doesn't. A seed that
-  lacks a fit in one arm is in ``missing``, and a fit that ended without a score counts as r2 = 0 and is in ``failed``.
-- ``seeds.tsv``: the same seed by seed, for all held-out people, with the number of causal SVs and how each fit ended. In a
+- ``gain.tsv``: per trait, training group and number of people the difference between two arms in r2 with the true genetic
+  value of the held-out people, of all and of each ancestry group (``scored``), paired by seed: what the SVs bring with the
+  default prior (C-A) and with one density (B-D), and what the default prior adds with them (C-B) and without them (A-D).
+  Beside it what there was to gain: the SVs' share of the genetic variance, the part of it that the other records don't
+  predict, and people x variance per causal record, the scale on which studies of different sizes compare.
+  ``per_sv_share`` is the difference over that share, each summed over the seeds: the share depends on how many of a
+  set's records are SVs, this ratio doesn't. A seed that lacks one of the two fits is in ``missing``, and a fit that ended
+  without a score counts as r2 = 0 and is in ``failed``.
+- ``seeds.tsv``: the same seed by seed, with the number of causal SVs and how each fit ended. In a
   trait without a causal SV the SVs can't help, so C - A there is what the fits' own differences come to.
 - ``recovered.tsv``: how much of what only the SVs carry the score holds. The SNPs predict an SV's dosage d as d'. With b
   its effect, g = b (d - d') is out of the SNPs' reach. A score whose error is e holds 1 - cov(g, e) / var(g) of it: 0
@@ -40,7 +41,8 @@ import numpy as np
 
 from benchmarks.prior_study.arms import Cohort
 
-ARMS = {"A": "full_without_svs", "B": "one_density_truth", "C": "full_truth"}
+ARMS = {"A": "full_without_svs", "B": "one_density_truth", "C": "full_truth", "D": "one_density_without_svs"}
+PAIRS = ("C", "A"), ("B", "D"), ("C", "B"), ("A", "D")
 PREDICTED = {"all": "predicted", "EUR": "predicted_european"}
 """The training group's predictions of the SVs."""
 GROUPS = {
@@ -76,32 +78,34 @@ def read_fits(results: Path) -> dict[tuple[str, int], Fits]:
     return found
 
 
+def accuracy(record: dict, scored: str) -> float:
+    return record["r2"] if scored == "all" or record.get("failed") else record["ancestry"][scored]["r2"]
+
+
 def gain_rows(fits: Fits, sizes: dict[tuple[str, int], tuple[float, float, float]], scored: str = "all") -> Iterator[list]:
-    """A row per scenario for the held-out people of the group ``scored``: the seeds that every arm has, the r2 of each
-    arm, the two paired differences, the means of ``sizes`` over those seeds, and the counts of what went wrong."""
-    def accuracy(record: dict) -> float:
-        return record["r2"] if scored == "all" or record.get("failed") else record["ancestry"][scored]["r2"]
-
+    """A row per scenario and pair of arms for the held-out people of the group ``scored``: the seeds that both arms have,
+    their r2 and its paired difference, the means of ``sizes`` over those seeds, and the counts of what went wrong."""
     for scenario in sorted({scenario for found in fits.values() for scenario, _seed in found}):
-        seeds = {arm: {seed for name, seed in found if name == scenario} for arm, found in fits.items()}
-        shared = sorted(set.intersection(*seeds.values()))
-        if not shared:
-            continue
-        records = {arm: [found[scenario, seed][0] for seed in shared] for arm, found in fits.items()}
-        r2 = {arm: np.array([accuracy(record) for record in members]) for arm, members in records.items()}
-        every, size = [record for members in records.values() for record in members], np.array([sizes[scenario, seed] for seed in shared])
-        yield [scenario, scored, len(shared), *(float(r2[arm].mean()) for arm in ARMS), *mean_error(r2["C"] - r2["A"]), *mean_error(r2["C"] - r2["B"]),
-               *size.mean(axis=0).tolist(), *pooled_ratio(r2["C"] - r2["A"], size[:, 0], np.array(shared)),
-               len(set.union(*seeds.values())) - len(shared), sum(bool(record.get("failed")) for record in every), sum(not record["converged"] for record in every)]
+        for pair in PAIRS:
+            seeds = [{seed for name, seed in fits[arm] if name == scenario} for arm in pair]
+            shared = sorted(set.intersection(*seeds))
+            if not shared:
+                continue
+            records = [[fits[arm][scenario, seed][0] for seed in shared] for arm in pair]
+            more, less = (np.array([accuracy(record, scored) for record in members]) for members in records)
+            size, both = np.array([sizes[scenario, seed] for seed in shared]), [*records[0], *records[1]]
+            yield [scenario, scored, "-".join(pair), len(shared), float(more.mean()), float(less.mean()), *mean_error(more - less),
+                   *size.mean(axis=0).tolist(), *pooled_ratio(more - less, size[:, 0], np.array(shared)), len(set.union(*seeds)) - len(shared),
+                   sum(bool(record.get("failed")) for record in both), sum(not record["converged"] for record in both)]
 
 
-def seed_rows(fits: Fits, svs: dict[tuple[str, int], tuple[int, float]]) -> Iterator[list]:
+def seed_rows(fits: Fits, svs: dict[tuple[str, int], tuple[int, float]], scored: str = "all") -> Iterator[list]:
     """A row per trait: its causal SVs and their share of the genetic variance (``svs``), and each arm's r2 and ending."""
     for key, (count, share) in svs.items():
         records = [found[key][0] if key in found else None for found in fits.values()]
-        r2 = [float("nan") if record is None else float(record["r2"]) for record in records]
+        r2 = {arm: float("nan") if record is None else float(accuracy(record, scored)) for arm, record in zip(fits, records)}
         ending = ["missing" if record is None else "failed" if record.get("failed") else "converged" if record["converged"] else "unconverged" for record in records]
-        yield [*key, count, share, *r2, r2[2] - r2[0], *ending]
+        yield [*key, scored, count, share, *r2.values(), r2["C"] - r2["A"], r2["B"] - r2["D"], *ending]
 
 
 def held_out_groups(cohort: Cohort) -> dict[str, np.ndarray]:
@@ -210,17 +214,17 @@ def main() -> None:
         for key, trait in traits.items():
             held = [trait.recovered(found[key][1]) if key in found else np.full(len(trait.in_groups), np.nan) for found in fits.values()]
             svs += [[group, people, *row, close[row[3]], *map(float, parts)] for row, *parts in zip(trait.in_groups, *held)]
-        seeds += [[group, people, *row] for row in seed_rows(fits, {key: (trait.unseen.shape[1], trait.sizes["all"][0]) for key, trait in traits.items()})]
         for scored in held_out_groups(cohort):
+            seeds += [[group, people, *row] for row in seed_rows(fits, {key: (trait.unseen.shape[1], trait.sizes[scored][0]) for key, trait in traits.items()}, scored)]
             gains += [[group, people, *row] for row in gain_rows(fits, {key: trait.sizes[scored] for key, trait in traits.items()}, scored)]
         for scenario in sorted({scenario for scenario, _seed in traits}):
             parts = [traits[key].scored(arm, folder) for arm, found in fits.items() for key, (_record, folder) in sorted(found.items()) if key[0] == scenario]
             recovered += [[group, people, scenario, *row] for row in recovered_rows({field: np.concatenate([part[field] for part in parts]) for field in parts[0]})]
     args.out.mkdir(parents=True, exist_ok=True)
-    write(args.out / "gain.tsv", "trained people trait scored seeds r2_A r2_B r2_C C-A se C-B se sv_share sv_share_beyond_snps people_x_variance_per_causal C-A_per_sv_share se missing failed unconverged", gains)
-    write(args.out / "seeds.tsv", "trained people trait seed causal_SVs sv_share r2_A r2_B r2_C C-A ending_A ending_B ending_C", seeds)
+    write(args.out / "gain.tsv", "trained people trait scored arms seeds r2_first r2_second difference se sv_share sv_share_beyond_snps people_x_variance_per_causal per_sv_share se missing failed unconverged", gains)
+    write(args.out / "seeds.tsv", "trained people trait seed scored causal_SVs sv_share r2_A r2_B r2_C r2_D C-A B-D ending_A ending_B ending_C ending_D", seeds)
     write(args.out / "recovered.tsv", "trained people trait arm group value SVs h2_beyond_snps recovered se", recovered)
-    write(args.out / "svs.tsv", "trained people trait seed scored record kind frequency people_x_h2 share_of_genetic_variance r2_trained r2_all close_records recovered_A recovered_B recovered_C", svs)
+    write(args.out / "svs.tsv", "trained people trait seed scored record kind frequency people_x_h2 share_of_genetic_variance r2_trained r2_all close_records recovered_A recovered_B recovered_C recovered_D", svs)
     print(*((args.out / f"{name}.tsv").read_text() for name in ("gain", "seeds", "recovered")), sep="\n")
 
 

@@ -74,7 +74,7 @@ from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
 from benchmarks.bench_real import aou_compare, aou_ldpred2
-from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, output_tables
+from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.config import TraitType, VariantClass
@@ -90,7 +90,7 @@ from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_backgro
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
 from tests.directory_remote import DirectoryRemote
-from tests.oracles import fit_at_exponent, normal_law, recalibrated_codes
+from tests.oracles import fit_at_exponent, normal_law
 
 CHROMOSOMES = ("chr21", "chr22")
 # (POS, REF, ALT, n_paths, n_paths_total, SVLEN) per popped record, the same layout on each chromosome.
@@ -118,8 +118,6 @@ TRUTH = ("7001", "7002", "7003", "7004", "7005", "7006", "7099")
 # else is research ID 5000 + index. 7099 has only a truth row.
 TRUTH_OF_SEQUENCING = {"SA001": "7001", "SA002": "7003", "SA003": "7005", "SB001": "7002", "SB002": "7004", "SB003": "7006"}
 KINSHIP = (("7003", "5010", 0.45), ("5020", "5021", 0.25), ("5030", "5031", 0.05))
-# The imputation reference panel: 7099 has no imputed row and 5030 is no truth person's relative, so every pair calibrates.
-IMPUTATION_REFERENCE = ("7099", "5030")
 FEMALE, MALE = 45878463, 45880669
 # The GATK-SV call set per chromosome: (POS, ID, ALT, FILTER, INFO, kind). A deletion at an imputed record's POS, an
 # insertion that is imputed record 8's own event (it pairs with it), a breakend and a HIGH_NCR deletion (both dropped), a
@@ -324,7 +322,6 @@ def _write_inputs(root: Path) -> _Synthetic:
         + "".join(f"{person}\t{('afr', 'eur')[int(person) % 2]}\t{json.dumps(rng.normal(size=3).round(4).tolist())}\n" for person in persons)
     )
     (root / "relatedness.tsv").write_text("i.s\tj.s\tkin\n" + "".join(f"{first}\t{second}\t{kinship}\n" for first, second, kinship in KINSHIP))
-    (root / "reference_ids.tsv").write_text("research_id\n" + "".join(f"{person}\n" for person in IMPUTATION_REFERENCE))
     raw = {
         "run_directory": str(root.parent / "run"),
         "marker_directory": str(root.parent / "markers"),
@@ -334,7 +331,6 @@ def _write_inputs(root: Path) -> _Synthetic:
             for label, batches in HALVES
         ],
         "truth_calls": str(root / "truth" / "{chromosome}.vcf"),
-        "imputation_reference_ids": str(root / "reference_ids.tsv"),
         "strata_directory": str(strata),
         "bubble_split": str(root / "bubbles" / "{chromosome}.bubble.split.vcf"),
         "genetic_map": None,
@@ -402,77 +398,6 @@ class _FakeBigQuery:
     def query(self, sql: str, job_config):
         rows = self.measurement if sql == build_all_of_us_measurement_sql() else self.disease
         return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows])
-
-
-@dataclasses.dataclass(frozen=True)
-class _Moments:
-    pair_counts: np.ndarray
-    dosage_mean: np.ndarray
-    truth_mean: np.ndarray
-    dosage_variance: np.ndarray
-    truth_variance: np.ndarray
-    covariance: np.ndarray
-
-
-def _calibration_moments(dosage: np.ndarray, truth: np.ndarray) -> _Moments:
-    complete = np.isfinite(dosage) & np.isfinite(truth)
-    counts = complete.sum(axis=1)
-    d, t = np.where(complete, dosage, 0.0), np.where(complete, truth, 0.0)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        dm, tm = d.sum(axis=1) / counts, t.sum(axis=1) / counts
-        return _Moments(
-            counts, dm, tm, (np.where(complete, d - dm[:, None], 0.0) ** 2).sum(axis=1) / counts,
-            (np.where(complete, t - tm[:, None], 0.0) ** 2).sum(axis=1) / counts,
-            (np.where(complete, (d - dm[:, None]) * (t - tm[:, None]), 0.0)).sum(axis=1) / counts,
-        )
-
-
-def _fit_measurement_model(calibration, cohort_dosage_mean, cohort_dosage_variance, strata, reported_reliability):
-    """A stand-in with the production signature: kappa = Cov(T, D) / Var(D) where there are three pairs, else 1, and
-    the reported r^2 as every record's reliability."""
-    assert strata.shape == cohort_dosage_mean.shape == cohort_dosage_variance.shape and set(strata) <= set(VARIANT_CLASS_LEGEND)
-    assert np.all((reported_reliability >= 0.0) & (reported_reliability <= 1.0))
-    scales = np.ones_like(cohort_dosage_variance)
-    if calibration is not None:
-        moments = calibration.moments
-        usable = (moments.pair_counts >= 3) & (moments.dosage_variance > 0.0) & (moments.covariance > 0.0)
-        scales[usable] = moments.covariance[usable] / moments.dosage_variance[usable]
-    certificate = {"recalibration": "not applied: no truth genotypes were supplied" if calibration is None else "applied"}
-    return SimpleNamespace(
-        scales=scales, residual_variance=np.zeros_like(scales), log_reliability=np.log(reported_reliability), certificate=certificate,
-    )
-
-
-@dataclasses.dataclass(frozen=True)
-class _MeasurementModel:
-    """A stand-in for measurement_model.MeasurementModel's arrays and certificate, and its npz save and load."""
-
-    scales: np.ndarray
-    residual_variance: np.ndarray
-    log_reliability: np.ndarray
-    certificate: dict = dataclasses.field(default_factory=dict)
-
-    def save(self, path: Path) -> None:
-        np.savez(path, scales=self.scales, residual_variance=self.residual_variance, log_reliability=self.log_reliability,
-                 certificate=json.dumps(self.certificate))
-
-    @classmethod
-    def load(cls, path: Path) -> _MeasurementModel:
-        with np.load(path) as archive:
-            return cls(archive["scales"], archive["residual_variance"], archive["log_reliability"], json.loads(str(archive["certificate"])))
-
-
-def _pooled_measurement_model(models, cohort_dosage_mean, cohort_dosage_variance, group_counts) -> _MeasurementModel:
-    """A stand-in with the production signature: log Var(D*) / (Var(D*) + v) of the stacked groups, -inf without variance."""
-    scales = np.column_stack([model.scales for model in models])
-    residual = np.column_stack([model.residual_variance for model in models])
-    weights = group_counts / group_counts.sum()
-    mean = cohort_dosage_mean @ weights
-    variance = (scales**2 * cohort_dosage_variance + (cohort_dosage_mean - mean[:, None]) ** 2) @ weights
-    total = variance + residual @ weights
-    with np.errstate(divide="ignore", invalid="ignore"):
-        log_reliability = np.where(total > 0.0, np.log(variance / total), -np.inf)
-    return _MeasurementModel(np.ones_like(mean), residual @ weights, log_reliability)
 
 
 @dataclasses.dataclass
@@ -557,14 +482,9 @@ def _predict(models: list[_Fitted], store: DosageStore, sample_indices, covariat
 def _bindings(recorder: _Recorder, client: _FakeBigQuery) -> WorkspaceBindings:
     return WorkspaceBindings(
         bigquery_client=lambda: client,
-        calibration_moments=_calibration_moments,
-        concatenate_calibration_moments=lambda parts: _Moments(
-            *(np.concatenate([getattr(part, field.name) for part in parts]) for field in dataclasses.fields(_Moments))
-        ),
-        calibration_pairs=lambda sample_ids, moments, blocks=(): SimpleNamespace(sample_ids=sample_ids, moments=moments, blocks=blocks),
-        fit_measurement_model=_fit_measurement_model,
-        pooled_measurement_model=_pooled_measurement_model,
-        load_measurement_model=_MeasurementModel.load,
+        group_measurement_model=measurement_model.group_measurement_model,
+        pooled_measurement_model=measurement_model.pooled_measurement_model,
+        load_measurement_model=measurement_model.MeasurementModel.load,
         fit=recorder.fit,
         save_model=_save_model,
         load_model=_load_model,
@@ -616,7 +536,6 @@ def _completed_at(run: Path, step: str) -> float:
 def test_the_production_bindings_hand_the_fit_step_s_request_to_the_real_fitter() -> None:
     """No stand-in: the modules the run imports are the real ones, and ``fit`` takes the ``FitRequest`` the fit step
     builds, so the step's call cannot drift from the fitter's input."""
-    from sv_pgs import measurement_model
     from all_of_us.config import workspace_bindings
 
     bindings = workspace_bindings()
@@ -644,8 +563,6 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     assert "5010" not in rows and rows["5020"][5] == rows["5021"][5]
     # Second-degree relatives form one family; a pair below the KING second-degree bound does not.
     assert rows["5020"][6] == rows["5021"][6] and rows["5030"][6] != rows["5031"][6]
-    assert summaries["samples"]["calibration_pairs"] == len(TRUTH_OF_SEQUENCING)
-    assert summaries["samples"]["calibration"]["reference_members_left_out"] == summaries["samples"]["calibration"]["relatives_left_out"] == "0"
 
     # The store: typed half manifests, background-corrected imputed codes, long-read hard calls.
     with DosageStore.open(run / "store" / "store") as store:
@@ -672,19 +589,11 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
         assert table.annotations["in_gene"][: len(RECORDS)].tolist() == [0, 1, 1, 1, 1, 1, 0, 0, 0]
         assert table.annotations["in_exon"][: len(RECORDS)].tolist() == [0, 1, 1, 0, 0, 0, 0, 0, 0]
     assert summaries["store"]["background_zeroed"] > 0 and summaries["store"]["no_calls"] == 1
-    # The reported r^2 the measurement model falls back on is the batches' INFO/INFO, not a dosage-variance ratio.
+    # The reported r^2 the measurement model reads is the batches' INFO/INFO, not a dosage-variance ratio.
     np.testing.assert_allclose(np.load(run / "store" / "reported" / "chr21.npy"), [_reported_info(record) for record in range(len(RECORDS))])
 
-    # D*: the imputed halves were rewritten with the measurement's scales; the MANIFEST says so.
-    measurement = np.load(run / "measurement" / "measurement.npz")
-    assert summaries["measurement"]["recalibrated"] and np.any(measurement["scales"] != 1.0)
-    with DosageStore.open(run / "store" / "store", half_indices=[0]) as before, DosageStore.open(run / "measurement" / "store", half_indices=[0]) as after:
-        groups = np.load(run / "samples" / "groups_half0.npy")
-        expected = recalibrated_codes(before.read_codes(0, before.n_variants), groups, measurement["scales"])
-        np.testing.assert_array_equal(after.read_codes(0, after.n_variants), expected)
-        assert after.manifest_attributes["recalibrated"] is True
-    # direct_sv is null here: the step adds no row, and the fit reads the measurement step's store and model.
-    assert summaries["direct_sv"]["direct_rows"] == 0 and summaries["direct_sv"]["store"] == "measurement/store"
+    # direct_sv is null here: the step adds no row, and the fit reads the store and the measurement step's model.
+    assert summaries["direct_sv"]["direct_rows"] == 0 and summaries["direct_sv"]["store"] == "store/store"
     assert summaries["direct_sv"]["measurement_model"] == "measurement/measurement_model.npz" and "direct_sv is null" in summaries["direct_sv"]["gatksv_calls"]
 
     # The fit saw, per arm and trait, the trait's fold training sets and its all-rows set, with no held-out row, no
@@ -710,8 +619,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     }
     assert set(names) == structure | own["atrial_fibrillation"] | own["total_bilirubin"]
     assert summaries["cohort"]["covariates"] == {trait: [name for name in names if name in structure | columns] for trait, columns in own.items()}
-    saved = _MeasurementModel.load(run / "measurement" / "measurement_model.npz")
-    with DosageStore.open(run / "measurement" / "store") as store:
+    saved = measurement_model.MeasurementModel.load(run / "measurement" / "measurement_model.npz")
+    with DosageStore.open(run / "store" / "store") as store:
         structural = np.asarray(store.variant_table.annotations["sv_length"]) >= 50
     # The SNV/indel arm leaves out exactly the structural records (the 52 bp insertion), through a -inf offset.
     assert structural.sum() == len(CHROMOSOMES)
@@ -766,7 +675,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # beta' Sigma beta, Sigma the covariance of the standardized genotypes the all-rows model scores, LD terms included.
     variance = pd.read_csv(run / "effects" / "genetic_variance.tsv", sep="\t")
     assert list(variance.columns) == list(output_tables.GENETIC_VARIANCE.columns)
-    with DosageStore.open(run / "measurement" / "store") as store:
+    with DosageStore.open(run / "store" / "store") as store:
         for trait_index, trait in enumerate(traits):
             observed = np.isfinite(cohort["targets"][:, trait_index])
             fitted = _load_model(run / "fit" / "models" / "with_sv" / trait)
@@ -935,56 +844,15 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     assert (run / "export" / "_COMPLETE.json").is_file()
 
 
-def test_without_truth_calls_the_run_says_so_and_keeps_the_stored_dosages(workspace) -> None:
+def test_without_truth_calls_the_store_holds_the_imputed_halves_alone(workspace) -> None:
     synthetic, client = workspace
     two_threads = dataclasses.replace(BUDGET, cpu_threads=2)
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "truth_calls": None, "imputation_reference_ids": None})
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "truth_calls": None})
     summaries = run_pipeline(config, _bindings(_Recorder(), client), two_threads, through="measurement")
     run = config.run_directory
-    assert summaries["samples"]["calibration_pairs"] == 0 and summaries["store"]["halves"] == ["imputed_dosage", "imputed_dosage"]
-    assert not summaries["measurement"]["recalibrated"] and summaries["measurement"]["store"] == "store/store"
-    certificate = json.loads((run / "measurement" / "certificate.json").read_text())
-    assert all(entry["pairs_supplied"] == 0 and entry["recalibration"].startswith("not applied") for entry in certificate.values())
+    assert summaries["samples"]["truth"] == "absent: no long-read half" and summaries["store"]["halves"] == ["imputed_dosage", "imputed_dosage"]
     rows = (run / "samples" / "rows.tsv").read_text()
     assert "long_read" not in rows and "\n5010\t" in rows
-
-
-def test_the_calibration_pairs_leave_out_the_imputation_reference_and_its_members_close_relatives(workspace) -> None:
-    """7001's genome was in the imputation reference, and 7004 is a first-degree relative of 5004, whose genome was too:
-    both imputed rows are leave-in imputations, so neither calibrates. 7006, only third-degree to 5004, does."""
-    synthetic, client = workspace
-    (synthetic.root / "reference_ids.tsv").write_text("research_id\n7001\n5004\n")
-    with (synthetic.root / "relatedness.tsv").open("a") as handle:
-        handle.write("5004\t7004\t0.25\n7006\t5004\t0.05\n")
-    summaries = run_pipeline(WorkspaceConfig.from_mapping(synthetic.raw), _bindings(_Recorder(), client), BUDGET, through="samples")
-    record = json.loads((Path(synthetic.raw["run_directory"]) / "samples" / "samples.json").read_text())
-    # The store still gathers every pair's codes; the measurement model is fitted on the others.
-    assert len(record["calibration_pairs"]) == len(TRUTH_OF_SEQUENCING)
-    assert {record["calibration_pairs"][position][0] for position in record["calibrating"]} == {"7002", "7003", "7005", "7006"}
-    account = summaries["samples"]["calibration"]
-    assert summaries["samples"]["calibration_pairs"] == 4 and account["reference_overlap"].startswith("checked")
-    # The list states the panel; the run cannot see which genomes the imputation read, and says so.
-    assert "cannot verify" in account["reference_overlap"]
-    # One member and one relative: a count of 1 to 20 is never written.
-    assert account["reference_members_left_out"] == account["relatives_left_out"] == "1-20 (suppressed)"
-
-
-def test_with_truth_calls_and_no_reference_list_no_pair_calibrates_and_the_run_says_why(workspace) -> None:
-    """Without the reference list, whether a truth person's imputed row is a leave-in imputation is unchecked, so the
-    measurement model takes its no-truth form. The list, once given, recalibrates without rebuilding the store."""
-    synthetic, client = workspace
-    unchecked = WorkspaceConfig.from_mapping({**synthetic.raw, "imputation_reference_ids": None})
-    summaries = run_pipeline(unchecked, _bindings(_Recorder(), client), BUDGET, through="measurement")
-    run = unchecked.run_directory
-    account = summaries["samples"]["calibration"]
-    assert summaries["samples"]["calibration_pairs"] == 0 and account["reference_overlap"].startswith("unchecked")
-    assert account["pairs_withheld"] == "1-20 (suppressed)" and summaries["store"]["halves"][-1] == "long_read_calls"
-    assert not summaries["measurement"]["recalibrated"] and summaries["measurement"]["calibration"] == account
-    certificate = json.loads((run / "measurement" / "certificate.json").read_text())
-    assert all(entry["pairs_supplied"] == 0 and entry["calibration"] == account for entry in certificate.values())
-    stored = _completed_at(run, "store")
-    summaries = run_pipeline(WorkspaceConfig.from_mapping(synthetic.raw), _bindings(_Recorder(), client), BUDGET, through="measurement")
-    assert summaries["measurement"]["recalibrated"] and _completed_at(run, "store") == stored
 
 
 def _store_research_ids() -> list[str]:
@@ -1012,12 +880,11 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
     assert direct["pairs_in_conflict"] == 0
     assert direct["reliability_rules"]["hard_call"] == 3 * len(CHROMOSOMES) and direct["reliability_rules"]["copy_number_quality"] == len(CHROMOSOMES)
     certificate = json.loads((run / "direct_sv" / "certificate.json").read_text())
-    assert certificate["uncalibrated_records"] == direct["direct_rows"]
     assert "hard-call ALT count" in certificate["reliability_source"] and "CNQ" in certificate["reliability_source"]
 
     store_ids = _store_research_ids()
     parity = np.array([int(person) % 2 for person in store_ids])
-    with DosageStore.open(run / "measurement" / "store") as before, DosageStore.open(run / "direct_sv" / "store") as after:
+    with DosageStore.open(run / "store" / "store") as before, DosageStore.open(run / "direct_sv" / "store") as after:
         table = after.variant_table
         assert after.n_variants == before.n_variants + direct["direct_rows"]
         assert after.manifest_attributes["direct_calls"]["rows"] == direct["direct_rows"]
@@ -1079,8 +946,8 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
                 assert reported[row] == pytest.approx(expected)
 
     # snv_indel leaves every direct row out, the 40 bp duplication included; with_sv fits them.
-    model = _MeasurementModel.load(run / "direct_sv" / "measurement_model.npz")
-    imputed_model = _MeasurementModel.load(run / "measurement" / "measurement_model.npz")
+    model = measurement_model.MeasurementModel.load(run / "direct_sv" / "measurement_model.npz")
+    imputed_model = measurement_model.MeasurementModel.load(run / "measurement" / "measurement_model.npz")
     np.testing.assert_array_equal(model.log_reliability[~is_direct], imputed_model.log_reliability)
     assert np.all(np.isfinite(model.log_reliability[is_direct]))
     arms = set()
@@ -1113,7 +980,7 @@ def test_a_null_direct_sv_adds_no_row_and_says_so(fitting) -> None:
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": None})
     summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
     direct = summaries["direct_sv"]
-    assert direct["direct_rows"] == 0 and direct["store"] == summaries["measurement"]["store"]
+    assert direct["direct_rows"] == 0 and direct["store"] == "store/store"
     assert direct["measurement_model"] == "measurement/measurement_model.npz" and "direct_sv is null" in direct["gatksv_calls"]
     certificate = json.loads((config.run_directory / "direct_sv" / "certificate.json").read_text())
     assert certificate["gatksv_calls"] == direct["gatksv_calls"] and not (config.run_directory / "direct_sv" / "store").exists()
@@ -1381,11 +1248,8 @@ def test_the_config_names_every_key_and_canonical_phenotypes(workspace) -> None:
     # A missing gene_annotation says which public file to point it at.
     with pytest.raises(ValueError, match=r"gencode\.v38\.basic\.annotation\.gtf\.gz"):
         WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "gene_annotation"})
-    with pytest.raises(ValueError, match="reference panel"):
-        WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "imputation_reference_ids"})
-    # The reference list is read only for the truth calls' calibration pairs.
-    with pytest.raises(ValueError, match="imputation_reference_ids"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "truth_calls": None})
+    with pytest.raises(ValueError, match=r"unknown keys \['no_such_key'\]"):
+        WorkspaceConfig.from_mapping({**synthetic.raw, "no_such_key": None})
     with pytest.raises(ValueError, match="canonical name"):
         WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": ["afib"]})
 
@@ -1693,13 +1557,11 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
         "chromosomes": chromosomes,
         "halves": [(half.label, half.batches, [fingerprint(half.path(chromosome, batch)) for chromosome in chromosomes for batch in half.batches]) for half in config.imputed_halves],
         "truth": [fingerprint(config.truth_path(chromosome)) for chromosome in chromosomes],
-        "imputation_reference_ids": whole(config.imputation_reference_ids),
         "crosswalk": (whole(config.crosswalk), config.crosswalk_columns),
         "ancestry": whole(config.ancestry),
         "relatedness": (whole(config.relatedness), config.relatedness_columns),
         "folds": (config.fold_count, config.seed),
     }
-    assert samples_inputs(dataclasses.replace(config, imputation_reference_ids=None))["imputation_reference_ids"] is None
     monkeypatch.setattr(store_step, "_store_sample_layout", lambda _config: "the samples step's layout")
     assert store_inputs(config) == {
         "input": "popped",
@@ -1722,7 +1584,7 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
     # Each batch of identities has its timing line: which identity, its files and its slowest file's seconds.
     timed = [line.split("timing: ", 1)[1].split() for line in capsys.readouterr().err.splitlines() if "timing: " in line]
     assert timed and all(fields[2] == "s" and fields[3].startswith("files=") and fields[4].startswith("slowest=") for fields in timed)
-    assert timed[0][:1] + timed[0][3:4] == ["bytes_digest", "files=4"]
+    assert timed[0][:1] + timed[0][3:4] == ["bytes_digest", "files=3"]
     assert {fields[0] for fields in timed} == {"bytes_digest", "genotype_file_fingerprint"}
     # Whole 256 KiB pieces, a part piece and no piece at all.
     generator = np.random.default_rng(5)
