@@ -45,8 +45,8 @@ def test_a_sweeps_uniforms_are_philoxs_words_at_the_member_and_the_sweep():
     assert sweep_uniforms(ids[:0], 0, (0, 0))[0].shape == (0,)
 
 
-def _law(rows: int = 97, draws: int = 13) -> SweepDraws:
-    generator = np.random.default_rng(1)
+def _law(rows: int = 97, draws: int = 13, seed: int = 1) -> SweepDraws:
+    generator = np.random.default_rng(seed)
     return SweepDraws(
         class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows), log_density=np.log(np.full((2, 9), 1.0 / 9.0)),
         log_variance_grid=np.linspace(-7.0, 1.0, 9),

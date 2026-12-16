@@ -17,7 +17,7 @@ from tests.test_fit_model import _budget, _certificate
 def _fit(seed):
     rng = np.random.default_rng(seed)
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rows=3, draws=8, seed=seed),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return stage2_wiring._ModelFit(

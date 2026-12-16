@@ -1,4 +1,5 @@
 """Executable regressions for the October readiness review; all inputs are synthetic."""
+import dataclasses
 from types import SimpleNamespace
 import os
 
@@ -27,9 +28,9 @@ def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restor
 
 def test_effect_uncertainty_is_centered_on_the_known_mean():
     model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]),
-                            coefficients=np.array([1.]), posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
+                            coefficients=np.array([1.]), posterior_draws=dataclasses.replace(normal_law(np.zeros(1), np.ones(1), 2), values=np.array([[1.25, 1.75]], dtype=np.float32)))
     effects = variant_effects(model, np.array([127]), 1 << 20)
-    np.testing.assert_allclose(effects.standard_deviation, [np.hypot(.01, .02)])
+    np.testing.assert_allclose(effects.standard_deviation, [np.sqrt((.25**2 + .75**2) / 2)])
 
 
 def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles():

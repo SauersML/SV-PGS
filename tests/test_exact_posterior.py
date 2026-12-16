@@ -5,6 +5,7 @@ import dataclasses
 import itertools
 
 import numpy as np
+import pytest
 from scipy.special import expit, log_expit, logsumexp
 
 from benchmarks.gibbs import log_evidence, sample

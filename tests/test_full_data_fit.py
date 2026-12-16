@@ -156,12 +156,12 @@ def _mean_field_fit(tmp_path: Path):
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
 
-    def fit(**continuation):
+    def fit(by=fit_full_data, **continuation):
         gaussian = DualGaussian(
             source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
-        return fit_full_data(
+        return by(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
         )
 
@@ -169,12 +169,14 @@ def _mean_field_fit(tmp_path: Path):
 
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path) -> None:
-    """An earlier fit's state as the start (``stage2_wiring``: a band-route fit's, a lattice check's): continued from a converged
-    fit's hyperparameters, noise and fixed point, the fit reaches the same fixed point, to the draws' resolution, in at
-    most 10 sweeps, where the cold fit took dozens."""
+    """An earlier fit's state as the start (``EmpiricalBayesFit.continuation``: a band-route fit's, a lattice check's): continued from
+    a converged fit's hyperparameters, noise and fixed point, not from its sweeps' mean, the fit reaches the same fixed point, to
+    the draws' resolution, in at most 10 sweeps, where the cold fit took dozens."""
+    from sv_pgs.full_data_fit import fit_empirical_bayes
+
     fit = _mean_field_fit(tmp_path)
-    cold = fit()
-    warm = fit(starts=list(cold.hyperparameters), start_noise=np.asarray(cold.noise_variance, dtype=np.float64), start_mean=cold.member_mean)
+    learned = fit(by=fit_empirical_bayes)
+    cold, warm = learned.sample([0]), fit(**learned.continuation())
     print(f"cold fit {cold.certificate.passes} sweeps, continued from its own fixed point {warm.certificate.passes}")
     assert warm.certificate.passes <= 10 < cold.certificate.passes
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
