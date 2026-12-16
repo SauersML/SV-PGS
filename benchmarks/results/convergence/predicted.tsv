@@ -1,0 +1,10 @@
+quantity	people	expected	low	high
+fits that converge, of 24 traits with a signal	10000	14	8	19
+fits that converge, of 24 traits with a signal	30000	10	4	16
+fits that converge, of 24 traits with a signal	99999	4	0	10
+fits that run away, of 24 traits with a signal	10000	4	1	8
+fits that run away, of 24 traits with a signal	30000	2	0	5
+fits that run away, of 24 traits with a signal	99999	1	0	4
+fits that converge, of 3 traits without a signal	10000	2	0	3
+fits that converge, of 3 traits without a signal	30000	1	0	3
+fits that converge, of 3 traits without a signal	99999	1	0	3

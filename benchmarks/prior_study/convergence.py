@@ -1,11 +1,16 @@
-"""The ten fits that ran away, fitted again: does the search of the learned prior settle?
+"""Does the search of the learned prior settle? On ten traits where it ran away, and on fresh ones.
 
     uv run python -m benchmarks.prior_study.convergence FOLDER
+    uv run python -m benchmarks.prior_study.convergence FOLDER --people 10000 --hours 1
 
-Fetches the public files, builds the cohort ``small`` (10,000 records), draws the traits, and fits the ten cases with 5,000
+**The ten.** Fetches the public files, builds the cohort ``small`` (10,000 records), draws the traits, and fits the ten cases with 5,000
 people. Beside them stand, for the same traits, the exact posterior under one Gaussian (``exact_gaussian``) and the variance
 where one Gaussian's evidence bound is highest (``highest_bound``, no fit). Writes FOLDER/fits.tsv in the form of
 benchmarks/results/convergence/fits.tsv, prints a line per case, and ends with status 1 unless all ten converge in place.
+
+**Fresh traits** (``--people``). FRESH in the cohort ``wide``: the same traits at every number of people, none of them looked
+at before. They say how often a fit converges, runs away, or is cut off after ``--hours``. ``--seeds`` splits them over
+several runs; a run over all of them collects the results that are there.
 Results are kept by commit, and only those of an engine without uncommitted changes are used again.
 """
 
@@ -21,11 +26,13 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
 
+from benchmarks import summarize
 from benchmarks.prior_study import arms
 from benchmarks.prior_study import cohort as cohorts
 from benchmarks.prior_study.bound import best_bounds
@@ -38,13 +45,16 @@ CASES = (
 )
 """Arm, scenario, heritability and seed. Chosen because they ran away at an older commit although the exact fit finds a
 signal in the same data: they say whether it still happens, not how often."""
+FRESH_SEEDS = (5, 6, 7)
+FRESH = (*((scenario, heritability) for scenario in ("infinitesimal", "sparse", "annotated", "wrong") for heritability in (0.007, 0.05)), ("null", 0.007))
+"""With each of FRESH_SEEDS 24 traits with a signal and 3 without."""
 FIELDS = (
     "scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores",
     "commit", "tool", "python", "processor", "note", "true_variance", "learned_variance", "coverage", "last_stage_certified", "ran_away", "bound_rise",
 )
 """``variance``: of the genetic values, summed over the records. ``bound_rise``: of ``highest_bound``, over no effects, in nats."""
-FIT_THREADS = 4
-FIT_MEMORY = 8_000_000_000
+COUNTS = ("fits", "converged", "ran_away", "ran_away_with_the_last_stage_certified", "cut_off", "without_a_result")
+SUMMARY = ("commit", "people", "records", "traits", "method", *COUNTS)
 
 
 def processor_name() -> str:
@@ -85,13 +95,28 @@ def fit_row(record: dict, commit: str, python: str, processor: str) -> dict:
     notes = [f"seconds for {together} traits together"] * (together > 1) + ["no result"] * bool(record.get("failed")) + [ending(stages)] * bool(set(stages) - {"certified"})
     return {
         "scenario": scenario, "heritability": heritability.removeprefix("h"), "seed": seed.removeprefix("s"), "trained": record.get("train_group", "all"),
-        "people": record["train_count"], "records": record.get("records") or "", "variants": "all", "method": record["arm"], "scored": "all",
+        "people": record["train_count"], "records": record["records"], "variants": "all", "method": record["arm"], "scored": "all",
         "r2": "" if record.get("failed") else number(record["r2"]), "slope": number(record.get("slope")), "converged": "yes" if record["converged"] else "no",
         "seconds": f"{record['fit_seconds']:.0f}", "peak_gb": number(record.get("peak_rss_gb")), "cores": record.get("cores", ""), "commit": commit, "tool": "exact_reml.py" if record["arm"] == "exact_gaussian" else "SV-PGS",
         "python": python, "processor": processor, "note": "; ".join(notes),
         "true_variance": number(variance.get("true")), "learned_variance": number(variance.get("learned")), "coverage": number(record.get("coverage")),
         "last_stage_certified": ("yes" if stages[-1] == "certified" else "no") if stages else "", "ran_away": "" if not variance else "yes" if ran_away(record) else "no",
     }
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: how the fits of each method ended, by commit, number of people and kind of trait."""
+    kinds: dict[tuple[str, ...], Counter] = {}
+    for row in summarize.read_table(folder / "fits.tsv", FIELDS):
+        if row["method"] == "highest_bound":
+            continue
+        traits = "yes/no" if row["scenario"].startswith("binary") else "without a signal" if row["scenario"] == "null" else "with a signal"
+        ran = row["ran_away"] == "yes"
+        kinds.setdefault((row["commit"][:8], row["people"], row["records"], traits, row["method"]), Counter()).update({
+            "fits": 1, "converged": row["converged"] == "yes", "ran_away": ran, "ran_away_with_the_last_stage_certified": ran and row["last_stage_certified"] == "yes",
+            "cut_off": "cut off" in row["note"], "without_a_result": not row["learned_variance"],
+        })
+    return {"summary.tsv": summarize.table_text(SUMMARY, [dict(zip(SUMMARY, kind)) | {name: count[name] for name in COUNTS} for kind, count in kinds.items()])}
 
 
 def bound_rows(cohort: Path, names: list[str]) -> list[dict]:
@@ -125,48 +150,67 @@ def engine_commit() -> tuple[str, bool]:
     return git("rev-parse", "HEAD"), bool(git("status", "--porcelain", "--", "sv_pgs", "benchmarks", "uv.lock"))
 
 
-def fit(cohort: Path, out: Path, case: tuple[str, str, float, int], again: bool) -> dict:
-    """One fit in a process of its own, with the threads and the memory of the recorded ones. A fit that ends with an error
-    is a result too."""
+def fit(cohort: Path, out: Path, case: tuple[str, str, float, int], people: int, again: bool, args: argparse.Namespace) -> dict:
+    """One fit in a process of its own. A fit that is cut off or ends with an error is a result too."""
     arm, scenario, heritability, seed = case
     name, started = f"{scenario}_h{heritability}_s{seed}", time.time()
-    path = out / f"{arm}_truth_all_n{TRAIN}" / name / "result.json"
-    if again or not path.exists():
-        environment = os.environ | {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": str(FIT_THREADS), "RUNQ_MEM_BYTES": str(FIT_MEMORY)}
-        options = ["--train", str(TRAIN), "--scenarios", scenario, "--heritabilities", str(heritability), "--seeds", str(seed), "--out", str(out)]
-        with open(out / f"{arm}-{name}.log", "w") as log:
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.prior_study.arms", "fit", "--cohort", str(cohort), "--arm", arm, *options], env=environment, stdout=log, stderr=log)
-        if ended.returncode:
-            return {"arm": arm, "scenario": name, "train_count": TRAIN, "r2": 0.0, "failed": True, "converged": False, "fit_seconds": time.time() - started, "stages": [f"error: see {log.name}"]}
-    return json.loads(path.read_text()) | {"cores": FIT_THREADS}
+    path = out / f"{arm}_truth_all_n{people}" / name / "result.json"
+    if path.exists() and not again:
+        return json.loads(path.read_text()) | {"cores": args.threads}
+    environment = os.environ | {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "NUMBA_NUM_THREADS": str(args.threads), "RUNQ_MEM_BYTES": str(round(args.memory * 1e9))}
+    options = ["--train", str(people), "--scenarios", scenario, "--heritabilities", str(heritability), "--seeds", str(seed), "--out", str(out)]
+    failed = {"arm": arm, "scenario": name, "train_count": people, "records": int(np.load(cohort / "variants.npz")["pos"].size), "r2": 0.0, "failed": True, "converged": False, "cores": args.threads}
+    with open(out / f"{arm}-{name}-n{people}.log", "w") as log:
+        try:
+            subprocess.run([sys.executable, "-m", "benchmarks.prior_study.arms", "fit", "--cohort", str(cohort), "--arm", arm, *options], env=environment, stdout=log, stderr=log, timeout=args.hours * 3600.0, check=True)
+        except subprocess.TimeoutExpired:
+            record = failed | {"fit_seconds": args.hours * 3600.0, "stages": [f"cut off after {args.hours:g} h"]}
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(record))
+        except subprocess.CalledProcessError:
+            return failed | {"fit_seconds": time.time() - started, "stages": [f"error: see {log.name}"]}
+    return json.loads(path.read_text()) | {"cores": args.threads}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--jobs", type=int, default=max(len(os.sched_getaffinity(0)) // FIT_THREADS, 1), help="fits at a time, each with 4 threads and up to 3 GB")
+    parser.add_argument("--people", type=int, help="fit the fresh traits with this many people instead of the ten cases")
+    parser.add_argument("--seeds", type=int, nargs="+", choices=FRESH_SEEDS, default=FRESH_SEEDS, help="of the fresh traits")
+    parser.add_argument("--hours", type=float, default=1.0, help="a fit is cut off after this")
+    parser.add_argument("--threads", type=int, default=4, help="of a fit")
+    parser.add_argument("--memory", type=float, default=8.0, help="a fit's budget in GB")
+    parser.add_argument("--jobs", type=int, help="fits at a time; as many as the processors allow without it")
     args = parser.parse_args()
     commit, changed = engine_commit()
-    cohort, out = cohorts.build("small", args.folder), args.folder / "results" / (commit[:8] + "-changed" * changed)
+    if args.people is None:
+        cases, name, people, draw = list(CASES), "small", TRAIN, []
+        cases += [("exact_gaussian", *trait) for trait in sorted({case[1:] for case in CASES})]
+    else:
+        cases, name, people = [("full", *trait, seed) for seed in args.seeds for trait in FRESH], "wide", args.people
+        draw = ["--first", str(min(FRESH_SEEDS)), "--seeds", str(len(FRESH_SEEDS))]
+    cohort, out = cohorts.build(name, args.folder), args.folder / "results" / (commit[:8] + "-changed" * changed)
     out.mkdir(parents=True, exist_ok=True)
-    traits = sorted({case[1:] for case in CASES})
-    if not all((cohort / "study" / f"{scenario}_h{heritability}_s{seed}" / "truth.npz").exists() for scenario, heritability, seed in traits):
-        subprocess.run([sys.executable, "-m", "benchmarks.prior_study.traits", "--cohort", str(cohort), "--scenarios", *sorted({trait[0] for trait in traits})], check=True)
-    with ThreadPoolExecutor(args.jobs) as pool:
-        records = list(pool.map(lambda case: fit(cohort, out, case, changed), [*CASES, *(("exact_gaussian", *trait) for trait in traits)]))
+    if not all((cohort / "study" / f"{scenario}_h{heritability}_s{seed}" / "truth.npz").exists() for _arm, scenario, heritability, seed in cases):
+        subprocess.run([sys.executable, "-m", "benchmarks.prior_study.traits", "--cohort", str(cohort), *draw, "--scenarios", *sorted({case[1] for case in cases})], check=True)
+    with ThreadPoolExecutor(args.jobs or max(len(os.sched_getaffinity(0)) // args.threads, 1)) as pool:
+        records = list(pool.map(lambda case: fit(cohort, out, case, people, changed, args), cases))
     ran = {"commit": commit + "-changed" * changed, "python": platform.python_version(), "processor": processor_name()}
-    exact = {record["scenario"]: record for record in records[len(CASES):]}
-    bounds = [row | ran | {"true_variance": number(exact[name]["variance"]["true"])} for name, row in zip(exact, bound_rows(cohort, list(exact)))]
-    write_rows(args.folder / "fits.tsv", [fit_row(record, **ran) for record in records] + bounds)
-    for record in records[:len(CASES)]:
-        beside = exact[record["scenario"]]
+    rows, learned = [fit_row(record, **ran) for record in records], [record for record in records if record["arm"] != "exact_gaussian"]
+    exact = {record["scenario"]: record for record in records if record["arm"] == "exact_gaussian"}
+    if exact:
+        rows += [row | ran | {"true_variance": number(exact[trait]["variance"]["true"])} for trait, row in zip(exact, bound_rows(cohort, list(exact)))]
+    write_rows(args.folder / ("fits.tsv" if args.people is None else f"fits-{people}-{'-'.join(map(str, args.seeds))}.tsv"), rows)
+    for record in learned:
+        beside = exact.get(record["scenario"])
         print(
             f"{record['arm']:12} {record['scenario']:24} {'ran away' if ran_away(record) else 'stayed'}, {'converged' if record['converged'] else 'did not converge'}: "
-            f"r2 {record['r2']:.4f}, learned {times_true(record):.3g} times the true variance; exact fit: r2 {beside['r2']:.4f}, {times_true(beside):.3g} times"
+            f"r2 {record['r2']:.4f}, learned {times_true(record):.3g} times the true variance"
+            + (f"; exact fit: r2 {beside['r2']:.4f}, {times_true(beside):.3g} times" if beside else "")
         )
-    away, open_ended = sum(map(ran_away, records[:len(CASES)])), sum(not record["converged"] for record in records[:len(CASES)])
-    print(f"{away} of {len(CASES)} ran away, {open_ended} did not converge")
-    sys.exit(int(away + open_ended > 0))
+    away, unfinished = sum(map(ran_away, learned)), sum(not record["converged"] for record in learned)
+    print(f"{people} people, {len(learned)} fits: {away} ran away, {unfinished} did not converge")
+    sys.exit(int(away + unfinished > 0))
 
 
 if __name__ == "__main__":
