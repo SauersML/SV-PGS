@@ -98,7 +98,7 @@ from sv_pgs.marginal_variances import (
     window_width,
     window_working_bytes,
 )
-from sv_pgs.mean_field import gibbs_sweep, sweep as host_sweep
+from sv_pgs.mean_field import gibbs_sweeps, sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -139,10 +139,13 @@ fit of three models spent 10,252 sweeps [real], where the chr22 fits that certif
 spent it is refused every new trial, so the loop ends uncertified by its own rules, and the fit returns its best-ELBO
 state with its certificate's outer criterion unmet. The round's empirical Bayes has 75 minutes on its slowest arm at
 about 1 s a sweep (under ~4,000 sweeps a cold fit) [real], the Gibbs sweeps after it included."""
-GIBBS_SETTLING = 20
-GIBBS_AVERAGED = 80
-"""The Gibbs sweeps after a fit (``_FullDataMeanField.gibbs``): the first ones dropped, and the ones averaged, at least the
-draws. On simulated traits in strong LD the accuracy after 100 sweeps was that after 1,600."""
+GIBBS_CHAINS = 8
+GIBBS_SWEEPS = 10
+GIBBS_WIDTH = 512
+GIBBS_SETTLING = 2
+GIBBS_AVERAGED = 8
+"""The Gibbs sweeps after a fit (``_FullDataMeanField.gibbs``): the chains that share each read of the samples, the sweeps
+each makes per read in a piece, the members of a piece, and the reads dropped and averaged."""
 
 
 def stage0_lattice(
@@ -1965,13 +1968,16 @@ class _FullDataMeanField:
         return (self.models, self.root) if metric is None else metric
 
     def _projected(self, tile, local: I64Array, model: int, metric: tuple | None = None) -> F64Array:
-        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered)."""
+        """``_projected_columns`` on the host, F-ordered."""
+        return np.asfortranarray(np.asarray(_host(self._projected_columns(tile, local, model, metric)), dtype=np.float64))
+
+    def _projected_columns(self, tile, local: I64Array, model: int, metric: tuple | None = None) -> Any:
+        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|), where the tile's arrays live."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
         dense = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
         masked = dense * xp.asarray(root[:, model])[:, None]
-        projected = models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
-        return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
+        return models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
 
     def _image(self, coefficients: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected."""
@@ -2796,45 +2802,66 @@ class _FullDataMeanField:
 
     def gibbs(self, model: int, hyperparameters: MixtureHyperparameters, draw_count: int, key: tuple[int, int]) -> tuple[F64Array, np.ndarray]:
         """The posterior mean (members) and ``draw_count`` of its draws (members x K, float32) by Gibbs sweeps
-        (``mean_field.gibbs_sweep``) from this fixed point, at its learned prior, its noise and, for a binary model, its
+        (``mean_field.gibbs_sweeps``) from this fixed point, at its learned prior, its noise and, for a binary model, its
         sites' weights, all held. The product q keeps one of the solutions near-duplicate columns allow; the sweeps
-        average over them. The first ``GIBBS_SETTLING`` sweeps are dropped, the mean is the average of the laws' means over
-        the rest (``averaged_sweeps``), and the draws are the effects after evenly spaced ones of them. The fixed point's
-        own state stays. Every sweep reads the samples, on the band route too.
+        average over them. The fixed point's own state stays.
 
-        A member's numbers in a sweep are a function of ``key``, the member and the sweep alone
-        (``draw_laws.sweep_uniforms``), so no tile size or device changes them."""
+        Every chain starts at the fixed point. A read of the samples takes the pieces in order: each chain's fields
+        c = Xp_b' r, ``GIBBS_SWEEPS`` sweeps on the piece's Gram, r -= Xp_b db. Given the other pieces a piece's law
+        needs no more than its fields and its Gram, so this is Gibbs sampling, with the piece's sweeps in another order.
+        The first ``GIBBS_SETTLING`` reads are dropped, the mean is the average of the laws' means over the rest
+        (``averaged_reads``), and the draws are the chains' effects after evenly spaced ones of them.
+
+        A member's numbers in a sweep are a function of ``key``, the member, the chain and the sweep alone
+        (``draw_laws.sweep_uniforms``)."""
         started = time.perf_counter()
-        averaged = averaged_sweeps(draw_count)
-        prior = self.prior
+        xp, prior = self.gaussian.array_module, self.prior
+        averaged = averaged_reads(draw_count)
         log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
         scales = log_scale(prior, hyperparameters.coefficients)
         noise = float(self.noise[model])
-        effect = self.mean[:, model].copy()
-        residual = np.ascontiguousarray(self.projected_targets[model] - self._image(effect[:, None], model)[:, 0])
-        total = np.zeros_like(effect)
-        draws = np.empty((effect.shape[0], draw_count), dtype=np.float32)
-        kept = {GIBBS_SETTLING + (draw + 1) * averaged // draw_count - 1: draw for draw in range(draw_count)}
-        for index in range(GIBBS_SETTLING + averaged):
-            for tile, rows, local in self._member_pieces():
-                projected = np.asfortranarray(self._projected(tile, local, model) * self.sign[rows][None, :])
+        effect = np.tile(self.mean[:, model], (GIBBS_CHAINS, 1))
+        start = self.projected_targets[model] - self._image(self.mean[:, model, None], model)[:, 0]
+        residual = xp.asarray(np.tile(start[:, None], (1, GIBBS_CHAINS)))
+        total = np.zeros(effect.shape[1])
+        draws = np.empty((effect.shape[1], draw_count), dtype=np.float32)
+        # Each draw's (read, chain) among the averaged reads' chains, evenly spaced.
+        kept = [divmod((draw + 1) * averaged * GIBBS_CHAINS // draw_count - 1, GIBBS_CHAINS) for draw in range(draw_count)]
+        width = min(GIBBS_WIDTH, max(1, self.working_bytes // (2 * self.sample_count * _FLOAT_BYTES)))
+        gram_bytes = np.dtype(np.float32).itemsize * width * effect.shape[1]
+        lease = None if self._broker is None else self._broker.reserve(HOST, gram_bytes + draws.nbytes, "the Gibbs sweeps' Grams and draws")
+        grams: list[np.ndarray] = []
+        for read in range(GIBBS_SETTLING + averaged):
+            for piece, (tile, rows, local) in enumerate(self._member_pieces(width)):
+                projected = self._projected_columns(tile, local, model) * xp.asarray(self.sign[rows])[None, :]
+                if read == 0:
+                    grams.append(np.asarray(_host(projected.T @ projected), dtype=np.float32))
                 log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_node_variance)
-                node, normal = sweep_uniforms(rows.astype(np.uint64), index, key)
-                order = np.arange(rows.shape[0], dtype=np.int64)
-                piece, law_mean = np.ascontiguousarray(effect[rows]), np.empty(rows.shape[0])
-                gibbs_sweep(
-                    projected, np.ascontiguousarray(self.member_squares[rows, model]), order, self.class_index[rows], log_density, node_variance,
-                    log_node_variance, noise, piece, residual, law_mean, node, ndtri(normal), order,
+                first = read * GIBBS_SWEEPS * GIBBS_CHAINS
+                uniform = np.empty((2, GIBBS_CHAINS, GIBBS_SWEEPS, rows.shape[0]))
+                for chain in range(GIBBS_CHAINS):
+                    for index in range(GIBBS_SWEEPS):
+                        uniform[:, chain, index] = sweep_uniforms(rows.astype(np.uint64), first + index * GIBBS_CHAINS + chain, key)
+                field = np.ascontiguousarray(_host(residual.T @ projected))
+                before, law_sum = effect[:, rows], np.zeros((GIBBS_CHAINS, rows.shape[0]))
+                after = before.copy()
+                gibbs_sweeps(
+                    grams[piece], np.ascontiguousarray(self.member_squares[rows, model]), self.class_index[rows], log_density, node_variance, log_node_variance,
+                    noise, after, field, law_sum, uniform[0], ndtri(uniform[1]),
                 )
-                effect[rows] = piece
-                if index >= GIBBS_SETTLING:
-                    total[rows] += law_mean
-            if index in kept:
-                draws[:, kept[index]] = effect
-        timing("gibbs_sweeps", time.perf_counter() - started, model=model, sweeps=GIBBS_SETTLING + averaged)
-        return total / averaged, draws
+                effect[:, rows] = after
+                residual -= projected @ xp.asarray((after - before).T)
+                if read >= GIBBS_SETTLING:
+                    total[rows] += law_sum.sum(axis=0)
+            for draw, (at, chain) in enumerate(kept):
+                if at == read - GIBBS_SETTLING:
+                    draws[:, draw] = effect[chain]
+        if lease is not None:
+            lease.release()
+        timing("gibbs_sweeps", time.perf_counter() - started, model=model, reads=GIBBS_SETTLING + averaged)
+        return total / (averaged * GIBBS_CHAINS * GIBBS_SWEEPS), draws
 
 
 class _GramMeanField(_FullDataMeanField):
@@ -3117,9 +3144,9 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit
     return fits
 
 
-def averaged_sweeps(draw_count: int) -> int:
-    """The Gibbs sweeps a scoring model's mean averages, each draw after one of its own."""
-    return max(GIBBS_AVERAGED, int(draw_count))
+def averaged_reads(draw_count: int) -> int:
+    """The reads whose sweeps ``gibbs`` averages: enough for every draw to be another chain's or another read's."""
+    return max(GIBBS_AVERAGED, -(-int(draw_count) // GIBBS_CHAINS))
 
 
 def fit_full_data(
@@ -3369,7 +3396,7 @@ def fit_full_data(
             outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (budget_unresolved == 0),
             restored_best=restored,
             budget_unresolved=budget_unresolved,
-            averaged_sweeps=np.full(model_count, 0 if mean_field is None else averaged_sweeps(draw_count), dtype=np.int64),
+            averaged_sweeps=np.full(model_count, 0 if mean_field is None else averaged_reads(draw_count) * GIBBS_CHAINS * GIBBS_SWEEPS, dtype=np.int64),
             state_digest=digests,
             far_field=far_field,
             far_field_scale=far_field_scale,

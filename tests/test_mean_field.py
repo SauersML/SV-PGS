@@ -4,7 +4,7 @@ own components, no sweep lowers the ELBO, and a Gibbs sweep moves each effect to
 import numpy as np
 import pytest
 
-from sv_pgs.mean_field import gibbs_sweep, sweep
+from sv_pgs.mean_field import gibbs_sweeps, sweep
 from sv_pgs.scale_mixture_ep import _components
 
 
@@ -70,26 +70,28 @@ def test_the_compiled_sweep_keeps_the_overflow_limit_of_a_finite_log_variance():
     assert variance[0] == 1.0
 
 
-def test_a_gibbs_sweep_moves_each_effect_to_the_draw_its_two_numbers_pick():
+def test_the_gibbs_sweeps_move_each_effect_to_the_draw_its_two_numbers_pick():
     design, target, members, class_index, grid, log_density, scales = _problem(tied=True)
-    squares, noise, count = np.sum(design**2, axis=0), 0.8, members.shape[0]
+    columns = design[:, members]
+    squares, noise, count, chains, sweeps = np.sum(columns**2, axis=0), 0.8, members.shape[0], 3, 4
     log_node_variance = scales[:, None] + grid[None, :]
     rng = np.random.default_rng(8)
-    effect, expected = np.zeros(count), np.zeros(count)
-    residual, law_mean = target.copy(), np.zeros(count)
-    order = np.arange(count)
-    for _pass in range(4):
-        uniform, normal = rng.random(count), rng.standard_normal(count)
-        gibbs_sweep(
-            design, squares, members, class_index, log_density, np.exp(log_node_variance), log_node_variance, noise, effect, residual, law_mean,
-            uniform, normal, order,
-        )
-        for member in order:
-            column, omega = design[:, members[member]], squares[members[member]] / noise
-            h = column @ (target - design[:, members] @ expected + column * expected[member]) / noise
-            terms = _components(log_density[class_index[member]], scales[[member]], grid, np.array([omega]), np.array([h]))
-            weights, conditional = terms.responsibility[0], terms.conditional_variance[0]
-            node = min(int(np.sum(np.cumsum(weights) < uniform[member])), grid.size - 1)
-            expected[member] = h * conditional[node] + np.sqrt(conditional[node]) * normal[member]
-            np.testing.assert_allclose([law_mean[member], effect[member]], [weights @ (h * conditional), expected[member]], rtol=1e-8, atol=1e-12)
-        np.testing.assert_allclose(residual, target - design[:, members] @ effect, atol=1e-10)
+    uniform, normal = rng.random((chains, sweeps, count)), rng.standard_normal((chains, sweeps, count))
+    effect, field, law_sum = np.zeros((chains, count)), np.tile(target @ columns, (chains, 1)), np.zeros((chains, count))
+    gibbs_sweeps(
+        columns.T @ columns, squares, class_index, log_density, np.exp(log_node_variance), log_node_variance, noise, effect, field, law_sum, uniform, normal,
+    )
+    for chain in range(chains):
+        expected, means = np.zeros(count), np.zeros(count)
+        for index in range(sweeps):
+            for member in range(count):
+                column, omega = columns[:, member], squares[member] / noise
+                h = column @ (target - columns @ expected + column * expected[member]) / noise
+                terms = _components(log_density[class_index[member]], scales[[member]], grid, np.array([omega]), np.array([h]))
+                weights, conditional = terms.responsibility[0], terms.conditional_variance[0]
+                node = min(int(np.sum(np.cumsum(weights) < uniform[chain, index, member])), grid.size - 1)
+                expected[member] = h * conditional[node] + np.sqrt(conditional[node]) * normal[chain, index, member]
+                means[member] += weights @ (h * conditional)
+        np.testing.assert_allclose(effect[chain], expected, rtol=1e-7, atol=1e-11)
+        np.testing.assert_allclose(law_sum[chain], means, rtol=1e-7, atol=1e-11)
+        np.testing.assert_allclose(field[chain], columns.T @ (target - columns @ expected), atol=1e-8)

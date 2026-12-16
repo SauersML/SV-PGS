@@ -104,39 +104,37 @@ def sweep(design, squares, members, class_index, log_density, node_variance, log
     return divergence, weighted_variance, residual_square, sizes
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def gibbs_sweep(design, squares, members, class_index, log_density, node_variance, log_node_variance, noise, effect, residual, law_mean, uniform, normal, order):
-    """One Gibbs sweep over the members in ``order``, in place: ``sweep`` with each effect moved to a draw from its law
-    given all the others (``tilted_law``), not to that law's mean, so its stationary law is the posterior itself at this
-    prior and noise. ``effect`` holds the drawn effects, ``residual`` y_P - Xp effect and ``law_mean`` each law's mean,
-    whose average over sweeps estimates the posterior mean with less noise than the draws' own.
+@numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
+def gibbs_sweeps(gram, squares, class_index, log_density, node_variance, log_node_variance, noise, effect, field, law_sum, uniform, normal):
+    """Gibbs sweeps over a piece's members in order, in place, each chain on its own: ``sweep`` with each effect moved to a
+    draw from its law given all the others (``tilted_law``), not to that law's mean, so the stationary law is the posterior
+    itself at this prior and noise, given the other pieces' effects. ``effect`` and ``field``, x_j' (y_P - Xp effect), are
+    chains x members, ``gram`` is Xp' Xp of the members, and ``law_sum`` adds up each law's mean, whose average over the
+    sweeps estimates the posterior mean with less noise than the draws' own.
 
-    ``uniform[j]`` picks member j's node (the first whose cumulative weight reaches it, capped at the last) and
-    ``normal[j]`` its value there, N(h c, c)."""
+    ``uniform`` (chains x sweeps x members) picks a member's node, the first whose cumulative weight reaches it, capped at
+    the last, and ``normal`` its value there, N(h c, c)."""
     node_count = node_variance.shape[1]
-    log_weights = np.empty(node_count)
-    conditional = np.empty(node_count)
-    for member in order:
-        group = members[member]
-        projection = 0.0
-        for sample in range(design.shape[0]):
-            projection += design[sample, group] * residual[sample]
-        old = effect[member]
-        h = (projection + squares[group] * old) / noise
-        law_mean[member] = tilted_law(
-            h, squares[group] / noise, class_index[member], member, log_density, node_variance, log_node_variance, log_weights, conditional,
-        )[1]
-        total = 0.0
-        for node in range(node_count):
-            total += log_weights[node]
-        reach = uniform[member] * total
-        chosen = 0
-        cumulative = log_weights[0]
-        while cumulative < reach and chosen < node_count - 1:
-            chosen += 1
-            cumulative += log_weights[chosen]
-        effect[member] = h * conditional[chosen] + np.sqrt(conditional[chosen]) * normal[member]
-        step = effect[member] - old
-        if step != 0.0:
-            for sample in range(design.shape[0]):
-                residual[sample] -= design[sample, group] * step
+    for chain in numba.prange(effect.shape[0]):
+        log_weights = np.empty(node_count)
+        conditional = np.empty(node_count)
+        for index in range(uniform.shape[1]):
+            for member in range(effect.shape[1]):
+                old = effect[chain, member]
+                h = (field[chain, member] + squares[member] * old) / noise
+                law_sum[chain, member] += tilted_law(
+                    h, squares[member] / noise, class_index[member], member, log_density, node_variance, log_node_variance, log_weights, conditional,
+                )[1]
+                total = 0.0
+                for node in range(node_count):
+                    total += log_weights[node]
+                reach = uniform[chain, index, member] * total
+                chosen = 0
+                cumulative = log_weights[0]
+                while cumulative < reach and chosen < node_count - 1:
+                    chosen += 1
+                    cumulative += log_weights[chosen]
+                effect[chain, member] = h * conditional[chosen] + np.sqrt(conditional[chosen]) * normal[chain, index, member]
+                step = effect[chain, member] - old
+                for other in range(effect.shape[1]):
+                    field[chain, other] -= gram[member, other] * step

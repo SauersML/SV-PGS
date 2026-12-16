@@ -9,6 +9,7 @@ import pytest
 from scipy.special import expit, log_expit, logsumexp
 
 from benchmarks.gibbs import log_evidence, sample
+from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -129,8 +130,11 @@ def test_linked_variants_bound_the_evidence_and_ep_keeps_the_exact_mean(tmp_path
     assert float(move @ np.linalg.solve(covariance, move)) < 0.1**2
 
 
-def test_the_gibbs_sweeps_reach_the_exact_posterior_of_linked_variants(tmp_path):
-    """Where the product q misses it: the mean and the covariance, at the fixed point's prior and noise, and q itself stays."""
+@pytest.mark.parametrize("width", [3, 512])
+def test_the_gibbs_sweeps_reach_the_exact_posterior_of_linked_variants(tmp_path, monkeypatch, width):
+    """Where the product q misses it: the mean and the covariance, at the fixed point's prior and noise, and q itself stays.
+    With pieces of 3 the four variants' LD also reaches across the pieces."""
+    monkeypatch.setattr(full_data_fit, "GIBBS_WIDTH", width)
     problem = _problem(tmp_path, linked=True)
     oracle, solved, noise = _solved("mean_field", problem)
     _evidence, mean, covariance = _exact(problem, noise)
