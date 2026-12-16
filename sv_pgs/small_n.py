@@ -55,11 +55,12 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.config import TraitType
 from sv_pgs.data import TieMap
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.full_data_fit import FitCertificate, NoFixedPoint, state_digest
 from sv_pgs.genotype_statistics import _covariate_gram_pseudo_inverse
 from sv_pgs.annotation_design import annotation_design, frequency_annotation
-from sv_pgs.imputation_reliability import ColumnMeasurement
+from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.lasso_path import cross_validated_lasso
 from sv_pgs.scale_mixture_ep import (
     _DEVICE,
@@ -1714,23 +1715,19 @@ class SmallNFit:
 def small_n_prior(
     statistics: DenseStatistics, variant_class: np.ndarray, log_variance_offset: F64Array, draw_count: int,
     annotations: Mapping[str, np.ndarray] | None = None, codes_per_unit: np.ndarray | None = None,
-    calibration_slope: np.ndarray | None = None,
 ) -> ScaleMixturePrior:
     """The run wiring's prior (``stage2_wiring._fit_group``) over every member (an exact-tie member
     keeps its own class and offset, so an SV tied to SNVs keeps the SV prior): one class per variant class present,
-    each member's unit offset log(kappa^2 Var(D)) from the unit contract of its input column
-    (``imputation_reliability.ColumnMeasurement``: ``log_variance_offset`` is each column's log reliability log r^2,
-    ``codes_per_unit`` its encoding scale, ``calibration_slope`` its kappa, 1 for a calibrated dosage), the members'
-    ``annotations`` (per input column) and the frequency function of log Var(G) as the prior's named annotation groups
+    each member's unit offset log Var(D) (``imputation_reliability``: ``log_variance_offset`` is each input column's log
+    reliability log r^2, ``codes_per_unit`` its encoding scale, the store's by default), the members' ``annotations``
+    (per input column) and the frequency function of log Var(G) as the prior's named annotation groups
     (``annotation_design``), and the start lattice from the single-variant likelihoods at the covariate-only residual
     variance."""
     members = statistics.active_rows
     _classes, class_index = np.unique(np.asarray(variant_class)[members], return_inverse=True)
-    measurement = ColumnMeasurement.build(
-        np.asarray(variant_class).shape[0], log_reliability=log_variance_offset, codes_per_unit=codes_per_unit,
-        calibration_slope=calibration_slope,
-    )
-    offsets, log_genotype_variance = measurement.standardized_terms(members, statistics.scales)
+    units = np.full(np.shape(variant_class), CODES_PER_DOSAGE) if codes_per_unit is None else np.asarray(codes_per_unit)
+    reliability = checked_log_reliability(log_variance_offset, "log_variance_offset")
+    offsets, log_genotype_variance = standardized_terms(statistics.scales, units[members], reliability[members])
     residual = statistics.projected_target
     # A binary model's whitened problem has unit noise, known (``binary_likelihood``).
     start_noise = 1.0 if statistics.sites is not None else float(residual @ residual) / (statistics.sample_count - statistics.covariate_rank)
@@ -1927,7 +1924,6 @@ def fit_small_n(
     annotations: Mapping[str, np.ndarray] | None = None,
     codes_per_unit: np.ndarray | None = None,
     population_prevalence: float | None = None,
-    calibration_slope: np.ndarray | None = None,
 ) -> SmallNFit:
     """Fit one model on the dense training codes (n x records, store codes) with ``covariates`` (n x k, intercept
     first) and ``target`` (n,): Stage 0 dense, the prior, the certified empirical Bayes of ``fit_hyperparameters`` at
@@ -1968,8 +1964,8 @@ def fit_small_n(
     # so the annotated fit starts where the base one ended and an annotation group enters only where the evidence rises.
     # Searched from the annotated prior's own start instead, the edge search stalled below the base fit
     # (ENSG00000187605.16 [real, loso/AFR]: ELBO 87.0 and r2 0.17 in 20 minutes, against 99.9 and 0.34 without).
-    base = small_n_prior(working, variant_class, offsets, draw_count, None, codes_per_unit, calibration_slope)
-    prior = base if annotations is None else small_n_prior(working, variant_class, offsets, draw_count, annotations, codes_per_unit, calibration_slope)
+    base = small_n_prior(working, variant_class, offsets, draw_count, None, codes_per_unit)
+    prior = base if annotations is None else small_n_prior(working, variant_class, offsets, draw_count, annotations, codes_per_unit)
     stage0_seconds = time.perf_counter() - started
     start, start_noise, moment = small_n_start(working, base)
     tolerance = 0.5 / draw_count
