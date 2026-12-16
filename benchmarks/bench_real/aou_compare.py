@@ -25,6 +25,7 @@ from all_of_us.run import COMPLETE_FILE, Run
 from all_of_us.score import read_scores
 from sv_pgs import held_out_comparison
 from sv_pgs.all_of_us import reportable_count
+from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
@@ -39,7 +40,7 @@ INTERVAL_Z = float(stats.norm.ppf(0.975))
 def partial_r2(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray, families: np.ndarray) -> tuple[float, float]:
     """The partial r^2 of ``score`` and its family-clustered standard error."""
     estimate, influence = held_out_comparison.r2_influence(outcome, score, covariates)
-    return estimate, held_out_comparison.clustered_standard_error(influence, families, held_out_comparison.column_basis(covariates).shape[1])
+    return estimate, held_out_comparison.clustered_standard_error(influence, families, column_space(covariates)[1].size)
 
 
 def auc(labels: np.ndarray, score: np.ndarray, families: np.ndarray) -> tuple[float, float]:
