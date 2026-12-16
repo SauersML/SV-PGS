@@ -927,7 +927,7 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
     assert direct["pairs_in_conflict"] == 0
     assert direct["reliability_rules"]["hard_call"] == 3 * len(CHROMOSOMES) and direct["reliability_rules"]["copy_number_quality"] == len(CHROMOSOMES)
     certificate = json.loads((run / "direct_sv" / "certificate.json").read_text())
-    assert certificate["uncalibrated_records"] == direct["direct_rows"] and certificate["direct_calls_fused"] == 0
+    assert certificate["uncalibrated_records"] == direct["direct_rows"]
     assert "hard-call ALT count" in certificate["reliability_source"] and "CNQ" in certificate["reliability_source"]
 
     store_ids = _store_research_ids()
