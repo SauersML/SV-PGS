@@ -2,18 +2,18 @@
 
     python -m benchmarks.prior_study.ceiling_tables --cohort <cohort/chr22> --ceilings <ceilings.jsonl>... --commit <their commit> \
         --fits <arms' --out> --fits-svs <sv_gain's svs.tsv> --fits-commit <their commit> --out benchmarks/results/ceilings
-    python -m benchmarks.prior_study.ceiling_tables --out benchmarks/results/ceilings
 
-- ``fits.tsv``: a row per score and group of held-out people. ``exact_with``, ``exact_without`` and ``exact_guessed`` are the best
-  scores; they count as converged where their two chains' r2 differ by less than ``SETTLED``. ``sv_share`` is the part of the
-  trait's genetic variance that its causal SVs explain, ``sv_share_beyond_snps`` what the other records don't predict of it.
+- ``fits.tsv`` and ``compare.tsv`` in the form of benchmarks/results/README.md. ``exact posterior`` is the best score, with all
+  records, without the SVs or with the SVs guessed; it counts as converged where its two chains' r2 differ by less than
+  ``SETTLED``. ``sv_share`` is the part of the trait's genetic variance that its causal SVs explain, ``sv_share_beyond_snps`` what
+  the other records don't predict of it.
 - ``svs.tsv``: a row per causal SV with its own genotype in the score: how much of its part beyond the other records the score
   holds, and what three forms give at its real effect. ``weight`` is that part's variance.
 - ``recovered.tsv``: ``svs.tsv`` pooled by strength, by tagging and by near copies, with jackknife errors over the seeds.
 - ``fitted.tsv``: the same SVs of the same traits where the package's fits are finished: what the exact posterior, a fit with one
   density for all records and a fit with a density per class of variant recover, pooled by strength and tagging.
 
-The second command makes the last two again from ``svs.tsv`` alone.
+``tables`` makes the last two from ``svs.tsv`` alone; `python -m benchmarks.summarize` calls it.
 """
 from __future__ import annotations
 
@@ -24,12 +24,16 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.prior_study.arms import Cohort
-from benchmarks.prior_study.sv_gain import ARMS, GROUPS, pooled_ratio
+from benchmarks.prior_study.sv_gain import GROUPS, pooled_ratio
 from benchmarks.prior_study.tagging import SV, beyond
 
 SETTLED = 0.005
-FITS = ("scenario", "seed", "heritability", "trained", "people", "variants", "arm", "scored", "r2", "slope", "converged", "chains_differ_by", "sv_share",
-        "sv_share_beyond_snps", "seconds", "fitted_together", "peak_memory_gb", "commit", "other_tool", "python", "processor")
+FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
+        "processor", "note", "chains_differ_by", "sv_share", "sv_share_beyond_snps", "fitted_together")
+EXACT = {"with": "all", "without": "without SVs", "guessed": "SVs guessed"}
+METHODS = {("one_density", "truth"): ("one density", "all"), ("one_density", "without_svs"): ("one density", "without SVs"),
+           ("full", "truth"): ("full", "all"), ("full", "without_svs"): ("full", "without SVs")}
+"""``arms``' arm and measurement: the method's name, and which variants it was given."""
 SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered",
        "effect_held", "one_density", "density_per_class", "strength_alone", "one_causal_record", "averaged_neighbours")
 FORMS, PACKAGE = SVS[-3:], {"one_density": "recovered_B", "density_per_class": "recovered_C"}
@@ -42,8 +46,8 @@ def shown(value) -> str:
     return "" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
 
 
-def write(path: Path, columns: tuple[str, ...], rows: list[dict]) -> None:
-    path.write_text("\n".join(["\t".join(columns), *("\t".join(shown(row.get(name)) for name in columns) for row in rows)]) + "\n")
+def text(columns: tuple[str, ...], rows: list[dict]) -> str:
+    return "\n".join(["\t".join(columns), *("\t".join(shown(row.get(name)) for name in columns) for row in rows)]) + "\n"
 
 
 def read(path: Path) -> list[dict[str, str]]:
@@ -70,9 +74,9 @@ def ceilings(paths: list[Path], root: Path, commit: str, missing: dict) -> tuple
         same = {"scenario": line["trait"], "seed": line["seed"], "heritability": line["heritability"], "trained": "EUR" if line["european"] else "all", "people": line["people"]}
         apart = float(np.ptp(line["chains_r2"]))
         same_fit = {**missing, **{name: line[name] for name in ("seconds", "python", "processor") if name in line}, "commit": commit,
-                    "variants": structural.size - (int(structural.sum()) if line["arm"] == "without" else 0)}
+                    "records": structural.size - (int(structural.sum()) if line["arm"] == "without" else 0), "variants": EXACT[line["arm"]], "cores": 1}
         for scored, r2, slope in [("all", line["r2"], line["slope"]), *((name, value, None) for name, value in line["groups"].items())]:
-            fits.append({**same, **same_fit, "arm": f"exact_{line['arm']}", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
+            fits.append({**same, **same_fit, "method": "exact posterior", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
                          "chains_differ_by": apart, "sv_share": shares[key][0] if key in shares else None, "sv_share_beyond_snps": shares[key][1] if key in shares else None})
         for sv in line["svs"] if line["arm"] == "with" else []:
             own = min(max(sv["beyond"], 0.0), 1.0)
@@ -92,20 +96,23 @@ def genetic_variance(line: dict, root: Path) -> float:
     return float(beyond(value, cohort.covariates[cohort.test]).var()) * line["heritability"] / float(folder.name.rsplit("_h", 1)[1].rsplit("_s", 1)[0])
 
 
-def package(results: Path, commit: str, wanted: set[tuple]) -> list[dict]:
+def package(results: Path, commit: str, wanted: set[tuple], groups: list[str]) -> list[dict]:
     """The package's own fits of the traits that have a ceiling."""
     rows = []
     for path in sorted(results.glob("*/*/result.json")):
         record = json.loads(path.read_text())
         scenario, seed = record["scenario"].rsplit("_s", 1)
         scenario, heritability = scenario.rsplit("_h", 1)
-        arm = f"{record['arm']}_{record['measurement']}"
+        kind = record["arm"], record["measurement"]
         key = scenario, int(seed), float(heritability), record["train_group"], record["train_count"]
-        if key not in wanted or arm not in ARMS.values():
+        if key not in wanted or kind not in METHODS:
             continue
-        same = {**dict(zip(("scenario", "seed", "heritability", "trained", "people"), key)), "variants": record["records"], "arm": arm, "commit": commit,
-                "converged": "failed" if record.get("failed") else "yes" if record["converged"] else "no", "seconds": record.get("fit_seconds"),
-                "fitted_together": record.get("fitted_together"), "peak_memory_gb": record.get("peak_rss_gb")}
+        same = {**dict(zip(("scenario", "seed", "heritability", "trained", "people"), key)), "records": record["records"], **dict(zip(("method", "variants"), METHODS[kind])), "commit": commit,
+                "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record["cores"], "fitted_together": record.get("fitted_together")}
+        if record.get("failed"):
+            rows += [{**same, "scored": name, "note": "ended without a score"} for name in ("all", *groups)]
+            continue
+        same["converged"] = "yes" if record["converged"] else "no"
         rows.append({**same, "scored": "all", "r2": float(record["r2"]), "slope": record.get("slope")})
         rows += [{**same, "scored": name, "r2": float(part["r2"]), "slope": float(part["slope"])} for name, part in record.get("ancestry", {}).items()]
     return rows
@@ -161,18 +168,32 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
             place = np.searchsorted(GROUPS[name], value[name], side="right")
             groups += [(name, label(GROUPS[name], at), place == at) for at in range(len(GROUPS[name]) + 1)]
         groups += [("near copies of a strong SV", name, (split == name) & (value["others_causal"] == 0)) for name in ("none", "some, can be told apart", "some, can't be told apart")]
-        for group, text, members in groups:
+        for group, named, members in groups:
             members = members & (value["weight"] > 0) & np.isfinite(value["recovered"])  # an SV may be absent from the held-out people
             if not members.any():
                 continue
             weight, seed = value["weight"][members], value["seed"][members]
-            row = dict(zip(columns, (*setting, group, text, int(members.sum()), np.unique(seed).size)))
+            row = dict(zip(columns, (*setting, group, named, int(members.sum()), np.unique(seed).size)))
             row["recovered"], row["se"] = pooled_ratio(weight * value["recovered"][members], weight, seed)
             for form in FORMS:
                 row[form] = pooled_ratio(weight * value[form][members], weight, seed)[0]
                 row[f"{form}_off_by"], row[f"{form}_off_by_se"] = pooled_ratio(weight * (value["recovered"] - value[form])[members], weight, seed)
             rows.append(row)
     return columns, rows
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """Each of the folder's own tables by its file name."""
+    svs = read(folder / "svs.tsv")
+    return {"recovered.tsv": text(*recovered(svs)), "fitted.tsv": text(*fitted(svs))}
+
+
+def compared() -> list[dict]:
+    """The rows of ``compare.tsv``."""
+    with_svs, without, guessed = "exact posterior", "exact posterior, without SVs", "exact posterior, SVs guessed"
+    gains = [(with_svs, without), (with_svs, guessed), (guessed, without), ("one density", "one density, without SVs"), ("full", "full, without SVs")]
+    short = [("one density", with_svs), ("full", with_svs), ("one density, without SVs", without), ("full, without SVs", without)]
+    return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("", gains + short), ("sv_share", gains)) for pair in pairs]
 
 
 def label(edges: tuple[float, ...], at: int) -> str:
@@ -183,23 +204,24 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("cohort", "fits", "fits-svs"):
         parser.add_argument(f"--{name}", type=Path)
-    parser.add_argument("--ceilings", type=Path, nargs="+")
+    parser.add_argument("--ceilings", type=Path, nargs="+", required=True)
     for name in ("commit", "fits-commit"):
         parser.add_argument(f"--{name}")
     parser.add_argument("--said", nargs=2, metavar=("PYTHON", "PROCESSOR"), help="for output of ceiling.py that doesn't say it itself")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    if args.ceilings:
-        fits, svs = ceilings(args.ceilings, args.cohort, args.commit, dict(zip(("python", "processor"), args.said or ())))
-        if args.fits:
-            fits += package(args.fits, args.fits_commit, {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")) for row in fits})
-        if args.fits_svs:
-            package_svs(args.fits_svs, svs)
-        args.out.mkdir(parents=True, exist_ok=True)
-        write(args.out / "fits.tsv", FITS, fits)
-        write(args.out / "svs.tsv", SVS, svs)
-    for name, table in (("recovered.tsv", recovered), ("fitted.tsv", fitted)):
-        write(args.out / name, *table(read(args.out / "svs.tsv")))
+    fits, svs = ceilings(args.ceilings, args.cohort, args.commit, dict(zip(("python", "processor"), args.said or ())))
+    if args.fits:
+        fits += package(args.fits, args.fits_commit, {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")) for row in fits},
+                        [str(name) for name in np.load(args.cohort / "samples.npz")["group_names"]])
+    if args.fits_svs:
+        package_svs(args.fits_svs, svs)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "fits.tsv").write_text(text(FITS, fits))
+    (args.out / "compare.tsv").write_text(text(("first", "second", "measure", "per"), compared()))
+    (args.out / "svs.tsv").write_text(text(SVS, svs))
+    for name, content in tables(args.out).items():
+        (args.out / name).write_text(content)
 
 
 if __name__ == "__main__":
