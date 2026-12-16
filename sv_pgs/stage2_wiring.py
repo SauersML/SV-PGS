@@ -841,9 +841,6 @@ def _fit_group(
                 # fit reported convergence with held-out scores that correlated 0.951 with the sample route's), so its fit
                 # is only where the sample route's starts.
                 fit = fit_empirical_bayes(**(problem | {"band": fit_band} | start))
-                if not np.any(fit.certified):
-                    # Nothing to go on from: the gate has each model fitted again alone, from the prior on the samples.
-                    return fit
                 start = start | fit.continuation()
                 del fit
                 fit_band.release()

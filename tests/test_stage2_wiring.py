@@ -665,7 +665,8 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
 @pytest.mark.parametrize("search_open", [False, True])
 def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, search_open: bool) -> None:
     """A band-route fit with a state left unresolved is fitted again alone on the sample route from the prior, which
-    the gate accepts, its refusals saying why. One whose search for the prior stays open is kept, and it is not accepted."""
+    the gate accepts, its refusals saying why. One whose search for the prior stays open goes on on the samples like any
+    other, is kept from there, and is not accepted."""
     from sv_pgs import stage2_wiring
     from sv_pgs.fit_model import certificate_parts
     from sv_pgs.model_acceptance import acceptance
@@ -675,8 +676,10 @@ def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monke
     engine = stage2_wiring.fit_empirical_bayes
 
     alone: list[bool] = []
+    routes: list[tuple[bool, bool]] = []
 
     def by_route(**arguments):
+        routes.append((arguments["band"] is not None, "starts" in arguments))
         fit = engine(**arguments)
         if "starts" not in arguments and arguments["band"] is None:
             alone.append(True)
@@ -698,7 +701,7 @@ def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monke
     decision = acceptance(parts.terms, parts.refusals)
     reasons = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
     if search_open:
-        assert not alone and not reasons
+        assert not alone and not reasons and routes[:2] == [(True, False), (False, True)]
         assert {issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"} == stage2_wiring.SEARCH_TERMS
         return
     (reason,) = reasons
