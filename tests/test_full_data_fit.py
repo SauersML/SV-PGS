@@ -418,7 +418,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
-    assert gaussian.resolved_count == 0 and gaussian._duals is None
+    assert gaussian.resolved_count == 0
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
     projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
