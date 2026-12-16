@@ -31,6 +31,10 @@ divisions: with the one weight that all classes share, and with one weight for e
 2. If it does, the ten scenarios of the contest and `sv_1`, where SVs are like the other records, decide about harm: none may lose more than .002 in mean r2.
 3. Then it is confirmed once on traits that nobody has fitted.
 
+A gain would show that the share of variants with an effect has to differ by length. It would not by itself put a border at 50 bases into the package:
+the short and long classes it once had were given up because a border set by hand has no place in this prior. The form that fits is a smooth function of
+length that moves the share as well as the size, and this comparison says what it could win.
+
 If V is higher than at infinity for the SVs' own weight but not for the shared one, the SVs' class needs a weight of its own as well, and that is tested next.
 
 ## What is expected
@@ -43,6 +47,7 @@ classes, 47 converged default fits had tried the classes' weights and left them 
 
 ## What this can't show
 
-- What a real trait would gain: the signal in this region is far above that of a real trait, and nobody knows how often real SVs have an effect.
+- What a real trait would gain. These traits draw SVs by exactly the border that the new class has, so a gain here is an upper end. The signal in this
+  region is also far above that of a real trait, and nobody knows how often real SVs have an effect.
 - Whether SVs should be one class or several. 176 of them are few for more than one.
 - Where the border between a short variant and an SV should be. Here it is the one of the public call set, 50 bases.

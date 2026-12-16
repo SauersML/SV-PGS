@@ -76,6 +76,11 @@ class, over the same places, the others at infinity. At infinity both forms are 
 class of the package: long and short deletions are in one, and so are insertions. That expectation can therefore only be tested where SVs have a class, which
 `../prior_sv_class` does. With the package's classes we expect V to be higher than at infinity in fewer than a quarter of the traits, with either form.
 
+**Also known before, 2026-12-16.** A calculation without LD (1,500 independent effects, one class of 30, 176 or 700 with effects up to four times as large,
+90 weights): 56 weights were better somewhere than at infinity by more than 1/128 nat. The middle missed 10 of these, by .63 nats at most and otherwise by no
+more than .08. V did not rise again beyond the upper end. In 15 of the 46 weights that the middle freed it had less than half of the best gain, so it
+matters that the search climbs on after a release.
+
 ## What this can't show
 
 - That these curves are learned as well as they could be. It only asks whether they are tried.
