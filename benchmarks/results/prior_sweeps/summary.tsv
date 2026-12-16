@@ -228,69 +228,69 @@ binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_100 - package	5	0.010
 binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_1600 - package	5	0.02324	0.0067615		0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	effects_noise_variance_400 - package	5	0.022331	0.0070792		0		3a8b2712
 binary_20	0.05	all	10000	all	all	r2	first_solution - package	5	-0.0030366	0.0018904		0		3a8b2712
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package	6	0.52464	0.013631		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	package	6	1.037	0.022373		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package	6	345.48	78.993		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10	6	0.53243	0.01476		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_10	6	0.99007	0.022336		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_10	6	0.28333	0.016667		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25	6	0.53612	0.014211		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_25	6	1.0062	0.020499		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_25	6	0.71667	0.030732		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50	6	0.54309	0.013834		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_50	6	1.0269	0.024627		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_50	6	1.4	0.063246		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100	6	0.5466	0.014584		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_100	6	1.0341	0.023359		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_100	6	2.8167	0.10775		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200	6	0.54509	0.013489		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_200	6	1.0301	0.022824		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_200	6	5.6	0.21448		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400	6	0.5456	0.013188		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400	6	1.033	0.02308		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400	6	11.267	0.43868		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800	6	0.54586	0.013268		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_800	6	1.0374	0.02145		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_800	6	22.55	0.87092		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600	6	0.54675	0.014107		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_1600	6	1.0373	0.021855		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_1600	6	45.083	1.7387		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals	6	0.5456	0.013188		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400_with_intervals	6	1.033	0.02308		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400_with_intervals	6	10.083	0.41022		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero	6	0.54638	0.013746		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	long_chain_from_zero	6	1.0375	0.021748		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	long_chain_from_zero	6	515.63	10.386		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600	6	0.55742	0.012707		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_true_noise_1600	6	1.0121	0.017275		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_true_noise_1600	6	42.883	0.84987		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400	6	0.54596	0.012643		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_400	6	1.0336	0.019355		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_400	6	21.9	0.57735		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600	6	0.54857	0.013166		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_1600	6	1.033	0.021525		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_1600	6	88.7	1.2332		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400	6	0.56145	0.012193		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_400	6	1.0186	0.012821		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_400	6	148.85	2.5122		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600	6	0.57554	0.013318		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_1600	6	1.0174	0.016167		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_1600	6	488.5	46.407		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10 - package	6	0.007791	0.0052582		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100 - package	6	0.021965	0.003593		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600 - package	6	0.02211	0.0039474		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200 - package	6	0.020448	0.0033027		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25 - package	6	0.011479	0.0043744		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400 - package	6	0.020964	0.0027216		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals - package	6	0.020964	0.0027216		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50 - package	6	0.018449	0.0029413		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800 - package	6	0.021223	0.0032199		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600 - package	6	0.023928	0.0036875		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400 - package	6	0.021317	0.0041445		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600 - package	6	0.050899	0.0055841		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400 - package	6	0.036813	0.0063926		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600 - package	6	0.032779	0.0050021		0		bd156797
-dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero - package	6	0.021741	0.0031268		0		bd156797
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	package	6	0.52464	0.013631		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	package	6	1.037	0.022373		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	package	6	345.48	78.993		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10	6	0.53243	0.01476		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_10	6	0.99007	0.022336		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_10	6	0.28333	0.016667		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25	6	0.53612	0.014211		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_25	6	1.0062	0.020499		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_25	6	0.71667	0.030732		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50	6	0.54309	0.013834		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_50	6	1.0269	0.024627		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_50	6	1.4	0.063246		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100	6	0.5466	0.014584		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_100	6	1.0341	0.023359		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_100	6	2.8167	0.10775		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200	6	0.54509	0.013489		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_200	6	1.0301	0.022824		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_200	6	5.6	0.21448		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400	6	0.5456	0.013188		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400	6	1.033	0.02308		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400	6	11.267	0.43868		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800	6	0.54586	0.013268		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_800	6	1.0374	0.02145		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_800	6	22.55	0.87092		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600	6	0.54675	0.014107		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_1600	6	1.0373	0.021855		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_1600	6	45.083	1.7387		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals	6	0.5456	0.013188		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_400_with_intervals	6	1.033	0.02308		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_400_with_intervals	6	10.083	0.41022		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero	6	0.54638	0.013746		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	long_chain_from_zero	6	1.0375	0.021748		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	long_chain_from_zero	6	515.63	10.386		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600	6	0.55742	0.012707		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_true_noise_1600	6	1.0121	0.017275		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_true_noise_1600	6	42.883	0.84987		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400	6	0.54596	0.012643		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_400	6	1.0336	0.019355		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_400	6	21.9	0.57735		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600	6	0.54857	0.013166		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_1600	6	1.033	0.021525		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_1600	6	88.7	1.2332		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400	6	0.56145	0.012193		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_400	6	1.0186	0.012821		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_400	6	148.85	2.5122		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600	6	0.57554	0.013318		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	slope	effects_noise_prior_1600	6	1.0174	0.016167		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	seconds	effects_noise_prior_1600	6	488.5	46.407		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_10 - package	6	0.007791	0.0052582		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_100 - package	6	0.021965	0.003593		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_1600 - package	6	0.02211	0.0039474		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_200 - package	6	0.020448	0.0033027		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_25 - package	6	0.011479	0.0043744		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400 - package	6	0.020964	0.0027216		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_400_with_intervals - package	6	0.020964	0.0027216		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_50 - package	6	0.018449	0.0029413		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_800 - package	6	0.021223	0.0032199		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_1600 - package	6	0.023928	0.0036875		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_400 - package	6	0.021317	0.0041445		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_1600 - package	6	0.050899	0.0055841		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_noise_prior_400 - package	6	0.036813	0.0063926		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	effects_true_noise_1600 - package	6	0.032779	0.0050021		0		930eabbb
+dense_ld_10pct_causal	0.2	all	3000	all	all	r2	long_chain_from_zero - package	6	0.021741	0.0031268		0		930eabbb
 infinitesimal	0.05	all	5000	all	all	r2	package	5	0.28937	0.023122		0		3a8b2712
 infinitesimal	0.05	all	5000	all	all	slope	package	5	1.4219	0.12177		0		3a8b2712
 infinitesimal	0.05	all	5000	all	all	seconds	package	5	170.36	48.207		0		3a8b2712
