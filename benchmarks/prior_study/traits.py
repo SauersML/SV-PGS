@@ -85,6 +85,12 @@ ABSENT = 0.15
 """``--measured``: the share of records of at least 50 bp that no one measured."""
 
 
+def covariate_part(samples: dict) -> np.ndarray:
+    """What sex and age add to every person's trait, or liability."""
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    return COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+
+
 def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
     """Log-variance nodes and weights of a t distribution as a normal scale mixture: its inverse-gamma mixing density."""
     nodes = np.arange(-6.0, 12.0, spacing)
@@ -271,8 +277,7 @@ def main() -> None:
     noise = np.random.default_rng(STUDY_SEED)
     # The fits' ancestry covariates: every person's proportions as principal components would give them, not exactly.
     save(args.cohort / "pcs_truth.npz", pcs=ancestry[:, :4] + 0.03 * noise.standard_normal((people, 4)))
-    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
-    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+    fixed = covariate_part(samples)
     for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
         rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1])
         liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)

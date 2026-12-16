@@ -5,6 +5,8 @@ import sys
 
 import numpy as np
 import pytest
+from scipy.optimize import minimize
+from scipy.special import logit
 
 from benchmarks.prior_study import arms, sv_gain, traits
 
@@ -55,18 +57,17 @@ def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them(
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
 
 
+@pytest.mark.parametrize("residual", [1.0, 0.7])
 @pytest.mark.parametrize("cases", [0.5, 0.2, 0.05, 0.02])
-def test_a_unit_of_liability_is_worth_what_one_variant_of_known_effect_shows(cases):
-    """The exact log odds ratio of one variant in a population where everything else is normal."""
+def test_a_unit_of_liability_is_worth_what_one_variant_of_known_effect_shows(cases, residual):
+    """The exact log odds ratios of one variant, everything else normal: 51, 38 and 11 of 100 people carry 0, 1 and 2 copies."""
     from scipy.optimize import brentq
-    from scipy.special import logit
-    from scipy.stats import binom, norm
+    from scipy.stats import norm
 
-    effect, copies = 0.05, np.arange(3)
-    share, rest = binom.pmf(copies, 2, 0.3), np.sqrt(1.0 - 2 * 0.3 * 0.7 * effect**2)
-    threshold = brentq(lambda t: share @ norm.sf((t - effect * copies) / rest) - cases, -5.0, 5.0)
-    ratios = np.diff(logit(norm.sf((threshold - effect * copies) / rest)))
-    np.testing.assert_allclose(ratios, effect * arms.log_odds_per_liability(cases), rtol=0.02)
+    known = 0.05 * np.repeat([0, 1, 2], [51, 38, 11])
+    threshold = brentq(lambda t: norm.sf((t - known) / residual).mean() - cases, -5.0, 5.0)
+    ratios = np.diff(logit(norm.sf((threshold - 0.05 * np.arange(3)) / residual)))
+    np.testing.assert_allclose(ratios, 0.05 * arms.log_odds_per_liability(known, residual, cases), rtol=0.03)
 
 
 def test_tail_nodes_give_a_t_distribution():
@@ -372,7 +373,12 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     drawn = dict(np.load(small_cohort / "study" / "cases_10_h0.5_s0" / "truth.npz"))
     given = np.exp(prior["log_scale"]) * (np.exp(prior["log_density"]) @ np.exp(prior["nodes"]))[prior["class_index"]]
     on_liability = np.exp(drawn["log_scale"]) * (drawn["weights"] @ np.exp(drawn["nodes"]))[drawn["class_index"]]
-    expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * arms.log_odds_per_liability(0.1))
+    samples = dict(np.load(small_cohort / "samples.npz"))
+    known = drawn["genetic_value"] + traits.covariate_part(samples)
+    unit = arms.log_odds_per_liability(known, np.sqrt(0.5), 0.1)
+    lost = minimize(lambda line: np.mean(np.logaddexp(0.0, line[0] + line[1] * known) - drawn["risk"] * (line[0] + line[1] * known)), [0.0, 1.0])
+    assert np.isclose(unit, lost.x[1], rtol=0.05)  # the drawn threshold is that of 900 people's own liabilities
+    expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
     np.testing.assert_allclose(given, expected, rtol=1e-6)
     assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
 

@@ -42,6 +42,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+from scipy.optimize import brentq
+from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks.prior_study import traits
@@ -291,20 +293,33 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
 
 
-def log_odds_per_liability(cases: float) -> float:
-    """The log odds that one unit of liability is worth where a share ``cases`` of the people are cases: the slope of
-    logit P(liability > t) at the threshold t. One variant's log odds ratio is its effect on the liability times this, to 2% for an
-    effect of 0.05; over the study's traits with heritability up to 0.05 the best logistic slope differs by less than 4%."""
-    return float(norm.pdf(norm.ppf(1.0 - cases)) / (cases * (1.0 - cases)))
+def log_odds_per_liability(known: np.ndarray, residual: float, cases: float) -> float:
+    """What one unit of liability is worth in log odds: the best slope of a logistic model, its intercept free, of every
+    person's risk on ``known``, the liability that genotypes and covariates give. The rest is normal with standard deviation
+    ``residual``, and a share ``cases`` of the people lies above the threshold. The two models aren't the same one, so this is the
+    best single factor and not an exact translation."""
+    reach = 9.0 * residual
+    threshold = brentq(lambda t: norm.sf((t - known) / residual).mean() - cases, known.min() - reach, known.max() + reach)
+    risk, level, slope = norm.sf((threshold - known) / residual), logit(cases), 0.0
+    for _step in range(100):
+        fitted = expit(level + slope * known)
+        weight, missed = fitted * (1.0 - fitted), risk - fitted
+        centre = weight @ known / weight.sum()
+        change = missed @ (known - centre) / (weight @ np.square(known - centre))
+        level, slope = level + missed.sum() / weight.sum() - change * centre, slope + change
+        if abs(change) < 1e-9 * abs(slope):
+            return float(slope)
+    raise FloatingPointError("the logistic model of the risk found no slope")
 
 
 def truth_of(folder: Path) -> dict[str, np.ndarray]:
     """A trait's truth in the units of its fit: for a yes/no trait the effects, the genetic value and the prior's variances are
     those of the log odds, not of the liability they were drawn on."""
     truth = dict(np.load(folder / "truth.npz"))
-    cases = traits.PREVALENCE.get(folder.name.rsplit("_h", 1)[0])
-    if cases is not None:
-        unit = log_odds_per_liability(cases)
+    scenario, heritability = folder.name.rsplit("_s", 1)[0].rsplit("_h", 1)
+    if scenario in traits.PREVALENCE:
+        known = truth["genetic_value"] + traits.covariate_part(dict(np.load(folder.parents[1] / "samples.npz")))
+        unit = log_odds_per_liability(known, np.sqrt(1.0 - float(heritability)), traits.PREVALENCE[scenario])
         truth |= {"per_allele": unit * truth["per_allele"], "genetic_value": unit * truth["genetic_value"], "log_scale": truth["log_scale"] + 2.0 * np.log(unit)}
     return truth
 
