@@ -23,7 +23,6 @@ from sv_pgs.scale_mixture_ep import (
     fit_hyperparameters,
     AnnotationGroup,
     Cavity,
-    GaussianPosterior,
     MixtureHyperparameters,
     _components,
     _data_objective,
@@ -66,7 +65,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, diagonal_posterior, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, diagonal_posterior, normal_means_point, quadrature_majorant_ratio
 
 _WORKING_BYTES = 1 << 20
 # The evidence resolution a fit certifies for a scorer with 64 posterior draws, 1/(2K) nats.
@@ -1197,15 +1196,7 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
         if len(calls) == 2:
             return [None] * len(hyperparameters)
         solved.append(np.array(hyperparameters[0].coefficients, copy=True))
-        points = []
-        for model in hyperparameters:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                effective_effects=float(np.sum(cavity.precision * moments.variance)),
-            ))
-        return points
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
     (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.unresolved >= 1 and len(calls) > 2 and fit.certified
@@ -1257,15 +1248,8 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
 
     def fixed_points(hyperparameters):
         solved.append(np.array(hyperparameters[0].coefficients, copy=True))
-        points = []
-        for model in hyperparameters:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: 1e6 * float(np.sum(np.square(direction) / variance)) + 1.0,
-                effective_effects=float(np.sum(cavity.precision * moments.variance)),
-            ))
-        return points
+        points = [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
+        return [replace(point, precision_norm=lambda direction, point=point: 1e6 * point.precision_norm(direction) + 1.0) for point in points]
 
     (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.remaining_gain == np.inf and fit.prediction_move == np.inf
@@ -1348,15 +1332,7 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     monkeypatch.setattr(engine, "log", lines.append)
 
     def fixed_points(hyperparameters):
-        points = []
-        for model in hyperparameters:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                effective_effects=float(np.sum(cavity.precision * moments.variance)),
-            ))
-        return points
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
     fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     trials = [line for line in lines if " joint trial at fraction " in line]
@@ -2444,16 +2420,10 @@ def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_vari
         nodes=nodes, floor=floor, top=top,
     )
     start = initial_hyperparameters(prior, 0.1 * float(np.mean(np.square(cavity.shift / cavity.precision))))
-    still = GaussianPosterior(cavity_response=lambda mean, second, tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
     ends, rises = [], []
 
     def fixed_points(hyperparameters):
-        moments = tilted_moments(prior, hyperparameters[0], cavity, _WORKING_BYTES)
-        return [FixedPoint(
-            cavity=cavity, posterior=still, mean=moments.mean,
-            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
-            effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
-        )]
+        return [replace(normal_means_point(prior, cavity, hyperparameters[0], _WORKING_BYTES), evidence_offset=0.0)]
 
     def evidence(hyperparameters) -> float:
         finite = np.where(np.isfinite(hyperparameters.log_smoothing), hyperparameters.log_smoothing, -np.inf)
@@ -2832,15 +2802,7 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
     Rounding decides which of these eight problems end so, so one is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
-        points = []
-        for model in hyperparameters:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                effective_effects=float(np.sum(cavity.precision * moments.variance)),
-            ))
-        return points
+        return [normal_means_point(prior, cavity, model, _WORKING_BYTES) for model in hyperparameters]
 
     ended_so = []
     for seed in range(19, 27):

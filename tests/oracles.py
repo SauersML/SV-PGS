@@ -24,6 +24,7 @@ from sv_pgs.scale_mixture_ep import (
     AnnotationGroup,
     Cavity,
     CurvatureCorrection,
+    FixedPoint,
     GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -221,6 +222,17 @@ def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
     """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
     cavities do not move with the prior, so B equals the fixed-cavity curvature."""
     return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+
+def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
+    """The exact fixed point of independent effects: each one's cavity is its own likelihood whatever the prior, so q is the
+    tilted law itself."""
+    moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
+    return FixedPoint(
+        cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+        precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+        effective_effects=float(np.sum(cavity.precision * moments.variance)),
+    )
 
 
 def annotated_problem(seed: int, effect: float = 1.0) -> tuple[ScaleMixturePrior, Cavity]:

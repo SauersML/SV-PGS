@@ -7,10 +7,10 @@ from scipy.integrate import quad
 
 from sv_pgs.annotation_design import FREQUENCY, annotation_design, frequency_annotation, smooth_shift_record, spline_basis
 from sv_pgs.scale_mixture_ep import (
-    Cavity, FixedPoint, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
-    hyper_step, initial_hyperparameters, scale_mixture_prior, tilted_moments, without_annotations,
+    Cavity, _sum_to_zero_basis, _sum_to_zero_rows, class_log_density, derived_lattice, embed_hyperparameters, fit_hyperparameters,
+    hyper_step, initial_hyperparameters, scale_mixture_prior, without_annotations,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, diagonal_posterior
+from tests.oracles import INDEPENDENT_EFFECTS, normal_means_point
 
 
 def _table(rng: np.random.Generator, count: int):
@@ -361,17 +361,7 @@ def test_the_nested_outer_loop_takes_the_release_its_polished_state_plans() -> N
     base = without_annotations(prior)
 
     def fixed_points(model_prior):
-        def solve(hyperparameters):
-            points = []
-            for model in hyperparameters:
-                moments = tilted_moments(model_prior, model, cavity, 1 << 28)
-                points.append(FixedPoint(
-                    cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                    precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                    effective_effects=float(np.sum(cavity.precision * moments.variance)),
-                ))
-            return points
-        return solve
+        return lambda hyperparameters: [normal_means_point(model_prior, cavity, model, 1 << 28) for model in hyperparameters]
 
     (base_fit,) = fit_hyperparameters(base, [initial_hyperparameters(base)], fixed_points(base), 1 << 28, 1.0 / 128.0)
     start = embed_hyperparameters(base, prior, base_fit.hyperparameters)
