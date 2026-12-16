@@ -1733,6 +1733,33 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv")
 
 
+def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
+    samples = 1000
+    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
+    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
+    units = np.array([127, 127, 84, 84, 1])
+    codes = np.stack([rare, common, rare + 2, common + 2, many]) * units[:, None]
+    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
+    count = len(classes)
+    table = VariantTable(
+        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
+        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
+        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
+        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
+        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
+        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
+    )
+    reliability = np.zeros(count)
+    # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
+    # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
+    mean = codes.mean(axis=1) / 254
+    assert mean[2] > 0.6 and mean[4] < 0.01
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.0, 0.0)).all()
+
+
 def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, caplog) -> None:
     # (chromosome, POS, ID, REF length, ALT length, SVLEN, class): a substitution, a short deletion and a structural
     # deletion inside chr5:100-200 (its ends included), a substitution before it, after it and at its position on chr2.

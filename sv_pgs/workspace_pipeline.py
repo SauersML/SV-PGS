@@ -427,8 +427,9 @@ class WorkspaceConfig:
     0) and scored on it, which also serves as the trait's released model: 1 / fold_count of the rows test, the rest train."""
     fit_minimum_minor_allele_frequency: float = 0.0
     fit_minimum_r2: float = 0.0
-    """The fit leaves out every record whose minor allele frequency over the store's samples (its code sums) or whose
-    reliability (the measurement model's r^2) is below these; 0 keeps every record. A fit's cost grows with
+    """The fit leaves out every record whose minor allele frequency over the store's samples (its code sums; for a copy
+    number its variance, ``fit_filtered``) or whose reliability (the measurement model's r^2) is below these; 0 keeps
+    every record. A fit's cost grows with
     its records: the All of Us chr22 store's 1.8M candidates made a 364 GB LD store and a 10-minute pass on an A100."""
     fit_variant_sites: str | None = None
     """A site list (``listed_sites``): the fit keeps only the single-base substitutions at its sites and every structural
@@ -3405,13 +3406,21 @@ def fit_filtered(
     """``log_reliability`` with -inf on every record the fit leaves out (``WorkspaceConfig.fit_minimum_r2``, its
     frequency floor, its site list and its region): one whose minor allele frequency over the store's ``sample_count``
     samples, from its code sums, or whose reliability (the measurement model's r^2, ``log_reliability``) is below its
-    floor; with a site list, a record that is neither structural (``structural_records``) nor at a listed site
+    floor (a copy number has no allele frequency, so it is kept where its variance in copies reaches 2f(1 - f), the
+    genotype variance of an allele at the floor f under Hardy-Weinberg: the same rule for a duplication or deletion of
+    two alleles); with a site list, a record that is neither structural (``structural_records``) nor at a listed site
     (``listed_sites``); with a region, a record outside it (``region_records``). A region's kept records are logged by
     variant class, short and structural apart: the snv_indel arm fits the short ones, with_sv every one."""
     kept = np.ones(np.asarray(table.sum_code).shape[0], dtype=bool)
     if minimum_frequency > 0.0:
-        frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * sample_count)
-        kept &= np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
+        sums = np.asarray(table.sum_code).astype(np.int64)
+        frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
+        common = np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
+        copies = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
+        codes = sample_count * np.asarray(table.codes_per_unit)[copies].astype(np.int64)
+        variance = (sample_count * np.asarray(table.sum_code2)[copies].astype(np.int64) - sums[copies] * sums[copies]) / (codes * codes)
+        common[copies] = variance >= 2.0 * minimum_frequency * (1.0 - minimum_frequency)
+        kept &= common
     if minimum_r2 > 0.0:
         kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(minimum_r2)
     if variant_sites is not None:
