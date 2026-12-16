@@ -115,6 +115,9 @@ elif args[:2] == ["storage", "cp"]:
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source, target)
     written(target)
+    if os.environ.get("FAKE_GCLOUD_TWICE"):
+        # The write arrived, was sent again, and the second was refused.
+        matches(target)
 elif args[:3] == ["batch", "jobs", "describe"]:
     # A job's file holds its state, or its whole record as JSON.
     state = root / "jobs" / args[3]
@@ -128,12 +131,6 @@ elif args[:3] == ["batch", "jobs", "list"]:
 elif args[:3] == ["batch", "tasks", "list"]:
     tasks = root / "jobs" / (next(value.split("=", 1)[1] for value in args if value.startswith("--job=")) + ".tasks")
     print(tasks.read_text() if tasks.is_file() else "[]")
-elif args[:2] == ["storage", "rm"]:
-    path = local(args[2])
-    if not path.is_file():
-        absent()
-    matches(path)
-    path.unlink()
 else:
     sys.exit(f"unexpected gcloud {args}")
 '''

@@ -81,6 +81,7 @@ from __future__ import annotations
 import argparse
 import array
 import ast
+import contextlib
 import datetime
 import hashlib
 import io
@@ -90,10 +91,12 @@ import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -431,12 +434,16 @@ class Gcloud:
 
     def write(self, target: str, text: str, generation=None) -> None:
         """An object's text; where ``generation`` is given, only over that generation of it (0: where there is none),
-        else Contended."""
+        else Contended, unless the object holds ``text``: gcloud sent the write twice, and its second was refused."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "object"
             path.write_text(text, encoding="utf-8")
             match = [] if generation is None else [f"--if-generation-match={int(generation)}"]
-            self._run(["storage", "cp", str(path), self.url(target), *match], change=True)
+            try:
+                self._run(["storage", "cp", str(path), self.url(target), *match], change=True)
+            except Contended:
+                if self.read(target) != text:
+                    raise
 
     def job(self, name: str, project: str, region: str):
         """A job's record (gcloud batch jobs describe), or None where there is no such job."""
@@ -481,9 +488,6 @@ class Gcloud:
                 except ValueError:
                     continue
         return found
-
-    def remove(self, path: str) -> None:
-        self._run(["storage", "rm", self.url(path)], change=True)
 
 
 # ---------------------------------------------------------------------------
@@ -1059,18 +1063,24 @@ SUBMIT_SECONDS = 1800
 
 
 def submit(entry: dict, launcher: Path) -> None:
-    """submit.sh with the job's command (fit or merge) and environment over the workspace's."""
+    """submit.sh with the job's command (fit or merge) and environment over the workspace's, in a process group of its own:
+    one cut short is ended whole, so nothing it started submits the job later."""
     missing = [name for name in WORKSPACE_ENVIRONMENT if not os.environ.get(name)]
     if missing:
         raise RoundError(f"the environment lacks the workspace's {missing}")
     environment = {name: value for name, value in os.environ.items() if name not in JOB_ENVIRONMENT}
-    try:
-        done = subprocess.run(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, check=False, timeout=SUBMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
-    if done.returncode != 0:
-        raise RoundError(f"{entry['name']} was not submitted: {done.stderr.strip()[-500:]}")
+    with subprocess.Popen(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+        try:
+            _output, errors = process.communicate(timeout=SUBMIT_SECONDS)
+        except BaseException as error:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
+            raise
+    if process.returncode != 0:
+        raise RoundError(f"{entry['name']} was not submitted: {errors.strip()[-500:]}")
     print(f"submitted {entry['name']}", flush=True)
 
 
@@ -1119,11 +1129,12 @@ job. Every other reason (the driver's error, such as an out-of-memory error, an 
 match, an unknown exit) is this round's code or data failing the same way again: it is never resubmitted, and the
 round's next staging is the fix."""
 ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITTED", "CANCELLATION_IN_PROGRESS", "DELETION_IN_PROGRESS")
-SUBMITTING_SECONDS = 600
-"""A recorded job Batch does not show is taken as still being submitted for this long, then as deleted."""
 MARKER_TIME = re.compile(r"^(\d{8}T\d{6}Z)_(.+)$")
 COMMAND_SECONDS = 600
 """The longest one gcloud command may take; a read cut there is Unavailable, and the pass is tried again."""
+SUBMITTING_SECONDS = COMMAND_SECONDS + SUBMIT_SECONDS
+"""A recorded job Batch does not show is taken as still being submitted for this long: its record's write and its
+submission may take no longer."""
 
 
 def _local_time(seconds: float) -> str:
@@ -1180,8 +1191,6 @@ class Follower:
         # The generation each chain's record was read at, 0 where there was none.
         self.generations: dict = {}
         self.ended: dict = {}
-        # The planned jobs this follower's own submission of failed, by name (``send``).
-        self.unsent: set = set()
         # Each trait's verdict on its fitted arms (``signal``), None where they left no model to read.
         self.signals: dict = {}
         self.cap = plan.spec["spend_cap_usd"]
@@ -1217,17 +1226,15 @@ class Follower:
         self.chains = {}
 
     def chain(self, entry: dict) -> list:
-        """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a
-        record, the job the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
+        """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a job
+        on record, the one the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
         if entry["name"] not in self.chains:
-            path = f"{self.root}/chains/{entry['name']}.json"
+            path = self.path(entry)
             self.generations[entry["name"]] = self.cloud.generation(path) or 0
             text = self.cloud.read(path)
-            if text is not None:
-                jobs = json.loads(text)["jobs"]
-            else:
+            jobs = json.loads(text)["jobs"] if text is not None else []
+            if not jobs:
                 runs = entry.get("runs", [entry["run_id"]])
-                jobs = []
                 for run in runs:
                     name = f"svpgs-{run}-{entry['environment']['BUDGET_SLOT']}"
                     if self.record(name) is not None:
@@ -1236,6 +1243,16 @@ class Follower:
                         jobs.append({"name": name, "run_id": run, "slot": entry["environment"]["BUDGET_SLOT"], "environment": environment, "reason": "planned", "time": None})
             self.chains[entry["name"]] = jobs
         return self.chains[entry["name"]]
+
+    def path(self, entry: dict) -> str:
+        return f"{self.root}/chains/{entry['name']}.json"
+
+    def write_chain(self, entry: dict, jobs: list) -> None:
+        """The planned job's chain written over the record this pass read, else Contended."""
+        path = self.path(entry)
+        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n", generation=self.generations[entry["name"]])
+        self.generations[entry["name"]] = self.cloud.generation(path)
+        self.chains[entry["name"]] = jobs
 
     def state(self, entry: dict):
         """The chain's state: its latest job's (SUBMITTED for one just submitted), FAILED once it ended failed and will not
@@ -1289,30 +1306,22 @@ class Follower:
         return any(stamp > since for stamp in written)
 
     def send(self, entry: dict, job: dict) -> bool:
-        """``job`` recorded in the entry's chain, over the record this pass read (else Contended), then submitted; False
-        where the spend cap stops it."""
+        """``job`` recorded in the entry's chain (``write_chain``), then submitted; False where the spend cap stops it. A
+        submission that failed is taken off the chain, for the next pass to try again, only where the study's ledger
+        lacks the job: budget_guard.py reserves each before it submits it, so one the ledger holds may be in Batch."""
         spent = self.spent()
         if spent >= self.cap:
             self.say("refused", job=job["name"], why=f"the round has spent ${spent:.0f} of its ${self.cap:.0f} cap (spend_cap_usd)")
             self.ended[entry["name"]] = ("FAILED", "spend cap")
             return False
         before = self.chain(entry)
-        jobs = before + [dict(job, time=self.clock())]
-        path = f"{self.root}/chains/{entry['name']}.json"
-        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n", generation=self.generations[entry["name"]])
-        self.chains[entry["name"]] = jobs
+        self.write_chain(entry, before + [dict(job, time=self.clock(), id=uuid.uuid4().hex)])
         try:
             submit(dict(entry, name=job["name"], run_id=job["run_id"], environment=job["environment"]), self.launcher)
         except RoundError as error:
-            # Not submitted: the chain is as it was, and the next pass tries again (a planned job on a free slot where
-            # its own is still reserved, ``send_planned``).
             self.say("not submitted", job=job["name"], reason=job["reason"], why=str(error)[-300:])
-            self.unsent.add(entry["name"])
-            if before:
-                self.cloud.write(path, json.dumps({"jobs": before}, indent=2) + "\n")
-            else:
-                self.cloud.remove(path)
-            self.chains[entry["name"]] = before
+            if job["name"] not in self.cloud.reserved():
+                self.write_chain(entry, before)
             raise
         self.say("submitted", job=job["name"], reason=job["reason"], spent_usd=round(spent, 2), cap_usd=self.cap)
         return True
@@ -1320,21 +1329,18 @@ class Follower:
     def send_planned(self, planned: dict, entry: dict, waiting: list) -> None:
         """The planned job ``entry`` (``planned``'s, or its CPU merge in the run that got further) submitted on its own
         slot where nothing reserved it. A slot reserved with no job in Batch and no chain is a job someone deleted, or
-        one whose launcher stopped halfway: it is ended, not submitted again, unless this follower's own submission of
-        it was the one that stopped (``unsent``), which goes on another slot once the reservation is SUBMITTING_SECONDS old (a
-        submission still running has its job by then). Before that it waits."""
+        one whose launcher stopped halfway: once the reservation is SUBMITTING_SECONDS old (a submission still running
+        has its job by then) it is ended, not submitted again. Before that it waits."""
         run, slot = entry["run_id"], entry["environment"]["BUDGET_SLOT"]
         reserved = self.cloud.reserved().get(f"svpgs-{run}-{slot}")
         if reserved is not None:
             if self.clock() - reserved.get("reserved_at", 0) < SUBMITTING_SECONDS:
                 waiting.append((planned["name"], {slot: "reserved just now, its job not yet in Batch"}))
                 return
-            if planned["name"] not in self.unsent:
-                why = f"its slot {slot} of {run} is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
-                self.ended[planned["name"]] = ("FAILED", why)
-                self.say("ended", job=planned["name"], why=why)
-                return
-            slot = self.free_slot(run)
+            why = f"its slot {slot} of {run} is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
+            self.ended[planned["name"]] = ("FAILED", why)
+            self.say("ended", job=planned["name"], why=why)
+            return
         self.send(planned, {"name": f"svpgs-{run}-{slot}", "run_id": run, "slot": slot, "environment": dict(entry["environment"], BUDGET_SLOT=slot),
                             "reason": "planned"})
 
@@ -1404,6 +1410,13 @@ class Follower:
                 continue
             state = self.state(entry)
             if state == "DELETED":
+                # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved
+                # (an "id": earlier records may name jobs older than the ledger).
+                if "id" in jobs[-1] and jobs[-1]["name"] not in self.cloud.reserved():
+                    self.say("never submitted", job=jobs[-1]["name"], why="the study's ledger never held it: the next pass tries again")
+                    if self.cloud.execute:
+                        self.write_chain(entry, jobs[:-1])
+                    continue
                 self.ended[entry["name"]] = ("FAILED", "deleted")
                 self.say("ended", job=jobs[-1]["name"], why="Batch no longer has the job (deleted): not resubmitted")
                 continue
@@ -1496,8 +1509,6 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
     and the next one tries again. Returns 0 where every planned job SUCCEEDED or the follower was stopped, 1 where the
     round ended with a job failed. HUP is not caught: the follower runs in its own session (follow.sh), and a terminal
     closing is no reason to stop."""
-    import signal
-
     stopping: list = []
 
     def stop(number, _frame) -> None:
