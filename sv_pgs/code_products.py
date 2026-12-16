@@ -622,20 +622,6 @@ class CodeBlockTile:
         codes = self._codes[index, : self._sample_count].astype(xp.float64)
         return ((codes - self._means[index][:, None]) / self._scales[index][:, None]).T
 
-    def weighted_gram(self, weights: Any) -> Any:
-        """X_b.T diag(weights) X_b; returns (p_b, p_b)."""
-        xp = self._array_module
-        weight_vector = xp.asarray(weights, dtype=xp.float64)
-        cross = self._codes_times_weighted_codes(weight_vector)
-        code_weights = self._codes_times(weight_vector[:, None])[:, 0]
-        centered = (
-            cross
-            - self._means[:, None] * code_weights[None, :]
-            - code_weights[:, None] * self._means[None, :]
-            + float(weight_vector.sum()) * self._means[:, None] * self._means[None, :]
-        )
-        return centered / (self._scales[:, None] * self._scales[None, :])
-
     def _sample_chunk(self, fixed_bytes: int, bytes_per_sample: int, exact_rows: int) -> int:
         """Samples per chunk: the largest multiple of ``INT8_GEMM_ALIGNMENT`` whose buffers fit the workspace."""
         padded_samples = int(self._codes.shape[1])
@@ -851,39 +837,6 @@ class CodeBlockTile:
             )
             out[start:stop] = recombine_digit_products(products[: stop - start], scale, xp)
         return out[: self._sample_count]
-
-    def _codes_times_weighted_codes(self, weights: Any) -> Any:
-        """S diag(weights) S^T; returns [p_b, p_b] float64."""
-        xp = self._array_module
-        variants, samples = (int(extent) for extent in self._codes.shape)
-        padded_weights = self._padded_rows(weights[:, None], samples)[:, 0]
-        if xp is np:
-            # fixed: the total and one GEMM result; per sample: its fp64 codes and their weighted copy
-            fixed = 2 * _FLOAT64_BYTES * variants * variants
-            chunk = self._sample_chunk(fixed, 2 * _FLOAT64_BYTES * variants, samples)
-            total = np.zeros((variants, variants), dtype=np.float64)
-            for start in range(0, samples, chunk):
-                stop = min(start + chunk, samples)
-                converted = _fp64_codes(self._codes, start, stop)
-                total += converted @ (padded_weights[start:stop, None] * converted.T)
-            return total[: self._variant_count, : self._variant_count]
-        total = xp.zeros((variants, variants), dtype=xp.float64)
-        products = xp.empty((variants, OPERAND_DIGITS * variants), dtype=xp.int32, order="F")
-        # fixed: the weights, the total, the integer products and two fp64 recombination terms;
-        # per sample: its weighted fp64 codes and their digit split
-        fixed = _FLOAT64_BYTES * samples + variants * variants * (3 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
-        chunk = self._sample_chunk(fixed, (_FLOAT64_BYTES + _digit_working_bytes(OPERAND_DIGITS)) * variants, INT32_EXACT_DIGIT_ROWS)
-        for start in range(0, samples, chunk):
-            stop = min(start + chunk, samples)
-            weighted_codes = padded_weights[start:stop, None] * self._codes[:, start:stop].T.astype(xp.float64)
-            digits, scale = operand_digits(weighted_codes, xp)
-            _cuda_int8_gemm(
-                xp, rows=variants, columns=OPERAND_DIGITS * variants, depth=stop - start,
-                left=self._codes, left_offset=start, left_lead=samples,
-                right=digits, right_lead=stop - start, output=products, output_lead=variants,
-            )
-            total += recombine_digit_products(products, scale, xp)
-        return total[: self._variant_count, : self._variant_count]
 
 
 def _cuda_int8_gemm(
