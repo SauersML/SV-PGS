@@ -1,30 +1,13 @@
-"""LDetect-style LD-block boundaries, chosen by an exact dynamic program during the genotype pass.
+"""LD-block boundaries by LDetect's criterion (Berisa & Pickrell 2016), chosen by an exact dynamic program during the genotype pass.
 
-Cut positions ``k = 0 .. n_variants`` separate variant ``k - 1`` from variant ``k``; the
-chromosome ends are always cuts. Every pair of variants ``i < j`` with ``j - i <= cap``
-(the block cap; farther pairs are split by every admissible partition) carries a weight
-``w_ij``: the squared correlation minus its null expectation ``1 / (n - 1)``, in fixed
-point. A cut at ``k`` costs ``C(k) = sum over pairs i < k <= j of w_ij``, clipped at zero:
-the LD it separates, the LDetect boundary criterion (Berisa & Pickrell 2016). The
-partition minimizes the total cost of its interior cuts subject to
+Cut k separates variant k - 1 from variant k. A pair i < j at most ``block_cap`` apart weighs w_ij = r_ij^2 - 1 / (n - 1), and cut k
+costs C(k) = sum of w_ij over i < k <= j, clipped at zero: the LD it separates. The partition has the least total cost among those with
+no block above ``block_cap`` variants and no cut inside a bubble or repeat locus. Costs are fixed point, so every backend chooses alike.
 
-* consecutive cuts at most ``cap`` apart (every block has at most ``cap`` variants), and
-* cuts only where ``cut_allowed`` (never inside a bubble or tandem-repeat locus).
-
-The recursion ``B(k) = C(k) + min_{k - cap <= j < k} B(j)`` is solved ``cap`` positions at
-a time without a Python loop: with ``P(k)`` the minimum over the already-solved part of
-the window and ``Q(k) = C(k) + P(k)``, ``C >= 0`` gives
-``min_{x <= j < k} B(j) = min_{x <= j < k} Q(j)`` for the chunk ``[x, x + cap)``, a cumulative
-minimum. Ties go to the leftmost predecessor, so the solution is unique.
-
-Blocks are released as soon as they are certain: once every chain that a future
-position can extend passes through a common cut, that cut and the chain below it are
-optimal whatever follows. If the retained genotype buffer fills first, ``force_cut``
-commits the next cut of the currently best chain and re-solves from it, so the result
-depends only on the data, the cap and the buffer rule (never on the hardware).
-Costs are integers (``PAIR_WEIGHT_SCALE`` fixed point), so the choice is bit-identical
-on every backend.
-"""
+B(k) = C(k) + min_{k - cap <= j < k} B(j) is solved ``cap`` positions at a time: with P(k) the minimum over the solved part of the window
+and Q(k) = C(k) + P(k), C >= 0 gives min_{x <= j < k} B(j) = min_{x <= j < k} Q(j) in the chunk from x, a cumulative minimum. Ties go to
+the leftmost predecessor. A block is released once every chain that a later position can extend passes through its cut; where the
+genotype buffer fills first, ``force_cut`` commits the best chain's next cut. So the result never depends on the hardware."""
 
 from __future__ import annotations
 
@@ -49,14 +32,9 @@ def fixed_point_pair_weights(
     first_distance: int,
     maximum_distance: int,
 ) -> NDArray[np.int64]:
-    """Fixed-point pair weights ``round((r_ij^2 - 1/(n-1)) * 2^20)`` of a band of profile products.
-
-    ``band[a, b] = sum_profile s_i s_j`` for row variant ``i`` and column variant ``j`` with
-    ``j - i = first_distance + b - a``; pairs with ``j - i`` outside ``[1, maximum_distance]``
-    weigh zero, as do pairs with a constant variant. Every step is one correctly rounded fp64
-    operation on exact integers; ``genotype_buffers``' CUDA kernel takes the same steps, so both
-    give the same bits.
-    """
+    """Fixed-point pair weights ``round((r_ij^2 - 1/(n-1)) * 2^20)`` of a band of profile products: ``band[a, b]`` = sum s_i s_j for row
+    variant i and column variant j, j - i = first_distance + b - a. A pair with j - i outside [1, maximum_distance] or with a constant
+    variant weighs zero. ``genotype_buffers``' CUDA kernel takes the same correctly rounded fp64 steps, so both give the same bits."""
     numerator = profile_count * band.astype(np.int64) - np.outer(row_sums, column_sums)
     row_variance = (profile_count * row_squares - row_sums * row_sums).astype(np.float64)
     column_variance = (profile_count * column_squares - column_sums * column_sums).astype(np.float64)
@@ -227,12 +205,8 @@ class OnlineBlockPartitioner:
 
 @dataclass(frozen=True, slots=True)
 class LdBlockBoundaries:
-    """The data-driven LD blocks of one genotype pass, in store order.
-
-    Block ``b`` holds the pass's candidate rows in store rows ``[block_starts[b], block_stops[b])``.
-    ``cut_costs[chromosome]`` is ``C(k)`` over that chromosome's streamed variants (fixed
-    point), the LD profile the boundaries minimize.
-    """
+    """The LD blocks of one genotype pass, in store order: block b holds the pass's candidate rows in store rows [block_starts[b],
+    block_stops[b]). ``cut_costs[chromosome]`` is C(k) over that chromosome's streamed variants, in fixed point."""
 
     block_cap: int
     chromosomes: tuple[str, ...]

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.data import TieMap
-from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_draws, member_moments, prior_variance_weights
+from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_draws, member_moments
 
 
 def _problem(seed: int):
@@ -91,13 +91,6 @@ def test_member_draws_sum_to_their_groups_and_have_the_member_covariance(sites, 
     scale = np.sqrt(np.outer(np.diag(dense_covariance), np.diag(dense_covariance)))
     assert np.max(np.abs(empirical - dense_covariance) / scale) <= 5.0 * np.sqrt(2.0 / count)
     assert np.max(np.abs(draws.mean(axis=1) - dense_mean) / np.sqrt(np.diag(dense_covariance))) <= 5.0 / np.sqrt(count)
-
-
-def test_prior_variance_weights_split_each_group_by_its_members_variances():
-    ties = TieGroups(group=np.array([2, 0, 2, 1]), sign=np.array([1.0, -1.0, -1.0, 1.0]), group_count=3)
-    np.testing.assert_allclose(prior_variance_weights(ties, np.array([3.0, 0.0, 1.0, 5.0])), [0.75, -1.0, -0.25, 1.0])
-    with pytest.raises(ValueError, match="positive sum"):
-        prior_variance_weights(ties, np.array([0.0, 1.0, 0.0, 1.0]))
 
 
 def test_from_tie_map_reads_groups_and_signs():

@@ -1,17 +1,11 @@
 """What hardware this process may use: its devices, their free memory, the host memory and the CPU threads.
 
-Every block size, batch size, prefetch depth and chunk length is derived from a
-:class:`ComputeBudget`. CUDA is used iff CuPy sees at least one device. A node
-that exposes NVIDIA devices but whose CuPy runtime cannot use them, or can use
-only some of them, raises instead of silently running on the CPU or on the rest.
+Every block size, batch size, prefetch depth and chunk length is derived from a ``ComputeBudget``. CUDA is used where CuPy sees at
+least one device; a node with NVIDIA devices that CuPy cannot use, or not all of them, raises rather than run on the CPU or the rest.
 
-Memory is measured, never taken as a hand-set share: host bytes are the
-kernel's MemAvailable, capped by every memory cgroup the process sits in and by
-the address space RLIMIT_AS leaves, and device bytes are what each device has
-free once the CUDA context and the cuBLAS and cuSOLVER workspaces exist. These
-numbers are the capacities of ``memory_broker``'s ledger, against which every
-consumer charges its buffers before it allocates them.
-"""
+Memory is measured: the host's is the kernel's MemAvailable, capped by every memory cgroup of the process and by RLIMIT_AS, and a
+device's is what is free once the CUDA context and the cuBLAS and cuSOLVER workspaces exist. These are the capacities of
+``memory_broker``'s ledger."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -181,22 +175,9 @@ def _cgroup_memory_headroom_bytes(
     proc_cgroup_file: Path = Path("/proc/self/cgroup"),
     cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> int | None:
-    """Bytes the process's memory cgroups still allow, or None when none is limited.
-
-    Slurm jobs and containers cap memory through a cgroup while
-    ``/proc/meminfo`` keeps reporting the whole node. The limit can sit on any
-    ancestor of the process's own cgroup (Slurm sets it on the job, while the
-    step and task cgroups below it are unlimited), so the headroom is the
-    smallest ``limit - usage`` over the process's cgroup and every ancestor up
-    to the controller root, in cgroup v2 (unified) and v1 (memory controller).
-
-    The usage counts the page cache the cgroup's reads were charged, which the kernel
-    reclaims before it lets the cgroup exceed its limit; after a pass over the dosage
-    store it fills the limit. So, like ``MemAvailable`` for the node, the headroom adds
-    back the cgroup's inactive file pages (``memory.stat``: ``inactive_file`` in v2,
-    the hierarchical ``total_inactive_file`` in v1), the cache reclaimed first and never
-    part of the working set.
-    """
+    """Bytes the process's memory cgroups (v1 or v2) still allow, None where none is limited: the smallest limit - usage over its own
+    and every ancestor, since Slurm limits the job and leaves its step and task unlimited. Inactive file pages are added back, as
+    in MemAvailable: the kernel reclaims them before it lets a cgroup exceed its limit."""
     if not proc_cgroup_file.exists():
         return None
     headroom: int | None = None
@@ -240,10 +221,8 @@ cgroup's headroom is every task's at once, and the allotment is this task's shar
 
 
 def _address_space_headroom_bytes(status_file: Path = Path("/proc/self/status")) -> int | None:
-    """What RLIMIT_AS still lets the process map, its soft limit less the current ``VmSize``, or None when unlimited.
-
-    ``ulimit -v`` (and ``prlimit --as``) cap the address space, which the kernel enforces on every mapping whether or
-    not its pages are touched, so a budget that ignores it plans allocations the kernel refuses."""
+    """What RLIMIT_AS still lets the process map, its soft limit less the current ``VmSize``, or None when unlimited. The kernel
+    enforces it on every mapping, whether or not its pages are touched."""
     soft, _hard = resource.getrlimit(resource.RLIMIT_AS)
     if soft == resource.RLIM_INFINITY:
         return None

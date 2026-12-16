@@ -142,18 +142,6 @@ class MemberSplit:
         return result
 
 
-def prior_variance_weights(ties: TieGroups, prior_variance: F64Array) -> F64Array:
-    """s_j v_j / sum_k v_k over each member's group: the share of its group's effect a member takes in proportion to the
-    members' prior variances v (a singleton's is its sign), as a scoring model built from one effect per group
-    (``fast_scoring.ScoringModel.from_reduced_fit``) splits it."""
-    variances = np.asarray(prior_variance, dtype=np.float64)
-    tied = ties.tied
-    total = np.where(tied, np.bincount(ties.group, weights=variances, minlength=ties.group_count)[ties.group], 1.0)
-    if not np.all(total > 0):
-        raise ValueError("a tie group's member prior variances must have a positive sum.")
-    return ties.sign * np.where(tied, variances / total, 1.0)
-
-
 def group_sites(ties: TieGroups, precision: F64Array, shift: F64Array, algebraic: bool = False) -> tuple[F64Array, F64Array]:
     """The groups' sites (precision, shift) from the members' (p_members, models): the law of beta_g = sum_j s_j beta_j
     under them, t_g = 1 / sum_j D_j and nu_g = sum_j s_j w_j nu_j."""

@@ -8,7 +8,7 @@ that key, so they are not run again.
 
 Each case also counts the calls the restart makes again, which states what each step keeps when it stops: the store and
 direct_sv steps keep each chromosome they finished, the fit each arm, score and effects each batch; the other steps
-start again. Within a batch of the score step, its one read of the store is kept as far as it went.
+start again.
 """
 from __future__ import annotations
 
@@ -24,11 +24,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import fast_scoring, postfit_checkpoint, workspace_pipeline
+from sv_pgs import workspace_pipeline
 from sv_pgs.run_mirror import push, restore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, DIRECT_SV_NULL, _bindings, _Recorder, _single_model_batches, _StoreBlocks, make_workspace
+from tests.test_workspace_pipeline import BUDGET, DIRECT_SV_NULL, _bindings, _Recorder, _single_model_batches, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' committed batches (``postfit_checkpoint``): restart state whose records carry a fresh
@@ -203,40 +203,3 @@ def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_mad
         whole.through(step)
         assert whole.calls.made[where] == damaged and bool(whole.calls.made["bindings.load_model"]) == damaged
         _assert_same(_outputs(whole.run, (step,)), expected)
-
-
-def test_a_score_read_stopped_part_way_goes_on_from_its_mirrored_kept_read(whole, monkeypatch, tmp_path) -> None:
-    """A batch's read of the store, the score step's longest piece of work, starts again where the kept read ends, and the
-    completed step keeps no kept read."""
-    # Reads of a few rows, so the synthetic store's read has blocks to stop between.
-    batches, blocks = fast_scoring._batches, _StoreBlocks.iter_code_blocks
-    monkeypatch.setattr(fast_scoring, "_batches", lambda *args: [(batch, min(rows, 2)) for batch, rows in batches(*args)])
-    read: list[tuple[int, int]] = []
-    stop = None
-
-    def reading(self, variant_ranges, buffers):
-        for start, stop_row, codes in blocks(self, variant_ranges, buffers):
-            if len(read) == stop:
-                raise _Preempted("preempted read")
-            read.append((start, stop_row))
-            yield start, stop_row, codes
-
-    monkeypatch.setattr(_StoreBlocks, "iter_code_blocks", reading)
-    whole.before("score")
-    whole.through("score")
-    expected, every = _outputs(whole.run, ("score",)), list(read)
-    assert len(every) > 6
-    whole.before("score")
-    monkeypatch.setenv(postfit_checkpoint.READ_SECONDS, "0")
-    read.clear()
-    stop = 5
-    with pytest.raises(_Preempted):
-        whole.through("score")
-    assert list((whole.run / "score.partial" / "batches").glob(f"*{postfit_checkpoint.READS}*/complete.json"))
-    _on_a_new_disk(whole.run, tmp_path / "mirror")
-    read.clear()
-    stop = None
-    whole.through("score")
-    assert read == every[5:]
-    _assert_same(_outputs(whole.run, ("score",)), expected)
-    assert not [path for path in (whole.run / "score" / "batches").iterdir() if postfit_checkpoint.READS in path.name]

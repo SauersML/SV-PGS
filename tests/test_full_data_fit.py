@@ -37,21 +37,6 @@ def _budget() -> ComputeBudget:
     )
 
 
-class _StoreCodes:
-    """The store as ``fast_scoring.CodeBlockSource``."""
-
-    def __init__(self, store: DosageStore) -> None:
-        self.store = store
-
-    @property
-    def sample_count(self) -> int:
-        return int(self.store.n_samples)
-
-    def iter_code_blocks(self, variant_ranges, buffers):
-        for start, stop in variant_ranges:
-            yield start, stop, self.store.read_codes(start, stop)
-
-
 def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
     """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5). With
     ``tied``, every tenth record repeats its predecessor and every tenth one after it is its predecessor's negation
@@ -116,7 +101,7 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     # The scorer's in-sample genetic score is the fitted model's own X mu, read back from the store.
     np.testing.assert_allclose(scores.means[training, 0], np.asarray(gaussian.genetic_image)[training, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
@@ -189,7 +174,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     from sv_pgs.draw_laws import ProductMixtureDraws
 
     assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the dual solver's mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
@@ -551,7 +536,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
     expected = standardized.T[training] @ fit.member_mean[:, 0]
