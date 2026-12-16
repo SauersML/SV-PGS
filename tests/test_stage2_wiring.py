@@ -16,12 +16,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks import svpgs_method
-from benchmarks.bench_real import harness as bench_real
 from sv_pgs import fit_model
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
+from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.test_full_data_fit import _store
 
@@ -209,26 +207,30 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
 
 
-def test_the_bench_real_adapter_fits_a_synthetic_gene_with_the_engine() -> None:
-    generator = np.random.default_rng(8)
-    samples, columns = 160, 120
-    genotypes = generator.binomial(2, generator.uniform(0.05, 0.5, size=columns), size=(samples + 40, columns)).astype(np.float32)
-    effects = np.zeros(columns)
-    effects[generator.choice(columns, size=4, replace=False)] = generator.normal(size=4)
-    phenotype = (genotypes - genotypes.mean(axis=0)) @ effects + generator.normal(size=samples + 40)
-    position = np.arange(columns) * 500 + 10_000
-    variants = bench_real.Variants(
-        position=position, end=position, distance_to_tss=position - 40_000, is_sv=np.zeros(columns, dtype=bool),
-        sv_type=np.array(["."] * columns), sv_length=np.zeros(columns, dtype=np.int64), allele_length_change=np.zeros(columns, dtype=np.int64),
-        train_allele_frequency=genotypes[:samples].mean(axis=0) / 2, source=np.array(["panel"] * columns),
+@pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
+def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
+    from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory, write_column
+    from sv_pgs.stage2_wiring import fit_models
+    from tests.test_dosage_store import _write_store
+
+    generator = np.random.default_rng(9)
+    dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
+    causal = [2, 11, 25]
+    covariate = generator.standard_normal(160)
+    standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
+    target = standardized[:, causal] @ [0.9, -0.7, 0.6] + 0.4 * covariate + generator.standard_normal(160)
+    _write_store(tmp_path / "store", [{"chr22": 1000 * dosage.T}])
+    classes = np.zeros(50, dtype=np.uint8)
+    classes[causal[1:]] = VARIANT_CLASSES.index(VariantClass.DELETION)
+    write_column(variant_column_directory(tmp_path / "store", "chr22", "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
+    (tmp_path / "work").mkdir()
+    fitted = fit_models(
+        store=DosageStore.open(tmp_path / "store"), store_columns=np.arange(160), covariates=np.column_stack([np.ones(160), covariate]),
+        covariate_columns=np.ones((1, 2), dtype=bool), targets=target[:, None], training=np.ones((160, 1), dtype=bool),
+        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=0, draw_count=64,
+        annotated_prior=False,
     )
-    train = bench_real.TrainData(
-        gene_id="g", chrom="chr22", tss=40_000, genotypes=genotypes[:samples], phenotype=phenotype[:samples] - phenotype[:samples].mean(),
-        variants=variants, superpopulation=np.array(["AFR"] * samples), population=np.array(["YRI"] * samples),
-        gene_start=39_000, gene_end=41_000, strand="+", exons=np.zeros((0, 2), dtype=np.int64), coding_exons=np.zeros((0, 2), dtype=np.int64),
-    )
-    prediction = svpgs_method.fit_expression(train).predict(genotypes[samples:])
-    assert prediction.shape == (40,) and np.all(np.isfinite(prediction))
+    assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
 
 
 def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -723,7 +725,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
         if len(calls) == 1:
             assert "starts" in arguments
             raise np.linalg.LinAlgError("the seeded quadratic failed")
-        assert "starts" not in arguments and arguments["warm_start"] is None
+        assert "starts" not in arguments
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", fitting)

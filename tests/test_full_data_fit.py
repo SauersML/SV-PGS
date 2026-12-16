@@ -572,6 +572,61 @@ def _two_trait_oracle(tmp_path: Path):
     return oracle, starts, statistics, prior
 
 
+def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_path: Path) -> None:
+    """The response (dh, domega) the fixed point hands the outer loop, against central differences of the fixed point
+    solved again at moved hyperparameters by dense sweeps, its noise at the ELBO's stationary value between them."""
+    from sv_pgs.mean_field import sweep
+    from sv_pgs.scale_mixture_ep import MixtureHyperparameters, class_log_density, log_scale, tilted_moments
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, start = oracle_of([0]), starts[0]
+    oracle.draw_count = 2**40
+    (point,) = oracle([start])
+    assert point is not None, oracle.refusals
+    training = np.asarray(oracle.gaussian.training)[:, 0] > 0.0
+    covariates = np.asarray(oracle.gaussian.covariates)[training]
+    project = lambda values: values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
+    codes = DosageStore.open(tmp_path / "store").read_codes(0, 320).astype(np.float64)[statistics.active_rows][:, training].T - 127.0
+    design = np.asfortranarray(project((codes - statistics.means) / statistics.scales))
+    target = project(np.asarray(oracle.gaussian.targets)[training, 0])
+    count, squares = prior.variant_count, np.sum(design**2, axis=0)
+    direction = 0.05 * np.random.default_rng(3).standard_normal(prior.coefficient_size)
+
+    def moved(step: float) -> MixtureHyperparameters:
+        return MixtureHyperparameters(coefficients=start.coefficients + step * direction, log_smoothing=start.log_smoothing)
+
+    def tilted(step: float) -> np.ndarray:
+        moments = tilted_moments(prior, moved(step), point.cavity, 1 << 24)
+        return np.concatenate([moments.mean, moments.variance])
+
+    def cavity(step: float) -> np.ndarray:
+        coefficients = moved(step).coefficients
+        log_node_variance = log_scale(prior, coefficients)[:, None] + prior.log_variance_grid[None, :]
+        state, noise = [oracle.mean[:, 0].copy()] + [np.zeros(count) for _name in range(4)], float(oracle.noise[0])
+        mean, variance, shift, third, fourth = state
+        residual = target - design @ mean
+        for _pass in range(5000):
+            before = mean.copy()
+            _divergence, weighted_variance, residual_square, _sizes = sweep(
+                design, squares, np.arange(count), prior.class_index, np.ascontiguousarray(class_log_density(prior, coefficients)), np.exp(log_node_variance),
+                log_node_variance, noise, mean, residual, variance, shift, third, fourth, np.arange(count),
+            )
+            previous, noise = noise, (residual_square + weighted_variance) / (target.shape[0] - covariates.shape[1])
+            if np.max(np.abs(mean - before)) <= 1e-14 and abs(noise - previous) <= 1e-14:
+                return np.concatenate([shift, squares / noise])
+        raise AssertionError("the moved fixed point did not settle")
+
+    def difference(function, step: float = 1e-2) -> np.ndarray:
+        coarse, fine = ((function(size) - function(-size)) / (2.0 * size) for size in (step, 0.5 * step))
+        return fine + (fine - coarse) / 3.0
+
+    np.testing.assert_allclose(np.concatenate([point.cavity.shift, point.cavity.precision]), cavity(0.0), rtol=1e-4, atol=1e-3)
+    by_step, numeric = difference(tilted), difference(cavity)
+    shift_step, precision_step = point.posterior.cavity_response(by_step[:count, None], by_step[count:, None], 1e-8)
+    np.testing.assert_allclose(shift_step[:, 0], numeric[:count], atol=2e-3 * float(np.max(np.abs(numeric[:count]))))
+    np.testing.assert_allclose(precision_step[:, 0], numeric[count:], rtol=2e-3)
+
+
 def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> None:
     """A model still at the fixed point the oracle returned for it, asked at the same hyperparameters, keeps that point
     while the call solves the others (a joint fit's outer loop asks every model at each call, one whose fit has ended

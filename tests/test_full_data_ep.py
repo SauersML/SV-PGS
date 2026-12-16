@@ -50,8 +50,8 @@ def test_window_width_keeps_every_window_within_the_budget() -> None:
 def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_path, monkeypatch) -> None:
     """The streamed EP double loop (``_FullDataFixedPoints._double_loop``) on the full-data tests' synthetic store, with
     its first chromosome in one Stage 0 block, so the window covers the whole design and the leave-block-out variances
-    are exact (Stage 0 records no LD across chromosomes, which is the windows' own approximation there), against small_n's dense double loop (``double_loop_sites``) on the same projected design, prior and noise
-    (held fixed in both): the same EP fixed point, q's marginal means and variances."""
+    are exact (Stage 0 records no LD across chromosomes, which is the windows' own approximation there), against EP in dense algebra on the same projected
+    design, prior and noise (held fixed in both): the same fixed point, q's marginal means and variances."""
     from pathlib import Path
 
     from sv_pgs.config import ModelConfig
@@ -59,10 +59,9 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     from sv_pgs.full_data_fit import _FullDataFixedPoints, block_grams, covariate_residual_variance, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.scale_mixture_ep import (
-        Cavity, initial_hyperparameters, log_scale, moment_matched_prior_sites, scale_mixture_prior, tilted_cumulants, tilted_moments,
+        Cavity, initial_hyperparameters, moment_matched_prior_sites, scale_mixture_prior, tilted_moments,
     )
     from sv_pgs.marginal_variances import approximation_scale
-    from sv_pgs.small_n import _Design, _new_profile, double_loop_sites
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
     from tests.test_full_data_fit import _SAMPLES, _TRAINING, _budget, _store
 
@@ -109,16 +108,19 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     design = projector @ columns
     response = projector @ targets
 
-    def tilted(cavity_precision, cavity_shift):
-        cavity = Cavity(precision=cavity_precision, shift=cavity_shift)
+    # Parallel EP, each site moved halfway to the one that matches its tilted law's mean and variance.
+    precision, shift = (np.asarray(values, dtype=np.float64) for values in moment_matched_prior_sites(prior, start))
+    for _pass in range(2000):
+        inverse = np.linalg.inv(design.T @ design / noise + np.diag(precision))
+        variance, mean = np.diag(inverse), inverse @ (design.T @ response / noise + shift)
+        cavity = Cavity(precision=1.0 / variance - precision, shift=mean / variance - shift)
         moments = tilted_moments(prior, start, cavity, 10**8)
-        third, fourth = tilted_cumulants(prior, start, cavity, 10**8)
-        return moments.log_normalizer, moments.mean, moments.variance, third, fourth
-
-    largest = np.exp(log_scale(prior, start.coefficients) + prior.log_variance_grid[-1])
-    precision, shift = double_loop_sites(
-        _Design.dense(design), noise, design.T @ response, *moment_matched_prior_sites(prior, start), tilted, largest, draw_count, 10**9, _new_profile(),
-    )
+        moves = (1.0 / moments.variance - cavity.precision - precision, moments.mean / moments.variance - cavity.shift - shift)
+        precision, shift = precision + 0.5 * moves[0], shift + 0.5 * moves[1]
+        if max(np.max(np.abs(moments.variance / variance - 1.0)), np.max(np.abs(moments.mean - mean) / np.sqrt(variance))) < 1e-9:
+            break
+    else:
+        raise AssertionError("the dense EP reference did not converge")
     inverse = np.linalg.inv(design.T @ design / noise + np.diag(precision))
     dense_mean = inverse @ (design.T @ response / noise + shift)
     dense_variance = np.diag(inverse)

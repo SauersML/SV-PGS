@@ -1,8 +1,6 @@
 """Construction of TieMaps: which variants share one coefficient, and with which sign."""
 from __future__ import annotations
 
-from typing import Mapping, Sequence
-
 import numpy as np
 from numpy.typing import NDArray
 
@@ -28,19 +26,3 @@ def tie_map_from_representatives(representative: NDArray[np.int64], sign: NDArra
         reduced_index[representatives].astype(np.int32),
         np.asarray(sign, dtype=np.float32),
     )
-
-
-def tie_map_from_groups(variant_count: int, groups: Mapping[int, Sequence[tuple[int, float]]]) -> TieMap:
-    """The TieMap of ``variant_count`` variants whose every variant sits in one group.
-
-    ``groups`` maps each representative to its ``(member, sign)`` pairs (the representative
-    included, sign +1 for a copy and -1 for a negated copy); reduced order follows the
-    representatives.
-    """
-    representative = np.full(int(variant_count), -1, dtype=np.int64)
-    sign = np.ones(int(variant_count), dtype=np.float32)
-    for root, members in groups.items():
-        for member, member_sign in members:
-            representative[member] = root
-            sign[member] = member_sign
-    return tie_map_from_representatives(representative, sign)
