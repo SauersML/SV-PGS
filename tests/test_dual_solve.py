@@ -846,8 +846,38 @@ def test_the_draws_certificate_covers_the_resolved_sites_after_a_loose_refresh()
     assert _draw_map_deviation(draws - gaussian.mean[:, [model]], posterior_precision) <= 2.0 * spread + spread * spread + rounding
 
 
+def test_only_columns_above_the_others_spectrum_are_resolved() -> None:
+    """With more people than variants, equal sites are the bulk: the edge is their spectrum's own top, none is resolved, and the
+    solve is still the dense one. Three far stronger sites are resolved, and only they."""
+    rng = np.random.default_rng(67)
+    sample_count, variant_count, strong = 400, 100, [3, 50, 98]
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    spike = 5.0
+    level = spike * variant_count / sample_count
+    edge = (np.sqrt(level) + np.sqrt(spike)) ** 2
+    assert abs(np.linalg.eigvalsh(genotypes.T @ genotypes * (spike / sample_count))[-1] / edge - 1.0) < 0.1
+    bounds = [(0, 40), (40, variant_count)]
+    training, noise = np.ones((sample_count, 1)), np.ones(1)
+    for outliers in ([], strong):
+        precision = np.full((variant_count, 1), sample_count / spike)
+        precision[outliers] /= 100.0
+        gaussian = dual_solve.DualGaussian(
+            source=DenseDualSource(genotypes, bounds), training=training, targets=np.zeros((sample_count, 1)), offsets=np.zeros((sample_count, 1)),
+            covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,
+        )
+        gaussian.iterate(site_precision=precision, noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
+        assert gaussian.resolved_count == len(outliers)
+        right = rng.standard_normal((variant_count, 2))
+        posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+        solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-9))
+        error = solution - np.linalg.solve(posterior_precision, right)
+        rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+        assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
 def _all_resolved_problem(seed: int):
-    """p < n with every spike D ||xt||^2 far above 1: resolved_spikes takes every site, so S_S = I exactly."""
+    """p < n with every site flat: each is resolved, so S_S = I exactly, and the data alone make the posterior proper."""
     rng = np.random.default_rng(seed)
     sample_count, variant_count, block = 40, 12, 6
     raw = rng.standard_normal((sample_count, variant_count))
@@ -856,7 +886,7 @@ def _all_resolved_problem(seed: int):
     covariates = np.column_stack([np.ones(sample_count), rng.standard_normal((sample_count, 2))])
     training = np.ones((sample_count, 1))
     noise = np.ones(1)
-    precision = np.ones((variant_count, 1))
+    precision = np.zeros((variant_count, 1))
     shift = rng.standard_normal((variant_count, 1))
     response = rng.standard_normal((sample_count, 1))
     offsets = np.zeros((sample_count, 1))

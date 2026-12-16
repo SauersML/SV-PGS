@@ -369,11 +369,17 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
 
 
 def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.ndarray:
-    """The variants whose spike D_k ||xt_k||^2 exceeds 1 plus the bulk's mean eigenvalue (a fixed point)."""
+    """The variants whose spike s_k = D_k ||xt_k||^2 exceeds 1 plus the top edge of the others' spectrum (the least fixed point).
+
+    With L = sum s / n and M = sum s^2 / n over the others, the edge is (sqrt(L) + sqrt(M / L))^2: for independent columns of
+    one spike s it is Marchenko and Pastur's, above s, so equal sites are never outliers however few they are. Their mean
+    eigenvalue L is below s where people outnumber variants, and would call every site of a ridge an outlier."""
     chosen = array_module.zeros(spikes.shape[0], dtype=bool)
     while True:
-        level = float(array_module.sum(array_module.where(chosen, 0.0, spikes))) / sample_count
-        updated = spikes > 1.0 + level
+        others = array_module.where(chosen, 0.0, spikes)
+        first, second = (float(array_module.sum(others**power)) / sample_count for power in (1, 2))
+        edge = (np.sqrt(first) + np.sqrt(second / first)) ** 2 if first > 0.0 else 0.0
+        updated = spikes > 1.0 + edge
         if bool(array_module.all(updated == chosen)):
             return _host(array_module.flatnonzero(chosen))
         chosen = updated
