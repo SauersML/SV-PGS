@@ -1352,6 +1352,42 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
+def test_a_plan_after_a_refused_trial_is_made_with_the_oracle_back_at_its_place(monkeypatch):
+    """The oracle answers a plan's responses where it stands, so after a refused trial it is put back at every model's
+    place before the next plan. The first joint trial is refused here, and the loop plans again at once."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    standing: list[MixtureHyperparameters] = []
+    refused: list[bool] = []
+    plans: list[tuple[bool, bool]] = []
+    hyper_step, rises = engine.hyper_step, engine._rises
+
+    def planned(view, hyperparameters, *arguments, **keywords):
+        plans.append((bool(refused), standing[0] is hyperparameters))
+        return hyper_step(view, hyperparameters, *arguments, **keywords)
+
+    def risen(*arguments):
+        if not refused:
+            refused.append(True)
+            return False
+        return rises(*arguments)
+
+    monkeypatch.setattr(engine, "hyper_step", planned)
+    monkeypatch.setattr(engine, "_rises", risen)
+
+    def fixed_points(hyperparameters):
+        (model,) = standing[:] = hyperparameters
+        moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+            effective_effects=float(np.sum(cavity.precision * moments.variance)), restore=lambda: standing.__setitem__(0, model),
+        )]
+
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and any(after for after, _there in plans)
+    assert all(there for _after, there in plans)
+
+
 @pytest.mark.xfail(strict=True, reason=_FLAT_REASON)
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
     # Two independently scored blocks share x: each is held to its own KL budget (fit-api P1). Normal means, as in the
