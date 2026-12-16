@@ -332,9 +332,8 @@ class CodeBlockTile:
     """Standardized genotypes ``X_b = (S - mean) / scale`` of one LD block, from its signed codes.
 
     ``signed_codes`` is int8 [p_b, n] on the device of ``array_module`` (``numpy`` or ``cupy``);
-    ``means`` and ``scales`` are per variant in signed-code units. Implements the Stage 2
-    ``GenotypeBlockTile`` protocol with fp64-accurate products. The codes are held zero-padded to
-    ``INT8_GEMM_ALIGNMENT`` on both axes; every product returns the unpadded shape.
+    ``means`` and ``scales`` are per variant in signed-code units. Its products are accurate to fp64. The codes are
+    held zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes; every product returns the unpadded shape.
     """
 
     def __init__(self, signed_codes: Any, means: Any, scales: Any, array_module: ModuleType, workspace_bytes: int) -> None:

@@ -180,16 +180,12 @@ class MemoryBroker:
             raise KeyError(f"no memory pool {pool!r}: this budget has {sorted(self.capacities)}")
         return (PINNED, HOST) if pool == PINNED else (pool,)
 
-    def _counted(self, lease: Lease, pool: str) -> bool:
-        """Whether ``lease``'s bytes are part of ``pool``'s held bytes (a metered pool counts its live arrays instead)."""
-        return pool in lease.pools and pool not in self.meters
-
-    def _fits(self, charged: tuple[str, ...], nbytes: int, ignoring: Lease | None = None) -> bool:
+    def _fits(self, charged: tuple[str, ...], nbytes: int) -> bool:
         def fits(pool: str) -> bool:
             bound = self.bounds.get(pool)
             if bound is not None and int(bound()) + nbytes <= self.capacities[pool]:
                 return True  # held <= bound: the request fits whatever the meter would read
-            return self.held(pool) - (ignoring.nbytes if ignoring is not None and self._counted(ignoring, pool) else 0) + nbytes <= self.capacities[pool]
+            return self.held(pool) + nbytes <= self.capacities[pool]
 
         return all(fits(pool) for pool in charged)
 
@@ -203,18 +199,18 @@ class MemoryBroker:
                 continue
             self.peaks[pool] = max(self.peaks[pool], self.held(pool) + (pending if pool in self.meters else 0))
 
-    def _make_room(self, charged: tuple[str, ...], nbytes: int, purpose: str, ignoring: Lease | None = None) -> None:
+    def _make_room(self, charged: tuple[str, ...], nbytes: int, purpose: str) -> None:
         """Return the metered pools' unused blocks, then evict idle caches charged to ``charged``, newest first (each
         eviction's blocks returned in turn), until ``nbytes`` more fit; MemoryError if they cannot."""
-        if self._fits(charged, nbytes, ignoring):
+        if self._fits(charged, nbytes):
             return
         self._settle(charged)
-        if self._fits(charged, nbytes, ignoring):
+        if self._fits(charged, nbytes):
             return
         for lease in reversed([lease for lease in self.leases if lease.cache and not lease.users and set(lease.pools) & set(charged)]):
             self._evict(lease)
             self._settle(charged)
-            if self._fits(charged, nbytes, ignoring):
+            if self._fits(charged, nbytes):
                 return
         raise MemoryError(
             f"{purpose} needs {nbytes / 1e9:.3f} GB of {'+'.join(charged)} memory that the budget does not hold: {self.describe()}"

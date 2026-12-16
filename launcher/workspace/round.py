@@ -539,7 +539,7 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
         raise ValueError(f"{path}: {error}") from None
 
 
-def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
+def run_config(base: dict, run_id: str, spec: dict) -> dict:
     """A run's config: its base run's, with its own marker directory and the round's fit-only keys."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
     config.pop("mode_seed_models", None)  # a base's own seeds, not this run's
@@ -649,7 +649,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
-        config = None if base not in bases else run_config(bases[base], run_id, trait, spec)
+        config = None if base not in bases else run_config(bases[base], run_id, spec)
         held = {}
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []

@@ -106,18 +106,13 @@ class BackgroundCorrection:
     unmatched_low: I64Array
 
 
-def value_matched_background(
-    dosage_milli: NDArray,
-    kept_paths: NDArray,
-    carrying_paths: NDArray,
-    error_rate: float = IMPUTATION_ERROR_RATE,
-) -> BackgroundCorrection:
+def value_matched_background(dosage_milli: NDArray, kept_paths: NDArray, carrying_paths: NDArray) -> BackgroundCorrection:
     """Zero each dosage that equals a background value its site predicts; leave every other value.
 
     Per record, with K = ``kept_paths`` = min(10, N_PATHS_TOTAL) and m = ``carrying_paths`` = the
     record's paths among the bubble's first K path records, a haplotype on the floor carries
-    q = m w / (1 + K w), w = eps / (1 - eps), which is pop's odds normalization of GLIMPSE2's
-    floor posterior. The backgrounds are {0, q, 2q} per sample; a dosage (3 decimals) equal to
+    q = m w / (1 + K w), w = eps / (1 - eps) for eps = IMPUTATION_ERROR_RATE, which is pop's odds
+    normalization of GLIMPSE2's floor posterior. The backgrounds are {0, q, 2q} per sample; a dosage (3 decimals) equal to
     round_half_up(1000 q) or round_half_up(2000 q) is background and set to 0. This covers a
     single-path record (1 and 2 milli), a PL-bearing record (per-sample floors 0 and 2 eps) and
     a record none of whose paths was kept (m = 0, nothing changes). ``dosage_milli`` is
@@ -127,20 +122,20 @@ def value_matched_background(
     corrected = np.array(dosage_milli)
     if corrected.dtype.kind not in "iu" or corrected.ndim != 2:
         raise ValueError("value_matched_background needs integer dosage thousandths [records, samples].")
-    background = background_milli(kept_paths, carrying_paths, error_rate)
+    background = background_milli(kept_paths, carrying_paths)
     if background.shape[0] != corrected.shape[0]:
         raise ValueError("value_matched_background needs one kept-path and one carrying-path count per record.")
     counts = np.array([_remove_background(row, *values) for row, values in zip(corrected, background)], dtype=np.int64).reshape(-1, 2)
     return BackgroundCorrection(dosage_milli=corrected, zeroed=counts[:, 0], unmatched_low=counts[:, 1])
 
 
-def background_milli(kept_paths: NDArray, carrying_paths: NDArray, error_rate: float = IMPUTATION_ERROR_RATE) -> I64Array:
+def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
     """Each record's backgrounds q and 2q in thousandths [records, 2] (``value_matched_background``)."""
     kept = np.asarray(kept_paths, dtype=np.float64)
     carrying = np.asarray(carrying_paths, dtype=np.float64)
     if np.any(carrying > kept) or np.any(kept > MAXIMUM_KEPT_PATHS) or np.any(carrying < 0):
         raise ValueError(f"carrying paths must lie in [0, kept paths] and kept paths in [0, {MAXIMUM_KEPT_PATHS}].")
-    odds = error_rate / (1.0 - error_rate)
+    odds = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE)
     background = carrying * odds / (1.0 + kept * odds)
     return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
