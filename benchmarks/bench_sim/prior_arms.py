@@ -420,8 +420,9 @@ def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tup
 
 def table(out: Path) -> None:
     """Per scenario, heritability, number of people and arm: the mean over seeds with its Monte Carlo error, and the
-    paired difference from ``full``. Then the full prior's share of the oracle's gain over ``one_density``, which
-    learns a density but knows no class, frequency or annotation; it means nothing where the oracle gains nothing."""
+    paired difference from ``full``, and how many fits failed (they count as r2 = 0) or did not converge. Then the full
+    prior's share of the oracle's gain over ``one_density``, which learns a density but knows no class, frequency or
+    annotation. There is no share where the oracle's gain is within two standard errors of zero."""
     cells: dict[tuple, dict[str, dict[int, dict]]] = {}
     for path in sorted(out.glob("*/*/result.json")):
         record = json.loads(path.read_text())
@@ -431,21 +432,24 @@ def table(out: Path) -> None:
     def summary(sample: np.ndarray) -> str:
         return f"{sample.mean():.4f}\t{sample.std(ddof=1) / np.sqrt(sample.size) if sample.size > 1 else float('nan'):.4f}"
 
-    print("scenario\tpeople\tarm\tseeds\tr2\tse\tfull_minus_arm\tse\tslope\tcoverage\tconverged")
+    print("scenario\tpeople\tarm\tseeds\tr2\tse\tfull_minus_arm\tse\tslope\tcoverage\tfailed\tunconverged")
     for (scenario, people), arms in sorted(cells.items()):
         for arm, records in arms.items():
             paired = np.array([arms["full"][seed]["r2"] - records[seed]["r2"] for seed in records if seed in arms.get("full", {})])
-            mean = "\t".join(f"{np.mean([record.get(name, np.nan) for record in records.values()]):.3f}" for name in ("slope", "coverage", "converged"))
+            fitted = [record for record in records.values() if not record.get("failed")]
+            mean = "\t".join(f"{np.mean([record[name] for record in fitted]) if fitted else float('nan'):.3f}" for name in ("slope", "coverage"))
+            counts = f"{len(records) - len(fitted)}\t{sum(not record['converged'] for record in fitted)}"
             print(f"{scenario}\t{people}\t{arm}\t{len(records)}\t{summary(np.array([record['r2'] for record in records.values()]))}\t"
-                  f"{summary(paired) if paired.size else 'nan\tnan'}\t{mean}")
+                  f"{summary(paired) if paired.size else 'nan\tnan'}\t{mean}\t{counts}")
     print("\nscenario\tpeople\tseeds\toracle_gain\tse\tshare\tse")
     for (scenario, people), arms in sorted(cells.items()):
         seeds = sorted(set.intersection(*(set(arms.get(arm, {})) for arm in ("full", "one_density", "oracle"))))
         if seeds:
             full, base, oracle = (np.array([arms[arm][seed]["r2"] for seed in seeds]) for arm in ("full", "one_density", "oracle"))
-            if np.any(oracle != base):
-                share, error = share_of_gain(full, base, oracle)
-                print(f"{scenario}\t{people}\t{len(seeds)}\t{summary(oracle - base)}\t{share:.2f}\t{error:.2f}")
+            gain = oracle - base
+            measurable = len(seeds) > 1 and gain.mean() > 2.0 * gain.std(ddof=1) / np.sqrt(gain.size)
+            share = "{:.2f}\t{:.2f}".format(*share_of_gain(full, base, oracle)) if measurable else "no measurable gain\t"
+            print(f"{scenario}\t{people}\t{len(seeds)}\t{summary(gain)}\t{share}")
 
 
 def main() -> None:
