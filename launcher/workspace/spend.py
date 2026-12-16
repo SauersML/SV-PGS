@@ -72,7 +72,7 @@ ON_VM = ("ASSIGNED", "RUNNING")
 LAUNCHED = re.compile(r"/svpgs/([a-z][a-z0-9-]{0,25})/launcher/([a-z][a-z0-9-]{0,20})/run_step\.sh")
 """submit.sh's task script: svpgs/<RUN_ID>/launcher/<BUDGET_SLOT>/run_step.sh on the ops bucket mount."""
 STAGED = re.compile(r"/svpgs/([a-z][a-z0-9-]{0,25})(?=[/\"]|$)")
-"""Any other job reading a run's staged files (benchmarks/gpu_smoke.sh: OPS=/mnt/disks/ops/svpgs/<RUN_ID>)."""
+"""Any other job reading a run's staged files (OPS=/mnt/disks/ops/svpgs/<RUN_ID>)."""
 OTHER = "(no run)"
 
 

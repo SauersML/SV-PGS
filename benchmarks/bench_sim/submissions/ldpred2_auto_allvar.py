@@ -1,21 +1,13 @@
 """bench-sim submission: LDpred2-auto on every variant class, the all-variant arm of ldpred2_auto.py.
 
-ldpred2_auto.py runs LDpred2 as published practice does, on HapMap3-density SNVs, so part of its gap to a method that
-sees every record is missing input rather than method. This arm gives it the input SBayesRC gets: every measured record
-of minor allele frequency at least 1% of every class (SNV, INDEL, TR, SV), sbayesrc.common_rows. Everything else is
-ldpred2_auto.py's: the covariate-adjusted GWAS (Frisch-Waugh-Lovell), the in-sample LD of the same projected dosages in
-the tutorial's 3 cM window, h2_init from LD score regression floored at 0.001, 30 chains on
-vec_p_init = seq_log(1e-4, 0.2, 30), allow_jump_sign = FALSE, shrink_corr = 0.95, use_MLE = FALSE (kept as in the
-SNV arm so the two arms differ only in their variants; the extended documentation reserves TRUE for GWAS of large N,
-and N here is about 40,000) and the tutorial's corr_est chain filter.
+ldpred2_auto.py runs on SNVs at HapMap3's density, as published practice does, so part of its gap to a method that sees
+every record is input, not method. This arm gets the input SBayesRC gets: every class at a minor allele frequency of at
+least 1% (``sbayesrc.common_rows``). The GWAS, the LD window and the settings are ldpred2_auto.py's.
 
-What changes is only how the band is built: about 230,000 variants in a 3 cM window hold a few billion correlations,
-more than one dgCMatrix can index and more than the dosages' projections fit in memory at once. The projected dosages
-are computed a row block at a time and kept only while a column block's window reaches them; each column's in-window
-correlations (a contiguous run of rows, the variants being sorted by genetic position) are streamed to one file, and
-ldpred2_auto_allvar.R builds the compact SFBM from it a column block at a time with the SFBM's add_columns, the route
-bigsnpr's documentation uses to assemble a genome-wide matrix. LD scores (the column sums of r^2 the SNV arm's R script
-computes) are summed here as the band is written. The prediction's structural part is that of the TR and SV records.
+Only the band is built differently, since the correlations of so many variants fit neither in memory nor in one dgCMatrix.
+The projected dosages are computed a row block at a time and kept while a column block's window reaches them. Each
+column's correlations are streamed to one file (``write_band``), with the LD scores summed on the way, and
+ldpred2_auto_allvar.R builds the compact SFBM from it. The structural part of a score is that of the TR and SV records.
 """
 from __future__ import annotations
 

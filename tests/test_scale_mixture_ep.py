@@ -1859,6 +1859,27 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out)
 
 
+def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_range():
+    # One node holds the density, so log Z is that node's own term, at every distance from the largest h^2 c / 2, 0 to 785 nats. A
+    # limit of 0 keeps the linear sum also where the kernel would hand it to the exact form: the term is right or, below the normal
+    # range, 0.
+    nodes = np.linspace(-9.0, 4.0, 400)
+    precision, shift = np.ones(1), np.full(1, 40.0)
+    top = 0.5 * 40.0**2 / (1.0 + np.exp(-nodes[-1]))
+    lost, out = 0, np.empty((1, 1))
+    for node in range(nodes.shape[0]):
+        alone = np.full((1, nodes.shape[0]), -np.inf)
+        alone[0, node] = 0.0
+        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out)
+        expected = float(_kernel_terms(alone[0], np.zeros(1), nodes, precision, shift)[3][0, node])
+        if out[0, 0] == -np.inf:
+            lost += 1
+            assert expected - top <= np.log(np.finfo(np.float64).tiny) + 1.0
+        else:
+            assert abs(out[0, 0] - expected) <= 1e-13 * max(1.0, abs(expected)), (node, out[0, 0], expected)
+    assert 0 < lost < nodes.shape[0]
+
+
 def test_the_column_log_sums_are_the_sums_of_the_logs():
     # Running products flushed at the square root of the normal range: the sums of the logs to rounding, with factors
     # small enough to be logged alone, and the lost flag where a term is below the threshold.
@@ -2418,6 +2439,30 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     np.testing.assert_array_equal(second, np.zeros(1))
 
 
+def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
+    # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
+    # base falls back to the decrement it has; its sides asked for none, failed at every step, and the check raised
+    # that no basin was there. A request finer than the base's decrement is refused here, as it is on such a ray.
+    prior, cavity = _annotated_problem(101)
+    weights, ascended, interior = _ascended(prior, cavity)
+    evidence = _corrected(
+        prior, weights, _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
+        cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+    )
+    assert evidence is not None and evidence.inner_decrement > 0.0 and abs(evidence.value - ascended.value) <= evidence.error + ascended.error
+    check = lambda: engine._stationarity(prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    resolved = check()
+    solve = engine._evidence
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < evidence.inner_decrement else solve(*arguments))
+    approached = check()
+    assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
+    # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
+    scale = 0.5 * (evidence.effective_degrees + evidence.penalty_sizes)
+    allowed = 2.0 * np.max(scale) * ((2.0 * evidence.inner_decrement) ** 0.25 + engine._HALF_PRECISION ** 0.5)
+    inside = np.ix_(interior, interior)
+    assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypatch, step):
     from types import SimpleNamespace
@@ -2624,25 +2669,29 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-def test_a_refused_release_is_on_the_fit_s_record(monkeypatch):
-    """The plan frees one penalty weight, and the move has no fixed point: the fit ends where it stood, and its course says
-    which weights were tried and which release was taken back."""
+@pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
+@pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
+def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
+    """The plan frees one penalty weight, or moves it to its edge, and nothing else has a gain. The move has no fixed
+    point, so its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left. A
+    promised loss takes nothing off."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    first = 0.0 if edge else np.inf
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), first))
     size, moved = start.coefficients.size, []
 
     def fixed_points(hyperparameters):
-        moved.append(np.isfinite(hyperparameters[0].log_smoothing[0]))
+        moved.append(hyperparameters[0].log_smoothing[0] != first)
         return [None if moved[-1] else FixedPoint(
             cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
             precision_norm=lambda direction: 0.0, effective_effects=0.0,
         )]
 
-    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
-        moves = 0 not in held_edges
-        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, 0.0, np.inf)
+    def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
+        moves = 0 not in (held_finite if edge else held_edges)
+        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
         return engine.HyperStep(
-            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=3.0 if moves else 0.0, evidence_error=0.0,
+            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=promised if moves else 0.0, evidence_error=0.0,
             smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
         )
 
@@ -2655,11 +2704,12 @@ def test_a_refused_release_is_on_the_fit_s_record(monkeypatch):
         view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
     ))
-    course = engine.Course()
+    course, names = engine.Course(), [block.name for block in prior.smoothing_blocks]
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
-    assert course.tried == {block.name for block in prior.smoothing_blocks} and course.refused == {prior.smoothing_blocks[0].name}
-    assert sum(moved) == 1 and np.isposinf(fit.hyperparameters.log_smoothing[0])
+    assert course.tried == set(names) and course.refused == (set() if edge else {names[0]})
+    assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):

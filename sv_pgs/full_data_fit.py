@@ -12,8 +12,8 @@ outer step there, the weights by the evidence (``hyper_step``) and x by Newton o
 trust region where B + S is indefinite. The fit ends when every model's Newton decrement plus its weights' remaining
 gain is at most 1/(2K).
 
-A binary model (``binary_likelihood``): its likelihood is a quadratic per sample, the
-weighted Gaussian problem with W = diag(omega), working response z = b / omega and unit noise, known. The dual solver
+A binary model (``binary_likelihood``) has a likelihood that is a quadratic per sample, the weighted Gaussian problem
+with W = diag(omega), working response z = b / omega and unit noise, known. The dual solver
 carries its weights as sample weights (``DualGaussian.reweight``), the oracle holds its sites and rebuilds every
 metric-bound array from them (the projector, the column squares, the projected targets and the device panels' Grams, all
 keyed by the sites), a fixed point's ELBO is the Bernoulli objective, and the sites' update stands where the noise's
@@ -2222,7 +2222,8 @@ def fit_empirical_bayes(
 
     ``sites`` gives each binary model's starting sites (None for a quantitative model;
     ``binary_likelihood``), with the dual solver already in their metric (its sample weights the sites' weights, its
-    targets their working responses): such a model is fitted on its Bernoulli objective at unit noise, known, and its fixed points move their own sites. Stage 0's statistics for it are those of its
+    targets their working responses): such a model is fitted on its Bernoulli objective at unit noise, known, and
+    its fixed points move their own sites. Stage 0's statistics for it are those of its
     start's equal-weight problem (``BernoulliSites.start``).
 
     The certificate is bound to the returned state. On the mean-field route a model whose best-ELBO state is returned

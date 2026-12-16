@@ -11,8 +11,8 @@ from pathlib import Path
 import numpy as np
 
 STREAM_ROWS = 20_000
-# aou2's reference panel keeps records with allele count >= 2 (imputation-4c, process fact), so only those
-# records exist in the imputed callset. Records below it stay in the truth (they can be causal) but are unmeasured.
+# The reference panel keeps records with allele count >= 2, so only those exist in the imputed callset. Rarer ones stay
+# in the truth (they can be causal) but are unmeasured.
 PANEL_MINIMUM_ALLELE_COUNT = 2
 
 
