@@ -693,11 +693,11 @@ def test_a_group_resumes_only_when_every_model_is_checkpointed(tmp_path: Path, m
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (False, "certified")])
+@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (True, "memory"), (False, "certified")])
 def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
     """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic does the same; certified refits still advance until their lattice check passes. The modes are
-    searched once, at the fit that is kept."""
+    A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
+    passes. The modes are searched once, at the fit that is kept."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
@@ -707,11 +707,13 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
 
+    failures = {"quadratic": np.linalg.LinAlgError, "memory": MemoryError}
+
     def fitting(**arguments):
         nodes.append(arguments["prior"].grid_size)
         assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
-        if len(nodes) > 1 and refit == "quadratic":
-            raise np.linalg.LinAlgError("the lattice refit's quadratic failed")
+        if len(nodes) > 1 and refit in failures:
+            raise failures[refit]("the lattice refit failed")
         fit = engine(**arguments)
         certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
 
@@ -747,8 +749,8 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     else:
         assert not fitted.certificate.outer_criterion_met[0]
         assert any("lattice check unresolved" in reason for reason in refusals)
-        if refit == "quadratic":
-            assert any("the lattice refit's quadratic failed" in reason for reason in refusals)
+        if refit in failures:
+            assert any("the lattice refit failed" in reason for reason in refusals)
         elif not first_certified:
             assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
 
