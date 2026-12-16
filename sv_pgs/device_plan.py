@@ -100,12 +100,9 @@ def native_blocks(source: Any, cupy: Any) -> Iterator[tuple[int, int, Any, int]]
 
 @gpu_guard.traced
 def moved(cupy: Any, values: Any, device_id: int) -> Any:
-    """``values`` (a cupy array on any device, or a numpy array) as a contiguous array on ``device_id``,
-    with the copy ordered after the work that wrote ``values`` on its own device and run before it returns.
-
-    A peer copy is waited for, as is every device after each block of a sharded read (``ShardedDualSource.blocks``) and
-    before a pool settle on the main thread (``memory_broker._DeviceMeter.settle``): with a copy left in flight, only the
-    source device's stream ordered after it, fits on two devices fail now and then with cudaErrorLaunchFailure."""
+    """``values``, a cupy array on any device or a numpy array, as a contiguous array on ``device_id``, copied after the work that wrote
+    them on their own device and before this returns. A copy between devices is waited for, as every device is after each block of a
+    sharded read and before a pool settles: with one left in flight, fits on two devices fail now and then with cudaErrorLaunchFailure."""
     if isinstance(values, np.ndarray):
         with _cupy_device_context(cupy, device_id):
             return cupy.asarray(values)
@@ -235,13 +232,9 @@ class ShardedDualSource:
         cls, store: Any, statistics: Any, budget: ComputeBudget, workspace_bytes: int, sample_indices: NDArray[np.int64] | None = None,
         code_cache: Any = None, codes: Any = None,
     ) -> ShardedDualSource:
-        """One Stage 0 pass's reduced LD blocks over every device of ``budget``, each device streaming
-        its own blocks from ``store``, on the store samples ``sample_indices`` only (a model's training
-        samples; ``store_block_source.StoreGenotypeBlockSource``'s), or from ``codes``, the training codes
-        Stage 0's pass kept (``training_codes.TrainingCodes``), which every shard reads its own rows of.
-        The devices read at once, so each shard's read-ahead plans against an equal share of the host
-        memory. ``code_cache`` (``CodeCache``) keeps each block's codes as its own unit,
-        whichever device reads it."""
+        """One Stage 0 pass's reduced LD blocks over every device of ``budget``, each device reading its own from ``store``, or from
+        ``codes`` where the pass kept them (``training_codes.TrainingCodes``), for the people ``sample_indices`` only. The devices read
+        at once, so each plans with an equal share of the host's memory. ``code_cache`` keeps each block's codes as a unit of its own."""
         from sv_pgs.compute_budget import _try_import_cupy
         from sv_pgs.store_block_source import StoreGenotypeBlockSource, reduced_block_layout
 
@@ -289,10 +282,9 @@ class ShardedDualSource:
         return all(shard.holds_codes() for shard in self._shards)
 
     def _on_every_device(self, name: str, work: Callable[[int], Any]) -> list[Any]:
-        """``work(position)`` for all devices at once, each on its own thread in its device's context, its queued work run
-        before it returns; the results in device order. Each thread runs in a copy of this one's context: a new thread
-        starts with an empty one, where the fit's memory scope (``memory_broker.current_broker``) is unset and its reads
-        would go unbudgeted."""
+        """``work(position)`` on all devices at once, each on a thread in its device's context, with its queued work run at the end; the
+        results in device order. A thread runs in a copy of this one's context: a new one has no memory scope (``memory_broker``), and
+        its reads would go unbudgeted."""
 
         def on_device(position: int) -> Any:
             device_id = self.plan.device_ids[position]
@@ -319,12 +311,9 @@ class ShardedDualSource:
             yield start, stop, _PeerTile(tile, device_id, self.home_id, self._cupy)
 
     def native_blocks(self) -> Iterator[tuple[int, int, Any, int]]:
-        """Every block in variant order on its own device: (start, stop, tile, device_id), the tile the shard's own (a
-        ``code_products.CodeBlockTile`` of a store source), valid until the next block is requested. The caller enters
-        the device to use it; no device context spans a yield.
-
-        For work that moves its operands to the codes once a block, as a mean-field sweep does with its residuals, where a
-        tile of ``blocks`` would copy every product home."""
+        """Every block in variant order on its own device: (start, stop, tile, device_id), the tile valid until the next block is asked for.
+        The caller enters the device; no device context spans a yield. For work that moves its operands to the codes once a block, such
+        as a mean-field sweep, where a tile of ``blocks`` would copy every product home."""
         iterators = [iter(shard.iter_tiles()) for shard in self._shards]
         for block, (start, stop) in enumerate(self.block_bounds):
             position = int(self.plan.block_devices[block])

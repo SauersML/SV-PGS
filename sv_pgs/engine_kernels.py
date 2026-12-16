@@ -1,34 +1,14 @@
-"""The engine's per-variant loops over the mixing lattice as fused CUDA kernels.
+"""The engine's loops over the mixing lattice as CUDA kernels: one thread holds one effect and walks its nodes, where the host
+(``scale_mixture_ep``) takes chunks of rows x nodes.
 
-``scale_mixture_ep`` evaluates, for every effect j of class c and every lattice node k with variance
-v = u_j e^t_k (at every node, below the kernel floor too), the tilted component
+With v = u_j e^t_k, q = v P_j and r = 1 / (1 + q), effect j of class c has at node k the log weight
 
-    log pi_ck - log1p(v P_j) / 2 + h_j^2 v / (2 (1 + v P_j)),
+    log pi_ck - log(1 + q) / 2 + h_j^2 v r / 2.
 
-and reduces over k. On the host that is chunks of (rows x K) float64 arrays; here one thread holds one
-effect and walks its nodes once, so nothing of size rows x K exists except the M-step's Gram operands.
-
-The arithmetic is float64 and follows the host's (``scale_mixture_ep._kernel_terms``) with fewer
-operations, each change bounded to a few units of rounding. v is e^(log u) e^t from precomputed factors
-while all three are normal numbers (else exp(log u + t), as on the host); r = 1/(1 + q) is the node terms'
-one division, with v r and q r its products while r is normal (else the host's reciprocal forms, which take
-the limits of an overflowing v or q). A component is pi e^(a/2) sqrt(r), a = h^2 v r, so a node costs a
-sqrt and one exp where the host takes log1p and exp. A negative cavity precision is allowed while every
-1 + v P stays positive; 1 + v P <= 0 anywhere is an error, as on the host. Every thread that finds one sets the
-launch's one error flag by an atomic exchange: plain stores of the same value from many threads are a data race in
-CUDA's memory model, whatever they write.
-
-The reductions are single passes: a running log-sum-exp over the exponents log pi + a/2, whose earlier
-weights are rescaled when the largest moves (one exp per node either way), with weighted Welford updates of
-the moments (one more division per node). The M-step's density block is written through the deviations
-D = r - pi: its gradient sum_j D_j and Hessian diag(sum D) - D'D - (sum D) pi' - pi (sum D)' equal the host's
-sum r - n pi and diag(sum r) - r'r - n (diag pi - pi pi') exactly, without their cancellation. D and G are
-written once, each with one extra row (ones under D, mean d1 under G), and their Gram products over the long
-inner dimension of rows (D [D 1]' and G S, which carry sum_j D_j and the scale gradient too) are split into a
-batch of rows per multiprocessor, one GEMM each.
-
-Nothing here imports the engine: callers pass arrays and get arrays.
-"""
+The values are the host's within a few units of rounding: r is a node's one division, and where v or q leaves the normal numbers
+the host's own forms are taken. P_j may be negative while 1 + q > 0 at every node. A thread that finds another sets the launch's
+one flag by an atomic exchange, since plain stores from many threads are a data race. Sums over the nodes are a running
+log-sum-exp with weighted Welford moments. Callers pass arrays and get arrays: nothing here imports the engine."""
 
 from __future__ import annotations
 
@@ -64,7 +44,7 @@ __device__ __forceinline__ void node_terms(
     *log_root = (isinf(variance) && precision > 0.0) ? -0.5 * (log_scale_value + node + log(precision)) : -0.5 * log1p(ratio);
 }
 
-// The running log-sum-exp over e^(exponent) sqrt(r): the node's weight relative to the largest exponent so far (a
+// The running log-sum-exp over e^exponent: the node's weight relative to the largest exponent so far (a
 // finite one), rescaling the running sums when it moves.
 __device__ __forceinline__ double running_weight(const double exponent, double* peak, double* total, double* square)
 {
@@ -163,7 +143,7 @@ extern "C" __global__ void objective_rows(
         second_mean += (second - second_mean) * share;
         total = updated;
     }
-    // Every node that entered the sum has exponent <= peak, so its weight e^(exponent - peak) sqrt(r) is at most one.
+    // Every node that entered the sum has exponent <= peak, so its weight is at most one.
     const double inverse_total = 1.0 / total;
     for (int node = 0; node < node_count; ++node) {
         node_terms(scale_value, scale_exp, nodes[node], node_exp[node], cavity_precision, shift_square, tiny, huge,
@@ -437,10 +417,8 @@ def objective_statistics(
     scale_size = int(scale_design.shape[1])
     scale_span = slice(class_count * node_count, class_count * node_count + scale_size)
     dimension = class_count * node_count + scale_size
-    # The result's pieces accumulate on the device: per class its deviation sum (K), outer product (K x K) and
-    # cross product (K x L), plus the scale gradient (L), scale Hessian (L x L) and the scalars; one transfer at
-    # the end, and the block-diagonal Hessian is assembled on the host (its (C K)^2 dense form would be C times the
-    # bytes for nothing).
+    # Summed on the device by class and moved in one transfer at the end. The Hessian is block-diagonal in the classes, so its dense
+    # form is made on the host.
     sums = cupy.zeros((class_count, node_count), dtype=cupy.float64)
     outers = cupy.zeros((class_count, node_count, node_count), dtype=cupy.float64)
     crosses = cupy.zeros((class_count, node_count, scale_size), dtype=cupy.float64)
@@ -515,6 +493,7 @@ def objective_statistics(
         span = slice(class_position * node_count, (class_position + 1) * node_count)
         summed, mass = host_sums[class_position], density[class_position]
         gradient[span] = summed
+        # diag(sum r) - r'r - n (diag pi - pi pi') through D = r - pi, without its cancellation.
         hessian[span, span] = np.diag(summed) - host_outers[class_position] - np.outer(summed, mass) - np.outer(mass, summed)
         hessian[span, scale_span] = host_crosses[class_position]
         hessian[scale_span, span] = host_crosses[class_position].T

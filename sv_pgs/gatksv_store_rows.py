@@ -129,12 +129,10 @@ def _within_groups(dosage: F64Array, values: F64Array, groups: I64Array, group_c
 
 
 def conflict_z(filled: float, called: float, reliability: float, called_count: int) -> float:
-    """How far a paired record's correlation with the ``filled`` row lies outside what the row's reported r^2 allows, in units
-    of 1 / sqrt(``called_count``), the most its standard error can be.
-
-    With b the record's correlation with the calls, taken as the genotype, and a the row's r^2, the three correlations form a
-    correlation matrix only where the filled one is within sqrt((1 - a)(1 - b^2)) of b sqrt(a). A row without a no-call is
-    its own calls, so an r^2 that overstates the calls themselves passes unseen."""
+    """How far a paired record's correlation with the ``filled`` row lies outside what the row's reported r^2 allows, in units of
+    1 / sqrt(``called_count``), the most its standard error can be. With b the record's correlation with the calls, taken as the
+    genotype, and a the r^2, it has to be within sqrt((1 - a)(1 - b^2)) of b sqrt(a). A row without a no-call is its own calls, so
+    an r^2 that overstates them passes unseen."""
     centre, spread = called * np.sqrt(reliability), np.sqrt((1.0 - reliability) * max(1.0 - called * called, 0.0))
     return float(max(abs(filled - centre) - spread, 0.0) * np.sqrt(called_count))
 
@@ -168,28 +166,14 @@ def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_grou
 def _filled_row(
     calls: F64Array, called: BoolArray, errors: F64Array, groups: I64Array, group_count: int, codes: U8Array | None, slope: float
 ) -> tuple[F64Array, float]:
-    """One record's values with every no-call filled, and the row's reported r^2.
+    """One record's values with every no-call filled, and the row's reported r^2. A fill is the best linear prediction of the call in the
+    person's ancestry group, from the paired record's ``codes`` where there is one. The store's mean instead would tell the called
+    people of a group from the others.
 
-    **The fill** is the best linear prediction of the call, m_g + slope (DS - a_g), with m_g and a_g the means of the call and
-    of the paired imputed record's DS (``codes``, or None) over the called samples of the person's ancestry group g. Fills can
-    be most of a row. With the whole store's mean instead, a record whose frequency differs between groups would tell the
-    called people from the others within each group.
+    With S the row's sum of squares about its group means, E the sum of the calls' error variances (``errors``; for a copy number an
+    upper bound, so its r^2 is too low) and F that of the fills', n Cov(D, G) = S - E and n Var(G) = S - E + F within groups:
 
-    **r^2** is the squared correlation of the row D with the genotype G within groups. A call's own error, of variance e_i
-    (``errors``), is part of Var(D) and not of Cov(D, G). A fill is a conditional mean, so its error is part of Var(G) and not
-    of D. With S the row's sum of squares about its group means, E the sum of the e_i and F that of the fills' error
-    variances, n Cov(D, G) = S - E and n Var(G) = S - E + F:
-
-        r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E.
-
-    For a copy number that is too low where the depth is noisy: e_i, the next state's tail against the called one's, exceeds
-    the chance of a miscall.
-
-    A fill's error variance is that of the calls about their group's prediction less the mean e_i. The calls' is
-    s^2 + t^2 / (t^2 + V_g) (u_g - s^2): the variance u_g of the group's n_g called samples counts beside the pooled one s^2
-    by how well it is known, V_g = (m_4 - s^4) / n_g being its sampling variance (m_4 the departures' pooled fourth moment)
-    and t^2 the variance between the groups' true ones. So a few called people who agree do not make the rest of their group
-    known. The error of m_g moves a group's fills alike and is no part of the variance within it."""
+        r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E."""
     called_groups = groups[called]
     counts = np.bincount(called_groups, minlength=group_count)
     prediction = _group_means(calls[called], called_groups, group_count)[groups]
@@ -207,10 +191,14 @@ def _filled_row(
     pooled = squares.sum() / (counts.sum() - np.count_nonzero(counts) - (codes is not None))
     known = counts > 1
     own = squares[known] / (counts[known] - 1)
+    # The sampling variance of each group's own variance, from the pooled fourth moment.
     noise = max(float(np.mean(departures**2)) - pooled**2, 0.0) / counts[known]
     between = max(float(np.var(own, ddof=1) - noise.mean()), 0.0) if own.shape[0] > 1 else 0.0
+    # A group's own variance counts beside the pooled one by how well it is known: a few called people who agree do not make the
+    # rest of their group known.
     variances = np.full(group_count, pooled)
     variances[known] += np.divide(between, between + noise, out=np.zeros_like(noise), where=between + noise > 0.0) * (own - pooled)
+    # A fill misses what the calls depart from their prediction by, less a call's own error.
     unexplained = float(np.maximum(variances[groups[~called]] - errors.mean(), 0.0).sum())
     shared = signal - float(errors.sum())
     return values, shared**2 / (signal * (shared + unexplained)) if shared > 0.0 else 0.0

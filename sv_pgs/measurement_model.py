@@ -1,27 +1,15 @@
-"""The measurement model: from each stored imputed column to its true genotype.
+"""The measurement model: from each stored imputed column D to its true genotype G, one ancestry group at a time.
 
-The fit sees a stored column D in place of the genotype G, and E[y | D] carries b E[G | D]. So a column enters the
-fit as its calibrated form D*, with Cov(G, D*) = Var(D*): the effect of a unit of D* is then the effect b of an allele,
-and the information the measurement lost is already in Var(D*) = r^2 Var(G), once
-(``imputation_reliability``). A posterior-mean dosage is calibrated as it stands. A confident draw is
-not: it keeps the genotype's variance, and the slope of G on it is about sqrt(r^2).
+The fit takes D* = mu + kappa (D - mu) with kappa = Cov(G, D) / Var(D), so that Cov(G, D*) = Var(D*) and the effect of a unit of
+D* is an allele's. A posterior mean is calibrated as it stands (kappa 1), a confident draw is not (kappa about sqrt(r^2)).
 
-Calibration pairs, samples that carry both a stored column D and a truth T of the same genotype, whose error is
-independent of D, give per record:
+People with both D and a truth T, whose error is independent of D, give kappa = Cov(T, D) / Var(D) and the share
+s = Var(D) / Var(G), and with them the residual variance and the reliability of every record:
 
-1. The recalibration scale kappa_j = Cov(G, D_j) / Var(D_j), so that D*_j = mu_j + kappa_j (D_j - mu_j) is calibrated.
-   For a truth with E[T | G] = G, Cov(T, D) = Cov(G, D): the truth's own error attenuates its correlation with D, not
-   its regression on D. A record's own estimate is noisy (a rare record's few carriers can fit exactly by chance), so
-   records are pooled within a stratum (``pooled_calibration``).
-2. The residual variance v_j = E[(G - D*_j)^2] = Var(G_j) - Var(D*_j) and the reliability
-   r^2_j = Var(D*_j) / (Var(D*_j) + v_j), with Var(G_j) = V_j / s_j from the share s = Var(D) / Var(G) pooled over the
-   stratum. Var(G_j) is at most m_j (2 - m_j), the largest variance of an ALT count of mean m_j: for a record unlike the
-   stratum's others, such as one that hardly varies in this group, the pooled share can come out near 0 or below.
+    v = Var(D) / s - Var(D*),   r^2 = Var(D*) / (Var(D*) + v).
 
-Where a stratum has no calibration pair that varies, or there are none at all, a column is taken as the calibrated mean
-it claims to be: scale 1, the imputation's own reported r^2, and v = Var(D) (1 - r^2) / r^2. The model's certificate
-counts those records and the log says so.
-"""
+A rare record's few carriers can fit exactly by chance, so kappa and s are pooled over a stratum's records. A stratum without such
+people is taken as the calibrated mean it claims to be: kappa 1, the reported r^2 and v = Var(D) (1 - r^2) / r^2."""
 
 from __future__ import annotations
 
@@ -39,13 +27,9 @@ from sv_pgs.sample_ids import ResearchId
 
 @dataclass(frozen=True)
 class CalibrationMoments:
-    """Per-record central moments over the calibration pairs observed in both D and T (1/n normalized).
-
-    With w = D - Dbar and u = T - Tbar over a record's pairs: the variances and covariance, and the fourth-order
-    products E[w^4], E[w^3 u] and E[w^2 u^2] that give each slope its heteroscedasticity-robust sampling variance. A
-    record with no pairs has count 0 and zero moments. A pass over the store may split the records into chunks
-    (``concatenate_calibration_moments``) but not the pairs.
-    """
+    """Per record, the central moments of w = D - mean and u = T - mean over the people observed in both (divided by their number; all
+    0 without any). The fourth-order ones, E[w^4], E[w^3 u] and E[w^2 u^2], give a slope's sampling variance where the residual
+    grows with |w|. A pass may split the records (``concatenate_calibration_moments``), not the people."""
 
     pair_counts: I64Array
     dosage_variance: F64Array
@@ -98,26 +82,11 @@ def pooled_ratio(numerator: F64Array, denominator: F64Array, design: F64Array) -
 
 
 def pooled_calibration(moments: CalibrationMoments, design: F64Array) -> tuple[F64Array, float]:
-    """One stratum's scale kappa_j per record, and the variance tau^2 of kappa_j between its records about the pooled
-    fit kappa(x_j) (``pooled_ratio``).
+    """One stratum's scale of each record, and tau^2, the variance of the scales about the pooled fit k_j (``pooled_ratio``).
 
-    A record's own slope kappa_hat_j = S_DT,j / S_DD,j has the heteroscedasticity-robust
-    sampling variance n_j / S_DD,j with n_j = sum_i w_i^2 e_i^2 / S_DD,j and the residual e = u - kappa(x_j) w taken at
-    the pooled slope: a draw-type column's residual grows with |w|, which a homoscedastic variance misses. A sparse
-    record's n_j is its one or two carriers' own squared departures, so a weight made of it trusts the carriers that
-    agree with the pooled slope and doubts the others. The stratum's records share the mean n of their n_j instead, and a
-    record's posterior mean under kappa_j ~ N(kappa(x_j), tau^2) is
-    kappa(x_j) + tau^2 / (tau^2 + n / S_DD,j) (kappa_hat_j - kappa(x_j)).
-
-    Everything is weighed by dosage energy S_DD, the metric in which a scale error costs: sum_j V_j (kappa_j -
-    kappa_j^true)^2. A normal likelihood would let a sparse record whose one carrier sits at a tiny dosage (slope 127)
-    inflate tau^2; its energy is tiny, so here it cannot. The residual at the pooled slope holds the record's own
-    departure d_j = kappa_j - kappa(x_j) too, e = noise + d_j w, so
-        E[S_DD,j (kappa_hat_j - kappa(x_j))^2 - n_j] = tau^2 (S_DD,j - sum_i w_i^4 / S_DD,j),
-    which for a record with c equal carriers is tau^2 S_DD,j (1 - 1/c): tau^2 is the ratio of the two sides' sums,
-    projected to 0 when negative. Cov(G, D) >= 0 for any mixture of posterior means and draws, so a negative posterior
-    mean is projected to 0: that column carries no signal.
-    """
+    With S_j = sum_i w_i^2, a record's own slope has the sampling variance n / S_j and is drawn to the pooled fit as a normal mean,
+        k_j + tau^2 / (tau^2 + n / S_j) (own slope - k_j),   sum_j [S_j (own slope - k_j)^2 - n] = tau^2 sum_j (S_j - sum_i w_i^4 / S_j),
+    and is at least 0, as Cov(G, D) is. Records count by S_j, by which a wrong scale costs, so a slope from one tiny dosage hardly does."""
     energy = moments.pair_counts * moments.dosage_variance
     informative = energy > 0.0
     own = moments.subset(informative)
@@ -126,6 +95,7 @@ def pooled_calibration(moments: CalibrationMoments, design: F64Array) -> tuple[F
     prior = scales[informative]
     departure = own.covariance / own.dosage_variance - prior
     products = own.dosage_squared_truth_squared - 2.0 * prior * own.dosage_cubed_truth + prior**2 * own.dosage_fourth
+    # One for the stratum: a sparse record's own comes from its one or two carriers, and would trust those that agree with the fit.
     noise = float(np.mean(np.maximum(products, 0.0) / own.dosage_variance))
     spread = float(np.sum(energy - own.dosage_fourth / own.dosage_variance))
     between = max(float(np.sum(energy * departure**2 - noise)) / spread, 0.0) if spread > 0.0 else 0.0
@@ -136,13 +106,9 @@ def pooled_calibration(moments: CalibrationMoments, design: F64Array) -> tuple[F
 
 @dataclass(frozen=True)
 class CalibrationPairs:
-    """The samples carrying both a stored column and a truth genotype, and their per-record moments (store record order).
-
-    The truth must be an orthogonal call whose error is independent of the stored column given the genotype, with
-    E[T | G] = G: a long-read or other independent genotyping, never the imputation itself. A truth that misclassifies
-    attenuates kappa by its own slope Cov(T, G) / Var(G), which no second moment of such truths can identify, so the
-    truth source is the user's stated input.
-    """
+    """The people with both a stored column and a truth genotype, and their moments per record in store order. The truth has to be an
+    independent call with E[T | G] = G, such as a long read's, never the imputation itself. One that misclassifies shrinks kappa by
+    its own slope Cov(T, G) / Var(G), which nothing here can show."""
 
     sample_ids: tuple[ResearchId, ...]
     moments: CalibrationMoments
@@ -192,16 +158,10 @@ def fit_measurement_model(
     calibration: CalibrationPairs | None, cohort_dosage_mean: NDArray, cohort_dosage_variance: NDArray, strata: NDArray,
     reported_reliability: NDArray,
 ) -> MeasurementModel:
-    """One ancestry group's measurement model for every stored record.
-
-    ``cohort_dosage_mean`` and ``cohort_dosage_variance`` are each stored column's moments in the fitted cohort (ALT counts
-    where there are calibration pairs, which alone use the mean), ``strata`` each record's pooling stratum (its variant
-    class), and ``reported_reliability`` the imputation's own r^2 per record (INFO or DR2). Within
-    a stratum kappa is pooled on the design [1, r^2_reported, log V], because the slope depends on both, for every record
-    that varies in the cohort: one without a carrier among the pairs takes the pooled fit's value. The share
-    Var(D) / Var(G) is pooled on the same design: it is r^2 for a posterior mean and 1 for a draw, so it is linear in r^2
-    for any mixture of the two, which its inverse is not.
-    """
+    """One ancestry group's measurement model of every stored record, from the columns' means and variances in the fitted cohort, each
+    record's stratum (its variant class) and its reported r^2. Every record that varies in the cohort takes part, also without a
+    carrier among the calibration people. kappa and Var(D) / Var(G) are pooled on [1, reported r^2, log Var(D)]: the share is r^2 for
+    a posterior mean and 1 for a draw, so linear in r^2 for any mixture of the two, which its inverse is not."""
     mean = np.asarray(cohort_dosage_mean, dtype=np.float64)
     variance = np.asarray(cohort_dosage_variance, dtype=np.float64)
     labels = np.asarray(strata)
@@ -227,7 +187,8 @@ def fit_measurement_model(
             scales[members], _between = pooled_calibration(own, design)
             share = pooled_ratio(own.pair_counts * own.dosage_variance, own.pair_counts * own.truth_variance, design)
             inverse = np.divide(1.0, share, out=np.full_like(share, np.inf), where=share > 0.0)
-            # A truth that is not exact adds its error variance to Var(G), so v bounds the residual from above.
+            # A truth that is not exact adds its error variance to Var(G), so v bounds the residual from above. An ALT count varies by at
+            # most mean (2 - mean): the pooled share of a record unlike its stratum's others can come out near 0.
             genotype_variance = np.minimum(variance[members] * inverse, mean[members] * (2.0 - mean[members]))
             residual[members] = np.maximum(genotype_variance - scales[members] ** 2 * variance[members], 0.0)
             calibrated |= members
@@ -256,15 +217,9 @@ def fit_measurement_model(
 def pooled_measurement_model(
     models: Sequence[MeasurementModel], cohort_dosage_mean: NDArray, cohort_dosage_variance: NDArray, group_counts: NDArray
 ) -> MeasurementModel:
-    """The one model the fit uses over store records, from one model per ancestry group.
-
-    Each group's kappa is applied in the store, so the fit's columns are D* and the pooled ``scales`` are 1.
-    ``cohort_dosage_mean`` and ``cohort_dosage_variance`` are [records, groups], the stored (uncalibrated) columns'
-    moments in each group's fitted samples, and ``group_counts`` the fitted samples per group. Each recalibration keeps
-    its group's mean, so with w_g = n_g / n, D*'s cohort variance is sum_g w_g (kappa_g^2 V_g + (mu_g - mu)^2), its
-    residual variance sum_g w_g v_g, and r^2 the first's share of their sum. A group with no fitted samples contributes
-    nothing.
-    """
+    """The fit's one model over all ancestry groups, from each group's model and its columns' moments [records, groups]. The store holds
+    D* already, so ``scales`` are 1. With w_g the groups' shares of the fitted people,
+        Var(D*) = sum_g w_g (kappa_g^2 V_g + (mu_g - mu)^2),   v = sum_g w_g v_g."""
     counts = np.asarray(group_counts, dtype=np.float64)
     means = np.asarray(cohort_dosage_mean, dtype=np.float64)
     variances = np.asarray(cohort_dosage_variance, dtype=np.float64)

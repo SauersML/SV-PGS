@@ -27,12 +27,10 @@ EXPORTABLE_FILE = "_EXPORTABLE.json"
 
 @dataclass(frozen=True, slots=True)
 class Table:
-    """One table: its file name and its columns, in order and by their part in the export check (``check_exportable``),
-    each group's names separated by spaces. ``keys`` say what a row is about; ``counts`` count its people (n, and a
-    disease's cases) or records; ``parts`` are counts of parts of the first count, each hidden on its own; ``labels``
-    are always shown; ``values`` are blank beside a hidden count; ``notes`` are always shown, after them. ``cell`` is the
-    report cell and level whose people every row counts in a table without those columns, the level empty where the table
-    does not name it."""
+    """One table: its file name and its columns in order, each group's names separated by spaces and named for its part in the export
+    check (``check_exportable``): ``keys`` say what a row is about, ``counts`` count its people (n, a disease's cases) or records,
+    ``parts`` count parts of the first count, ``labels`` and ``notes`` are always shown, ``values`` are blank beside a hidden count.
+    ``cell`` is the report cell and level that every row counts in a table without those columns, the level "" where none is named."""
 
     name: str
     keys: str
@@ -298,16 +296,11 @@ def _check_beside(path: Path, beside: Iterable[Path]) -> None:
 
 
 def check_exportable(path: Path, beside: Iterable[Path] = ()) -> None:
-    """Refuse a table TABLES does not name, or one that shows a count of 1 to 20, a value beside a hidden count or a count
-    of 0, parts that leave a rest of 1 to 20, or, in a table of cells, an all cell whose count (rows, a disease's cases or
-    its controls) less one grouping's shown levels' is 1 to 20. Cells are compared within the rows that agree on every
-    column but the cell, the counts and the values (one trait's one arm and metric, say), as a reader would set them side
-    by side.
-
-    A table that counts people is read together with the tables ``beside`` it, which this check has passed. Two counts of
-    one cell can be those of different folds, so the table is refused where two counts shown for one cell differ by 1 to
-    20, or where a trait's all cell less one grouping's levels, each at the largest count any of the tables shows, is 1 to
-    20."""
+    """Refuse a table that TABLES does not name, or from which a count of 1 to 20 people can be read: shown as it is, as the rest of its
+    parts, or as an "all" cell less the shown levels of one grouping, among rows that agree in everything but cell, counts and values.
+    A value beside a hidden count or one of 0 is refused too. A table that counts people is read with those ``beside`` it, which have
+    passed: two counts of one cell may not differ by 1 to 20 (they can come from other folds), nor may an "all" cell and one
+    grouping's levels, each at the largest count that any of the tables shows."""
     table = TABLES.get(Path(path).name)
     if table is None:
         raise ValueError(f"{path}: no export rule names this table, so nothing says which of its columns count.")

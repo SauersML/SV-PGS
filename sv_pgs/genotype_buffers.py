@@ -1,23 +1,13 @@
 """Device buffers of the Stage 0 genotype pass: exact integer genotype products on a CPU or a GPU.
 
-A buffer holds ``s = code - 127`` (``code`` = round(127 DS) in 0..254) as int8, one variant
-per row, with the samples in a ``SampleLayout``. Its products are exact integers:
+A buffer holds ``s = code - 127`` as int8, one variant per row, its samples in a ``SampleLayout``. Its products are exact:
 
-* CUDA: cuBLAS ``gemmEx`` with int8 inputs and int32 accumulation (IMMA tensor cores on
-  sm_75 and newer, DP4A on sm_70) over at most ``INT32_EXACT_ROWS`` samples per call;
-  longer sample ranges are split and summed in int64.
-* Host: float32 GEMMs over sample chunks of at most ``FLOAT32_EXACT_ROWS`` columns, whose
-  every partial sum is an integer below 2^24 whatever the BLAS blocking; chunk results
-  accumulate in fp64 (exact below 2^53). Float32 operands are stored chunk-major
-  (``[chunk, variant, sample]``) so every GEMM operand is contiguous and never copied.
-  Independent output panels run on a thread pool of single-threaded BLAS workers, so the
-  summation order never depends on the threads.
+* CUDA: ``gemmEx`` with int8 inputs and int32 sums over at most ``INT32_EXACT_ROWS`` samples a call, added in int64.
+* Host: float32 products over at most ``FLOAT32_EXACT_ROWS`` samples, whose every partial sum is an integer below 2^24, added in
+  float64. The operands are stored a chunk of samples at a time, so each is contiguous. Threads take a panel each.
 
-The pair weights that choose LD-block boundaries are ``ld_partition.fixed_point_pair_weights``
-on the host and one CUDA kernel taking the same correctly rounded steps on the device, so both
-choose the same blocks. CuPy is passed in by the caller (``compute_budget._try_import_cupy``); this
-module never imports it.
-"""
+Both choose the same LD blocks: the pair weights are ``ld_partition.fixed_point_pair_weights`` on the host and a kernel of the
+same correctly rounded steps on the device. CuPy comes from the caller; nothing here imports it."""
 
 from __future__ import annotations
 
@@ -137,30 +127,21 @@ def _store_chunked(target: NDArray[np.float32], rows: slice, values: NDArray[np.
 
 
 def host_buffer_bytes(layout: SampleLayout, capacity_rows: int, block_cap: int, cross_columns: int, workers: int) -> int:
-    """Host bytes the Stage 0 pass holds at its peak on a ``HostGenotypeBuffer`` (``genotype_statistics``: one block's
-    products and projection in flight while the LD writer holds the previous block's).
-
-    Besides the buffer, its upload staging and its cross-product columns, a block of width ``w`` holds its Grams and its
-    Grams with the previous block (``layout.gram_dtype``), and then either both blocks' float32 sample rows while the
-    adjacent Gram forms, or the projection's fp64 square, its float32 projected Gram and its float32 coupling to the
-    previous block with two fp64 ``_HOST_PANEL x w`` temporaries per worker: the square holds the correlation and
-    then, while the coupling is built in panels and after, the Gram and the coupling squared for the fit's sums
-    (``genotype_statistics._project_block``), so all three squares are live at once.
-    The writer holds the previous block's float32 projected and adjacent Grams. Every other array is a column of width
-    ``w``: 8 fp64 arrays ``cross_columns`` wide (the block's cross-products; their raw, centred and
-    standardized rows; the covariate loading, the projected score and its temporary; the previous block's loading and
-    the writer's copy) and at most 28 vectors (moments, scales, the tie screen's positions and signs, and the fit's sums:
-    the lag profile and the squared Grams' column and row sums), or a constant per worker (its GEMM and cross-product
-    panels).
-    """
+    """Host bytes the Stage 0 pass holds at its peak on a ``HostGenotypeBuffer``: one block's products and projection, while the LD
+    writer holds the previous block's Grams (``genotype_statistics``)."""
     rows = capacity_rows + _ROW_ALIGNMENT
     buffer = rows * (layout.width + 4 * _chunks(layout.profile_width) * _HOST_SAMPLE_CHUNK + 16)
     staging = (_STAGING_BUFFERS + 1) * (block_cap // 2 + LAYOUT_ALIGNMENT) * layout.store_width
     square = block_cap * block_cap
+    # A block's own Gram and the one with the previous block.
     grams = 2 * layout.gram_dtype.itemsize * square
+    # Then either both blocks' float32 sample rows, for the second Gram, or the projection's squares, one float64 and two float32,
+    # with two float64 panels for each worker.
     sample_rows = 2 * block_cap * _chunks(layout.width) * _HOST_SAMPLE_CHUNK * 4
     projection = (8 + 4 + 4) * square + workers * 2 * _HOST_PANEL * block_cap * 8
     written = (4 + 4) * square
+    # Eight arrays as wide as the cross-products (theirs, the covariates' loadings and the projected scores, with temporaries) and at
+    # most 28 vectors.
     columns = block_cap * 8 * (8 * cross_columns + 28)
     workers_scratch = workers * (_HOST_PANEL * _HOST_PANEL * (8 + 4) + _HOST_CROSS_ROWS * _CROSS_SAMPLE_CHUNK * 8)
     return buffer + staging + grams + max(sample_rows, projection) + written + columns + workers_scratch + layout.width * cross_columns * 8
@@ -177,10 +158,8 @@ def cuda_buffer_bytes(layout: SampleLayout, capacity_rows: int, tile_rows: int, 
     # the Gram against the previous block has the same shape bound as the block's own
     adjacent = gram
     cross = layout.width * cross_columns * 8 + block_cap * _CROSS_SAMPLE_CHUNK * 8
-    # the projection step's own block-square arrays, live together with the Grams: the fp64 square (the correlation
-    # matrix, then the projected Gram and the coupling squared for the fit's sums), the float32 projected Gram and the
-    # float32 coupling to the previous block (built in panels); plus its per-panel temporaries (two fp64 and two
-    # boolean panel x width arrays for the rank-one update and the tie screen, or the lag profile's rows and lags)
+    # The projection's squares, live beside the Grams, one float64 and two float32; and for its panel two float64 and two boolean
+    # arrays.
     projection = gram_rows * gram_rows * (8 + 4 + 4) + _HOST_PANEL * gram_rows * (8 + 8 + 1 + 1)
     return resident + max(band, gram + adjacent + cross + projection)
 
@@ -373,15 +352,9 @@ def _host_exact_products(
     symmetric: bool,
     out: NDArray,
 ) -> None:
-    """``out = left @ right.T`` over all chunks for chunk-major integer-valued float32 operands
-    ``[chunk, rows, _HOST_SAMPLE_CHUNK]`` with ``|value| <= 127``, exactly (``out``'s integer dtype must hold the
-    products).
-
-    Output panels shrink from ``_HOST_PANEL`` until every worker has two; ``symmetric``
-    (``left is right``) computes the panels on and above the diagonal, and each one above it also
-    writes its transpose below, so no full-size temporary exists. NumPy's matmul releases the GIL
-    (SciPy's BLAS wrappers do not), so the workers overlap, and it calls SYRK for the diagonal panels.
-    """
+    """``out = left @ right.T``, exactly, for integer float32 operands [chunk, rows, _HOST_SAMPLE_CHUNK] of at most 127 in size. Where
+    ``symmetric`` (``left is right``) a panel above the diagonal also writes its transpose. NumPy's matmul releases the GIL, which
+    SciPy's BLAS wrappers don't."""
     rows, columns = left.shape[1], right.shape[1]
     size = _HOST_PANEL
     while size > _ROW_ALIGNMENT and -(-rows // size) * -(-columns // size) < 2 * workers * (2 if symmetric else 1):

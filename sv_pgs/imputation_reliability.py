@@ -1,19 +1,13 @@
 """How a measured genotype column enters the prior: its unit and its reliability, once.
 
-The prior is stated in raw units. The effect b_j of one unit of the true genotype G_j (one ALT allele, or one copy of a
-copy-number record) has prior variance tau_j^2 = e^(t + a_j), a draw t of the class's mixing density and a_j the learned
-log-variance terms (the frequency function h(log Var G_j), the annotation smooths). The fit sees the column standardized,
-x_j = (D_j - mean) / sd(D_j), with D_j the stored value in raw units. Every stored column is a calibrated conditional
-mean, D = E[G | O] for the evidence O: a GLIMPSE2 or Beagle DS, a hard call, or the measurement step's recalibrated D*
-(``measurement_model``, which is where a column that is not calibrated takes its slope Cov(G, D) / Var(D)). So
-E[y | D] carries b_j per unit of D_j, the coefficient on x_j is beta_j = sd(D_j) b_j, and
+The effect b_j of one unit of the true genotype G_j, an ALT allele or a copy, has the prior variance tau_j^2. The fit sees the
+stored column D_j standardized, and D_j is a calibrated mean of G_j (``measurement_model`` makes it one). So the standardized
+column's coefficient is beta_j = sd(D_j) b_j, with
 
     Var(beta_j) = Var(D_j) tau_j^2 = r_j^2 Var(G_j) tau_j^2,   r_j^2 = Corr(G_j, D_j)^2 = Var(D_j) / Var(G_j).
 
-The reduced variance Var(D_j) already carries the lost information: a prior offset of log r^2 beside log Var(D) would
-shrink a poorly measured column twice (Var(beta) = r^4 Var(G) tau^2). The reliability enters through the true genotype's
-variance Var(G_j) = Var(D_j) / r_j^2, the frequency function's argument, and nowhere else.
-"""
+Var(D_j) already carries the lost information: a further log r_j^2 in the prior would shrink a poorly measured column twice.
+r_j^2 enters only through Var(G_j) = Var(D_j) / r_j^2, the argument of the prior's frequency function."""
 
 from __future__ import annotations
 
@@ -23,13 +17,8 @@ from sv_pgs._typing import F64Array, NDArray
 
 
 def checked_log_reliability(values: NDArray, source: str) -> F64Array:
-    """The records' log reliabilities log r^2, against the one contract every source of them meets.
-
-    r^2 is in [0, 1], so the value is at most 0, and -inf is the record whose stored column carries no information about
-    its genotype: its effect is exactly zero, and the fit leaves it out. Anything else is corrupt metadata and raises
-    here. A nan would be dropped by candidate selection, which tests offsets for finiteness, so a record with unreadable
-    metadata would pass for one that was measured and found empty.
-    """
+    """The records' log r^2, each at most 0: -inf where the stored column says nothing about the genotype, and the fit leaves the
+    record out. Anything else is refused. The fit selects by finiteness, so a NaN would pass for such a record."""
     offsets = np.asarray(values, dtype=np.float64)
     invalid = ~(offsets <= 0.0)
     if invalid.any():
