@@ -4,7 +4,7 @@ Between distant blocks there is LD by chance, about 1 / n in r^2 for every pair 
 over a genome the bound's shortfall from them grows like p^2 / 4n. Here all records share their people, at a genome's
 ratio of records to people, few enough for the exact posterior. The bound, the bound with its linear response over all
 records at once, with the linear response summed over the blocks, and with that sum completed by the chance LD between the
-blocks (``free_response``) each learn the prior, and so does the mean field with that LD inside its sweeps
+blocks (``free_response``, with the distant pairs' measured mean r^2 in place of 1 / n) each learn the prior, and so does the mean field with that LD inside its sweeps
 (``inside_evidence``); the posterior is on all records together each time. The genetic variance in the test people is exactly h2. The noise variance is known, or learned with
 the prior on the same evidence; the learned h2 is the effects' share of the learned total variance.
 
@@ -73,12 +73,14 @@ def one(job) -> dict:
             noise[ancestry[:people] == group] -= noise[ancestry[:people] == group].mean()
         trait = effects @ train + np.sqrt(1.0 - heritability) * noise
         problem = Problem.given([train @ train.T], [train @ trait], [np.zeros(count, dtype=np.int64)], 1.0 - heritability, people, pool, [test_gram], effects)
-        problem.rank = float(people - np.unique(ancestry[:people]).size)
+        degrees, root = float(people - np.unique(ancestry[:people]).size), np.sqrt(np.sum(train**2, axis=1))
+        distant = float(np.mean(((train @ train.T) / root[:, None] / root[None, :])[regions[:, None] != regions[None, :]] ** 2)) * degrees
+        problem.rank = degrees / distant  # chance alone gives 1; what the ancestry means leave makes distant pairs more alike
         problem.parts = [np.flatnonzero(regions == value) for value in np.unique(regions)]
         if learn_noise:
-            problem.square, problem.degrees = float(trait @ trait), problem.rank
+            problem.square, problem.degrees = float(trait @ trait), degrees
         rows = learned_prior(problem, sweeps, steps, None, "two", arms, max(20, sweeps // 20), learn_noise)
-    return {"setting": (design, heritability, causal, seed), "records": count, "people": people, "effective_over_people": effective / people, "column_variance": float(np.mean(np.sum(train**2, axis=1))) / people, "seconds": time.time() - started, **rows}
+    return {"setting": (design, heritability, causal, seed), "records": count, "people": people, "effective_over_people": effective / people, "distant_r2_times_people": distant, "column_variance": float(np.mean(np.sum(train**2, axis=1))) / people, "seconds": time.time() - started, **rows}
 
 
 def values_of(rows: dict, arm: str) -> list[float]:
@@ -94,12 +96,13 @@ def values_of(rows: dict, arm: str) -> list[float]:
 
 def line(rows: dict) -> str:
     best = rows["exact"]
-    text = [f"SHARED {rows['setting']} {rows['records']} records, {rows['people']} people, effective records over people {rows['effective_over_people']:.2f}, {rows['seconds']:.0f} s"
+    text = [f"SHARED {rows['setting']} {rows['records']} records, {rows['people']} people, effective records over people {rows['effective_over_people']:.2f}, distant r2 times people {rows['distant_r2_times_people']:.3f}, {rows['seconds']:.0f} s"
             + (f" EXACT OPTIMUM NOT REACHED by {best['NOT_THE_OPTIMUM']:.2f}" if "NOT_THE_OPTIMUM" in best else "")]
     for arm in ("exact", *(arm for arm in ARMS if arm in rows), "ridge"):
         row, (h2, accuracy, slope, own, own_slope, error, own_error) = rows[arm], values_of(rows, arm)
         refused = sum(note["priors_without_a_solution"] for note in row.get("from_two_starts", []))
-        notes = (f", {refused} trial priors without a solution" if refused else "") + (f", R NOT POSITIVE DEFINITE in {row['indefinite_pieces']}" if row.get("indefinite_pieces") else "")
+        unsettled = sum(note.get("of_them_unsettled_sweeps", 0) for note in row.get("from_two_starts", []))
+        notes = (f", {refused} trial priors without a solution, {unsettled} of them for sweeps that did not settle" if refused else "") + (f", R NOT POSITIVE DEFINITE in {row['indefinite_pieces']}" if row.get("indefinite_pieces") else "")
         if np.isnan(h2):
             text.append(f"  {arm}: NO SOLUTION{notes}")
             continue
