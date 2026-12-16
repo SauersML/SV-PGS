@@ -30,7 +30,6 @@ from sv_pgs.scale_mixture_ep import (
     _evidence,
     _curvature_trace_gradient,
     _data_value,
-    _directional_derivatives,
     _corrected,
     _ascend_evidence,
     _best_certified,
@@ -735,119 +734,6 @@ def test_tilted_cumulants_are_the_shift_derivatives_of_log_z():
     numeric_fourth = (variance_at(cavity.shift + step) - 2.0 * variance_at(cavity.shift) + variance_at(cavity.shift - step)) / np.square(step)
     np.testing.assert_allclose(third, numeric_third, rtol=1e-5, atol=1e-10)
     np.testing.assert_allclose(fourth, numeric_fourth, rtol=1e-3, atol=1e-8)
-
-
-def test_directional_third_and_fourth_derivatives_match_finite_differences():
-    prior, cavity = _problem(variant_count=25, seed=35, node_count=10)
-    coefficients = _hyperparameters(prior, 36).coefficients
-    directions = np.random.default_rng(37).standard_normal((prior.coefficient_size, 3)) * 0.2
-    third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, _WORKING_BYTES)
-    step = 2e-2
-    for column in range(3):
-        values = [_data_value(prior, coefficients + multiple * step * directions[:, column], cavity, _WORKING_BYTES) for multiple in (-2, -1, 0, 1, 2)]
-        numerical_third = (values[4] - 2.0 * values[3] + 2.0 * values[1] - values[0]) / (2.0 * step**3)
-        numerical_fourth = (values[4] - 4.0 * values[3] + 6.0 * values[2] - 4.0 * values[1] + values[0]) / step**4
-        np.testing.assert_allclose(third[column], numerical_third, rtol=2e-3, atol=1e-3)
-        np.testing.assert_allclose(fourth[column], numerical_fourth, rtol=2e-2, atol=1e-2)
-
-
-def test_directional_derivatives_of_every_direction_at_once_are_the_direct_cumulant_sums():
-    # With an annotation design every direction comes from w-moments about each variant's modal node, over row chunks
-    # and pieces; the direct sums form theta' to theta'''' per direction and take their joint cumulants under w.
-    prior, cavity = _problem(variant_count=400, seed=41, node_count=24)
-    coefficients = _hyperparameters(prior, 42).coefficients
-    directions = np.random.default_rng(43).standard_normal((prior.coefficient_size, 9))
-    working_bytes = engine._ROW_INTERMEDIATES * 8 * prior.grid_size * 37
-    third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    directions_z = prior.coefficient_map @ directions
-    grid_size = prior.grid_size
-    scale_steps = directions_z[prior.density_size : prior.density_size + prior.scale_size]
-    density = np.exp(class_log_density(prior, coefficients))
-    expected_third = np.zeros(directions.shape[1])
-    expected_fourth = np.zeros(directions.shape[1])
-    for class_position, rows, terms in engine._class_terms(prior, coefficients, cavity, working_bytes):
-        weights = terms.responsibility
-        for column in range(directions.shape[1]):
-            density_step = directions_z[class_position * grid_size : (class_position + 1) * grid_size, column]
-            scale_step = (prior.scale_design[rows] @ scale_steps[:, column])[:, None]
-            first = density_step[None, :] + terms.first * scale_step
-            second, third_term, fourth_term = terms.second * scale_step**2, terms.third * scale_step**3, terms.fourth * scale_step**4
-            centred, centred_second, centred_third = (values - np.sum(weights * values, axis=1, keepdims=True) for values in (first, second, third_term))
-            variance = np.sum(weights * centred**2, axis=1)
-            expected_third[column] += np.sum(
-                np.sum(weights * centred**3, axis=1) + 3.0 * np.sum(weights * centred * centred_second, axis=1) + np.sum(weights * third_term, axis=1)
-            )
-            expected_fourth[column] += np.sum(
-                np.sum(weights * centred**4, axis=1) - 3.0 * variance**2 + 6.0 * np.sum(weights * centred**2 * centred_second, axis=1)
-                + 3.0 * np.sum(weights * centred_second**2, axis=1) + 4.0 * np.sum(weights * centred * centred_third, axis=1)
-                + np.sum(weights * fourth_term, axis=1)
-            )
-    for class_position, class_rows in enumerate(prior.class_rows):
-        step = directions_z[class_position * grid_size : (class_position + 1) * grid_size]
-        centred = step - density[class_position] @ step
-        variance = density[class_position] @ centred**2
-        expected_third -= class_rows.shape[0] * (density[class_position] @ centred**3)
-        expected_fourth -= class_rows.shape[0] * (density[class_position] @ centred**4 - 3.0 * variance**2)
-    np.testing.assert_allclose(third, expected_third, rtol=1e-9, atol=1e-9 * np.max(np.abs(expected_third)))
-    np.testing.assert_allclose(fourth, expected_fourth, rtol=1e-9, atol=1e-9 * np.max(np.abs(expected_fourth)))
-
-
-def test_directional_derivatives_in_row_blocks_and_after_refused_blocks_are_the_whole_chunks(monkeypatch):
-    # With an annotation design the Laplace pass forms each chunk's moments a block of rows at a time and halves a block
-    # the ledger refuses (the whole chunk at once refused 1.0 GB with 40.8 GB held on device0 [real, aou-m1d-h1]): any
-    # blocking sums the same per-row terms, so the derivatives agree with the whole chunk's to rounding.
-    prior, cavity = _problem(variant_count=400, seed=41, node_count=24)
-    assert prior.scale_size
-    coefficients = _hyperparameters(prior, 42).coefficients
-    directions = np.random.default_rng(43).standard_normal((prior.coefficient_size, 9))
-    working_bytes = engine._ROW_INTERMEDIATES * 8 * prior.grid_size * prior.variant_count
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: prior.variant_count)
-    whole = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: 7)
-    sizes: list[int] = []
-    moments = engine._scale_direction_moments
-
-    def counted(xp, weights, derivatives, steps, scale_steps):
-        sizes.append(int(weights.shape[0]))
-        return moments(xp, weights, derivatives, steps, scale_steps)
-
-    monkeypatch.setattr(engine, "_scale_direction_moments", counted)
-    blocked = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    assert max(sizes) == 7 and sum(sizes) == prior.variant_count
-    for got, expected in zip(blocked, whole):
-        np.testing.assert_allclose(got, expected, rtol=1e-11, atol=1e-11 * np.max(np.abs(expected)))
-
-    # A refused block is halved, down to one row, and the halved size holds for the class's later blocks.
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: prior.variant_count)
-    sizes.clear()
-
-    def refusing(xp, weights, derivatives, steps, scale_steps):
-        if weights.shape[0] > 5:
-            raise MemoryError("a device allocation needs more than the budget holds")
-        return counted(xp, weights, derivatives, steps, scale_steps)
-
-    monkeypatch.setattr(engine, "_scale_direction_moments", refusing)
-    halved = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    assert max(sizes) <= 5 and sum(sizes) == prior.variant_count
-    for got, expected in zip(halved, whole):
-        np.testing.assert_allclose(got, expected, rtol=1e-11, atol=1e-11 * np.max(np.abs(expected)))
-
-    # A refused single row is a refusal of the pass.
-    monkeypatch.setattr(engine, "_scale_direction_moments", lambda *arguments: (_ for _ in ()).throw(MemoryError("refused")))
-    with pytest.raises(MemoryError):
-        _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-
-
-def test_directional_blocks_are_sized_from_the_room_the_device_has_left(monkeypatch):
-    # Per row: the block's kernel rows, their responsibilities and its moments' rows x K arrays, each with a per-row
-    # value, and its scale steps; at least one row.
-    grid_size, direction_count = 24, 9
-    arrays = engine._HELD_ARRAYS_PER_ROW_SET + 1 + engine._DIRECTIONAL_ROW_ARRAYS
-    per_row = 8 * (arrays * (grid_size + 1) + direction_count)
-    monkeypatch.setattr(engine, "_device_room", lambda working_bytes: min(working_bytes, 7 * per_row + per_row - 1))
-    assert engine._directional_rows(grid_size, direction_count, 1 << 40) == 7
-    assert engine._directional_rows(grid_size, direction_count, 3 * per_row) == 3
-    assert engine._directional_rows(grid_size, direction_count, 1) == 1
 
 
 def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_directions():
