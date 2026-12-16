@@ -822,6 +822,15 @@ def test_a_line_integral_sees_cliffs_between_its_first_nodes(monkeypatch):
             assert abs(found - np.log(exact / np.sqrt(2.0 * np.pi))) <= share
 
 
+@pytest.mark.xfail(strict=True, reason="known limit: the first round takes the integrand for monotone between two nodes")
+def test_a_line_integral_sees_a_hill_between_its_first_nodes(monkeypatch):
+    # A second hill of width .2 and height 1 at 5.25 adds a fifth of the unit Gaussian's integral. No line of a fitted
+    # model has shown one; at width .4 none was missed.
+    share = 1e-3
+    found, _reached, _rounds = _rounds_of_lines(monkeypatch, lambda step: np.logaddexp(-0.5 * step**2, -0.5 * ((step - 5.25) / 0.2) ** 2), share)
+    assert abs(found - np.log(1.2)) <= share
+
+
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     # eigvalsh and cholesky pass a nan through without raising; solve_triangular's ValueError reached no handler.
     matrix = np.eye(3)

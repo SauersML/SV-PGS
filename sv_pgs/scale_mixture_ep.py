@@ -2940,7 +2940,8 @@ def _line_log_integrals(
     cell between them, by the cell's width and by the Gaussian's mass in it, and the tighter bound counts (the ratio's is
     useless in the outermost cell, from 38 to 233, where a skew of .001 makes it exp(2000)). A cliff in a cell shows
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
-    two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either.
+    two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either. A second hill that
+    lies wholly between two nodes breaks the assumption unseen: one of width .2 at 5.25, a sixth of the integral, is missed.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
