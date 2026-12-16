@@ -55,7 +55,6 @@ def test_real_stage0_tie_moment_start(tmp_path):
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import compute_genotype_statistics, DosageStoreTileSource
     from sv_pgs.compute_budget import ComputeBudget
-    from sv_pgs.config import ModelConfig
     rng = np.random.default_rng(22)
     dosage = rng.integers(0, 3, size=(12, 3))
     dosage[:, 1] = dosage[:, 0]
@@ -64,7 +63,7 @@ def test_real_stage0_tie_moment_start(tmp_path):
     store = DosageStore.open(root)
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 27, cpu_threads=1)
     try:
-        stats = compute_genotype_statistics(DosageStoreTileSource(store, np.arange(3)), np.arange(12), np.ones((12, 2)), rng.normal(size=(12, 1)), ModelConfig(minimum_minor_allele_frequency=0.), budget, 256, tmp_path / "ld")
+        stats = compute_genotype_statistics(DosageStoreTileSource(store, np.arange(3)), np.arange(12), np.ones((12, 2)), rng.normal(size=(12, 1)), budget, 256, tmp_path / "ld")
         assert len(stats.active_rows) == 3 and len(stats.tie_map.kept_indices) == 2
         assert stats.covariate_rank == 1
         (start,) = moment_starts(stats, SimpleNamespace(variant_count=3, log_variance_offset=np.zeros(3)))

@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
@@ -86,7 +86,6 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
         training,
         training_covariates,
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -133,7 +132,6 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         training,
         training_covariates,
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -206,7 +204,7 @@ def _mean_field_fit(tmp_path: Path):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -419,7 +417,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None],
-        ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -464,7 +462,6 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
         training,
         np.column_stack([np.ones(_TRAINING), covariate[training]]),
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -491,7 +488,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     held_out = np.arange(_TRAINING, _SAMPLES)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     group_count = int(np.asarray(statistics.tie_map.kept_indices).shape[0])
@@ -546,7 +543,7 @@ def _two_trait_oracle(tmp_path: Path):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        traits[training], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])

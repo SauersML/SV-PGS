@@ -134,7 +134,6 @@ def _cuda_budget(device_count: int):
 def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two)."""
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, covariate_residual_variance, moment_starts, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -149,7 +148,7 @@ def _store_oracles(tmp_path: Path, budget):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        traits[training], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     members = statistics.active_rows.shape[0]
     covariates = np.column_stack([np.ones(_SAMPLES), covariate])

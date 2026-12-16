@@ -41,7 +41,7 @@ from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -52,7 +52,6 @@ from sv_pgs.marginal_variances import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
     largest_block_cap, stage0_block_cap,
@@ -140,13 +139,12 @@ def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | No
     return checked_log_reliability(offsets, "the store's quality column")
 
 
-def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliability: F64Array, config: ModelConfig) -> I64Array:
+def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliability: F64Array) -> I64Array:
     """The store rows Stage 0 reads: every record with signal, less those Stage 0 would find inactive.
 
-    When the training samples are all of the store's, the sidecar's code sums are their sums, so a record's training
-    frequency and variance are known before the pass; one that is monomorphic, or rarer than the minimum minor
-    allele frequency by more than one code unit's frequency (a margin that keeps every record Stage 0's own float
-    test could keep), is dropped here rather than after its Grams are formed. Otherwise every record is a candidate.
+    When the training samples are all of the store's, the sidecar's code sums are their sums, so a monomorphic record is
+    known before the pass and dropped here rather than after its Grams are formed. Otherwise every record is a candidate.
+    No record is left out for being rare.
     """
     rows = np.flatnonzero(np.isfinite(log_reliability)).astype(np.int64)
     count = training_columns.shape[0]
@@ -154,11 +152,7 @@ def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliab
         return rows
     table = store.variant_table
     sums = np.asarray(table.sum_code, dtype=np.float64)[rows]
-    variance_numerator = count * np.asarray(table.sum_code2, dtype=np.float64)[rows] - sums * sums
-    frequency = sums / (2.0 * SIGNED_CODE_OFFSET * count)
-    margin = 1.0 / (2.0 * SIGNED_CODE_OFFSET * count)
-    keep = (variance_numerator > 0.0) & (np.minimum(frequency, 1.0 - frequency) >= config.minimum_minor_allele_frequency - margin)
-    return rows[keep]
+    return rows[count * np.asarray(table.sum_code2, dtype=np.float64)[rows] - sums * sums > 0.0]
 
 
 LD_STORE_BYTES_PER_VARIANT_AND_CAP = 2 * np.dtype(np.float32).itemsize
@@ -496,13 +490,13 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
 
 
 def _stage0(
-    store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, config: ModelConfig,
+    store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array,
     budget: ComputeBudget, work_dir: Path, restart: RestartStore, group: str, store_key: str,
     tiles: Callable[[], DosageStoreTileSource] | None = None,
 ) -> tuple[Path, dict]:
     """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
     holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
-    configuration, the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
+    devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
     the source Stage 0's pass and the unit's codec reach, never the engine's, and the
     block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
     chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
@@ -513,7 +507,7 @@ def _stage0(
     gives the pass's tile source (``_fit_group``'s, which keeps their codes), which reads the same tiles."""
     named = facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
-        "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
+        "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
                                                  budget.cpu_threads if budget.device_kind == "cpu" else None)),
         "source": unit_digests()["stage0"],
         "codec": unit_digests()["statistics"],
@@ -538,7 +532,7 @@ def _stage0(
     with restart.build("stage0", key, group=group, named=named, values={"block_cap": block_cap}) as directory:
         statistics = compute_genotype_statistics(
             DosageStoreTileSource(store, candidates) if tiles is None else tiles(), training_columns, covariates, targets,
-            config, budget, block_cap, directory / "ld",
+            budget, block_cap, directory / "ld",
         )
         save_statistics(directory, statistics)
         del statistics
@@ -645,7 +639,7 @@ def _fit_group(
 
     Its products are ``restart``'s units of ``group`` (``restart_store``; by default a store in ``work_dir``), each
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
-    targets, the configuration, the devices and Stage 0's modules; its block cap a resource choice it records, reused
+    targets, the devices and Stage 0's modules; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
     their own inputs and producing definitions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
     caller that did not digest the store) keys this call's products to it alone.
@@ -655,8 +649,6 @@ def _fit_group(
     radii and sweeps spent), a fit can end at another optimum."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
-    # No variant is filtered by rarity or any threshold. Only a derived bound may leave one out.
-    config = ModelConfig(minimum_minor_allele_frequency=0.0)
     binary = trait_type == TraitType.BINARY
     labels = targets
     sites: list[BernoulliSites | None] = [None] * models.shape[0]
@@ -691,7 +683,7 @@ def _fit_group(
 
     if not genetic:
         return [result for result in results if result is not None]
-    candidates = stage0_candidates(store, training_columns, log_reliability, config)
+    candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
     count = len(genetic)
@@ -710,7 +702,7 @@ def _fit_group(
             return DosageStoreTileSource(store, candidates)
         return CodeTee(store, candidates, training_codes)
 
-    stage0_unit = _stage0(store, candidates, training_columns, covariates, store_targets, config, budget, work_dir, restart, group, store_key, tiles)
+    stage0_unit = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, restart, group, store_key, tiles)
     statistics = load_statistics(stage0_unit[0])
     block_cap = statistics.boundaries.block_cap
     if np.asarray(statistics.active_rows).shape[0] == 0:

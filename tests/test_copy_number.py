@@ -75,7 +75,6 @@ def test_allele_count_records_decode_as_today() -> None:
 
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
     from sv_pgs.compute_budget import ComputeBudget
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
     from tests.phenotype_bounds import rounding_gamma
     from tests.stage0_support import InMemoryTileSource, bubble_groups, mosaic_codes
@@ -92,7 +91,7 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
                            device_compute_capabilities=(), host_bytes=8 * 10**9, cpu_threads=2)
     statistics = compute_genotype_statistics(
-        source, np.arange(samples), covariates, targets, ModelConfig(), budget, 128, tmp_path / "ld"
+        source, np.arange(samples), covariates, targets, budget, 128, tmp_path / "ld"
     )
     active = {int(record): index for index, record in enumerate(statistics.active_rows.tolist())}
     reduced = statistics.tie_map.original_to_reduced[active[row]]

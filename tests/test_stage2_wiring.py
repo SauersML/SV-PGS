@@ -366,7 +366,6 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
 
 
 def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path) -> None:
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.stage2_wiring import stage0_candidates
@@ -380,14 +379,13 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig(minimum_minor_allele_frequency=0.0))
+    candidates = stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig())
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), ModelConfig(), _budget(), 256, tmp_path / "ld"
+        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), _budget(), 256, tmp_path / "ld"
     )
-    assert set(np.asarray(statistics.active_rows).tolist()) <= set(candidates.tolist())
+    np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
 
