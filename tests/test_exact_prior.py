@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from benchmarks.exact_prior import NATS_LEFT, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb
+from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, ridge
 from sv_pgs.scale_mixture_ep import class_log_density
 
 
@@ -45,6 +45,45 @@ def test_the_exact_evidence_and_its_optimum_on_independent_records(large_share):
             for slope, move in zip(slopes, 1e-5 * np.eye(at.size)):
                 change = (two.densities(at + move)[0] - two.densities(at - move)[0]) / 2e-5
                 np.testing.assert_allclose(slope, change, atol=1e-5 * (1.0 + np.abs(rows).max()))
+
+
+def test_the_noise_learned_with_the_prior_on_independent_records():
+    """The mean field is exact there, so the bound, its gradient and the exact slopes all have the closed form to meet."""
+    rng, people, count, noise = np.random.default_rng(5), 3_000, 400, 0.7
+    squares, kind = people * rng.uniform(0.2, 0.5, count), np.zeros(count, dtype=np.int64)
+    score = squares * np.where(rng.random(count) < 0.1, np.sqrt(0.3 / (0.1 * count * 0.35)), 0.0) * rng.normal(size=count) + np.sqrt(noise * squares) * rng.normal(size=count)
+    with ThreadPoolExecutor(1) as pool:
+        blocks = np.array_split(np.arange(count), 4)
+        problem = Problem.given([np.diag(squares[block]) for block in blocks], [score[block] for block in blocks], [kind[block] for block in blocks], noise, people, pool,
+                                [np.eye(block.size) for block in blocks], np.ones(count))
+        problem.degrees = float(people)
+        problem.square = float(np.sum(score**2 / squares)) + noise * float(rng.chisquare(people - count))
+        family = TwoLogNormalFamily(problem, True)
+
+        def given(noise, log_prior, variance) -> float:
+            ratio = 1.0 + np.outer(squares / noise, variance)
+            by_record = logsumexp(log_prior - 0.5 * np.log(ratio) + 0.5 * (score**2 / (noise * squares))[:, None] * (1.0 - 1.0 / ratio), axis=1)
+            return float(by_record.sum() - 0.5 * people * np.log(2.0 * np.pi * noise) - 0.5 * problem.square / noise)
+
+        def evidence(parameters) -> float:
+            prior = class_log_density(problem.prior, family.hyperparameters(parameters).coefficients)[kind]
+            return given(float(np.exp(parameters[-1])), prior, np.exp(problem.prior.log_variance_grid))
+
+        start, other = (np.append(shape, value) for shape, value in zip(family.starts(np.log(0.3 / count)), (np.log(0.9), np.log(0.6))))
+        bound = Evidence(problem, family, "bound")
+        value, gradient = bound.with_gradient(start)
+        assert value == pytest.approx(evidence(start), abs=1e-3)
+        moves = 1e-4 * np.eye(start.size)
+        np.testing.assert_allclose(gradient, [(evidence(start + move) - evidence(start - move)) / 2e-4 for move in moves], atol=0.02)
+        assert problem.exact_evidence(family.hyperparameters(start), 10, 1)[0] == pytest.approx(evidence(start), abs=0.01)
+        assert problem.evidence_change(start, other, 10, 1, family)[0] == pytest.approx(evidence(other) - evidence(start), abs=0.02)
+        found, _mean, left = climb(problem, family, start, curvature(bound, start), 10, 80, 1)
+        lower, upper = np.array(family.bounds).T
+        highest = max(-minimize(lambda parameters: -evidence(parameters), np.clip(at, lower, upper), method="L-BFGS-B", bounds=family.bounds).fun for at in (found, start, other))
+        assert left[-1][0] <= NATS_LEFT
+        assert evidence(found) >= highest - 0.01
+        one_variance = ridge(problem)["ridge"]
+        assert one_variance["exact_evidence"] == pytest.approx(given(one_variance["noise"], np.zeros(1), np.array([one_variance["h2"] / count])), abs=1e-6)
 
 
 @pytest.mark.parametrize("fall", [2.0, 0.15, 0.0, -1.0, -30.0])

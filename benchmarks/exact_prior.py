@@ -18,6 +18,7 @@ import argparse
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -73,8 +74,17 @@ def near_copies(values: dict, level: float, seed: int) -> dict:
     return out
 
 
+@dataclass(frozen=True)
+class NoisyHyperparameters(MixtureHyperparameters):
+    """A prior learned together with the noise variance."""
+
+    noise: float | None = None
+
+
 class Problem:
     """The blocks at one number of people, and one trait drawn on them."""
+
+    square = degrees = 0.0  # y'y and the people less the covariates; needed only where the noise is learned
 
     def __init__(self, blocks, people: int, heritability: float, truth: str, seed: int, pool: ThreadPoolExecutor) -> None:
         self.pool, rng = pool, np.random.default_rng([seed, people])
@@ -157,7 +167,11 @@ class Problem:
         return np.array(rows)
 
     def points(self, inference: str) -> BlockPoints:
-        return BlockPoints(self.prior, self.grams, self.scores, self.noise, inference, self.pool)
+        return BlockPoints(self.prior, self.grams, self.scores, self.noise, inference, self.pool, self.square, self.degrees)
+
+    def noise_of(self, hyperparameters) -> float:
+        noise = getattr(hyperparameters, "noise", None)
+        return self.noise if noise is None else noise
 
     def exact(self, hyperparameters, sweeps: int, seed: int, chains: int = 4, starts: np.ndarray | None = None):
         """Gibbs on every block and chain: (per block ``Posterior``)."""
@@ -167,7 +181,7 @@ class Problem:
         def one(job):
             block, chain = job
             span = self.spans[block]
-            return sample(self.grams[block], self.scores[block], self.noise, log_density, self.classes[block], variance[span], sweeps, seed * 100_003 + 1_009 * block + chain, 1,
+            return sample(self.grams[block], self.scores[block], self.noise_of(hyperparameters), log_density, self.classes[block], variance[span], sweeps, seed * 100_003 + 1_009 * block + chain, 1,
                           None if starts is None or chain % 2 else starts[None, span])
 
         jobs = [(block, chain) for block in range(len(self.grams)) for chain in range(chains)]
@@ -175,19 +189,25 @@ class Problem:
         return [[found[block * chains + chain] for chain in range(chains)] for block in range(len(self.grams))]
 
     def exact_evidence(self, hyperparameters, sweeps: int, seed: int) -> tuple[float, float]:
+        noise = self.noise_of(hyperparameters)
         log_density = class_log_density(self.prior, hyperparameters.coefficients)
         variance = np.exp(log_scale(self.prior, hyperparameters.coefficients)[:, None] + self.prior.log_variance_grid[None, :])
-        found = list(self.pool.map(lambda b: log_evidence(self.grams[b], self.scores[b], self.noise, log_density, self.classes[b], variance[self.spans[b]], sweeps, seed + 7919 * b),
+        found = list(self.pool.map(lambda b: log_evidence(self.grams[b], self.scores[b], noise, log_density, self.classes[b], variance[self.spans[b]], sweeps, seed + 7919 * b),
                                    range(len(self.grams))))
-        return sum(value for value, _error in found), float(np.sqrt(sum(error**2 for _value, error in found)))
+        without_effects = -0.5 * self.degrees * np.log(2.0 * np.pi * noise) - 0.5 * self.square / noise
+        return without_effects + sum(value for value, _error in found), float(np.sqrt(sum(error**2 for _value, error in found)))
 
-    def exact_slopes(self, values: MixtureHyperparameters, sweeps: int, seed: int, chains: int = 4) -> tuple[np.ndarray, np.ndarray]:
-        """d log Z / d log density (blocks x chains x classes x nodes), and the exact posterior mean of every effect."""
+    def exact_slopes(self, values: MixtureHyperparameters, sweeps: int, seed: int, chains: int = 4) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """d log Z / d log density (blocks x chains x classes x nodes), the exact posterior mean of every effect, and the
+        blocks' shares of d log p(y) / d log noise = E|y - X beta|^2 / 2 noise - degrees / 2 (blocks x chains), where
+        E|X beta|^2 / 2 noise = s'E beta / 2 noise - sum_j d log Z / d log v_j (``gibbs.log_evidence``)."""
         found = self.exact(values, sweeps, seed, chains)
         density = np.exp(class_log_density(self.prior, values.coefficients))
         expected = [np.bincount(kind, minlength=self.prior.class_count)[:, None] * density for kind in self.classes]
         return (np.array([[chain.responsibility[0] - mass for chain in block] for block, mass in zip(found, expected)]),
-                np.concatenate([np.mean([chain.mean[0] for chain in block], axis=0) for block in found]))
+                np.concatenate([np.mean([chain.mean[0] for chain in block], axis=0) for block in found]),
+                np.array([[0.5 * (self.square / len(found) - float(score @ chain.mean[0])) / self.noise_of(values) - float(chain.slope[0].sum()) - 0.5 * self.degrees / len(found)
+                           for chain in block] for block, score in zip(found, self.scores)]))
 
     def evidence_change(self, start, end, sweeps: int, seed: int, family: LogNormalFamily | None = None, points: int = 8) -> tuple[float, float, np.ndarray]:
         """log Z at ``end`` less that at ``start``, its Monte Carlo error, and the change by block: the exact slopes integrated
@@ -197,12 +217,14 @@ class Problem:
         slopes = []
         for index, share in enumerate(0.5 * (nodes + 1.0)):
             if family is not None:
-                values, move = family.hyperparameters(start + share * (end - start)), family.tangent(start + share * (end - start), end - start)
+                at = start + share * (end - start)
+                by_density, _mean, by_noise = self.exact_slopes(family.hyperparameters(at), sweeps, seed + index)
+                slopes.append([[family.gradient(at, *chain) @ (end - start) for chain in zip(*block)] for block in zip(by_density, by_noise)])
             else:
                 along = end.coefficients - start.coefficients
                 values = MixtureHyperparameters(coefficients=start.coefficients + share * along, log_smoothing=start.log_smoothing)
                 move = (self.prior.coefficient_map @ along).reshape(self.prior.class_count, -1)
-            slopes.append(np.sum(self.exact_slopes(values, sweeps, seed + index)[0] * move, axis=(2, 3)))
+                slopes.append(np.sum(self.exact_slopes(values, sweeps, seed + index)[0] * move, axis=(2, 3)))
         slopes = np.array(slopes)  # nodes x blocks x chains
         by_block, total = 0.5 * np.tensordot(weights, slopes.mean(axis=2), axes=1), slopes.sum(axis=1)
         return float(by_block.sum()), 0.5 * float(np.sqrt(weights**2 @ total.var(axis=1, ddof=1) / total.shape[1])), by_block
@@ -229,7 +251,7 @@ class Problem:
         by_class = np.bincount(self.class_index, weights=prior_second_moment(self.prior, values)) / np.bincount(self.class_index)
         density = np.exp(class_log_density(self.prior, values.coefficients))[0]
         variance = np.exp(self.prior.log_variance_grid)
-        return {"h2": float(np.bincount(self.class_index) @ by_class), "enrichment": float(by_class[-1] / by_class[0]),
+        return {"h2": float(np.bincount(self.class_index) @ by_class), "noise": self.noise_of(values), "enrichment": float(by_class[-1] / by_class[0]),
                 "evenness": float((density @ variance) ** 2 / (density @ variance**2))}
 
 
@@ -278,12 +300,15 @@ class LogNormalFamily:
     pooling. Parameters: (location, log width) of each class. Few enough that every evidence's own optimum can be found
     without the engine's outer loop."""
 
-    def __init__(self, problem: Problem) -> None:
+    def __init__(self, problem: Problem, learns_noise: bool = False) -> None:
         self.prior, self.nodes = problem.prior, problem.prior.log_variance_grid
         self.inverse = np.linalg.pinv(self.prior.coefficient_map)
         self.range = self.nodes[-1] - self.nodes[0]
         self.widths = np.log(0.7 * (self.nodes[1] - self.nodes[0])), np.log(self.range)
-        self.bounds = self._bounds()
+        self.bounds, self.learns_noise = self._bounds(), learns_noise
+        self.size = len(self.bounds)  # of the shape's own parameters; the log noise follows them
+        if learns_noise:
+            self.bounds = [*self.bounds, (np.log(0.01), np.log(2.0))]
 
     def _bounds(self) -> list[tuple[float, float]]:
         return [(self.nodes[0], self.nodes[-1]), self.widths] * self.prior.class_count
@@ -306,16 +331,14 @@ class LogNormalFamily:
         return -0.5 * distance**2, slopes
 
     def hyperparameters(self, parameters) -> MixtureHyperparameters:
-        rows = self.densities(parameters)[0]
-        return MixtureHyperparameters(coefficients=self.inverse @ (rows - rows.mean(axis=1, keepdims=True)).ravel(), log_smoothing=np.full(len(self.prior.smoothing_blocks), np.inf))
+        rows = self.densities(parameters[: self.size])[0]
+        return NoisyHyperparameters(coefficients=self.inverse @ (rows - rows.mean(axis=1, keepdims=True)).ravel(), log_smoothing=np.full(len(self.prior.smoothing_blocks), np.inf),
+                                    noise=float(np.exp(parameters[-1])) if self.learns_noise else None)
 
-    def tangent(self, parameters, move) -> np.ndarray:
-        """The change of the classes' log densities (classes x nodes), up to a constant per class, along ``move``."""
-        return np.tensordot(move, self.densities(parameters)[1], axes=1)
-
-    def pull_back(self, parameters, by_density: np.ndarray) -> np.ndarray:
-        """The gradient in the parameters from the one in the classes' log densities (classes x nodes)."""
-        return np.tensordot(self.densities(parameters)[1], by_density, axes=2)
+    def gradient(self, parameters, by_density: np.ndarray, by_noise: float) -> np.ndarray:
+        """The gradient in the parameters from the ones in the classes' log densities (classes x nodes) and in the log noise."""
+        by_shape = np.tensordot(self.densities(parameters[: self.size])[1], by_density, axes=2)
+        return np.append(by_shape, by_noise) if self.learns_noise else by_shape
 
 
 class TwoLogNormalFamily(LogNormalFamily):
@@ -390,7 +413,8 @@ class Evidence:
             moves = step * np.eye(parameters.shape[0])
             return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
         gradient = _data_objective(self.family.prior, self.family.hyperparameters(parameters).coefficients, self.cavity, BYTES).gradient
-        return value, self.family.pull_back(parameters, gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1))
+        by_noise = 0.5 * self.points.residual / self.points.noise - 0.5 * self.problem.degrees if self.family.learns_noise else 0.0
+        return value, self.family.gradient(parameters, gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1), by_noise)
 
     def maximize(self, start) -> np.ndarray:
         if self.name != "modes":
@@ -414,7 +438,7 @@ class Evidence:
                 return -start_value + 1e3, np.zeros(parameters.shape[0])
             return -value, -gradient
 
-        return minimize(negative, start, jac=True, method="L-BFGS-B", bounds=self.family.bounds, options={"ftol": 1e-10, "gtol": 1e-2, "maxiter": 60}).x
+        return minimize(negative, start, jac=True, method="L-BFGS-B", bounds=self.family.bounds, options={"ftol": 1e-10, "gtol": 1e-2, "maxiter": 200}).x
 
 
 def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) -> tuple[float, int]:
@@ -661,12 +685,15 @@ def compact_mixtures(setting, found: dict) -> str:
     return "\n".join(lines)
 
 
-def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dict | None = None, shape: str = "one", methods=("bound", "corrected", "ep"), total_sweeps: int | None = None) -> dict:
+def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dict | None = None, shape: str = "one", methods=("bound", "corrected", "ep"), total_sweeps: int | None = None,
+                  learn_noise: bool = False) -> dict:
     """One data set: what each evidence learns, and what that costs against the exact evidence's own optimum. With an
     ``earlier`` run's row the approximations' priors are taken from it, and only the exact part is done again."""
-    family = SHAPES[shape](problem)
+    if learn_noise and "modes" in methods:
+        raise ValueError("the evidence summed over solutions takes the noise as known")
+    family = SHAPES[shape](problem, learn_noise)
     lower, upper = np.array(family.bounds).T
-    starts = family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0]))
+    starts = [np.append(start, np.log(0.9)) if learn_noise else start for start in family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0]))]
     optima, rows = {}, {"shape": shape, **({"truth": problem.summary(problem.true_density)} if hasattr(problem, "true_density") else {}), "linkage": linkage(problem), **ridge(problem)}
     if earlier is not None:
         now, then = rows["ridge"]["exact_evidence"], earlier["ridge"]["exact_evidence"]
@@ -693,7 +720,7 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
                 rows[name] |= {**problem.summary(family.hyperparameters(optima[name])), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean))}
     # The exact optimum, climbed from the corrected bound's; again from any other prior that turns out higher.
     start, climbs = optima.get("corrected", optima["bound"]), []
-    truth = family.truth(problem.truth, problem.centres) if hasattr(problem, "true_density") else None
+    truth = family.truth(problem.truth, problem.centres) if hasattr(problem, "true_density") and not learn_noise else None
     compared = optima | ({} if truth is None else {"true_prior": np.clip(truth, lower, upper)})
     while True:
         metric = curvature(Evidence(problem, family, "bound"), start)
@@ -756,9 +783,9 @@ def climb(problem: Problem, family: LogNormalFamily, start, metric, sweeps: int,
 
     def slope(parameters):
         nonlocal used
-        slopes, mean = problem.exact_slopes(family.hyperparameters(parameters), sweeps, seed + used)
+        by_density, mean, by_noise = problem.exact_slopes(family.hyperparameters(parameters), sweeps, seed + used)
         used += 1
-        by_chain = np.array([family.pull_back(parameters, part) for part in slopes.sum(axis=0)])
+        by_chain = np.array([family.gradient(parameters, *part) for part in zip(by_density.sum(axis=0), by_noise.sum(axis=0))])
         return by_chain.mean(axis=0), np.atleast_2d(np.cov(by_chain.T)) / by_chain.shape[0], mean
 
     current, left, measured = np.clip(start, lower, upper), [], False
@@ -798,15 +825,17 @@ def checked(evidence: float, error: float, bound: float) -> dict:
 
 
 def ridge(problem: Problem) -> dict:
-    """One Gaussian variance per class at the optimum of its exact evidence and of its bound, over the null model's; closed forms."""
-    data, noise = (problem.grams, problem.scores, problem.classes, problem.prior.class_count, 0.0, 0, problem.pool), np.log(problem.noise)
+    """One Gaussian variance per class at the optimum of its exact evidence and of its bound, over the null model's; closed
+    forms. Where the noise is learned (``degrees`` known) it is part of both, and the evidence is that of y."""
+    data, noise = (problem.grams, problem.scores, problem.classes, problem.prior.class_count, problem.square, problem.degrees, problem.pool), np.log(problem.noise)
+    limits, constant = (np.log(0.01), np.log(2.0)) if problem.degrees else (noise, noise), 0.5 * problem.degrees * np.log(2.0 * np.pi)
     counts, rows = np.bincount(problem.class_index), {}
     for name, kind in (("ridge", "exact"), ("ridge_bound", "bound")):
-        found = fit(kind, np.append(np.log(np.full(counts.size, (1.0 - problem.noise) / counts.sum())), noise), (noise, noise), *data)[0]
+        found = fit(kind, np.append(np.log(np.full(counts.size, (1.0 - problem.noise) / counts.sum())), noise), limits, *data)[0]
         variance = np.exp(found[:-1])
-        mean = np.concatenate([solve(gram, score, variance[member], problem.noise)[0] for gram, score, member in zip(problem.grams, problem.scores, problem.classes)])
-        rows[name] = {"h2": float(counts @ variance), "enrichment": float(variance[-1] / variance[0]), "exact_evidence": -negative_evidence(found, "exact", *data)[0],
-                      "bound": -negative_evidence(found, "bound", *data)[0], "exact_r2_slope": problem.accuracy(mean)}
+        mean = np.concatenate([solve(gram, score, variance[member], float(np.exp(found[-1])))[0] for gram, score, member in zip(problem.grams, problem.scores, problem.classes)])
+        rows[name] = {"h2": float(counts @ variance), "enrichment": float(variance[-1] / variance[0]), "exact_evidence": -negative_evidence(found, "exact", *data)[0] - constant, "noise": float(np.exp(found[-1])),
+                      "bound": -negative_evidence(found, "bound", *data)[0] - constant, "exact_r2_slope": problem.accuracy(mean)}
         rows[name] |= checked(rows[name]["exact_evidence"], 0.0, rows[name]["bound"])
     return rows
 

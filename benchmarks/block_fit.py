@@ -220,6 +220,8 @@ class BlockPoints:
 
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         (values,) = hyperparameters
+        if getattr(values, "noise", None) is not None:  # a prior that comes with its own noise variance
+            self.noise = float(values.noise)
         if self.inference == "ep":
             evidence = self.solve_ep(values)
             if evidence is None:
