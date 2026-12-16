@@ -69,9 +69,10 @@ its rows can be weighted by how well SNPs predict SVs there.
 | 0.5 to 0.8 | … | … | … | 145 / 88 / 73 |
 | above 0.8 | … | … | … | 248 / 202 / 171 |
 
-The last column counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in 585 people of 1000 Genomes, each predicted in
-people that the prediction wasn't learned from. The SNPs there are SNVs and small indels outside repeats. Under 1% means fewer than
-12 carriers to learn from, so that column is noisy.
+The last column counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in about 585 people of 1000 Genomes, by the
+frequency of the rarer allele. Each was predicted in people that the prediction wasn't learned from. Only SNVs and small indels
+outside repeats were used, not the repeats. Under 1% means fewer than 12 copies of the rarer allele to learn from, so those values
+are noisy. The counts are provisional.
 
 ## What this can't show
 

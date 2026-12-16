@@ -58,6 +58,7 @@ from scipy.optimize import brentq, linprog
 from scipy.special import expit, logit
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import column_space
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _INVERSE_ROOT_TWO_PI = 1.0 / math.sqrt(2.0 * math.pi)
@@ -77,12 +78,11 @@ def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
     outcome = np.asarray(labels, dtype=np.float64)
     if not np.all((outcome == 0.0) | (outcome == 1.0)):
         raise ValueError("labels must be 0/1.")
-    left, singular, right = np.linalg.svd(np.asarray(covariates, dtype=np.float64), full_matrices=False)
-    kept = singular > max(left.shape[0], right.shape[1]) * _EPSILON * np.max(singular, initial=0.0)
-    if not kept.any():
+    basis, singular, right = column_space(covariates)
+    if not singular.size:
         return
     # Rows of order one, the scale the solver's tolerances are set for.
-    signed = (2.0 * outcome - 1.0)[:, None] * left[:, kept] * np.sqrt(left.shape[0])
+    signed = (2.0 * outcome - 1.0)[:, None] * basis * np.sqrt(basis.shape[0])
     feasibility = float(np.sqrt(_EPSILON))
     result = linprog(
         c=-signed.sum(axis=0), A_ub=-signed, b_ub=np.zeros(signed.shape[0]), bounds=[(-1.0, 1.0)] * signed.shape[1],
@@ -92,7 +92,7 @@ def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
         raise ArithmeticError(f"the separation linear program did not solve: {result.message}")
     slack = feasibility * float(np.sum(np.abs(result.ineqlin.marginals))) + signed.shape[0] * _EPSILON * float(np.sum(np.abs(signed)))
     if -result.fun > slack:
-        direction = right[kept].T @ (result.x / singular[kept])
+        direction = right @ (result.x / singular)
         raise SeparatedLabels(
             f"the covariates (quasi-)separate the labels along direction {direction.tolist()};"
             " restrict the cohort to the at-risk group or drop the separating covariate."
@@ -203,16 +203,13 @@ def _logistic_terms(eta: F64Array) -> F64Array:
 
 
 def covariate_evidence(weights: F64Array, covariates: F64Array) -> float:
-    """k/2 log(2 pi) - 1/2 log pdet(C'WC) on the rows with weight, over the numerical column space of W^1/2 C (the rank
-    rule of ``dual_solve.covariate_whitener``), from the R factor of W^1/2 C, whose condition number is not squared."""
+    """k/2 log(2 pi) - 1/2 log pdet(C'WC) on the rows with weight, over the numerical column space of W^1/2 C
+    (``column_space``), from its R factor, whose condition number is not squared."""
     weight = np.asarray(weights, dtype=np.float64)
     rows = weight > 0.0
     design = np.sqrt(weight[rows])[:, None] * np.asarray(covariates, dtype=np.float64)[rows]
-    if design.shape[1] == 0:
-        return 0.0
-    singular = np.linalg.svd(np.linalg.qr(design, mode="r"), compute_uv=False)
-    kept = singular > max(design.shape) * _EPSILON * singular[0]
-    return 0.5 * int(np.count_nonzero(kept)) * float(np.log(2.0 * np.pi)) - float(np.sum(np.log(singular[kept])))
+    singular = column_space(np.linalg.qr(design, mode="r"), design.shape[0])[1]
+    return 0.5 * singular.size * float(np.log(2.0 * np.pi)) - float(np.sum(np.log(singular)))
 
 
 class Beyond(NamedTuple):
@@ -392,11 +389,10 @@ def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: flo
 
     def step(sites: BernoulliSites) -> GaussianStep:
         root = np.sqrt(sites.weights)
-        left, singular, right = np.linalg.svd(root[:, None] * design, full_matrices=False)
-        kept = singular > max(design.shape) * _EPSILON * singular[0]
-        inverse = right[kept].T / singular[kept]
+        left, singular, right = column_space(root[:, None] * design)
+        inverse = right / singular
         target = root * sites.response
-        alpha = inverse @ (left[:, kept].T @ target)
+        alpha = inverse @ (left.T @ target)
         residual = target - root * (design @ alpha)
         square = float(residual @ residual)
         return GaussianStep(
