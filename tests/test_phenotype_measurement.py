@@ -286,19 +286,15 @@ def test_a_one_point_noise_density_gives_the_dense_henderson_solution_and_eviden
     assert abs(fit.log_likelihood - evidence) <= 0.5 + 2.0 * rounding_gamma(8) * abs(evidence)
 
 
-def test_the_likelihood_is_a_density_over_the_reading_at_the_log_transform():
+def test_the_likelihood_is_a_density_over_the_transformed_reading():
     prior = _lattice(0.001, 4.0, 40, 1)
     hyperparameters = _density(prior, {_node(prior, 0.04): 0.8, _node(prior, 1.0): 0.2})
-    masses = np.exp(class_log_density(prior, hyperparameters.coefficients)[0])
-    variances = np.exp(prior.log_variance_grid)
-    level_variance, centre, tolerance = 0.25, float(np.log(80.0)), 1e-6  # smooth enough for the outer quadrature
-
-    def density(log_reading: float) -> float:
-        posterior = _posterior(np.array([[log_reading - centre]]), level_variance, np.log(masses), variances, tolerance, None, False)
-        return float(np.exp(posterior.log_likelihood[0]))  # the density of log y; its Jacobian dy = y d(log y) cancels
-
-    total, error = integrate.quad(density, -np.inf, np.inf)
-    assert abs(total - 1.0) <= tolerance + error
+    log_masses, tolerance = class_log_density(prior, hyperparameters.coefficients)[0], 1e-9
+    # A mixture of normals of standard deviation 0.54 and more: the trapezoid sum over readings half that apart, to 12
+    # standard deviations of the wider, is its integral to rounding.
+    readings = 0.25 * np.arange(-56, 57)
+    posterior = _posterior(readings[:, None], 0.25, log_masses, np.exp(prior.log_variance_grid), tolerance, None, False)
+    assert abs(0.25 * np.exp(posterior.log_likelihood).sum() - 1.0) <= tolerance
 
 
 def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
