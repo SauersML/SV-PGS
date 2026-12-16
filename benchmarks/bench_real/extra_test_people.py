@@ -289,10 +289,10 @@ def aligned_covariates(names: Sequence[str], values: np.ndarray, wanted: Sequenc
     return out
 
 
-def joined_families(old_ids: Sequence[str], old_families: np.ndarray, new_ids: Sequence[str], components: np.ndarray) -> np.ndarray:
+def joined_families(old_families: np.ndarray, components: np.ndarray) -> np.ndarray:
     """A family label for each new person: the cohort family of anyone in their kinship component, else a new label
-    above the cohort's. ``components`` labels ``old_ids`` then ``new_ids``."""
-    count = len(old_ids)
+    above the cohort's. ``components`` labels the cohort's people, in the order of ``old_families``, then the new ones."""
+    count = len(old_families)
     joined = {int(component): int(family) for component, family in zip(components[:count], old_families)}
     fresh: dict[int, int] = {}
     base = int(np.max(old_families)) + 1 if count else 0
@@ -336,7 +336,7 @@ def new_people_rows(run, trait_index: int, new_ids: Sequence[str], exclude: froz
         "ids": np.array(people, dtype=object), "target": built.targets[:, 0],
         "covariates": aligned_covariates(built.covariate_names, built.covariates, wanted),
         "covariate_names": np.array(wanted, dtype=object),
-        "families": joined_families(cohort.research_ids, cohort.families, people, components),
+        "families": joined_families(cohort.families, components),
         "ancestry": np.array([labels[i] for i in people], dtype=object), "counts": counts,
     }
 

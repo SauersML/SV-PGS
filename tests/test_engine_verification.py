@@ -614,7 +614,7 @@ def test_the_evidence_gradient_in_the_weights_matches_differences_of_v(seed, kin
         unit = np.zeros(log_smoothing.shape[0])
         unit[position] = 1.0
         # 64 times the balance of truncation and rounding (the third derivative in rho is of the order of the
-        # effective degrees plus the penalty's size, the logistic bound of ``_stationarity_check``).
+        # effective degrees plus the penalty's size).
         curvature_scale = max(float(evidence.effective_degrees[position] + evidence.penalty_sizes[position]), 1.0)
         step = (3.0 * rounding / curvature_scale) ** (1.0 / 3.0) * 64.0
         coarse = _central_difference(value, log_smoothing, unit, step)
