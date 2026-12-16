@@ -132,7 +132,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     plain = compute_genotype_statistics(
         DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
     )
-    for name in ("active_rows", "means", "scales", "allele_frequency", "block_of_reduced", "covariate_target", "target_gram"):
+    for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
         np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
     np.testing.assert_array_equal(tee.tie_map.kept_indices, plain.tie_map.kept_indices)
     assert tee.ld.block_count == plain.ld.block_count

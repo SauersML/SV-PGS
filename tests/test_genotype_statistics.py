@@ -234,7 +234,6 @@ def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
     deviation = dosage.std(axis=0)
     expected_active = (np.minimum(frequency, 1 - frequency) >= 0.01) & (deviation >= config.minimum_scale) & (np.ptp(dosage, axis=0) > 0)
     np.testing.assert_array_equal(statistics.active_rows, np.flatnonzero(expected_active))
-    np.testing.assert_allclose(statistics.allele_frequency, frequency[expected_active], rtol=1e-12)
     active_dosage = dosage[:, expected_active]
     standardized = (active_dosage - active_dosage.mean(axis=0)) / active_dosage.std(axis=0)
     np.testing.assert_allclose(statistics.scales / 127.0, active_dosage.std(axis=0), rtol=1e-12)
