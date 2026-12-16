@@ -21,7 +21,7 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |
-| `prscs` | PRS-CS-auto | summary statistics | 1% |
+| `prscs` | PRS-CS | summary statistics | 1% |
 
 Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. The traits have causal records below every floor in the table.
 
@@ -47,11 +47,13 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
 ## Seeds
 
-- **5 and 6** settle open options of the other methods, each in the way that helps that method most: the highest mean `genetic_r2` over the ten scenarios at heritability 5%. No result from them is reported as a comparison. Four methods have such options, and none of their results enters a table before the option is written here:
-  - `gvamp`: how many steps its inner estimation of the prior takes (its default of 2, 100 or 1,000);
-  - `megaprs`, `megaprs_annotated`: whether it estimates an inflation of the statistics (`--no-scale`);
-  - `sbayesrc`, `sbayesrc_plain`: the starting shares of its mixture, which are meant for millions of records;
-  - `prscs`: the global scale, learned or fixed at 0.01 or 0.0001, as its authors advise for small samples.
+- **5 and 6** settle open options of the other methods, each in the way that helps that method most: the highest mean `genetic_r2` over the ten scenarios at heritability 5%. No result from them is reported as a comparison. Four methods have such options. The mean over the twenty tuning traits, a score that is the same for everyone counted as 0, chose the setting in bold:
+  - `gvamp`, how many steps its inner estimation of the prior takes: **its default of 2, 0.443**; 100, 0.433; 1,000, 0.422.
+  - `megaprs`, whether it estimates an inflation of the statistics: **yes, its default, 0.495**; no (`--no-scale`), 0.491.
+  - `megaprs_annotated`, the same: yes, 0.462; **no, 0.492**.
+  - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**.
+  - `sbayesrc_plain`, the same: its default, 0.383; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either shares.
+  - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
 

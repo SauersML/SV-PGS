@@ -6,8 +6,8 @@ their authors run them:
 - ``svpgs``: ``sv-pgs fit`` of a commit on every record.
 - ``ldpred2``: LDpred2-auto of bigsnpr with its tutorial's settings: 3 cM windows, 30 chains, the chain filter, on the
   records with a minor allele frequency of 1% or more.
-- ``sbayesrc``: SBayesRC of its own R package at its defaults with the same annotations SV-PGS reads, on the same records
-  as LDpred2, with 4 cM blocks. ``sbayesrc_plain`` is the same without annotations. Where its tuning stops, it runs
+- ``sbayesrc``: SBayesRC of its own R package with the same annotations SV-PGS reads, on the same records as LDpred2,
+  with 4 cM blocks, at its defaults but for the starting shares of its mixture (CONTEST.md). ``sbayesrc_plain`` is the same without annotations. Where its tuning stops, it runs
   again as its message advises: without tuning, or with lower thresholds.
 - ``lasso``: bigstatsr's penalized regression on the individuals (linear or logistic), on every record.
 - ``ridge``: ridge regression on the individuals with its heritability by restricted maximum likelihood, one prior

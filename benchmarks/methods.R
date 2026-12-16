@@ -34,7 +34,8 @@ if (method == "ldpred2") {
       "chains kept", length(keep), "of", length(chains), "\n")
   save_effects(rowMeans(sapply(chains[keep], function(chain) chain$beta_est)))
 } else if (method == "sbayesrc") {
-  # The package's own steps at their defaults: each block's eigen decomposition, the merge, the sampler and its tuning.
+  # The package's own steps: each block's eigen decomposition, the merge, the sampler and its tuning. Only the starting
+  # shares of the mixture are not its defaults, which are meant for millions of records (CONTEST.md).
   suppressPackageStartupMessages(library(SBayesRC))
   ld <- path("ld")
   for (index in seq_len(nrow(data.table::fread(file.path(ld, "ldm.info"))))) {
@@ -43,7 +44,7 @@ if (method == "ldpred2") {
   }
   LDstep4(outDir = ld)
   sample_effects <- function(name, ...) {
-    sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path(name), annot = if (file.exists(path("annotations.txt"))) path("annotations.txt") else "", ...)
+    sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path(name), startPi = c(0.9, 0.05, 0.03, 0.01, 0.01), annot = if (file.exists(path("annotations.txt"))) path("annotations.txt") else "", ...)
     data.table::fread(path(paste0(name, ".txt")))
   }
   fitted <- tryCatch(sample_effects("tuned"), error = function(problem) {

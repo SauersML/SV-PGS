@@ -10,8 +10,10 @@
 - ``elastic``: LDAK's elastic net on the individuals (Hof and Speed 2025), at its defaults, on every record.
 - ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
   authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler. Of records correlated
-  above r^2 0.98 it keeps one, as it asks for on dense data.
-- ``prscs``: PRS-CS-auto (Ge et al. 2019, Nature Communications) at its defaults, on blocks of 4 cM.
+  above r^2 0.98 it keeps one, as it asks for on dense data. With annotations it runs with ``--no-scale``.
+- ``prscs``: PRS-CS (Ge et al. 2019, Nature Communications) with its global scale at 1e-4, on blocks of 4 cM.
+
+CONTEST.md says how the settings that are not defaults were chosen.
 
 gmrm, gVAMP and LDAK read hard calls, so they get each dosage rounded; MegaPRS does so only for the linkage
 disequilibrium. The summary statistics are those of ``methods.Marginal``. A binary trait is fitted as 0 and 1. ``benchmarks/rivals_environment.sh FOLDER`` installs the
@@ -232,7 +234,7 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
             table = annotation_table(records)
             for number, values in enumerate(table.values(), start=1):
                 (folder / f"annotation{number}").write_text("".join(f"v{row} {value:.6g}\n" for row, value in enumerate(values)))
-            prior = ["--annotation-number", len(table), "--annotation-prefix", "annotation"]
+            prior = ["--annotation-number", len(table), "--annotation-prefix", "annotation", "--no-scale", "YES"]
         finish(run(folder, "ldak", "--mega-prs", "fit", "--summary", "gwas.txt", "--cors", "cors", "--MCMC-solve", "YES", *prior, "--max-threads", cores))
         # LDAK divides each effect by the deviation of the hard calls. The scale of the whole score is lost: it has variance one.
         return means, ldak_effects(folder / "fit.effects", count) * deviations * scale
@@ -267,7 +269,7 @@ def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome
         program = Path(shutil.which("plink2")).parents[1]
         for start in range(0, chromosomes.size, cores):
             finish(*(run(folder, program / "bin" / "python", program / "src" / "PRScs" / "PRScs.py", f"--ref_dir={panel}", f"--bim_prefix={folder / 'target'}", f"--sst_file={folder / 'gwas.txt'}",
-                         f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
+                         f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--phi=1e-4", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
         effects = np.zeros(count)
         for path in folder.glob("fit_pst_eff_*_chr*.txt"):
             for line in path.read_text().splitlines():
