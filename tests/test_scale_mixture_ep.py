@@ -2811,7 +2811,7 @@ def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault
         "boundary": "density collapsed to the family's boundary", "resolution": "no certified progress at the fixed point",
     }[fault]
     assert reason in fit.refusal
-    evaluated = fault in ("trial gradient", "boundary", "resolution")
+    evaluated = fault in ("trial gradient", "boundary")
     assert len(solved) == (2 if fault == "boundary" else 3 if evaluated else 1)
     assert bool(restored) == evaluated
     if fault != "boundary":
