@@ -239,6 +239,13 @@ def test_a_failed_submission_gives_its_dollars_back_unless_batch_has_the_job(tmp
     assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot"}
 
 
+def test_no_script_starts_a_job_past_the_ledger():
+    root = LAUNCHER.parents[1]
+    scripts = [path for folder in ("launcher", "benchmarks", "sv_pgs") for path in (root / folder).rglob("*") if path.suffix in (".sh", ".py", ".template")]
+    assert len(scripts) > 100
+    assert [path.name for path in scripts if re.search(r"batch\W+jobs\W+submit", path.read_text(encoding="utf-8"))] == ["budget_guard.py"]
+
+
 def test_nothing_starts_while_the_ledger_cannot_be_read(tmp_path):
     _launcher, environment = _fake_cloud(tmp_path)
     opened = json.loads((tmp_path / "objects.json").read_text())[LEDGER]

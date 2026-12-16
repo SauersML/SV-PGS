@@ -98,7 +98,7 @@ def most(job: dict) -> float:
             raise BudgetError("it names an instance template, not a machine")
         task = group["taskSpec"]
         return most_usd(_hourly(job), float(task["maxRunDuration"].rstrip("s")) / 3600, int(task.get("maxRetryCount", 0)), int(group.get("taskCount", 1)))
-    except (KeyError, TypeError, ValueError) as error:
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
         raise BudgetError(f"what {job.get('name', 'this job')} can cost is unknown ({error!r}): type it with budget_guard.py settle") from None
 
 

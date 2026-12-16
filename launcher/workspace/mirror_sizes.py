@@ -2,7 +2,7 @@
 writes nothing: it reads one object listing, from gcloud or from a file.
 
 Each run keeps under gs://<OPS_BUCKET>/svpgs/<RUN_ID>/ its staged environment (source/, env.tar, run_config.json), its
-launcher logs, markers and budget ledger, and its mirror run/ (sv_pgs/run_mirror.py): each completed step <step>/ with
+launcher logs and markers, and its mirror run/ (sv_pgs/run_mirror.py): each completed step <step>/ with
 its COMPLETE_FILE, each step's durable partial work <step>.partial/, and each step's directory list. At the whole-genome
 workload a mirror holds 0.5-1.5 TB, most of it copies of the genotype codes (<step>/store/): the store, measurement and
 direct_sv steps may each hold one, and a restore downloads only the last; the others it links on the bucket mount, and
@@ -40,8 +40,8 @@ ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
 """A run's parts: the completed steps a restore downloads; the store payloads a later completed step's store replaces,
-which a restore links on the bucket mount instead; the steps' durable partial work; the staged environment; the
-launcher's logs, markers and budget ledger (keep the ledger: it is the record of the run's reserved slots)."""
+which a restore links on the bucket mount instead; the steps' durable partial work; the staged environment; and the
+launcher's logs and markers."""
 
 
 def listed(bucket: str) -> list[dict]:
