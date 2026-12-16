@@ -67,7 +67,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
-from sv_pgs.binary_likelihood import BernoulliSites, SiteAscent, calibrated_shift, covariate_evidence
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
@@ -425,25 +425,6 @@ class MixtureStart:
             np.asarray(noise).shape != counts.shape or not np.all(np.asarray(noise) > 0.0) for noise in self.noises
         ):
             raise ValueError("a mixture start's components each need a positive noise variance per model")
-
-
-@dataclass(frozen=True)
-class BinaryComponent:
-    """A binary model's mixture component in its own metric W (its final sites): the covariates'
-    conditional mean at the component's effects, alpha = (C'WC)^+ C'W (z - X m), their conditional loading
-    (C'WC)^+ C'W X over the reduced columns (k x groups: a draw b moves them by -loading (b - m) in the group sums), their
-    conditional covariance (C'WC)^+, and E eta, Var eta on the training rows (``_FullDataMeanField._predictor_moments``)
-    with the rows' labels, for the predictive's calibration."""
-
-    alpha: F64Array
-    loading: F64Array
-    covariance: F64Array
-    # alpha + loading m_g, m_g the component's mean effects summed per reduced column (signed): a draw b's covariates'
-    # conditional mean is anchor - loading b_g.
-    anchor: F64Array
-    predictor_mean: F64Array
-    predictor_variance: F64Array
-    labels: F64Array
 
 
 def _norm_bounds(products: F64Array, bound: F64Array) -> tuple[F64Array, F64Array]:
@@ -2823,8 +2804,8 @@ class _FullDataMeanField:
         return point
 
     def binary_component(self, model: int) -> BinaryComponent:
-        """A binary model's ``BinaryComponent`` at this oracle's state and metric: three reads of the store (the
-        covariates' coefficients, their cross-products C'W X, the predictor variances)."""
+        """A binary model's ``BinaryComponent`` at this oracle's state and metric: two reads of the store (the
+        covariates' cross-products C'W X and the predictor variances)."""
         model_sites = self.sites[model]
         assert model_sites is not None
         xp = self.gaussian.array_module
@@ -2837,10 +2818,9 @@ class _FullDataMeanField:
         covariance = factor @ factor.T
         mean, variance = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
-        alpha = self.covariate_coefficients(model)
-        loading = covariance @ cross.T
+        anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
         return BinaryComponent(
-            alpha=alpha, loading=loading, covariance=covariance, anchor=alpha + loading @ self._group_values(self.mean[:, model]),
+            alpha=anchor - loading @ self._group_values(self.mean[:, model]), anchor=anchor, loading=loading, covariance=covariance,
             predictor_mean=mean[rows], predictor_variance=variance[rows], labels=model_sites.labels[rows],
         )
 
@@ -3950,7 +3930,7 @@ def scoring_models(
                     else:
                         loaded += loadings[0][:, first:last] @ (tile - mean[first:last, model, None])
             if binary:
-                model_alpha, covariate_draws, covariate_covariance, shift_value = _binary_covariates(binary, weights, chosen, loaded)
+                model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
             else:
                 covariate_draws = alpha[:, model, None] - loaded
         else:
@@ -3975,22 +3955,3 @@ def scoring_models(
             gaussian_posterior=fit.inference != "mean_field",
         ))
     return models
-
-
-def _binary_covariates(
-    components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
-) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary model's covariate terms and predictive shift over its mixture (``small_n._binary_covariates``), each
-    component in its own metric: alpha = sum_c w_c alpha_c, each draw k's covariates anchor_c - loading_c b_k for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b_k, summed over tiles of members), the
-    within-component covariance sum_c w_c (C'W_c C)^+, and the intercept shift that puts the mean predictive over the
-    training rows at their prevalence under the mixture's predictor moments (``binary_likelihood.calibrated_shift``)."""
-    alpha = np.einsum("c,ck->k", weights, np.array([component.alpha for component in components]))
-    covariance = np.einsum("c,ckl->kl", weights, np.array([component.covariance for component in components]))
-    anchors = np.array([component.anchor for component in components])
-    covariate_draws = anchors[chosen].T - loaded
-    means = np.array([component.predictor_mean for component in components])
-    mixture_mean = np.einsum("c,ci->i", weights, means)
-    mixture_variance = np.einsum("c,ci->i", weights, np.array([component.predictor_variance for component in components]) + (means - mixture_mean[None, :]) ** 2)
-    shift = calibrated_shift(mixture_mean, mixture_variance, components[0].labels)
-    return alpha, covariate_draws, covariance, shift

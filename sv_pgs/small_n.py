@@ -41,7 +41,7 @@ import hashlib
 import time
 import weakref
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Callable, Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Sequence
 
 from types import ModuleType
 
@@ -51,7 +51,9 @@ from scipy import linalg, sparse
 from scipy.special import logsumexp
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.binary_likelihood import BernoulliSites, GaussianStep, assert_no_separation, bernoulli_ascent, calibrated_shift, covariate_evidence
+from sv_pgs.binary_likelihood import (
+    BernoulliSites, BinaryComponent, GaussianStep, assert_no_separation, bernoulli_ascent, covariate_evidence, mixture_covariates,
+)
 from sv_pgs.config import TraitType
 from sv_pgs.data import TieMap
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
@@ -1941,7 +1943,6 @@ def fit_small_n(
     array_module: ModuleType | None = None,
     annotations: Mapping[str, np.ndarray] | None = None,
     codes_per_unit: np.ndarray | None = None,
-    population_prevalence: float | None = None,
     calibration_slope: np.ndarray | None = None,
 ) -> SmallNFit:
     """Fit one model on the dense training codes (n x records, store codes) with ``covariates`` (n x k, intercept
@@ -1953,9 +1954,7 @@ def fit_small_n(
 
     A binary trait (0/1 ``target``) is fitted by the mean-field route on its quadratic sites (``binary_likelihood``):
     every fixed point holds its own sites and reports the Bernoulli objective, the dense end is ``binary_gaussian_member``,
-    and the scoring model's intercept shift calibrates its predictive to the training prevalence, moved by the
-    ascertainment offset to ``population_prevalence`` where the training rows are a case-control sample of a population
-    with that prevalence."""
+    and the scoring model's intercept shift calibrates its predictive to the training prevalence."""
     binary = trait_type == TraitType.BINARY
     if trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY):
         raise ValueError(f"unknown trait type {trait_type!r}")
@@ -2082,7 +2081,10 @@ def fit_small_n(
     noise = float(np.dot(weights, [float(component.oracle.noise) for component in components]))
     shift = 0.0
     if binary:
-        alpha, covariate_draws, covariate_covariance, shift = _binary_covariates(statistics, components, weights, parts, population_prevalence)
+        binary_parts = [_binary_component(component.oracle) for component in components]
+        chosen = np.repeat(np.arange(len(components)), counts)
+        loaded = np.concatenate([part.loading @ draws[:, chosen == index] for index, part in enumerate(binary_parts)], axis=1)
+        alpha, covariate_draws, covariate_covariance, shift = mixture_covariates(binary_parts, weights, chosen, loaded)
     else:
         alpha = statistics.covariate_pseudo_inverse @ (statistics.covariates.T @ statistics.target - statistics.loading @ mean)
         covariate_draws = alpha[:, None] - statistics.covariate_pseudo_inverse @ statistics.loading @ (draws - mean[:, None])
@@ -2360,38 +2362,13 @@ def binary_gaussian_member(statistics: DenseStatistics, prior: ScaleMixturePrior
     return replace(state.detail, log_evidence=ascent.bound)
 
 
-def _binary_covariates(
-    statistics: DenseStatistics, components: Sequence, weights: F64Array, parts: Sequence[tuple[object, F64Array]], population_prevalence: float | None,
-) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and its predictive's intercept shift, each component in its own metric W_m
-    (its final sites): alpha_m = (C'W_m C)^+ (C'b_m - C'W_m X~ m_m) (the conditional mean given beta at beta's mean),
-    each draw's alpha_m - (C'W_m C)^+ C'W_m X~ (b - m_m) for the component it came from, and the mixture's alpha and
-    within-component covariance sum_m w_m alpha_m and sum_m w_m (C'W_m C)^+ (the between-component spread is the draws').
-    The shift puts the mean predictive E sigmoid(eta + shift) over the training rows at their prevalence, under the
-    mixture's predictor moments (``binary_likelihood.calibrated_shift``), plus the ascertainment offset to
-    ``population_prevalence`` where one is given."""
-    alphas, covariances, means, variances = [], [], [], []
-    per_component: dict[int, tuple[F64Array, F64Array, F64Array]] = {}
-    for component in components:
-        metric = component.oracle.statistics
-        component_mean = np.asarray(component.oracle.mean, dtype=np.float64)
-        alpha = metric.covariate_pseudo_inverse @ (metric.covariates.T @ metric.sites.pull - metric.loading @ component_mean)
-        alphas.append(alpha)
-        covariances.append(metric.covariate_pseudo_inverse)
-        per_component[id(component)] = (alpha, metric.covariate_pseudo_inverse @ metric.loading, component_mean)
-        predictor_mean, predictor_variance = component.oracle.predictor_moments()
-        means.append(predictor_mean)
-        variances.append(predictor_variance)
-    alpha = np.einsum("m,mk->k", weights, np.array(alphas))
-    covariance = np.einsum("m,mkl->kl", weights, np.array(covariances))
-    covariate_draws = np.concatenate([
-        per_component[id(component)][0][:, None] - per_component[id(component)][1] @ (part - per_component[id(component)][2][:, None])
-        for component, part in parts
-    ], axis=1)
-    mixture_mean = np.einsum("m,mi->i", weights, np.array(means))
-    mixture_variance = np.einsum("m,mi->i", weights, np.array(variances) + (np.array(means) - mixture_mean[None, :]) ** 2)
-    shift = calibrated_shift(mixture_mean, mixture_variance, statistics.target, population_prevalence)
-    return alpha, covariate_draws, covariance, shift
+def _binary_component(oracle: Any) -> BinaryComponent:
+    """A component's covariate terms and predictor moments in its own metric (``binary_likelihood.BinaryComponent``)."""
+    metric = oracle.statistics
+    covariance = metric.covariate_pseudo_inverse
+    anchor, loading = covariance @ (metric.covariates.T @ metric.sites.pull), covariance @ metric.loading
+    mean, variance = oracle.predictor_moments()
+    return BinaryComponent(anchor - loading @ oracle.mean, anchor, loading, covariance, mean, variance, metric.sites.labels)
 
 
 @dataclass

@@ -15,11 +15,10 @@ from sv_pgs.binary_likelihood import (
     ascertainment_offset,
     assert_no_separation,
     bernoulli_ascent,
-    calibrated_shift,
     covariate_evidence,
     fit_binary_covariates,
 )
-from sv_pgs.fast_scoring import posterior_predictive_probability
+from sv_pgs.fast_scoring import posterior_predictive_probability, predictive_intercept_shift
 from sv_pgs.held_out_comparison import logistic_recalibration_coefficients
 
 
@@ -146,7 +145,7 @@ def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likeliho
     assert np.all(np.abs(alpha - maximum) < 0.2 * np.sqrt(np.diag(covariance)))
     # The flat intercept's stationarity: the predictive's mean is the prevalence with no shift.
     assert np.mean(posterior_predictive_probability(state.mean, state.variance, 0.0)) == pytest.approx(labels.mean(), rel=1e-6)
-    assert calibrated_shift(state.mean, state.variance, labels) == pytest.approx(0.0, abs=1e-5)
+    assert predictive_intercept_shift(state.mean, state.variance, labels) == pytest.approx(0.0, abs=1e-5)
 
 
 def test_covariate_evidence_is_the_flat_prior_integral() -> None:
@@ -197,8 +196,3 @@ def test_ascertainment_moves_the_intercept_by_the_prevalence_logits() -> None:
     assert intercept + ascertainment_offset(0.5, float(population.mean())) == pytest.approx(-3.0, abs=4.0 * standard_error)
     with pytest.raises(ValueError):
         ascertainment_offset(0.0, 0.1)
-    mean, variance = generator.normal(size=2000) - 1.0, generator.random(2000)
-    labels = (generator.random(2000) < 0.3).astype(float)
-    shift = calibrated_shift(mean, variance, labels)
-    assert float(np.mean(posterior_predictive_probability(mean, variance, shift))) == pytest.approx(labels.mean(), abs=1e-12)
-    assert calibrated_shift(mean, variance, labels, population_prevalence=0.02) - shift == pytest.approx(logit(0.02) - logit(labels.mean()), rel=1e-12)

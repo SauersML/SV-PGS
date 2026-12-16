@@ -38,21 +38,20 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
-from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, calibrated_shift, fit_binary_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import ModelConfig, TraitType, VariantClass
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.eb_monitor import MONITOR_SWITCH, EbMonitor, EvaluationCodes, EvaluationRows, GroupEvaluation, monitor_on
-from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, predictive_intercept_shift
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_full_data, scoring_models, stage0_lattice, state_digest
 from sv_pgs.marginal_variances import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
     largest_block_cap, stage0_block_cap,
@@ -392,7 +391,7 @@ def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, 
     )
     scoring = dataclasses.replace(
         base.scoring, trait_type=TraitType.BINARY, covariate_covariance=covariance,
-        predictive_intercept_shift=calibrated_shift(state.mean, state.variance, labels),
+        predictive_intercept_shift=predictive_intercept_shift(state.mean, state.variance, labels),
     )
     certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
