@@ -9,7 +9,7 @@ import math
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, TypeVar
@@ -1499,9 +1499,6 @@ def prepare_all_of_us_disease_sample_table(
     lab_evidence = [
         fetch_all_of_us_lab_criterion_rows(criterion, client=client) for criterion in disease_definition.lab_criteria
     ]
-    billing_project = _resolve_billing_project(client)
-    sample_table_path = Path(output_path)
-    sample_table_path.parent.mkdir(parents=True, exist_ok=True)
     training_rows, encoded_categorical_columns, phenotype_counts = _prepare_training_rows(
         disease_definition, rows, lab_evidence
     )
@@ -1524,57 +1521,16 @@ def prepare_all_of_us_disease_sample_table(
         "log1p_pre_landmark_condition_dates",
         *encoded_categorical_columns,
     )
-    _write_tsv(sample_table_path, header, training_rows)
-
-    sql_path = sample_table_path.with_suffix(sample_table_path.suffix + ".sql")
-    sql_path.write_text(build_all_of_us_disease_sql(disease_definition) + "\n", encoding="utf-8")
-
-    metadata_path = sample_table_path.with_suffix(sample_table_path.suffix + ".metadata.json")
-    metadata_path.write_text(
-        json.dumps(
-            {
-                "disease": disease_definition.canonical_name,
-                "description": disease_definition.description,
-                "phenotype_fingerprint": phenotype_fingerprint(disease_definition),
-                "covariate_columns": list(disease_covariate_columns()),
-                "case_snomed_codes": list(disease_definition.case_snomed_codes),
-                "control_exclusion_snomed_codes": list(disease_definition.control_exclusion_snomed_codes),
-                "ambiguous_snomed_codes": list(disease_definition.ambiguous_snomed_codes),
-                "case_medication": _medication_metadata(disease_definition.case_medication),
-                "case_medication_minimum_dates": disease_definition.case_medication_minimum_dates,
-                "control_exclusion_medication": _medication_metadata(disease_definition.control_exclusion_medication),
-                "case_procedure_snomed_codes": list(disease_definition.case_procedure_snomed_codes),
-                "case_procedure_cpt4_codes": list(disease_definition.case_procedure_cpt4_codes),
-                "lab_criteria": [
-                    {
-                        "measurement": criterion.measurement,
-                        "qualifies": ("at_or_above" if criterion.qualifies_at_or_above else "below"),
-                        "threshold": criterion.threshold,
-                        "minimum_span_days": criterion.minimum_span_days,
-                    }
-                    for criterion in disease_definition.lab_criteria
-                ],
-                "required_sex": disease_definition.required_sex,
-                "minimum_case_age_years": disease_definition.minimum_case_age_years,
-                "minimum_control_age_years": disease_definition.minimum_control_age_years,
-                "min_occurrences": MIN_DISEASE_OCCURRENCES,
-                "min_condition_dates": MIN_DISEASE_OCCURRENCES,
-                "ehr_depth_landmark_days": EHR_DEPTH_LANDMARK_DAYS,
-                "billing_project_env": "GOOGLE_PROJECT",
-                "cdr_dataset_env": "WORKSPACE_CDR",
-                "billing_project": billing_project,
-                "cdr_dataset": _require_env("WORKSPACE_CDR"),
-                **reported,
-                "encoded_categorical_covariates": encoded_categorical_columns,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return AllOfUsPreparedPhenotype(
-        sample_table_path=sample_table_path,
-        sql_path=sql_path,
-        metadata_path=metadata_path,
+    return _write_prepared_phenotype(
+        output_path, disease_definition, build_all_of_us_disease_sql(disease_definition),
+        build_all_of_us_disease_query_parameters(disease_definition), header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": disease_covariate_columns(),
+            "min_condition_dates": MIN_DISEASE_OCCURRENCES,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
     )
 
 
@@ -1591,10 +1547,6 @@ def _reported_disease_counts(raw_row_count: int, row_count: int, phenotype_count
     )
     reported["n_cases_by_evidence"] = reportable_partition(reported["n_cases"], phenotype_counts["n_cases_by_evidence"])
     return reported
-
-
-def _medication_metadata(medication: MedicationClass | None) -> dict[str, Any] | None:
-    return None if medication is None else {"name": medication.name, "atc_codes": list(medication.atc_codes)}
 
 
 def available_measurement_names() -> list[str]:
@@ -2193,9 +2145,6 @@ def prepare_all_of_us_measurement_sample_table(
 ) -> AllOfUsPreparedPhenotype:
     definition = resolve_measurement_definition(trait)
     rows = fetch_all_of_us_measurement_rows(definition, client=client)
-    billing_project = _resolve_billing_project(client)
-    sample_table_path = Path(output_path)
-    sample_table_path.parent.mkdir(parents=True, exist_ok=True)
     training_rows, encoded_categorical_columns, summary = build_all_of_us_measurement_targets(
         definition, rows, detect_compute_budget().host_bytes
     )
@@ -2221,78 +2170,27 @@ def prepare_all_of_us_measurement_sample_table(
         "age_at_measurement_x_female",
         *encoded_categorical_columns,
     )
-    _write_tsv(sample_table_path, header, training_rows)
-
-    sql_path = sample_table_path.with_suffix(sample_table_path.suffix + ".sql")
-    sql_path.write_text(build_all_of_us_measurement_sql() + "\n", encoding="utf-8")
-
-    treatment = definition.treatment
-    metadata_path = sample_table_path.with_suffix(sample_table_path.suffix + ".metadata.json")
-    metadata_path.write_text(
-        json.dumps(
-            {
-                "trait": definition.canonical_name,
-                "description": definition.description,
-                "phenotype_fingerprint": phenotype_fingerprint(definition),
-                "covariate_columns": list(measurement_covariate_columns()),
-                "loinc_codes": list(definition.loinc_codes),
-                "physical_measurement_concept_ids": list(definition.physical_measurement_concept_ids),
-                "canonical_unit": definition.canonical_unit,
-                "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
-                "value_formula": definition.value_formula,
-                "treatment": None if treatment is None else {
-                    "medication": treatment.medication.name,
-                    "atc_codes": list(treatment.medication.atc_codes),
-                    "correction": treatment.correction.value,
-                    "amount": treatment.amount,
-                    "citation": treatment.citation,
-                },
-                "clinical_windows": [
-                    {
-                        "name": window.name,
-                        "concepts": [
-                            [concept.domain, concept.vocabulary_id, concept.concept_code]
-                            for concept in window.concepts
-                        ],
-                        "days_before": window.days_before,
-                        "days_after": window.days_after,
-                    }
-                    for window in definition.clinical_windows
-                ],
-                "query_parameters": {
-                    name: value
-                    for name, (_parameter_type, value) in build_all_of_us_measurement_query_parameters(definition).items()
-                },
-                "minimum_age_years": definition.minimum_age_years,
-                "acute_care_window_days": ACUTE_CARE_WINDOW_DAYS,
-                "pregnancy_window_days": [PREGNANCY_WINDOW_DAYS_BEFORE, PREGNANCY_WINDOW_DAYS_AFTER],
-                "self_report_type_concept_id": SELF_REPORT_TYPE_CONCEPT_ID,
-                "target_definition": (
-                    "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
-                    "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-                    "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
-                    "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
-                    if summary["level_variance"] is not None else
-                    "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
-                    "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
-                    "separable here, so the noise stays in the genetic model's residual"
-                ),
-                "billing_project_env": "GOOGLE_PROJECT",
-                "cdr_dataset_env": "WORKSPACE_CDR",
-                "billing_project": billing_project,
-                "cdr_dataset": _require_env("WORKSPACE_CDR"),
-                **summary,
-                **reported,
-                "encoded_categorical_covariates": encoded_categorical_columns,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return AllOfUsPreparedPhenotype(
-        sample_table_path=sample_table_path,
-        sql_path=sql_path,
-        metadata_path=metadata_path,
+    return _write_prepared_phenotype(
+        output_path, definition, build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition),
+        header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": measurement_covariate_columns(),
+            "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
+            "target_definition": (
+                "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
+                "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
+                "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
+                "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
+                if summary["level_variance"] is not None else
+                "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
+                "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
+                "separable here, so the noise stays in the genetic model's residual"
+            ),
+            **summary,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
     )
 
 
@@ -2655,6 +2553,34 @@ def _query_rows(
     """Run the query and stream its rows, one dict at a time, as BigQuery pages them in."""
     query_job = client.query(sql, job_config=job_config)
     return (dict(row.items()) for row in query_job.result())
+
+
+def _write_prepared_phenotype(
+    output_path: str | Path,
+    definition: DiseaseDefinition | MeasurementDefinition,
+    sql: str,
+    query_parameters: Mapping[str, tuple[str, Any]],
+    header: tuple[str, ...],
+    rows: list[dict[str, Any]],
+    metadata: Mapping[str, Any],
+) -> AllOfUsPreparedPhenotype:
+    """The sample table and, beside it, its query and its metadata: the definition and the query's parameters as they
+    are, the CDR and ``metadata``."""
+    table = Path(output_path)
+    table.parent.mkdir(parents=True, exist_ok=True)
+    written = AllOfUsPreparedPhenotype(table, table.with_name(table.name + ".sql"), table.with_name(table.name + ".metadata.json"))
+    _write_tsv(table, header, rows)
+    written.sql_path.write_text(sql + "\n", encoding="utf-8")
+    record = {
+        "phenotype_fingerprint": phenotype_fingerprint(definition),
+        "definition": asdict(definition),
+        "query_parameters": {name: value for name, (_type, value) in query_parameters.items()},
+        "cdr_dataset": _require_env("WORKSPACE_CDR"),
+        **metadata,
+    }
+    # The one value of a definition JSON does not know is an enum's member.
+    written.metadata_path.write_text(json.dumps(record, indent=2, default=lambda member: member.value), encoding="utf-8")
+    return written
 
 
 def _write_tsv(path: Path, header: tuple[str, ...], rows: list[dict[str, Any]]) -> None:
