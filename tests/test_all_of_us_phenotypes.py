@@ -39,6 +39,7 @@ from sv_pgs.all_of_us import (
     _prepare_training_rows,
     available_disease_names,
     build_all_of_us_disease_query_parameters,
+    build_all_of_us_disease_sql,
     build_all_of_us_lab_criterion_query_parameters,
     build_all_of_us_measurement_query_config,
     build_all_of_us_measurement_query_parameters,
