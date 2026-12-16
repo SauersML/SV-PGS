@@ -1,7 +1,7 @@
 """How long a whole fit takes and where its time goes: the rows of ``results/speed_100k/fits.tsv``.
 
-    uv run --with msprime==1.4.2 python -m benchmarks.speed fit 2k WORK
-    uv run --with msprime==1.4.2 python -m benchmarks.speed fit 100k WORK [--people 30000] [--commit COMMIT] [--minutes 110]
+    uv run --with msprime==1.4.5 python -m benchmarks.speed fit 2k WORK
+    uv run --with msprime==1.4.5 python -m benchmarks.speed fit 100k WORK [--people 30000] [--commit COMMIT] [--minutes 110]
     uv run python -m benchmarks.speed row LOG
 
 ``fit`` simulates the cohort in WORK unless it is there, checks that it is the one the table's fits had, fits its quantitative
@@ -47,8 +47,8 @@ PEAK = re.compile(r"\| peak (\d+) MB \|")
 
 
 def timed(text: str) -> dict[str, str]:
-    """A fit's log as columns of its row. The curvature, the means and the rest are the parts of the finished rounds. The
-    curvature's seconds are the band solve's, or the dual solver's where the fit had no other, and the factor is part of them."""
+    """A fit's log as columns of its row. The curvature, the means and the rest are the parts of the finished rounds, and
+    the factor is part of the curvature. A fit without the band's curvature has none of the three: its solver ran inside the solves for the means."""
     log = profile_log.parse(text.splitlines())
     phases = log.phases
     ends = [place for place, phase in enumerate(phases, 1) if phase.name == "eb_iteration"]
@@ -58,12 +58,10 @@ def timed(text: str) -> dict[str, str]:
         return [phase for phase in inside if phase.name in names]
 
     rounds, forms, stage0 = of("eb_iteration"), of("curvature_form"), [phase.seconds for phase in phases if phase.name == "stage0"]
-    whole, means = sum(phase.seconds for phase in rounds), sum(float(phase.extra["solve"]) for phase in rounds)
-    curvature = sum(phase.seconds for phase in forms or of("dual_iterate", "response_solve"))
-    seconds = (
-        sum(stage0) if stage0 else None, whole, curvature, sum(float(phase.extra["factor"]) for phase in forms) if forms else None,
-        means, whole - curvature - means, log.span - inside[-1].end if inside else None, log.span if phases else None,
-    )
+    whole = sum(phase.seconds for phase in rounds)
+    curvature, factor, means = sum(phase.seconds for phase in forms), sum(float(phase.extra["factor"]) for phase in forms), sum(float(phase.extra["solve"]) for phase in rounds)
+    parts = (curvature, factor, means, whole - curvature - means) if forms else (None,) * 4
+    seconds = (sum(stage0) if stage0 else None, whole, *parts, log.span - inside[-1].end if inside else None, log.span if phases else None)
     peaks = [int(peak) for peak in PEAK.findall(text)]
     return {
         "searches": str(sum(phase.name == "eb" for phase in phases)), "rounds": str(len(rounds)),
@@ -124,7 +122,7 @@ def tables(folder: Path) -> dict[str, str]:
     for row in rows:
         rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds]
         after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "" for count in (1, 5)}
-        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if rounds else "" for part in ("curvature", "means", "rest")}
+        shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
         made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else ""})
     return {"summary.tsv": table(SUMMARY, made)}
 

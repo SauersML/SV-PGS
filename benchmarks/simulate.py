@@ -41,6 +41,7 @@ class Size:
     megabases: float
     causal: int
     heritability: float
+    early_migration: bool = True  # between Africans and the others' ancestors; "100k" was first drawn without it
 
 
 SIZES = {
@@ -51,11 +52,11 @@ SIZES = {
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),
     # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
     "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
-    "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05),
+    "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
 }
 
 
-def demography():
+def demography(early_migration: bool = True):
     """Gutenkunst et al. 2009, 25 years a generation."""
     import msprime
 
@@ -71,7 +72,8 @@ def demography():
     model.set_symmetric_migration_rate(["YRI", "CHB"], 1.9e-5)
     model.set_symmetric_migration_rate(["YRI", "CEU"], 3e-5)
     model.add_population_split(time=out_of_africa, derived=["CEU", "CHB"], ancestral="OOA")
-    model.add_symmetric_migration_rate_change(time=out_of_africa, populations=["YRI", "OOA"], rate=25e-5)
+    if early_migration:
+        model.add_symmetric_migration_rate_change(time=out_of_africa, populations=["YRI", "OOA"], rate=25e-5)
     model.add_population_split(time=5_600, derived=["YRI", "OOA"], ancestral="AMH")
     model.add_population_split(time=8_800, derived=["AMH"], ancestral="ANC")
     return model
@@ -90,14 +92,14 @@ def recombination_map(length: int, rng: np.random.Generator):
     return msprime.RateMap(position=edges.astype(float), rate=morgans / width)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more."""
     import msprime
 
     rng = np.random.default_rng(seed)
     rates = recombination_map(length, rng)
-    trees = msprime.sim_ancestry(people, demography=demography(), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
+    trees = msprime.sim_ancestry(people, demography=demography(early_migration), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
     trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     haplotypes = trees.num_samples
     counts = trees.sample_count_stat([trees.samples()], lambda count: count, 1, windows="sites", polarised=True, span_normalise=False, strict=False)[:, 0]
@@ -169,7 +171,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     wanted = np.diff(np.linspace(0, size.records, size.chromosomes + 1).astype(int))
     first = 0
     for index in range(size.chromosomes):
-        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)))
+        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration)
         frequency = alleles.mean(axis=1)
         table = records_of(position, frequency, rng)
         kind, weight = table["kind"], CAUSAL_WEIGHT[table["kind"]] * np.where(table["in_exon"], 5.0, 1.0)
