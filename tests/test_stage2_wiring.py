@@ -7,7 +7,9 @@ store reproduces the fitted model's in-sample predictor. Accuracy comes from ben
 from __future__ import annotations
 
 import dataclasses
+import errno
 import gc
+import os
 import re
 import weakref
 from pathlib import Path
@@ -42,8 +44,8 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", ended)
 
 
-def test_group_scratch_closes_unreachable_cyclic_mappings_before_removal(tmp_path, monkeypatch):
-    from sv_pgs import stage2_wiring
+def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collected(tmp_path, monkeypatch):
+    from sv_pgs import restart_store
 
     folder = tmp_path / "model0"
     folder.mkdir()
@@ -51,24 +53,44 @@ def test_group_scratch_closes_unreachable_cyclic_mappings_before_removal(tmp_pat
     mapping = weakref.ref(mapped)
     cycle = [mapped]
     cycle.append(cycle)
-    remove = stage2_wiring.shutil.rmtree
+    remove = restart_store.shutil.rmtree
 
-    def nfs_remove(directory):
+    def nfs_remove(directory, **keywords):
         # On NFS an open mapping leaves a .nfs file and makes the final rmdir fail.
         assert mapping() is None, "LD file is still mapped when scratch is removed"
-        remove(directory)
+        remove(directory, **keywords)
 
-    monkeypatch.setattr(stage2_wiring.shutil, "rmtree", nfs_remove)
+    monkeypatch.setattr(restart_store.shutil, "rmtree", nfs_remove)
     was_enabled = gc.isenabled()
     gc.disable()
     try:
         del mapped, cycle
         assert mapping() is not None
-        stage2_wiring._remove_group_scratch(folder)
+        restart_store.remove_tree(folder)
     finally:
         if was_enabled:
             gc.enable()
     assert not folder.exists()
+
+
+def test_a_directory_that_cannot_be_removed_is_named_and_the_rest_of_it_goes(tmp_path, monkeypatch, capsys):
+    from sv_pgs import restart_store
+
+    unit = tmp_path / "unit"
+    (unit / "ld").mkdir(parents=True)
+    (unit / "ld" / "gram.f32").write_bytes(b"gram")
+    (unit / "statistics.npz").write_bytes(b"statistics")
+    rmdir = os.rmdir
+
+    def nfs_rmdir(path, **keywords):
+        if Path(path).name == "ld":
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+        rmdir(path, **keywords)
+
+    monkeypatch.setattr(os, "rmdir", nfs_rmdir)
+    restart_store.remove_tree(unit)
+    assert f"still there: {unit / 'ld'}" in capsys.readouterr().err
+    assert [path.name for path in unit.rglob("*")] == ["ld"]
 
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
@@ -413,7 +435,7 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
 def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **arguments):
     from sv_pgs.stage2_wiring import fit_models
 
-    work_dir.mkdir(parents=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
     return fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
         covariate_columns=np.ones((training.shape[1], 2), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
@@ -436,6 +458,28 @@ def _three_traits(root: Path):
     held_out = [np.arange(samples) >= samples * 4 // 5, np.arange(samples) < samples // 5]
     training = np.column_stack([~held_out[rows] for _trait in range(3) for rows in range(2)])
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
+
+
+def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
+    """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
+    from sv_pgs import stage2_wiring
+
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
+    expected = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
+    stopped = tmp_path / "kept" / "model0" / "band"
+    stopped.mkdir(parents=True)
+    (stopped / "half.bin").write_bytes(b"half")
+
+    def busy(path, **keywords):
+        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+
+    monkeypatch.setattr(os, "rmdir", busy)
+    capsys.readouterr()
+    kept = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
+    assert capsys.readouterr().err.count("could not remove") >= 3
+    np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
+    np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
 # Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
