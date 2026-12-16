@@ -143,12 +143,8 @@ def test_the_report_has_no_clock_time_and_no_extra_outside_its_list() -> None:
     assert "48123" not in report and "samples" not in report
 
 
-def test_a_log_from_before_the_timing_lines_still_times_its_solves(capsys, tmp_path: Path) -> None:
-    log = tmp_path / "progress-task0.log"
-    log.write_text("".join(
-        _line(at, f"mean-field solve: model 0 converged after {sweeps} sweeps in {seconds:.1f} s, 30 passes")[1] + "\n"
-        for at, sweeps, seconds in ((600, 12, 600.0), (700, 3, 90.0))
-    ))
-    assert profile_log.main([str(log)]) == 0
-    solves = _row(capsys.readouterr().out, "mean_field_solve")
-    assert solves[1:3] == ["2", "690.0"] and "per_sweep=40" in solves
+def test_the_command_prints_a_log_file_s_report(capsys, tmp_path: Path) -> None:
+    lines = [line.rstrip("\n") for line in _whole_genome_run()]
+    (tmp_path / "progress-task0.log").write_text("\n".join(lines) + "\n")
+    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
+    assert profile_log.report(profile_log.parse(lines)) in capsys.readouterr().out

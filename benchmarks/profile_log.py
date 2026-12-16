@@ -29,7 +29,6 @@ EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")
 CURVATURE = re.compile(r"^eb curvature: .*derivatives ([0-9.]+) s, response ([0-9.]+) s")
 TRIAL = re.compile(r"^eb outer: model \d+ joint trial at fraction ([0-9.eE+-]+) of a step")
-LEGACY_SOLVE = re.compile(r"^mean-field solve: model \d+ (\w+) after (\d+) sweeps in ([0-9.]+) s")
 GPU = re.compile(r"gpu\d+ (\d+)% ([0-9.]+)/([0-9.]+) GiB")
 CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")
 MEMORY = re.compile(r"mem ([0-9.]+)/([0-9.]+) GiB")
@@ -119,7 +118,6 @@ def parse(lines) -> Profile:
     derivatives = response = 0.0
     halved = False
     rounds: list = []
-    legacy: list = []
     for line in lines:
         stamp, message = STAMP.search(line), MESSAGE.match(line.rstrip("\n"))
         if stamp is None or message is None:
@@ -140,15 +138,12 @@ def parse(lines) -> Profile:
             profile.quiet.append((at, quiet.group(1)))
             continue
         profile.activity.append(at)
-        curvature, trial, timing, solve = CURVATURE.match(text), TRIAL.match(text), TIMING.match(text), LEGACY_SOLVE.match(text)
+        curvature, trial, timing = CURVATURE.match(text), TRIAL.match(text), TIMING.match(text)
         if curvature:
             derivatives += float(curvature.group(1))
             response += float(curvature.group(2))
         elif trial:
             halved = halved or float(trial.group(1)) < 1.0
-        elif solve:
-            seconds = float(solve.group(3))
-            legacy.append(Phase("mean_field_solve", at, seconds, {"sweeps": solve.group(2), "per_sweep": str(seconds / max(int(solve.group(2)), 1))}))
         elif timing:
             phase = Phase(timing.group(1), at, float(timing.group(2)), dict(EXTRA.findall(timing.group(3))))
             profile.phases.append(phase)
@@ -159,9 +154,6 @@ def parse(lines) -> Profile:
             elif phase.name == "eb":
                 profile.loops.append(Loop(phase, rounds))
                 rounds = []
-    if not any(phase.name == "mean_field_solve" for phase in profile.phases):
-        # A log from before the timing lines: its solves from their own lines.
-        profile.phases.extend(legacy)
     # Offsets from the earliest moment the log shows: the restore's start precedes its line, and the sampler's first.
     origin = min([0.0] + [phase.start for phase in profile.phases])
     for phase in profile.phases:
