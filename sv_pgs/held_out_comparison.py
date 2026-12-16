@@ -20,6 +20,7 @@ import numpy as np
 from scipy import special, stats
 
 from sv_pgs._typing import NDArray
+from sv_pgs.column_space import column_space
 
 
 @dataclass(frozen=True)
@@ -110,7 +111,7 @@ def paired_delta_r2(
     """Paired delta partial R^2 on one held-out set that never trained either score, with a family-block
     influence-function standard error."""
     delta, influence = delta_r2_influence(outcome, baseline, candidate, covariates)
-    return comparison_from_estimate(delta, clustered_standard_error(influence, clusters, column_basis(covariates).shape[1]))
+    return comparison_from_estimate(delta, clustered_standard_error(influence, clusters, column_space(covariates)[1].size))
 
 
 class RecalibrationSeparationError(ValueError):
@@ -272,14 +273,6 @@ def cluster_bootstrap_counts(cluster_strata: NDArray, resamples: int, generator:
     return counts
 
 
-def column_basis(columns: NDArray) -> NDArray:
-    """An orthonormal basis of the span of ``columns`` (rows x columns), its rank read at numpy's matrix_rank
-    tolerance (the largest singular value times max(rows, columns) times eps)."""
-    left, singular, _right = np.linalg.svd(np.asarray(columns, dtype=np.float64), full_matrices=False)
-    rank = int(np.sum(singular > singular.max(initial=0.0) * max(left.shape[0], singular.shape[0]) * np.finfo(np.float64).eps))
-    return left[:, :rank]
-
-
 def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, scores: NDArray) -> NDArray:
     """[resamples, scores]: each score's partial r^2 with the target given the covariates (whose span holds the
     intercept), the rows of resample r weighted by ``weights[r]``. NaN where the rows drawn exceed the covariates' rank by
@@ -287,7 +280,7 @@ def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, 
     2% of the resamples of 43 people with 21 covariates. A value can pass 1 by rounding; a clip would hide a larger excess too."""
     # The residuals' cross-product is S = D - B'A^+B, from the weighted Gram [[A, B], [B', D]] of [Q, target and scores]. With
     # an orthonormal Q, A stays near the identity times the total weight, whatever the covariates' scales.
-    basis = column_basis(covariates)
+    basis = column_space(covariates)[0]
     data = np.column_stack([basis, np.asarray(target, dtype=np.float64), np.atleast_2d(np.asarray(scores, dtype=np.float64)).T])
     weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
     size, width = data.shape[1], basis.shape[1]
