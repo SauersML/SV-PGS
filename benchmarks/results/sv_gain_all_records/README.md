@@ -1,0 +1,30 @@
+# What do structural variants add when every variant is there and the signal is as weak as in a real trait?
+
+*No fit has been made. The question and what is expected were written down first.*
+
+**Question.** In [`sv_gain`](../sv_gain/README.md) the structural variants (SVs, 50 bp or more) had only one in seven of their neighbours and
+a far stronger signal than in a real trait. What is left of their gain when every record of the region is there, and when each variant
+explains as little as in a study of 100,000 people?
+
+**What is compared.** The same people, traits and noise with the SVs and without them, under the package's default prior (`full`), one
+density for all records (`one_density`) and the prior the effects were drawn from (`oracle`). The difference between the first two and the
+last says what the fit loses, the gain under the last what the data can give.
+
+- **Records:** all 72,508 in 5 Mb of chromosome 22, 176 of them SVs.
+- **Traits:** `sv_10_often`, seeds 200 to 215. 1% of the other records and 10% of the SVs are causal, a causal SV has 10 times the
+  variance. In earlier seeds the SVs hold 15% of the genetic variance on average.
+- **People:** 10,000 to train, from all ancestry groups or Europeans only, and 20,001 held out in five groups.
+- **Strength of the signal:** heritability 0.05 and 0.008 for the region. With 10,000 people, 0.008 says as much about each variant as
+  0.0008 does with 100,000, which is the region's part of a trait with heritability 0.5. A few traits with 99,999 people at 0.0008
+  check that.
+
+**How it will be read.**
+- The gain is the difference in r2 with the true genetic value, paired by trait, and that difference per share of the genetic variance
+  in SVs. It counts as shown if it is above two standard errors.
+- A fit that doesn't converge stays in the mean and is counted; the converged ones stand beside it.
+- 10,000 people at 0.008 and 99,999 at 0.0008 count as interchangeable if their gains differ by less than two paired standard errors.
+
+**What is expected** is in `predicted.tsv`, each value between a low and a high end. The gain per share comes to about a third of the
+one in `sv_gain`, and the fit with one density gets about half of the gain that the true prior gets (0.2 to 0.8 of it). The reason:
+SVs that SNPs predict well have little left to add, and here SNPs predict them better than in real people, because all people come
+from a few thousand haplotypes. So this set gives a lower end of the gain, as `sv_gain` gives an upper one.
