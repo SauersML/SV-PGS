@@ -425,6 +425,14 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
     assert not list((config.run_directory / step).glob(f"{left}/*"))
 
 
+def test_a_chromosome_that_misses_one_of_its_files_is_not_recorded(tmp_path: Path) -> None:
+    for name in ("store/variants/chr21", "store/loci/chr21", "chromosomes"):
+        (tmp_path / name).mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="fill/chr21.npy"):
+        store.record_chromosome(tmp_path, "chr21", 0, {}, ["fill/chr21.npy"])
+    assert not (tmp_path / "chromosomes" / "chr21.json").exists()
+
+
 def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(workspace, monkeypatch) -> None:
     """At each batch's, chromosome's and step's record, up to the direct step: every file it stands for, and the record itself,
     was synced after its last change. A power cut then leaves no record of a file with missing bytes."""

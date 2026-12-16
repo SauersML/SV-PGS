@@ -466,6 +466,14 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
     assert window_working_bytes(model) > 0
 
 
+def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
+    outcome = np.array([1.0, 3.0, 2.0, 6.0, np.nan])[:, None]
+    covariates = np.ones((5, 2))
+    covariates[-1] = np.nan
+    actual = covariate_residual_variance(outcome, np.array([1.0, 1.0, 1.0, 1.0, 0.0])[:, None], covariates)
+    np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
+
+
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # A store with exact training ties of both signs: each member keeps its own coordinate, and the fit and its
     # scores are the untied route's in every respect the test above checks.
