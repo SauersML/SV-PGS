@@ -1049,6 +1049,8 @@ class DualGaussian:
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         self.unit_squares = column_squares(source, DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module), self.count)
         self.metric_key: Any = None
+        # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
+        self.panels_checked = np.zeros(self.model_count, dtype=bool)
         signs = _probe_signs(seed, source.sample_count, self.model_count * probe_count, probe_sample_indices)
         self.probe_models = np.repeat(np.arange(self.model_count), probe_count)
         self.probes = array_module.asarray(signs)

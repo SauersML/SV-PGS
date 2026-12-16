@@ -45,7 +45,7 @@ def _whole_genome_run() -> list[str]:
     for at in range(1025, 10000, 300):
         if not 4445 < at <= 5345:
             lines.append(_line(at, "stage 0: block done", 20480 if 1745 < at < 4445 else 1000))
-    lines.append((3000, f"{_clock(3000)},123 sv_pgs.workspace_pipeline INFO step stage0 running"))
+    lines.append((3000, f"{_clock(3000)},123 all_of_us.pipeline INFO step stage0 running"))
     for at in range(4565, 5346, 120):
         lines.append(_line(at, "quiet 120 s; main thread at gram_space.py:700 build_band_store < stage2_wiring.py:600 _band < fit_model.py:10 fit < cli.py:5 main < runpy.py:1 run"))
     for at in range(10120, 10801, 120):

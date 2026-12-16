@@ -473,7 +473,11 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the runs that fitted its arms, by default ``partners_of``)."""
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
-    from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _fit_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
+    from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+    from all_of_us.held_out import held_out_rows
+    from all_of_us.people import read_cohort
+    from all_of_us.run import Run
+    from all_of_us.score import read_scores
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)
@@ -502,14 +506,14 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     config["run_directory"], config["marker_directory"] = str(run_directory), f"/tmp/sv_gain_meta_markers_{name}"
     path = f"/tmp/sv_gain_meta_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
-    run = _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
-    cohort, scores = _fit_cohort(run), _read_scores(run)
+    run = Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
+    cohort, scores = read_cohort(run), read_scores(run)
     if scores.held_out_genetic.shape[1] != len(cohort.research_ids):
         raise ValueError(f"{name}: its scores hold {scores.held_out_genetic.shape[1]} people and its cohort {len(cohort.research_ids)}")
     (trait,) = range(len(cohort.trait_names))
     if len(cohort.evaluated_folds(trait, run.config.fold_count)) != 1:
         raise ValueError(f"{name}: the test reads one held-out fold")
-    rows = np.flatnonzero(_held_out_rows(cohort, trait))
+    rows = np.flatnonzero(held_out_rows(cohort, trait))
     variances = {arm: float(np.var(scores.held_out_genetic[ARMS.index(arm), rows, trait])) for arm in ARMS}
     partners = partners_of(name) if partners is None else list(partners)
     invalid, uncertified = validity(name, partners, cohort.trait_names[trait], variances, run.summary("score"))
