@@ -161,6 +161,15 @@ def load_run(name: str):
     return _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
 
 
+def check_layout(models: list[ModelWeights], run) -> None:
+    """Every model's rows name records of ``run``'s own final store, by whose site keys the callset's are looked up."""
+    from sv_pgs.artifact import sites_digest
+    from sv_pgs.workspace_pipeline import _final_store
+
+    if {model.sites_digest for model in models} != {sites_digest(_final_store(run))}:
+        raise ValueError("a model indexes another store than this run's, whose rows are other records; score each store's models with a run on it.")
+
+
 def store_layout(run) -> tuple[tuple[str, ...], np.ndarray, dict[str, str]]:
     """The final store's chromosomes, chromosome starts and per-chromosome sites md5, from its MANIFEST."""
     from sv_pgs.workspace_pipeline import _final_store
@@ -384,9 +393,7 @@ def score(args: argparse.Namespace) -> int:
             for arm in ARMS:
                 entries.append((pair, trait, arm))
                 models.append(model_weights(model_folder(arms[arm], arm, trait)))
-    digests = {model.sites_digest for model in models}
-    if len(digests) != 1:
-        raise ValueError(f"the models index {len(digests)} different store layouts; score each layout on its own.")
+    check_layout(models, runs[pairs[0][0]])
     table = weight_table(models)
     print(f"{len(models)} models over {table.rows.shape[0]} store records", flush=True)
     samples, scores, found = score_callset(args.callset, args.batches, runs[pairs[0][0]], table, args.workers, args.chromosomes)
@@ -426,6 +433,7 @@ def check(args: argparse.Namespace) -> int:
         for arm in ARMS:
             entries.append((trait_index, arm))
             models.append(model_weights(model_folder(args.run, arm, trait)))
+    check_layout(models, run)
     table = weight_table(models)
     half = run.config.imputed_halves[0]
     pattern = str(half.batch_path).replace("{batch}", args.batch)

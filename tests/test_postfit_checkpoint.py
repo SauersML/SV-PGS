@@ -19,9 +19,9 @@ def _batch(partial: Path, key: str = "step", identity=None) -> BatchCheckpoint:
     return BatchCheckpoint(partial, key, {"models": [0, 1]} if identity is None else identity, ("values", "summary.json"))
 
 
-def _commit(batch: BatchCheckpoint) -> None:
+def _commit(batch: BatchCheckpoint, values: bytes = b"whole values") -> None:
     with batch.write() as directory:
-        (directory / "values").write_bytes(b"whole values")
+        (directory / "values").write_bytes(values)
         (directory / "summary.json").write_text('{"rows": []}')
 
 
@@ -107,7 +107,7 @@ def test_an_interrupted_upload_never_leaves_a_completion_record(tmp_path: Path, 
     _commit(batch)
     if replacement:
         push(run, DirectoryRemote(mirror))
-        _commit(batch)
+        _commit(batch, b"other values")
     with pytest.raises(PushIncomplete, match="preempted upload") as failed:
         push(run, _InterruptedUpload(mirror))
     assert len(failed.value.failures) == 1

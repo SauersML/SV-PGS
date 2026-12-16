@@ -188,20 +188,11 @@ def test_the_seed_s_means_are_the_main_fixed_point_s_of_the_saved_mixture() -> N
     np.testing.assert_allclose(warm_seeds.main_means(law, _WORKING_BYTES), expected, rtol=1e-12, atol=1e-15)
     # Five rows a tile: the same means.
     np.testing.assert_allclose(warm_seeds.main_means(law, 5 * (law.tile_row_bytes() + 8 * law.shape[1])), expected, rtol=1e-12, atol=1e-15)
-
-
-def test_a_saved_law_gives_each_component_its_own_noise() -> None:
-    """omega_c is the members' squares over sigma_c^2, and a fit saves the mixture's noise sum_c w_c sigma_c^2: 0.516 for
-    components of 0.50 and 0.54 at weights 0.6 and 0.4. A third component pads the law at weight zero."""
-    prior = _prior(_CLASSES, _NODES)
-    hyperparameters = _hyperparameters(prior)
-    squares, noises = np.random.default_rng(11).uniform(10.0, 400.0, 12), np.array([0.50, 0.54, 0.50])
-    law = ProductMixtureDraws(
-        class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
-        log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-        shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([0.6, 0.4, 0.0]), key=(1, 2), draw_count=4,
-    )
-    np.testing.assert_allclose(warm_seeds.component_noises(law, 0.516), noises, rtol=1e-12)
+    # A component's noise variance from the first's: omega_c is the members' squares over sigma_c^2, so a component
+    # whose omega is half the first's at every member has twice its noise; the first's is its own.
+    halved = dataclasses.replace(law, omega=np.stack([omega[0], 0.5 * omega[0]]))
+    assert warm_seeds.component_noise(halved, 1, 0.7) == pytest.approx(1.4, rel=1e-12)
+    assert warm_seeds.component_noise(halved, 0, 0.7) == 0.7
 
 
 def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -424,7 +415,7 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
         np.testing.assert_allclose(seed.means, scoring.coefficients, rtol=1e-12, atol=1e-15)
     np.testing.assert_array_equal(seed.log_variance_grid, law.log_variance_grid)
     np.testing.assert_array_equal(seed.hyperparameters.coefficients, saved.hyperparameters[0].coefficients)
-    assert seed.model_name == "trait/fold0"
+    assert seed.noise == float(saved.noise_variance[0]) and seed.model_name == "trait/fold0"
     assert (seed.sites_digest, seed.problem_digest, seed.offset_digest) == (
         saved.provenance.sites_digest, saved.provenance.problem_digest, saved.provenance.offset_digest,
     )
@@ -434,9 +425,7 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     assert seed.components is not None and seed.components.shape == (count, seed.store_rows.shape[0])
     np.testing.assert_array_equal(seed.components[0], seed.means)
     assert seed.component_noises is not None and seed.component_noises.shape == (count,) and np.all(seed.component_noises > 0.0)
-    # The fit's own noise is the mixture's; the seed starts at the main fixed point's.
-    assert seed.component_noises[0] == seed.noise
-    assert law.weights[:count] @ seed.component_noises == pytest.approx(float(saved.noise_variance[0]), rel=1e-12)
+    assert seed.component_noises[0] == pytest.approx(seed.noise, rel=1e-12)
     assert seed.settled == (int(saved.certificate["budget_unresolved"][0]) == 0 and bool(saved.certificate["mixture_settled"][0]))
     # A directory that is no whole saved model is no seed (its reason logged), never an error.
     broken = arms.root / "broken"

@@ -821,7 +821,7 @@ def halved_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparame
 
 def extended_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
     """The same model on the lattice of the same spacing reaching past its top by the old extent, each density
-    continued past its old top by ``relattice``'s roughness-free polynomial continuation.
+    continued past its old top by ``density_past_top``.
 
     Only the top is extended. Below the kernel floor every kernel is 1 to the lattice tolerance (``kernel_floor``, a
     bound, not a comparison), so where the mass below the floor sits changes no normalizer or moment the data can see;
@@ -831,7 +831,28 @@ def extended_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperpara
     nodes = prior.log_variance_grid
     spacing = float(nodes[1] - nodes[0])
     wider = nodes[0] + spacing * np.arange(2 * nodes.shape[0] - 1)
-    return relattice(prior, hyperparameters, wider, prior.kernel_floor, prior.kernel_top)
+    moved, _natural = relattice(prior, hyperparameters, wider, prior.kernel_floor, prior.kernel_top)
+    return moved, density_past_top(prior, moved, hyperparameters)
+
+
+def density_past_top(prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:
+    """``hyperparameters`` on ``extended_lattice``'s ``moved``: past the old top each class's log density is ``relattice``'s
+    polynomial, and where that still rises at the new top, the lowest value it has had since the old one.
+
+    A log density that rises without end is no density on a longer range. A fitted one often continues to one: where the
+    data leave no effect large, its log falls along a convex curve, and the parabola through its end rises again and puts
+    nearly all of the mass at the largest variances, where no fit has it. Held at its lowest value, the density has past
+    the top at each node what its own end has, so one that ends at the top with mass is still seen."""
+    natural = transfer_hyperparameters(prior, moved, replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing)))
+    past = _density_and_scale(moved, natural.coefficients)[0][:, prior.grid_size - 1 :]
+    change = np.where(past[:, -1:] > past[:, -2:-1], np.minimum.accumulate(past, axis=1) - past, 0.0)
+    if prior.class_count > 1:
+        pooled = change.mean(axis=0)
+        change = np.vstack([pooled, change - pooled])
+    coefficients = natural.coefficients.copy()
+    coefficients[: change.shape[0] * moved.pooled_size] += (change @ moved.coefficient_map[prior.grid_size - 1 : moved.grid_size, : moved.pooled_size]).ravel()
+    # The same lattice again: a block at lambda = infinity gets its constraint back.
+    return transfer_hyperparameters(moved, moved, replace(hyperparameters, coefficients=coefficients))
 
 
 @dataclass(frozen=True)
@@ -876,11 +897,14 @@ def lattice_check(
     field's pseudo-likelihoods), at the lattice tolerance 1 / (2K) of ``derived_lattice``'s callers."""
     base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
     weight = np.abs(np.asarray(cavity.precision, dtype=np.float64))
+    # The extended density is compared as it is continued, without the constraints of the blocks at lambda = infinity
+    # (the moments read no weight): they would make a parabola again of one that is held past the top.
+    continued = replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing))
     changes = []
     # These priors contain dense quadratic-size penalty and coefficient maps. Do not construct both eagerly or
     # retain the previous one while constructing the next (the chr22 GPU run exhausted 96 GiB on refined lattices).
-    for move in (halved_lattice, extended_lattice):
-        moved_prior, moved = move(prior, hyperparameters)
+    for move, state in ((halved_lattice, hyperparameters), (extended_lattice, continued)):
+        moved_prior, moved = move(prior, state)
         other = tilted_moments(moved_prior, moved, cavity, working_bytes, np)
         moments = 0.5 * float(np.sum(weight * (np.square(other.mean - base.mean) + np.abs(other.variance - base.variance))))
         changes.append((abs(float(np.sum(other.log_normalizer) - np.sum(base.log_normalizer))), moments))
@@ -1084,6 +1108,11 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("scale
 # 7 ms on the device for the same values (to 5e-13), so the route that chose the device sets it once here rather
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixture_ep_device", default=np)
+
+# The directions a curvature correction is solving for (a digest of their bytes), set around each lazy solve
+# (``curvature_correction``): a posterior that keeps its solves' answers per directions warm-starts the next fixed
+# point's solves for the same directions from them (``full_data_fit._posterior``).
+solve_key: contextvars.ContextVar[bytes | None] = contextvars.ContextVar("scale_mixture_ep_solve_key", default=None)
 
 
 def _host(values):
@@ -2152,10 +2181,14 @@ def curvature_correction(
         if "derivatives" not in formed:
             formed["derivatives"] = _variant_derivatives(prior, coefficients, cavity, working_bytes)
         formed_at = time.perf_counter()
-        total = _total_curvature_columns(
-            prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
-            derivatives=formed["derivatives"], fixed_cavity=fixed,
-        )
+        token = solve_key.set(_digest(directions))
+        try:
+            total = _total_curvature_columns(
+                prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
+                derivatives=formed["derivatives"], fixed_cavity=fixed,
+            )
+        finally:
+            solve_key.reset(token)
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
             f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, response {time.perf_counter() - formed_at:.1f} s"
@@ -4720,6 +4753,21 @@ FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint 
 where the points offer ``restore``); None for a model where none exists (EP reaches no proper cavities there)."""
 
 
+@dataclass
+class Course:
+    """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
+    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
+    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
+    a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
+    (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
+    weight tried in vain can still have an optimum."""
+
+    open: list[str] = field(default_factory=list)
+    tried: set[str] = field(default_factory=set)
+    refused: set[str] = field(default_factory=set)
+    fell: float = 0.0
+
+
 @dataclass(frozen=True)
 class OuterFit:
     """One model's certified empirical Bayes.
@@ -4760,6 +4808,10 @@ class OuterFit:
     # Why an uncertified fit ended where its own record does not say (the no-progress budget, ``EB_STALL_TRIALS``):
     # a line for its certificate's refusals; empty otherwise.
     refusal: str = ""
+    # How far, in nats, the loop's last certified state lies below an earlier one, both on this prior: that one's V less its
+    # error, less this one's V and its error. 0 where the errors cover the difference, or no V can be compared (none at the
+    # end, or fixed points without ``FixedPoint.evidence_offset``).
+    fell: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -5070,7 +5122,8 @@ class _OuterTrial:
 
 @_step_scoped
 def fit_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
+    courses: Sequence[Course] = (),
 ) -> list[OuterFit]:
     """Every model's empirical Bayes at its EP fixed point, run until its remaining gain on the computed V is within
     ``tolerance`` nats (Newton-B, never plain EP-EM), as the ascent of one function: V(rho), the
@@ -5120,9 +5173,13 @@ def fit_hyperparameters(
     evaluated step, is returned uncertified with its measured remaining gain.
 
     On return the oracle's state is each model's returned fixed point (it is solved there once more where the last
-    trial was elsewhere).
+    trial was elsewhere). ``courses`` (one per model) take what the plans tried and what was taken back.
     """
     count = len(starts)
+    courses = courses or [Course() for _model in range(count)]
+    names = [block.name for block in prior.smoothing_blocks]
+    # The highest V each model has certified, less its error, in units that compare fixed points.
+    heights = [-np.inf] * count
     hyperparameters = list(starts)
     points = list(fixed_points(hyperparameters))
     if any(point is None for point in points):
@@ -5258,9 +5315,9 @@ def fit_hyperparameters(
         gain that nothing judged (``unjudged``)."""
         anchor = anchors[model]
         assert anchor is not None
-        refused_releases[model].add(frozenset(
-            int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing))
-        ))
+        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(anchor[0].log_smoothing)))
+        refused_releases[model].add(blocks)
+        courses[model].refused.update(names[position] for position in blocks)
         unjudged[model] += max(promised, 0.0)
         hyperparameters[model], points[model], corrections[model], states[model] = anchor[:4]
         anchors[model], radii[model], displaced[model] = None, None, True
@@ -5428,6 +5485,7 @@ def fit_hyperparameters(
             histories[model].append(np.inf)
             return inner(model, step, np.inf, False)
         last_steps[model] = step
+        courses[model].tried.update(name for position, name in enumerate(names) if position not in held)
         if state is None:
             histories[model].append(np.inf)
             return _OuterTrial(step.hyperparameters, step, np.inf, False, enters=True)
@@ -5589,6 +5647,10 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
+    def fell(model: int) -> float:
+        state = states[model]
+        return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
+
     def warm_from_states() -> None:
         """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
         for point in points:
@@ -5596,6 +5658,9 @@ def fit_hyperparameters(
                 point.restore()
 
     while True:
+        for model, state in enumerate(states):
+            if state is not None and np.isfinite(state.offset):
+                heights[model] = max(heights[model], state.value + state.offset - state.error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 stall(model)
@@ -5608,7 +5673,7 @@ def fit_hyperparameters(
             if any(displaced):
                 warm_from_states()
                 points = list(fixed_points(hyperparameters))
-            return [fit for fit in fits if fit is not None]
+            return [replace(fit, fell=fell(model)) for model, fit in enumerate(fits) if fit is not None]
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
         trial_points = list(fixed_points(trials))
@@ -5882,7 +5947,7 @@ def fit_hyperparameters(
                         settle_release(model)
                         pending[model] = None
                         continue
-                    hyperparameters[model], points[model] = trial, trial_point
+                    hyperparameters[model], points[model], states[model] = trial, trial_point, None
                     displaced[model] = False
                     iterations[model] += 1
                     last_step = last_steps[model]
