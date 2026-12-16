@@ -96,7 +96,7 @@ def inverse_form(
     product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, columns_too: bool = False,
 ) -> tuple[F64Array, int, int, F64Array | None]:
     """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank, the products it took and, if asked,
-    X = R^-1 T, for which it keeps its blocks. ``product`` is P -> R P and ``solve`` a positive definite preconditioner M^-1.
+    X = R^-1 T. ``product`` is P -> R P and ``solve`` a positive definite preconditioner M^-1.
     It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the form itself where R
     is positive definite) in every direction, or where a step changes less than float64 resolves: its rounding times the
     spread of M^-1 R's eigenvalues, which over five orders of magnitude can be all there is to have.
@@ -107,16 +107,22 @@ def inverse_form(
     column that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding
     into errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the
     least |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly
-    touch can hide a smaller one."""
+    touch can hide a smaller one.
 
-    def orthonormal(columns: F64Array, last: F64Array, last_solved: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to the block
-        ``last``. Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence
-        takes both for granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
+    The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
+    magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
+    are kept, and each new one is made orthogonal to all."""
+    blocks: list[tuple[F64Array, F64Array]] = []
+
+    def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to ``blocks``.
+        Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence takes both for
+        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
         solved, scale = solve(columns), np.eye(columns.shape[1])
         for _pass in range(2):
-            along = last_solved.T @ columns
-            columns, solved = columns - last @ along, solved - last_solved @ along
+            for held, held_solved in blocks:
+                along = held_solved.T @ columns
+                columns, solved = columns - held @ along, solved - held_solved @ along
             square = columns.T @ solved
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
             seen = lengths > _EPSILON * lengths.shape[0] * max(float(np.max(lengths, initial=0.0)), 0.0)
@@ -125,16 +131,14 @@ def inverse_form(
         return columns, solved, scale
 
     before = np.zeros((right.shape[0], 0))
-    block, direction, scale = orthonormal(right, before, before)
+    block, direction, scale = orthonormal(right)
     rank = scale.shape[0]
     if not rank:
         return np.zeros((right.shape[1], right.shape[1])), 0, 0, np.zeros(right.shape) if columns_too else None
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
-    kept: list[F64Array] = []
     while True:
-        if columns_too:
-            kept.append(direction)
+        blocks.append((block, direction))
         image = product(direction)
         products += 1
         own = direction.T @ image
@@ -142,7 +146,7 @@ def inverse_form(
         ritz = np.block([[ritz, across.T], [across, 0.5 * (own + own.T)]])
         remainder = image - block @ own - before @ link.T
         before = block
-        block, direction, link = orthonormal(remainder, block, direction)
+        block, direction, link = orthonormal(remainder)
         values, vectors = np.linalg.eigh(ritz)
         sizes = np.abs(values)
         if np.min(sizes) > _EPSILON * sizes.shape[0] * np.max(sizes):
@@ -155,8 +159,8 @@ def inverse_form(
             if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank * np.max(sizes) / np.min(sizes):
                 columns = None
                 if columns_too:
-                    along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held in kept])[:-1])
-                    columns = sum(held @ part for held, part in zip(kept, along))
+                    along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held, _solved in blocks])[:-1])
+                    columns = sum(solved @ part for (_held, solved), part in zip(blocks, along))
                 return scale.T @ form @ scale, rank, products, columns
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")

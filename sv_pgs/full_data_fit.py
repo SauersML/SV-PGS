@@ -1289,14 +1289,15 @@ class _FullDataMeanField:
             self._factored = None
             self._factored = diagonal, group_omega, BandFactor(self.solver_band, diagonal, group_omega)
         factor = self._factored[2]
-        factored, leases = time.perf_counter(), []
+        factored = time.perf_counter()
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
         weight = xp.asarray(root[:, model])[:, None]
+        leases: list[Lease] = []
 
         def product(values: F64Array) -> F64Array:
-            if columns_too and self._broker is not None:
-                leases.append(self._broker.reserve(HOST, values.nbytes, "the band solve's blocks"))
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
