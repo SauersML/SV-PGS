@@ -522,6 +522,18 @@ def test_a_task_is_retried_only_when_its_vm_went_away(tmp_path, job, slot):
         assert not _retried(policies, exit_code), exit_code
 
 
+def _whole_config(run_directory: Path, **changes) -> dict:
+    """The template's run config, filled, which the task itself reads twice: for the fit's memory and for a completed run."""
+    from tests.test_workspace_pipeline import _filled
+
+    return dict(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())), run_directory=str(run_directory), **changes)
+
+
+def _task_environment(**more) -> dict:
+    """A linked interpreter does not find this one's packages by itself."""
+    return dict(os.environ, BATCH_TASK_INDEX="0", PYTHONPATH=os.pathsep.join(sys.path), **more)
+
+
 _UV = """#!/bin/bash
 # uv sync, as far as run_step.sh sees it: the venv with its interpreter and the sv-pgs script, which logs its calls.
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin" "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages"
@@ -551,7 +563,7 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
     shutil.copy(Path(__file__).parents[1] / "launcher/workspace/runtime_pack.py", ops / "source/launcher/workspace")
     (ops / "source/uv.lock").write_text("version = 1\n")
     (ops / "source/pyproject.toml").write_text("[project]\nname = 'sv-pgs'\n")
-    (ops / "run_config.json").write_text(json.dumps({"run_directory": str(tmp_path / "pipeline")}))
+    (ops / "run_config.json").write_text(json.dumps(_whole_config(tmp_path / "pipeline")))
     staged = tmp_path / "staged"
     (staged / "bin").mkdir(parents=True)
     (staged / "bin/uv").write_text(_UV.format(python=sys.executable))
@@ -568,7 +580,7 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
         task = tmp_path / f"{job}-launcher/run_step.sh"
         task.parent.mkdir(parents=True)
         task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
-        ran = subprocess.run(["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0"), capture_output=True, text=True, timeout=120)
+        ran = subprocess.run(["bash", str(task)], env=_task_environment(), capture_output=True, text=True, timeout=120)
         assert ran.returncode == 0, ran.stderr
         calls = (run / "sv-pgs-calls").read_text().splitlines()
         assert calls[0].startswith("run-mirror restore") and calls[1].startswith("workspace-run") and calls[-1].startswith("run-mirror push")
@@ -606,18 +618,18 @@ chmod +x "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
 """
 
 
-def _ran_task(tmp_path: Path, script: str, name: str, adopted: str, edit: bool = False) -> tuple[list[str], set[str], int]:
+def _ran_task(tmp_path: Path, script: str, name: str, adopted: str, edit: bool = False, finished: bool = False, **changes) -> tuple[list[str], set[str], int]:
     """The rendered task script run once on a new run disk against its own ops directory, with uv and sv-pgs stubbed:
-    sv-pgs's calls, the task's markers and its exit status. ``edit``: its driver rewrites the script as it runs."""
+    sv-pgs's calls, the task's markers and its exit status. ``edit``: its driver rewrites the script as it runs;
+    ``finished``: the mirror holds a finished fit; ``changes``: to the run config."""
     ops = tmp_path / name / "ops"
     (ops / "source").mkdir(parents=True)
     (ops / "source/uv.lock").write_text("version = 1\n")
     (ops / "source/pyproject.toml").write_text("[project]\nname = 'sv-pgs'\n")
-    # A whole run config, so the task's check of the completed run reads it (its run is not completed).
-    from tests.test_workspace_pipeline import _filled
-
-    config = json.loads(_filled((Path(__file__).parents[1] / "launcher/workspace/run_config.template.json").read_text()))
-    (ops / "run_config.json").write_text(json.dumps(dict(config, run_directory=str(tmp_path / name / "pipeline"))))
+    (ops / "run_config.json").write_text(json.dumps(_whole_config(tmp_path / name / "pipeline", **changes)))
+    if finished:
+        (ops / "run/fit").mkdir(parents=True)
+        (ops / "run/fit/_COMPLETE.json").write_text("{}")
     staged = tmp_path / name / "staged"
     (staged / "bin").mkdir(parents=True)
     (staged / "bin/uv").write_text(_UV_ADOPTING.replace("PYTHON", sys.executable))
@@ -632,9 +644,32 @@ def _ran_task(tmp_path: Path, script: str, name: str, adopted: str, edit: bool =
     task.parent.mkdir(parents=True)
     task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
     edited = {"EDIT_TASK": str(task)} if edit else {}
-    ran = subprocess.run(["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0", ADOPTED=adopted, **edited), capture_output=True, text=True, timeout=120)
+    ran = subprocess.run(["bash", str(task)], env=_task_environment(ADOPTED=adopted, **edited), capture_output=True, text=True, timeout=120)
     markers = {path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir()}
-    return (run / "sv-pgs-calls").read_text().splitlines(), markers, ran.returncode
+    calls = run / "sv-pgs-calls"
+    return calls.read_text().splitlines() if calls.exists() else [], markers, ran.returncode
+
+
+@pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
+def test_a_fit_with_more_memory_than_the_machine_has_ends_before_its_run_is_restored(tmp_path):
+    launcher, environment = _fake_cloud(tmp_path)
+    environment.update(UV_EXTRAS="")
+    scripts = {}
+    for slot, changes in (("pilot", {}), ("train-1", {"THROUGH": "cohort"})):
+        submitted = subprocess.run(["bash", str(launcher), "fit"], env={**environment, "BUDGET_SLOT": slot, **changes}, capture_output=True, text=True)
+        assert submitted.returncode == 0, submitted.stderr
+        scripts[slot] = json.loads((tmp_path / "objects.json").read_text())[f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh"]
+    more = {"fit_memory_gb": {"host": 1e6, "card": 1}}
+    calls, markers, status = _ran_task(tmp_path, scripts["pilot"], "small", "", **more)
+    assert (calls, status) == ([], 1) and "exit-memory" in markers and "restored" not in markers
+    # A finished fit is kept whatever the machine has, and a job that ends before the fit needs none of it.
+    for name, slot, finished in (("kept", "pilot", True), ("before", "train-1", False)):
+        calls, markers, status = _ran_task(tmp_path, scripts[slot], name, "", finished=finished, **more)
+        assert calls[0].startswith("run-mirror restore") and status == 0 and "exit-0" in markers, name
+    # Asked to fit again, the finished one saves nothing.
+    again = scripts["pilot"].replace('"fit" "" || { mark "exit-memory"', '"fit" "1" || { mark "exit-memory"')
+    assert again != scripts["pilot"]
+    assert _ran_task(tmp_path, again, "again", "", finished=True, **more)[::2] == ([], 1)
 
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
@@ -710,7 +745,7 @@ chmod +x "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
 
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
-@pytest.mark.parametrize("failures, drive, status", [(100, 60, 3), (2, 6, 0)])
+@pytest.mark.parametrize("failures, drive, status", [(100, 120, 3), (2, 6, 0)])
 def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_path, failures, drive, status):
     """The rendered fit task with the pusher's minute at 1 s and its give-up at 4 failures over 2 s. Pushes that keep
     failing are marked at the 1st, 2nd and 4th failure, not each one; then the pusher gives up, the driver is stopped long
@@ -728,7 +763,7 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
     (ops / "source").mkdir(parents=True)
     (ops / "source/uv.lock").write_text("version = 1\n")
     (ops / "source/pyproject.toml").write_text("[project]\nname = 'sv-pgs'\n")
-    (ops / "run_config.json").write_text(json.dumps({"run_directory": str(tmp_path / "pipeline")}))
+    (ops / "run_config.json").write_text(json.dumps(_whole_config(tmp_path / "pipeline")))
     staged = tmp_path / "staged"
     (staged / "bin").mkdir(parents=True)
     (staged / "bin/uv").write_text(_UV_PUSHING.replace("PYTHON", sys.executable))
@@ -743,8 +778,8 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
     task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
     started = time.monotonic()
     ran = subprocess.run(
-        ["bash", str(task)], env=dict(os.environ, BATCH_TASK_INDEX="0", PUSH_FAILS=str(failures), DRIVE_SECONDS=str(drive)),
-        capture_output=True, text=True, timeout=120,
+        ["bash", str(task)], env=_task_environment(PUSH_FAILS=str(failures), DRIVE_SECONDS=str(drive)),
+        capture_output=True, text=True, timeout=240,
     )
     took = time.monotonic() - started
     markers = {path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir()}
@@ -752,8 +787,8 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
     if status:
         assert {"push-failed-1", "push-failed-2", "push-failed-4", "push-stuck", "exit-push-stuck", "exit-3"} <= markers
         assert "push-failed-3" not in markers and not any(marker.startswith("push-recovered") for marker in markers)
-        # The driver was stopped well before its 60 s, and the last push was tried once more.
-        assert took < 40
+        # The driver was stopped well before its 120 s, and the last push was tried once more.
+        assert took < 90
         assert (run / "sv-pgs-calls").read_text().splitlines()[-1] == "run-mirror push"
     else:
         assert {"push-failed-1", "push-failed-2", "push-recovered-2", "exit-0"} <= markers

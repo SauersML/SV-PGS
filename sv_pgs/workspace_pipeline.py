@@ -5216,3 +5216,11 @@ def completed_through(config: WorkspaceConfig, through: str) -> bool:
         raise ValueError(f"through must be one of {STEP_NAMES}.")
     regional = config.fit_regions is not None and STEP_NAMES.index(through) >= STEP_NAMES.index("fit")
     return all((run.run_directory / through / COMPLETE_FILE).is_file() for run in ([region for _name, region in config.region_runs()] if regional else [config]))
+
+
+def check_fit_memory(config: WorkspaceConfig, mirrored: Path, through: str, refit: bool, budget: ComputeBudget) -> None:
+    """Raises what ``fit_budget`` would in a job that makes the fit, before the job restores its run from ``mirrored``. A finished
+    fit needs no memory."""
+    held = dataclasses.replace(config, run_directory=mirrored)
+    if STEP_NAMES.index(through) >= STEP_NAMES.index("fit") and (refit or not completed_through(held, "fit")):
+        fit_budget(config, budget)

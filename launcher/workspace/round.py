@@ -906,7 +906,7 @@ ON_VM_EXITS = {50001: "preempted", 50003: "preempted", 50006: "preempted", 75: "
 """A task's last exit that Batch, not the task, chose: its VM went away and Batch's retries ran out (the job templates'
 RETRY_TASK codes), its attempt reached maxRunDuration, or its VM stopped answering."""
 TASK_EXITS = {"exit-push-stuck": "push-stuck", "exit-no-gpu": "no-gpu", "exit-restore": "restore", "exit-push": "push", "exit-install": "install",
-              "exit-source": "source", "exit-adopt": "adopt", "exit-after": "after", "exit-check": "check",
+              "exit-source": "source", "exit-memory": "memory", "exit-adopt": "adopt", "exit-after": "after", "exit-check": "check",
               "merge-waiting": "merge-waiting"}
 """run_step.sh's markers of a task that stopped before or after its driver, and why."""
 RESUBMITTED = {"preempted": None, "time-cap": None, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "restore": 1, "push": 1}
