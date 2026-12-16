@@ -2759,7 +2759,7 @@ def scoring_models(
             log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
             shift=np.stack([np.asarray(shift, dtype=np.float64)[:, model] for shift, _omega in parts]),
             omega=np.stack([np.asarray(omega, dtype=np.float64)[:, model] for _shift, omega in parts]),
-            weights=np.asarray(weights, dtype=np.float64) / float(np.sum(weights)), key=seed_key(seed, model), draw_count=draw_count,
+            weights=np.asarray(weights, dtype=np.float64) / float(np.sum(weights)), key=seed_key(seed), draw_count=draw_count,
         )
         binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
         binary = binary if binary and binary[0] is not None else []
