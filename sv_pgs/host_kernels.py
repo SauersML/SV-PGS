@@ -77,13 +77,13 @@ def _blas() -> ThreadpoolController:
 
 @cache
 def _block_side() -> int:
-    """The side of a square float64 block that fills a core's second-level cache, in whole cache lines; one line
-    where the kernel lists no such cache. It sets the products' speed, not what they compute."""
-    size = 0
+    """The side of a square float64 block that fills a core's second-level cache (256 KiB where the system lists none), in
+    whole cache lines. It sets the products' speed, not what they compute."""
+    size = 1 << 18
     for index in Path("/sys/devices/system/cpu/cpu0/cache").glob("index*"):
         if (index / "level").read_text().strip() == "2":
             size = int((index / "size").read_text().strip().removesuffix("K")) * 1024
-    return max(1, math.isqrt(size // _LINE) // _LINE) * _LINE
+    return math.isqrt(size // _LINE) // _LINE * _LINE
 
 
 _LINE = 8
