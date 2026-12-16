@@ -1966,7 +1966,8 @@ class _FullDataMeanField:
 
     def _member_pieces(self, widest: int | None = None) -> Iterator[tuple[object, I64Array, I64Array]]:
         """(tile, members, their columns in the tile) per piece of at most ``widest`` members, the blocks and their members in order."""
-        for (start, stop, tile), members in zip(self.gaussian.source.blocks(), self.member_blocks):
+        for start, stop, tile in self.gaussian.source.blocks():
+            members = np.flatnonzero((self.ties.group >= start) & (self.ties.group < stop))
             for piece_start, piece_stop in self._pieces(members.shape[0], widest):
                 piece = members[piece_start:piece_stop]
                 yield tile, piece, self.ties.group[piece] - start
