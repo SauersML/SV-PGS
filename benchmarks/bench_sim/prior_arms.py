@@ -7,7 +7,7 @@ and scoring):
 - ``one_density``: one learned density for all records; no class, frequency or annotation enters.
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
-  likelihood (``exact_gaussian``). Its difference from ``one_gaussian`` is what the engine's inference costs.
+  likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs.
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
 - ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
@@ -32,13 +32,13 @@ import time
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Iterator
+from typing import Callable, Iterator
 
 import numpy as np
 from scipy.stats import norm
 
 from benchmarks.bench_sim import harness, prior_truth
-from benchmarks.bench_sim.exact_gaussian import fit_exact_gaussian
+from benchmarks.bench_sim.exact_reml import fit_exact_gaussian
 from benchmarks.svpgs_method import _HarnessCodes, _restricted, write_store
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -64,15 +64,26 @@ GOLDEN = 0.5 * (np.sqrt(5.0) - 1.0)
 
 
 @contextlib.contextmanager
-def replaced(module, **values) -> Iterator[None]:
-    before = {name: getattr(module, name) for name in values}
+def replaced(module, required: bool = True, **values: Callable) -> Iterator[None]:
+    """``module`` with these functions in place of its own. A ``required`` one that the block never calls is an error:
+    the engine no longer reads that name, so the arm would be the production fit under another label."""
+    before, uncalled = {name: getattr(module, name) for name in values}, set(values)
+
+    def watched(name: str, value: Callable) -> Callable:
+        def call(*arguments, **options):
+            uncalled.discard(name)
+            return value(*arguments, **options)
+        return call
+
     for name, value in values.items():
-        setattr(module, name, value)
+        setattr(module, name, watched(name, value))
     try:
         yield
     finally:
         for name, value in before.items():
             setattr(module, name, value)
+    if required and uncalled:
+        raise RuntimeError(f"{module.__name__} never called {', '.join(sorted(uncalled))}: this arm's prior was not used")
 
 
 def density_hyperparameters(prior: ScaleMixturePrior, weights: np.ndarray) -> MixtureHyperparameters:
@@ -199,8 +210,8 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given,
-                 lattice_check=lambda *_arguments: unmoved),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given),
+        replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
     ):
         yield
@@ -248,7 +259,7 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, measurement: str, train
         budget = detect_compute_budget()
         covariates = np.column_stack([np.ones(train.n_samples), train.covariates])
         started = time.time()
-        with store, arm_prior(arm, truth, table, annotations["quality"], len(folders)), replaced(stage2_wiring, scoring_models=capture):
+        with store, arm_prior(arm, truth, table, annotations["quality"], len(folders)), replaced(stage2_wiring, required=False, scoring_models=capture):
             (work / "fit").mkdir()
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(train.n_samples), covariates=covariates,

@@ -53,7 +53,7 @@ def test_the_oracle_holds_the_true_density():
 def test_exact_gaussian_is_the_dense_posterior():
     from scipy.optimize import minimize_scalar
 
-    from benchmarks.bench_sim.exact_gaussian import fit_exact_gaussian
+    from benchmarks.bench_sim.exact_reml import fit_exact_gaussian
 
     rng = np.random.default_rng(3)
     records, people, draws = 300, 500, 400
@@ -105,6 +105,19 @@ def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
         covariance = np.cov(observed[row], genotypes[row])
         assert np.isclose(covariance[0, 1] ** 2 / (covariance[0, 0] * covariance[1, 1]), r2[row], atol=0.02)
         assert np.isclose(covariance[0, 1] / covariance[0, 0], 1.0, atol=0.1)
+
+
+def test_a_replacement_nobody_calls_is_an_error():
+    from types import SimpleNamespace
+
+    from benchmarks.bench_sim.prior_arms import replaced
+
+    module = SimpleNamespace(__name__="engine", prior=lambda: "production")
+    with replaced(module, prior=lambda: "arm"):
+        assert module.prior() == "arm"
+    assert module.prior() == "production"
+    with pytest.raises(RuntimeError, match="never called prior"), replaced(module, prior=lambda: "arm"):
+        pass
 
 
 def test_the_sparse_start_has_the_mean_variance_asked_for():
