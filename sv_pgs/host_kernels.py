@@ -3,6 +3,7 @@ sample-side columns (``cross``, ``add_product``, ``complement``) and those of st
 from __future__ import annotations
 
 import math
+import os
 import threading
 import time
 from collections.abc import Iterator
@@ -94,6 +95,20 @@ def workers_for(products: int) -> Iterator[None]:
         yield
         return
     numba.set_num_threads(1)
+    try:
+        yield
+    finally:
+        numba.set_num_threads(workers)
+
+
+@contextmanager
+def one_processor_free() -> Iterator[None]:
+    """From four processors up, one fewer than the process may use for all that follows Numba's number of threads: the parallel
+    kernels, and the BLAS calls of the band's factor. Their threads wait for each other many times a call, so with one on every
+    processor all of them wait whenever anything else needs one. On 16 processors that factor took 6 s alone, with 16 threads as
+    with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
+    workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
+    numba.set_num_threads(min(workers, processors - 1) if processors >= 4 else workers)
     try:
         yield
     finally:
