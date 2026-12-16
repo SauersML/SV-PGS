@@ -619,6 +619,26 @@ def _two_trait_oracle(tmp_path: Path):
     return oracle, starts, statistics, prior
 
 
+def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two traits in one oracle, the first's solve ended at its budget: it goes back to the state it held, with no fixed
+    point at the trial, and the second reaches the one it reaches alone."""
+    from sv_pgs.full_data_fit import SweepBudget
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    joint, alone = oracle_of([0, 1]), oracle_of([1])
+    assert None not in (*joint(starts), *alone(starts[1:]))
+    held, budget = joint.mean[:, 0].copy(), joint._sweep_budget
+    spent = SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=0.5 / _DRAWS)
+    monkeypatch.setattr(joint, "_sweep_budget", lambda model, hyperparameters: replace(spent) if model == 0 else budget(model, hyperparameters))
+    trials = [replace(start, coefficients=0.5 * start.coefficients) for start in starts]
+    refused, reached = joint(trials)
+    (expected,) = alone(trials[1:])
+    assert refused is None and joint.unresolved.tolist() == [2, 0]
+    np.testing.assert_array_equal(joint.mean[:, 0], held)
+    assert reached is not None and expected is not None
+    np.testing.assert_allclose(reached.mean, expected.mean, rtol=1e-9, atol=1e-12)
+
+
 def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_path: Path) -> None:
     """The response (dh, domega) the fixed point hands the outer loop, against central differences of the fixed point
     solved again at moved hyperparameters by dense sweeps, its noise at the ELBO's stationary value between them."""
@@ -935,11 +955,11 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             means = orders[self.order_seed - 1]
             if means is None:
                 self.unresolved[solving] = int(charged)
-                return None
+                return {}
             self.mean[0] = means
             self.shift = self.mean.copy()
             self.residual = list(-self.mean.T)
-            return self
+            return dict.fromkeys(solving)
 
         def _move_square(self, move, residual_move, model):
             np.testing.assert_array_equal(residual_move, -move)
@@ -1005,11 +1025,11 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
                 mean, elbo = states[float(self.mean[0, 0])]
                 if mean is None:
                     self.unresolved[solving] += 1
-                    return None
+                    return {}
                 self.mean[0, 0], self.elbo[0] = mean, elbo
             self.shift = self.mean.copy()
             self.residual = list(-self.mean.T)
-            return self
+            return dict.fromkeys(solving)
 
         def _fitted_square(self, move, model):
             return float(move @ move)
