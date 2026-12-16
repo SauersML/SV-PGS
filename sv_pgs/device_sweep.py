@@ -718,7 +718,7 @@ class PanelSweeps:
                 for model in range(totals.shape[0]):
                     # Each model's own column summed alone, in one order whichever models share the sweep.
                     totals[model] += _to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
-        return _to_host(self._residual), totals
+        return self.residuals(), totals
 
     def _sweep_block(self, block: _BlockLayout, tile: Any) -> None:
         """The sweep's members of one block, on its device (the current one), which holds the residuals."""
@@ -762,6 +762,10 @@ class PanelSweeps:
         kept = [self._grams.get((*key, named), functools.partial(build, model), pool=pool) for model, key in enumerate(self._keys)]
         grams, couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*kept))
         return grams, couplings
+
+    def residuals(self) -> np.ndarray:
+        """Each model's residual after the last sweep, (M, n) on the host."""
+        return _to_host(self._residual)
 
     def moments(self) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` after the last sweep, (members, M) on the host."""

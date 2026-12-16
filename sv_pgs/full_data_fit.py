@@ -1732,7 +1732,7 @@ class _FullDataMeanField:
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
         count = prior.variant_count
-        # Out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving these five.
+        # These five and the residuals are out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving them.
         self.mean = np.zeros((count, model_count))
         self.variance = np.zeros((count, model_count))
         self.shift = np.zeros((count, model_count))
@@ -1754,7 +1754,7 @@ class _FullDataMeanField:
         # counts its model's, whichever other models' sweeps share its launches (``_solve_models``).
         self.model_passes = np.zeros(model_count, dtype=np.int64)
         # Where the device sweep's members live, built at the first one, and the models being swept there with their
-        # hyperparameters: their moments are on the devices until ``_fetch_moments``.
+        # hyperparameters: their moments and residuals are on the devices until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
         self.version = 0
@@ -2224,27 +2224,28 @@ class _FullDataMeanField:
                 # condition number and other rank cutoff gave the device another projector on near-collinear covariates.
                 covariate_pinvs=[factor @ factor.T for factor in factors], gram_columns=self._gram_columns,
             )
-        # A sweep that fails leaves the oracle's moments where they were, never the devices' half-swept ones.
+        # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
         swept, self._swept = self._swept, None
-        residuals, totals = swept[1].sweep(native_blocks(source, xp), self.noise[models])
+        with contextlib.closing(native_blocks(source, xp)) as tiles:
+            residuals, totals = swept[1].sweep(tiles, self.noise[models])
         self._swept = swept
         self.passes += 1
         self.model_passes[models] += 1
-        for model, values in zip(models, residuals):
-            self.residual[model] = values
         return {
-            model: (float(divergence), float(weighted_variance), float(self.residual[model] @ self.residual[model]), float(sizes))
-            for model, (divergence, weighted_variance, sizes) in zip(models, totals)
+            model: (float(divergence), float(weighted_variance), float(residual @ residual), float(sizes))
+            for model, residual, (divergence, weighted_variance, sizes) in zip(models, residuals, totals)
         }
 
     def _fetch_moments(self) -> None:
-        """The moments of the models swept on the devices, on the host: before anything there reads or moves them (a
-        solve's end, a binary model's site update)."""
+        """The moments and residuals of the models swept on the devices, on the host: before anything there reads or moves
+        them (a solve's end, a binary model's site update)."""
         if self._swept is not None:
             requests, sweeps = self._swept
             self._swept = None
             for name, values in sweeps.moments().items():
                 getattr(self, name)[:, sorted(requests)] = values
+            for model, values in zip(sorted(requests), sweeps.residuals()):
+                self.residual[model] = values
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
         """One sweep of each requested model: on a device, every one in one batched pass (``_panel_sweeps``); else each

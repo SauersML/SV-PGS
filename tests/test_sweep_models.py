@@ -30,6 +30,7 @@ _NODES = 37
 
 def sweep_problem(
     xp, seed: int, devices: tuple[int, ...] = (0, 1, 0), samples: int = _SAMPLES, blocks: tuple[int, ...] = _BLOCKS, collinear: float = 0.0,
+    nodes: int = _NODES,
 ):
     """Codes, members and three models' metrics, priors and starting residuals; the tiles on ``xp``'s devices
     (``devices`` per block) and each model's dense projected design (host) for the reference. ``collinear`` (if not
@@ -82,8 +83,8 @@ def sweep_problem(
 
         projected.append(project(design))
         residuals.append(project(design @ np.where(rng.random(members) < 0.1, rng.normal(0.0, 0.3, members), 0.0) + rng.normal(size=samples)))
-    grid = np.linspace(np.log(1e-5), np.log(0.5), _NODES)
-    log_density = rng.normal(size=(models, 2, _NODES))
+    grid = np.linspace(np.log(1e-5), np.log(0.5), nodes)
+    log_density = rng.normal(size=(models, 2, nodes))
     log_density -= np.log(np.exp(log_density).sum(axis=2, keepdims=True))
     return dict(
         tiles=tiles, bounds=bounds, devices=devices, member_blocks=member_blocks, group=group, sign=sign, classes=classes,
@@ -146,7 +147,7 @@ def assert_same_as_alone(together, alone_of) -> None:
 
 
 def assert_host_sweeps(problem, outcomes) -> None:
-    """The batched sweeps of all the problem's models against ``mean_field._sweep`` on each model's own projected design:
+    """The batched sweeps of all the problem's models against ``mean_field.sweep`` on each model's own projected design:
     the same members in the same order, so the moments, the residual and the ELBO's pieces agree to rounding."""
     order, models = np.concatenate(problem["member_blocks"]), problem["masks"].shape[0]
     host = [{name: np.zeros(order.shape[0]) for name in MOMENTS} for _model in range(models)]
@@ -219,6 +220,30 @@ def test_the_oracle_s_batched_sweeps_are_its_host_sweeps(tmp_path: Path) -> None
     # One read of the store per batched pass, one pass per model.
     assert batched.passes == 3 and host.passes == 6
     np.testing.assert_array_equal(batched.model_passes, host.model_passes)
+
+
+def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve's second sweep fails on the devices: the host keeps the means and the residual of the solve's start, which
+    belong together, and the store's read is closed at once, not when the error's traceback goes."""
+    from sv_pgs import full_data_fit
+
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle, kernels, reads = oracle_of([0, 1]), HostPanelKernels(2 * PANEL), []
+    blocks = full_data_fit.native_blocks
+    monkeypatch.setattr(full_data_fit, "native_blocks", lambda source, xp: reads.append(blocks(source, xp)) or reads[-1])
+    requests, means, residuals = {0: starts[0], 1: starts[1]}, oracle.mean.copy(), [values.copy() for values in oracle.residual]
+    oracle._panel_sweeps(requests, kernels)
+
+    def fails(*_arguments) -> None:
+        raise FloatingPointError("a launch failed")
+
+    monkeypatch.setattr(kernels, "panel_step", fails)
+    with pytest.raises(FloatingPointError, match="a launch failed"):
+        oracle._panel_sweeps(requests, kernels)
+    assert len(reads) == 2 and reads[1].gi_frame is None
+    oracle._fetch_moments()
+    np.testing.assert_array_equal(oracle.mean, means)
+    np.testing.assert_array_equal(oracle.residual, residuals)
 
 
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

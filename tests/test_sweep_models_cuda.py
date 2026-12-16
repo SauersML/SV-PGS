@@ -29,17 +29,18 @@ def _assert_reference(outcomes, reference) -> None:
         np.testing.assert_allclose(totals, reference_totals, rtol=1e-10, atol=1e-10 * np.max(np.abs(reference_totals)))
 
 
+@pytest.mark.parametrize("nodes", [20, _NODES, 100])
 @pytest.mark.parametrize("samples", [300, 20_000])
-def test_the_cuda_sweep_is_the_host_sweep_and_its_numpy_reference(samples: int) -> None:
+def test_the_cuda_sweep_is_the_host_sweep_and_its_numpy_reference(samples: int, nodes: int) -> None:
     """At 20,000 samples each ``panel_step`` block holds several warps (a share of the samples per multiprocessor), as
-    at the fits' sizes."""
+    at the fits' sizes; a chain's team is one, two and four warps at the three lattices."""
     with cupy.cuda.Device(0):
-        problem = sweep_problem(cupy, 3, devices=(0, 0, 0), samples=samples)
-        kernels = CudaPanelKernels(cupy, _NODES)
+        problem = sweep_problem(cupy, 3, devices=(0, 0, 0), samples=samples, nodes=nodes)
+        kernels = CudaPanelKernels(cupy, nodes)
         threads = kernels.threads(samples)
         outcomes = batched_sweeps(cupy, kernels, problem, range(3), 3)
     assert_host_sweeps(problem, outcomes)
-    _assert_reference(outcomes, batched_sweeps(np, HostPanelKernels(threads), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples), range(3), 3))
+    _assert_reference(outcomes, batched_sweeps(np, HostPanelKernels(threads), sweep_problem(np, 3, devices=(0, 0, 0), samples=samples, nodes=nodes), range(3), 3))
 
 
 def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
