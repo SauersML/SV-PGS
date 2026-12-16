@@ -4665,8 +4665,11 @@ def hyper_step(
     def jumps() -> bool:
         if own_hill:
             return False
-        own = _evidence(final_view, weights, final_allowed.T @ hyperparameters.coefficients, cavity, correction, working_bytes, tolerance)
-        return own is not None and not _same_basin(own, evidence)
+        # Both to the last digit: a maximum known to the tolerance only can lie outside the radius its decrement promises.
+        own, there = (
+            _evidence(final_view, weights, start, cavity, correction, working_bytes, 0.0) for start in (final_allowed.T @ hyperparameters.coefficients, evidence.coefficients)
+        )
+        return own is not None and there is not None and not _same_basin(own, there)
 
     return _checked_hyper_step(
         check, evidence, final_view, weights, interior, cavity, correction, working_bytes, tolerance, final_allowed, log_smoothing, jumps,
