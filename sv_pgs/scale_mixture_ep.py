@@ -4559,7 +4559,7 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
 
 
 def _penalized_evidence(view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, point: FixedPoint, working_bytes: int) -> float:
-    """E - P at ``coefficients`` (in ``view``, at its finite log ``weights``) and their fixed point; NaN where the oracle
+    """E - P at ``coefficients`` (in ``view``, at log ``weights`` below infinity) and their fixed point; NaN where the oracle
     gives E no value."""
     if not np.isfinite(point.evidence_offset):
         return np.nan
@@ -4571,16 +4571,14 @@ def _enters_lower(
     prior: ScaleMixturePrior, start: MixtureHyperparameters, start_point: FixedPoint, trial: MixtureHyperparameters, trial_point: FixedPoint,
     working_bytes: int, tolerance: float,
 ) -> bool:
-    """Whether the start stands above the trial in E - P at the trial's weights, where the trial was placed as the maximum: its basin
-    is then the worse one. False where those weights do not allow the start's x, or E has no value."""
-    infinite = trial.log_smoothing == np.inf
-    view, allowed = _restricted_prior(prior, frozenset(int(position) for position in np.flatnonzero(infinite)))
-    places = [allowed.T @ end.coefficients for end in (start, trial)]
-    outside = float(np.linalg.norm(start.coefficients - allowed @ places[0]))
-    if outside > _HALF_PRECISION * (1.0 + float(np.linalg.norm(start.coefficients))):
-        return False
+    """Whether the start stands above the trial in E - P with the same weights in P: the trial's, the start's own where the trial's
+    is infinite (x has no roughness left there), and none where both are. False where E has no value. A trial at finite weights was
+    placed as the maximum there, so its basin is then the worse one. A right step to infinity can be refused too, since V's
+    determinants are not compared: x then climbs from the start, and V judges the next one."""
+    own = np.where(start.log_smoothing < np.inf, start.log_smoothing, -np.inf)
+    weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, own)
     before, after = (
-        _penalized_evidence(view, trial.log_smoothing[~infinite], place, point, working_bytes) for place, point in zip(places, (start_point, trial_point))
+        _penalized_evidence(prior, weights, end.coefficients, point, working_bytes) for end, point in ((start, start_point), (trial, trial_point))
     )
     return after < before - tolerance
 

@@ -2918,13 +2918,15 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
 
 
 @pytest.mark.parametrize("fall", (0.0, 10.0))
-def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall):
+@pytest.mark.parametrize(("own", "weight"), [(np.inf, 0.0), (0.0, np.inf)], ids=["to a finite weight", "to infinity"])
+def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weight):
     """The start has no certified value and the first plan places x elsewhere, where the value is certified and the evidence stands
     ``fall`` nats below the start's. Such a step was accepted whatever it lost."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
+    start = replace(start, log_smoothing=np.full_like(start.log_smoothing, own))
     size = start.coefficients.size
-    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.zeros_like(start.log_smoothing))
+    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.full_like(start.log_smoothing, weight))
 
     def stands(hyperparameters, place):
         return np.array_equal(hyperparameters.coefficients, place.coefficients)
