@@ -1505,13 +1505,14 @@ def test_a_search_returns_the_best_place_it_was_polished_at(monkeypatch, after, 
     place would be certified: the start is returned instead, uncertified. Where it is the start's own V, each round looks
     like the first, so only the ranking of the polished places ends the search. Where the places do not know E, each V is its
     own cavity's and says nothing of another's: the search ends lower and is certified there."""
-    targets = []
+    targets, started = [], []
 
     def tried(hyperparameters):
         return any(np.array_equal(hyperparameters.coefficients, target.coefficients) for target in targets)
 
     def value(hyperparameters):
-        return 0.3 if tried(hyperparameters) else after if targets else 0.0
+        started.append(hyperparameters.coefficients)
+        return 0.3 if tried(hyperparameters) else 0.0 if np.array_equal(hyperparameters.coefficients, started[0]) else after
 
     def propose(place, *held):
         if tried(place) or (after < 0.0 and targets):
