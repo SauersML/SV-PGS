@@ -1079,6 +1079,26 @@ def test_a_direct_sv_chromosome_is_restored_only_with_its_rows(tmp_path: Path) -
     assert not (restored / "chromosomes" / "chr2.json").exists() and not (restored / "store" / "dosage" / "half0" / "chr2").exists()
 
 
+def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: Path) -> None:
+    """The step is replaced, by one with a file more, while the push lists what the mirror holds. The new record must not
+    vouch there for the old step's files; the next push sends the new step whole."""
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _write(run / "report" / "a.tsv", "old")
+    _write(run / "report" / COMPLETE_FILE, '{"key": "old"}')
+
+    class Replacing(DirectoryRemote):
+        def sizes(self, prefix: str) -> dict[str, int]:
+            if prefix == "report/":
+                _write(run / "report" / "b.tsv", "new")
+                _write(run / "report" / COMPLETE_FILE, '{"key": "new"}')
+            return super().sizes(prefix)
+
+    push(run, Replacing(mirror))
+    assert not (mirror / "report" / COMPLETE_FILE).exists()
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror / "report") == _tree(run / "report")
+
+
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)

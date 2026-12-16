@@ -400,14 +400,13 @@ def _crc32c(path: Path) -> bytes:
 
 
 def _send(
-    remote: Remote, held: Mapping[str, int], name: str, directory: Path, files: Collection[str], record: str,
+    remote: Remote, held: Mapping[str, int], name: str, directory: Path, files: Collection[str], record: str, raw: bytes,
     seal: Callable[[bytes], bytes] = bytes, parts: bool = False,
 ) -> int:
     """Send the unit of ``files`` under ``directory`` to ``name``/ on the mirror, which lists ``held``, unless it is whole there;
     the number of files sent. A file there with this one's size and CRC32C stays, so a push that was cut off goes on where it
-    stopped. The ``record`` there is removed first and written last, as ``seal`` of the one here, unless another took its
-    place here meanwhile. With ``parts``, files go one after another, each in parts."""
-    raw = (directory / record).read_bytes()
+    stopped. The ``record`` there is removed first and written last, as ``seal`` of ``raw``, the one that was here with
+    ``files``, unless another took its place meanwhile. With ``parts``, files go one after another, each in parts."""
     content = seal(raw)
     alike = {file for file in files if held.get(f"{name}/{file}") == (directory / file).stat().st_size}
     if f"{name}/{record}" in held:
@@ -522,9 +521,9 @@ def _push_step(remote: Remote, final: Path, name: str, bases: Sequence[Base]) ->
     """Send a completed step; or, where a base holds it whole under the same COMPLETE_FILE, remove this mirror's own copy
     and return that base. A whole mirrored copy under the same key is the same step, made again from the same inputs: it
     is kept, never removed to be sent again, so the mirror always holds one."""
+    content = (final / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(final.rglob("*")) if name not in ARM_PARTS or path.relative_to(final).parts[0] != BATCHES]
     sizes = {path.relative_to(final).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != final / COMPLETE_FILE}
-    content = (final / COMPLETE_FILE).read_bytes()
 
     def whole(record: bytes | None, held: Mapping[str, int]) -> bool:
         return record == content and all(held.get(f"{name}/{file}") == size for file, size in sizes.items())
@@ -546,7 +545,7 @@ def _push_step(remote: Remote, final: Path, name: str, bases: Sequence[Base]) ->
         remote.delete(sorted(stale, key=lambda other: other != record))
         held = {other: size for other, size in held.items() if other not in stale}
     remote.write(f"{name}{DIRECTORIES}", json.dumps(_relative((path for path in entries if path.is_dir()), final)).encode())
-    sent = _send(remote, held, name, final, sizes, COMPLETE_FILE)
+    sent = _send(remote, held, name, final, sizes, COMPLETE_FILE, content)
     remote.delete(remote.sizes(f"{name}{PARTIAL}/"))
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
     return None
@@ -574,7 +573,7 @@ def _push_partial(remote: Remote, partial: Path, step: str) -> None:
             model.update(fit_key=key.decode(), model_files={file.removeprefix(f"{root}/"): (partial / file).stat().st_size for file in files})
             return (json.dumps(model, indent=2, sort_keys=True) + "\n").encode()
 
-        pushed += _send(remote, held, partial.name, partial, files, record, seal=with_origin if step == "fit" else bytes) > 0
+        pushed += _send(remote, held, partial.name, partial, files, record, (partial / record).read_bytes(), seal=with_origin if step == "fit" else bytes) > 0
     if pushed:
         LOGGER.info("run mirror: pushed %d units of %s", pushed, partial.name)
 
@@ -795,7 +794,7 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
             if record["files"] is not None:
                 found = _remote_record(remote, prefix, held.get(prefix, {}))
                 if found is None:
-                    pushed += _send(remote, names, prefix.rstrip("/"), path, record["files"], MANIFEST, parts=True)
+                    pushed += _send(remote, names, prefix.rstrip("/"), path, record["files"], MANIFEST, (path / MANIFEST).read_bytes(), parts=True)
                 receipt[prefix] = record["id"] if found is None else found[0]["id"]
                 continue
             files = [file for file in path.iterdir() if file.is_file() and not file.name.startswith(".")]
