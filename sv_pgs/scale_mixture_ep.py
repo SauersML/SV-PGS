@@ -1990,6 +1990,11 @@ class NoCertifiedProgress(FloatingPointError):
     returned honestly (the weights have no evaluated step, or B + S is indefinite there)."""
 
 
+class NoResponse(np.linalg.LinAlgError):
+    """A fixed point whose responses cannot be solved: their linear system has no factor, or no room for one. The outer loop
+    refuses a trial there; asked for at the place a model stands, it ends that model's walk."""
+
+
 class LinearResponseError(RuntimeError):
     """B's linear response could not be solved to its tolerance. Not a FloatingPointError: the outer loop reads those
     as "no certified maximum here" and steps on; without B the fit cannot be certified at all."""
@@ -5131,7 +5136,10 @@ def fit_hyperparameters(
             state = None
         return correction, state
 
-    solved = [solve_state(start, point) for start, point in zip(hyperparameters, points)]
+    try:
+        solved = [solve_state(start, point) for start, point in zip(hyperparameters, points)]
+    except NoResponse as error:
+        raise FloatingPointError(f"a starting point's fixed point has no response: {error}") from error
     corrections = [correction for correction, _state in solved]
     states = [state for _correction, state in solved]
     # The lists own the current states; the construction temporary must not keep the first corrections and their
@@ -5559,6 +5567,17 @@ def fit_hyperparameters(
         )
         pending[model] = None
 
+    def reached(model: int, trial: MixtureHyperparameters, point: FixedPoint | None) -> tuple:
+        """The trial's fixed point with ``solve_state``'s two; no point where it has none, or one without responses, from
+        which no step could be planned: either way the trial is refused."""
+        if point is not None:
+            try:
+                return point, *solve_state(trial, point)
+            except NoResponse:
+                pass
+        unresolved[model] += 1
+        return None, None, None
+
     def warm_from_states() -> None:
         """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
         for point in points:
@@ -5595,26 +5614,23 @@ def fit_hyperparameters(
             if entry.newton is None and entry.enters:
                 # The joint trial from a state outside every basin: accepted where the trial's state is certified.
                 assert entry.step is not None
-                if trial_point is None:
-                    unresolved[model] += 1
-                else:
-                    trial_correction, trial_state = solve_state(trial, trial_point)
-                    if trial_state is not None:
-                        # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
-                        hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
-                        displaced[model], pending[model], radii[model] = False, None, None
-                        inner_gains[model] = []
-                        iterations[model] += 1
-                        progressed(model)
-                        continue
+                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                if trial_state is not None:
+                    # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
+                    hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
+                    displaced[model], pending[model], radii[model] = False, None, None
+                    inner_gains[model] = []
+                    iterations[model] += 1
+                    progressed(model)
+                    continue
                 halvings[model] += 1
                 pending[model] = inner(model, entry.step, entry.remaining, False)
                 continue
             if entry.newton is None and anchors[model] is not None:
                 # A release in flight: the trial stands provisionally at its own fixed point, and x polishes there.
                 assert entry.step is not None
+                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
-                    unresolved[model] += 1
                     anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, _predicted = anchors[model]
                     refused_releases[model].add(frozenset(
                         int(position) for position in np.flatnonzero(np.isfinite(trial.log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing))
@@ -5623,7 +5639,6 @@ def fit_hyperparameters(
                     anchors[model], radii[model], pending[model] = None, None, None
                     inner_gains[model] = anchor_gains[model]
                     continue
-                trial_correction, trial_state = solve_state(trial, trial_point)
                 hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                 displaced[model], radii[model] = False, None
                 inner_gains[model] = []
@@ -5665,15 +5680,14 @@ def fit_hyperparameters(
                         f"decrement {trial_state.decrement if trial_state is not None else np.inf:.3g}: {outcome}"
                     )
 
+                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
                     # No EP fixed point at the trial: refused, like a trial the test rejects, and counted. A whole step
                     # without one has no certified value at its end either.
-                    unresolved[model] += 1
                     if entry.fraction == 1.0:
                         whole_uncertifiable[model] = True
                     report("no fixed point")
                 else:
-                    trial_correction, trial_state = solve_state(trial, trial_point)
                     if entry.fraction == 1.0:
                         whole_uncertifiable[model] = trial_state is None
                     if trial_state is None:
@@ -5885,7 +5899,9 @@ def fit_hyperparameters(
             # state): the model has never held a certified state, and the walk is the search for a first one.
             searching = states[model] is None and anchors[model] is None and departures[model] is None
             if accepted:
-                trial_correction, trial_state = solve_state(trial, trial_point)
+                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                accepted = trial_point is not None
+            if accepted:
                 previous_state = states[model]
                 inner_gain = np.nan
                 if previous_state is not None and trial_state is not None:
