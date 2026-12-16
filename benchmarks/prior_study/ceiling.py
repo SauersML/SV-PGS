@@ -26,11 +26,11 @@ from pathlib import Path
 
 import numba
 import numpy as np
+from scipy import linalg
 
 from benchmarks.prior_study.arms import Cohort, accuracy
 from benchmarks.prior_study.tagging import SV, beyond
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
-from benchmarks.sv_value import gain, unexplained
 
 LINKED = 0.2
 """The correlation from which one record can take another's effect over in one move."""
@@ -127,6 +127,18 @@ def linked(gram: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.cumsum([0, *map(len, lists)]), np.concatenate(lists)
 
 
+def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, penalty: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """What a ridge regression on ``others``, with a penalty for each, leaves of the ``targets``: Q1 = z'Az and Q2 = z'AAz
+    over z'z, A = (I + X D X')^-1. With D the others' effect variances over the noise, people x variance x Q1 / noise is
+    what the data say about a target's own effect once the others' effects are averaged over."""
+    cross, square = gram[np.ix_(others, targets)], np.diag(gram)[targets]
+    core = gram[np.ix_(others, others)]
+    core[np.diag_indices_from(core)] += penalty
+    weights = linalg.cho_solve(linalg.cho_factor(core, lower=True, overwrite_a=True, check_finite=False), cross, check_finite=False)
+    explained = np.einsum("ok,ok->k", cross, weights)
+    return 1.0 - explained / square, 1.0 - (explained + np.einsum("o,ok,ok->k", penalty, weights, weights)) / square
+
+
 def drawn(seed: int, ratio: float, structural: np.ndarray, variance: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
     """One trait of ``traits``' kind: 1% causal, a causal SV with ``ratio`` times an SNV's variance per allele."""
     scale = np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency))) * np.where(structural, ratio, 1.0)
@@ -212,6 +224,17 @@ def main() -> None:
         places = {"with": linked(gram), "guessed": linked(guessed_gram)}
         print(f"{training.size} people: products done; SVs unseen on average {np.mean(unseen / np.maximum(seen, 1e-12)):.3f}", flush=True)
 
+        averaged = {}
+        for heritability in args.heritabilities:
+            for name in dict.fromkeys(name for name, _seed in keys):
+                trait = next(trait for (other, _seed), trait in traits.items() if other == name)
+                variance = trait["variance"] * heritability / args.traits_heritability
+                usable = others[(variance[others] > 0) & (np.diag(gram)[others] > 0)]
+                averaged[name, heritability] = left_by_ridge(gram, rows, usable, (1.0 - heritability) / (trait["causal"][usable] * variance[usable]))
+                out.write(json.dumps({"arm": "prior", "trait": name, "heritability": heritability, "people": int(training.size), "european": args.european,
+                                      "causal": trait["causal"][rows].tolist(), "explains": (variance[rows] * seen).tolist(), "beyond": (unseen / np.maximum(seen, 1e-12)).tolist(),
+                                      "q1": averaged[name, heritability][0].tolist(), "q2": averaged[name, heritability][1].tolist()}) + "\n")
+
         def one(task):
             index, heritability, arm = task
             (name, seed), trait = keys[index], traits[keys[index]]
@@ -235,8 +258,12 @@ def main() -> None:
                    "r2": judged[-1][0], "slope": judged[-1][1], "chains_r2": [r2 for r2, _slope in judged[:-1]],
                    "groups": {names[g]: accuracy(truth[held_group == g], predicted[-1][held_group == g], np.ones((int((held_group == g).sum()), 1)))[0] for g in range(len(names))}}
             error, effects = truth - predicted[-1], genetic_part * trait["effects"]
-            row["svs"] = [{"sv": int(k), "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
-                           "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for k in np.flatnonzero(effects[rows])]
+            carriers = np.flatnonzero(effects[rows])
+            around = others[effects[others] != 0]
+            known = left_by_ridge(gram, rows[carriers], around, noise / variance[around]) if arm == "with" and carriers.size else (np.zeros(carriers.size),) * 2
+            row["svs"] = [{"sv": int(k), "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
+                           "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
+                           "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row
 
         tasks = [(index, heritability, arm) for heritability in args.heritabilities for index in range(len(keys)) for arm in ("with", "without", "guessed")]
@@ -244,14 +271,6 @@ def main() -> None:
             for row in pool.map(one, tasks):
                 out.write(json.dumps(row) + "\n")
                 out.flush()
-        if args.draw:
-            for heritability in args.heritabilities:
-                for ratio in args.ratios:
-                    variance = traits[ratio, args.first_seed]["variance"] * heritability / args.traits_heritability * spread
-                    level = unexplained(training.size, 1.0 - heritability, [(CAUSAL * int((~structural).sum()), float(variance[others].mean()), 1.0, CAUSAL)])
-                    expected = CAUSAL * float(np.sum([gain(v, 1.0 - u, 1.0, training.size, level, CAUSAL)[0] for v, u in zip(variance[rows], np.minimum(unseen / np.maximum(seen, 1e-12), 1.0)) if v > 0]))
-                    print("FORMULA " + json.dumps({"ratio": ratio, "heritability": heritability, "people": int(training.size), "gain_in_r2": expected / heritability,
-                                                   "without_limit": CAUSAL * float(np.sum(variance[rows] * unseen / np.maximum(seen, 1e-12))) / heritability}), flush=True)
 
 
 if __name__ == "__main__":

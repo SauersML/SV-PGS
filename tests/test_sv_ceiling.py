@@ -4,7 +4,7 @@ import itertools
 import numpy as np
 
 from benchmarks import sv_value
-from benchmarks.prior_study.ceiling import linked, posterior_mean
+from benchmarks.prior_study.ceiling import left_by_ridge, linked, posterior_mean
 
 
 def test_the_posterior_of_linked_records_is_the_enumerated_one():
@@ -50,3 +50,14 @@ def test_an_sv_is_worth_what_its_neighbours_do_not_predict():
     both = np.array([[1.0, np.sqrt(tagging * quality)], [np.sqrt(tagging * quality), 1.0]])
     with_z = np.sqrt([tagging, quality])
     np.testing.assert_allclose(sv_value.known(tagging, quality), with_z @ np.linalg.solve(both, with_z))
+
+
+def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
+    rng = np.random.default_rng(5)
+    values = rng.normal(size=(50, 4)) @ rng.normal(size=(4, 4)) + 0.5 * rng.normal(size=(50, 4))
+    gram, variance, noise = values.T @ values, np.array([0.3, 0.1, 0.02, 0.2]), 0.7
+    q1, q2 = left_by_ridge(gram, np.array([0]), np.arange(1, 4), noise / variance[1:])
+    posterior = np.linalg.inv(gram / noise + np.diag(1.0 / variance))
+    np.testing.assert_allclose(1.0 / posterior[0, 0], 1.0 / variance[0] + gram[0, 0] * q1[0] / noise)
+    shrink = np.linalg.inv(np.eye(50) + values[:, 1:] * variance[1:] @ values[:, 1:].T / noise)
+    np.testing.assert_allclose(q2[0], np.sum((shrink @ values[:, 0]) ** 2) / gram[0, 0])
