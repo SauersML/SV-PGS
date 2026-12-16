@@ -908,6 +908,48 @@ def test_a_skewed_hill_keeps_its_value_away_from_its_top(monkeypatch, start):
     assert abs(float(found[0]) - (1.0 - np.log(scale) - float(hill(np.array(start))) - 0.5 * np.log(2.0 * np.pi))) <= 1e-3
 
 
+def _rounds_of_lines(monkeypatch, height, share):
+    """The log integral of exp(height(t)) over the unit Gaussian's, the error reached, and the rounds it took."""
+    from types import SimpleNamespace
+
+    rounds = []
+
+    def lines(steps: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+        rounds.append(len(steps))
+        with np.errstate(over="ignore"):
+            return {column: height(step) for column, step in steps.items()}
+
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
+    logs, reached = engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, share)
+    return float(logs[0]), float(reached[0]), len(rounds)
+
+
+@pytest.mark.parametrize(("skew", "in_one_round"), [(0.001, True), (0.3, False)])
+def test_a_line_integral_near_the_unit_gaussian_settles_in_one_round(monkeypatch, skew, in_one_round):
+    # exp(-(e^(-a t) - 1 + a t) / a^2) has the unit Gaussian's curvature at 0, and its integral is Gamma(k) (e / k)^k / a
+    # with k = 1 / a^2: over sqrt(2 pi), Stirling's series. Only its difference from the Gaussian is left to integrate.
+    share = 1e-5
+    found, reached, rounds = _rounds_of_lines(monkeypatch, lambda step: -(np.expm1(-skew * step) + skew * step) / skew**2, share)
+    assert abs(found - (skew**2 / 12.0 - skew**6 / 360.0)) <= reached <= share
+    assert (rounds == 1) == in_one_round
+
+
+def test_a_line_integral_sees_cliffs_between_its_first_nodes(monkeypatch):
+    # Cut off at -.3745 and at a place between the nodes .148 and .261, which the first round can't tell from any other
+    # between them. QUADPACK's estimate for the joined half-lines passes through zero as the quartic grows: 2e-6 at .34,
+    # where the first round is .077 off.
+    share = 1e-4
+    for right in np.linspace(0.15, 0.26, 12):
+        for quartic in np.linspace(0.0, 0.5, 11):
+            def height(step, right=right, quartic=quartic):
+                return np.where((step > -0.3745) & (step < right), -0.5 * step**2 - quartic * step**4, -120.0 - 0.5 * step**2)
+
+            exact, _error = quad(lambda step: float(np.exp(height(np.float64(step)))), -0.3745, right, epsabs=0.0, epsrel=1e-12)
+            found, _reached, rounds = _rounds_of_lines(monkeypatch, height, share)
+            assert rounds > 1
+            assert abs(found - np.log(exact / np.sqrt(2.0 * np.pi))) <= share
+
+
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     # eigvalsh and cholesky pass a nan through without raising; solve_triangular's ValueError reached no handler.
     matrix = np.eye(3)
