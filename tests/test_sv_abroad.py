@@ -6,7 +6,7 @@ from benchmarks.sv_abroad import explained, posterior, worth
 
 
 def test_the_posterior_mean_equals_a_sum_over_a_grid_of_effects():
-    gram, estimate, causal = np.array([[9.0, 6.0], [6.0, 9.0]]), np.array([[2.5, 3.5]]), np.array([0.2, 0.1])
+    gram, estimate, causal = np.array([[9.0, 6.0], [6.0, 9.0]]), np.array([[2.5, 3.5]]), (0.2, 0.1)
     grid = np.linspace(-7.0, 7.0, 1401)
     step = grid[1] - grid[0]
     prior = np.exp(-0.5 * grid**2) / np.sqrt(2.0 * np.pi) * step
@@ -15,7 +15,7 @@ def test_the_posterior_mean_equals_a_sum_over_a_grid_of_effects():
     fit = np.exp(estimate[0, 0] * a + estimate[0, 1] * b - 0.5 * (gram[0, 0] * a**2 + 2.0 * gram[0, 1] * a * b + gram[1, 1] * b**2))
     weight = fit * masses[0][:, None] * masses[1][None, :]
     brute = np.array([(weight * a).sum(), (weight * b).sum()]) / weight.sum()
-    np.testing.assert_allclose(posterior(estimate, gram, causal)[0], brute, rtol=1e-6)
+    np.testing.assert_allclose(posterior(estimate, gram, [((chance, 1.0),) for chance in causal])[0], brute, rtol=1e-6)
 
 
 @pytest.mark.parametrize("tagging", [0.1, 0.65])
