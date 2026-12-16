@@ -317,6 +317,10 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         mixture_components=np.zeros(1, dtype=np.int64),
         mixture_settled=np.zeros(1, dtype=bool),
         state_digest=state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])])[None, :],
+        penalty_weights=np.zeros(1, dtype=np.int64),
+        never_released=np.zeros(1, dtype=np.int64),
+        refused_releases=np.zeros(1, dtype=np.int64),
+        fell=np.zeros(1),
         far_field=np.zeros(1),
         far_field_scale=np.zeros(1),
         far_field_scale_error=np.zeros(1),
@@ -969,8 +973,10 @@ def _fit_group(
                 if any(checks[model].refine for model in moving):
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
                 try:
-                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
-                    refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters}))
+                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
+                    # penalty weight is another weight: nothing has tried it yet.
+                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                    refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError) as error:
                     # No fit on the checked lattice: these models keep the fit they have, and each certificate says the
                     # quadrature check that fit failed was never resolved, so the artifact never reads as a passed check.

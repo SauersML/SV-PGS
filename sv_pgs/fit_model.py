@@ -362,7 +362,7 @@ def fit(request: FitRequest) -> FittedModel:
             prior_digest=hashlib.sha256("\n".join(fitted.prior_digests).encode()).hexdigest(),
         ),
     )
-    result.warn_unconverged()
+    result.warn_endings()
     return result
 
 
