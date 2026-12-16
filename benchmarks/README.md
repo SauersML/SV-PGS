@@ -19,6 +19,23 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
+## Results
+
+Each experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it again.
+`results/README.md` explains the files.
+
+<!-- results -->
+| Question | Answer | Folder |
+|---|---|---|
+| How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
+| Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+| Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
+| Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
+<!-- /results -->
+
+## Where things are
+
 **In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
 against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
 and says where the plan can be read and which two hashes cannot be checked here.
