@@ -83,15 +83,18 @@ def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
-    """The form is asked on the free coefficients first and on all of them when an edge is released."""
+    """The form is asked on the free coefficients first and once more, on all of them, when an edge is released."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
     (point,) = banded([starts[0]])
     correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
-    few = correction.on(prior.coefficient_map[:, :2])
-    whole = correction.on(prior.coefficient_map)
+    form, asked = correction._form, []
+    correction._form = lambda directions: asked.append(directions.shape[1]) or form(directions)
+    few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
+    np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
+    assert asked == [2, prior.coefficient_map.shape[1]]
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:

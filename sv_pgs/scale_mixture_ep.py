@@ -2032,7 +2032,7 @@ class CurvatureCorrection:
         self.matrix = matrix
         self._mapping = mapping
         self._columns = columns
-        # E -> E'B_z E whole, asked again on the larger span when a view releases an edge.
+        # E -> E'B_z E whole, asked once more, on every direction, when a view releases an edge.
         self._form = form
         self._fixed = fixed_curvature
         # An orthonormal basis Q (x coordinates) of the directions solved so far, and B_z M Q.
@@ -2073,6 +2073,10 @@ class CurvatureCorrection:
             added = np.linalg.qr(added)[0]
             self._basis = added if self._basis is None else np.column_stack([self._basis, added])
             if self._form is not None:
+                if self._basis.shape[1] > added.shape[1]:
+                    # An edge was released, and more follow: every direction at once costs about what the next few would, since
+                    # the form's solve takes the columns' few independent ones.
+                    self._basis = np.eye(mapping.shape[1])
                 self._total = self._form(mapping @ self._basis)
             else:
                 assert columns is not None
