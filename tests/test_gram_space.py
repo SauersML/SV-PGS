@@ -236,11 +236,11 @@ def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
 
 
 def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
-    """The exact route's fit is the sample-space fit's model: no far field left out, its fixed points solved to the
+    """The exact route's fit is the sample-space fit's model: its fixed points solved to the
     fit's resolution, and its predictions those of the sample-space fit. The two reach their fixed points by different
     paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
     mean field has several modes they may settle in different ones, and their outer loops end at different gains."""
-    assert exact_fit.certificate.far_field[0] == 0.0 and exact_fit.certificate.budget_unresolved[0] == 0
+    assert exact_fit.certificate.budget_unresolved[0] == 0
     assert exact_fit.certificate.mean_move[0] <= exact_fit.certificate.draw_tolerance[0]
     sample, exact = _held_out_predictions([sample_fit, exact_fit], statistics, store)
     print("exact route: remaining gains", sample_fit.certificate.remaining_gain[0], exact_fit.certificate.remaining_gain[0], "prediction correlation", np.corrcoef(sample, exact)[0, 1])
@@ -254,7 +254,7 @@ def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path
     (sample_fit, exact_fit), statistics, store, _genetic = _fits(tmp_path, 256)
     assert statistics.ld.block_count == 2
     _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
+    assert sample_fit.certificate.budget_unresolved[0] == 0
 
 
 @pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node

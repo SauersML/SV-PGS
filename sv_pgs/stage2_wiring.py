@@ -302,7 +302,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         never_tried=np.zeros(1, dtype=np.int64),
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
-        far_field=np.zeros(1),
     )
     return _ModelFit(
         scoring=scoring,

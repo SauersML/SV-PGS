@@ -288,9 +288,6 @@ class FitCertificate:
     never_tried: I64Array
     refused_releases: I64Array
     fell: F64Array
-    # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
-    # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
-    far_field: F64Array
 
 
 @dataclass(frozen=True)
@@ -1976,14 +1973,13 @@ class _GramMeanField(_FullDataMeanField):
         self._last_residual_square, self._last_rounding = residual_square, rounding
         return value, rounding
 
-    def far_field(self, model: int, mean: F64Array | None = None) -> float:
-        """The far field the fit left out: none, since the refinement corrects it from the samples. ``GramBand.far_field_ratio``
-        at this state (E beta_g^2 = mbar_g^2 + its members' variances), what the band alone would leave out, is logged."""
-        grouped = self._grouped(self.mean[:, model] if mean is None else mean)
+    def log_far_field(self, model: int, mean: F64Array) -> None:
+        """Logs what the band alone would leave out (``GramBand.far_field_ratio`` at E beta_g^2 = mbar_g^2 + its members'
+        variances). The fit leaves nothing out: the refinement corrects the far field from the samples."""
+        grouped = self._grouped(mean)
         spread = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
         ratio = self.band.far_field_ratio(grouped * grouped + spread, float(self.noise[model]))
         log(f"gram space: the band alone would leave out a far field of ratio {ratio:.3g}; corrected by {self.refinements} refinement rounds")
-        return 0.0
 
 
 def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
@@ -2208,10 +2204,9 @@ def _searched_fit(
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
     noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
-    far_field = np.zeros(model_count)
     if gram_route:
-        far_field = np.array([fixed_points.far_field(model, mixture.mean[:, model]) for model in range(model_count)])
-        log(f"gram space: far-field variance ratio {', '.join(f'{value:.3g}' for value in far_field)} (chance LD beyond the band, per unit noise)")
+        for model in range(model_count):
+            fixed_points.log_far_field(model, mixture.mean[:, model])
     withheld = np.where(restored, np.nan, 1.0)
     digests = np.stack([
         state_digest(
@@ -2267,7 +2262,6 @@ def _searched_fit(
             never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
-            far_field=far_field,
         ),
     )
 
