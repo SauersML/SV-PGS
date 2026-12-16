@@ -18,7 +18,7 @@ every trait's held-out people. People are matched across runs by research id, an
 any run puts them in one family (``union_clusters``). Every trait's gain is read from the same resamples, so the
 correlation R of the traits' gains (shared people, correlated outcomes) is read from them too.
 
-The analysis was fixed before any combined value was computed (~/svpgs-watch/JOURNAL.txt, 2026-10-22). The unit is one
+The analysis was fixed on 2026-10-22, before any combined value was computed. The unit is one
 test per trait on all its held-out people. It was amended at 17:40 PDT that day (benchmarks/bench_real/SV_GAIN_PRESPEC.txt),
 when only aou-wl15 (LDL) had been scored, to the primary below. It weights LDL, the one result seen, the most.
 - Primary (amended): the common relative gain g, the gains regressed on the arms' mean partial r^2 through the origin
@@ -121,8 +121,7 @@ class PairedTrait:
 
 
 def shown(count: int) -> str:
-    """A count as a table may show it: 1 to 39 as <40 (the user's rule for All of Us counts, stricter than All of Us's
-    own 1 to 20)."""
+    """A count as a table may show it: 1 to 39 as <40 (stricter than All of Us's own rule, 1 to 20)."""
     return "<40" if 1 <= count < 40 else str(count)
 
 
