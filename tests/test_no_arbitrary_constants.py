@@ -171,7 +171,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotype_measurement.py', 'level_posterior'): ('definitional', frozenset({3, 4}), "a person's four summary entries; the split information's three distinct entries"),
     ('phenotype_measurement.py', '_GOLDEN'): ('math', frozenset({3.0, 5.0}), 'golden-section ratio (3 - sqrt 5) / 2'),
     ('phenotype_measurement.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
-    ('phenotype_measurement.py', '_Model.__init__'): ('math', frozenset({12.0}), 'variance of a uniform rounding error on a width-delta grid, delta^2 / 12 (Sheppard)'),
     ('progress.py', 'elapsed'): ('unit', frozenset({60}), 'seconds per minute and minutes per hour'),
     ('annotation_design.py', '_SPLINE_DEGREE'): ('math', frozenset({3}), "the cubic spline: the lowest degree whose integral of f''^2 is finite with f'' continuous, and whose roughness penalty's null space is exactly the linear functions (Wahba 1990, section 1.3)"),
     ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),

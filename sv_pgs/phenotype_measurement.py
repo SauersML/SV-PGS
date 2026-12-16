@@ -15,11 +15,15 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
   engine's own one-class prior (``scale_mixture_ep``). A gross error (a typo, a unit confusion) is
   downweighted by the density, not cut at a hand-set range.
 
-The lattice starts at the recording resolution's variance. Recorded values are rounded to a resolution delta (the
-smallest gap between distinct recorded values), so the rounded-data likelihood convolves the noise with the
-rounding error, of variance ((y / m)^(lambda - 1) c delta)^2 / 12 on the transformed scale, c the reading's derivative in its
-recorded value (1 for a reading that is one; an eGFR is computed from recorded creatinine): no smaller noise variance
-is resolvable. The lattice reaches the largest squared within-person deviation, past it by its own width,
+The lattice starts where the readings' rounding ends. Recorded values are rounded to a resolution delta (the smallest
+gap between distinct recorded values), on the transformed scale to a width w = (y / m)^(lambda - 1) |c| delta, c the
+reading's derivative in its recorded value (1 for a reading that is one; an eGFR is computed from recorded creatinine).
+A rounded reading's likelihood is a probability, so together their densities are at most prod 1 / w. The smallest noise
+variance is therefore the mean of w^2 over 2 pi: at its peak a normal of that variance has density 1 over w's root mean
+square, which is at least w's geometric mean. A smaller one takes equal rounded readings for exact repeats, and
+gains without limit from them: from the smallest w a wrong lambda could win. (The geometric mean would hold the bound
+too, but where many readings sit at the lowest recordable value they are the equal ones, and the widest.)
+The lattice reaches the largest squared within-person deviation, past it by its own width,
 and its spacing is halved until its quadrature in t meets the evidence tolerance. The extent past the largest
 deviation is generous, not derived.
 
@@ -802,7 +806,7 @@ def _density_prior(nodes: F64Array, top: float, occasion_count: int) -> ScaleMix
         annotation_groups=(),
         nodes=nodes,
         floor=float(nodes[0]),
-        top=min(top, float(nodes[-1])),
+        top=float(np.clip(top, nodes[0], nodes[-1])),
     )
 
 
@@ -850,7 +854,7 @@ class _Model:
         self.exponent = exponent
         self.working_bytes = working_bytes
         self.transformed, log_jacobian = box_cox(occasions.values, exponent)
-        self.resolution_variance = float(np.min(np.square(np.exp(log_jacobian) * occasions.slopes * occasions.resolution))) / 12.0
+        self.resolution_variance = float(np.mean(np.square(np.exp(log_jacobian) * occasions.slopes * occasions.resolution))) / (2.0 * np.pi)
         self.first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
         self.relative_tolerance = person_tolerance(occasions.person_count)
         # Everyone's last trapezoid rule, the start of the next E-step (None: none yet).
@@ -885,7 +889,7 @@ class _Model:
         top = float(np.log(max(largest, self.resolution_variance)))
         spacing = spacing_bound(float(occasions.values.shape[0]), EVIDENCE_TOLERANCE)
         extent = max(top + (top - floor), floor + (ROUGHNESS_ORDER + 1) * spacing)
-        nodes = np.arange(floor, extent + spacing, spacing)
+        nodes = np.arange(floor + 0.5 * spacing, extent + spacing, spacing)  # midpoints: halved, they stay above the floor
         _check_lattice(nodes.shape[0], nodes.shape[0], self.working_bytes)
         prior = _density_prior(nodes, top, occasions.values.shape[0])
         # J / (J - 1) over the repeated occasions only: a singleton's J - 1 is 0, and it has no deviation to scale.

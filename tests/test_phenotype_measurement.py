@@ -34,7 +34,7 @@ from sv_pgs.phenotype_measurement import (
     level_posterior,
     person_tolerance,
 )
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density, spacing_bound
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density, halved_lattice, spacing_bound
 from tests.oracles import fit_at_exponent, level_posterior_at
 from tests.phenotype_bounds import rounding_gamma, sampling_bound, variance_component_standard_errors
 
@@ -559,6 +559,32 @@ def test_gross_errors_are_downweighted_by_the_learned_density():
     np.testing.assert_array_less(without_sd[affected], np.abs(gaussian_mean[affected] - without_mean[affected]))
 
 
+def test_equal_rounded_readings_do_not_choose_the_transform():
+    """Whole-number readings, normal as they are, with one gross error. A lattice from the smallest rounding variance let a
+    density with a spike there win the log transform by its people's equal readings."""
+    generator = np.random.default_rng(3)
+    person_index = np.repeat(np.arange(300), 8)
+    noise = generator.normal(size=2400) * np.exp(generator.normal(np.log(7.0), 0.4, 2400))
+    values = np.maximum(np.round(75.0 + generator.normal(0.0, 9.0, 300)[person_index] + noise), 20.0)
+    values[0] *= 10.0
+    evidence = {}
+    for exponent in (1.0, 0.0):
+        model = _Model(_as_recorded(person_index, values, np.ones((2400, 1))), exponent, WORKING_BYTES)
+        start = model.start()
+        prior, grid = start.prior, start.prior.log_variance_grid
+        widths = np.exp(box_cox(values, exponent)[1])
+        for lattice in (grid, halved_lattice(prior, start.hyperparameters)[0].log_variance_grid):
+            assert -0.5 * (np.log(2.0 * np.pi) + lattice[0]) <= -np.mean(np.log(widths))  # the densities' bound, a reading
+        # From a density with a tenth of its mass at the lowest variances.
+        bump = -0.5 * np.square((grid - grid[0]) / (2.0 * (grid[1] - grid[0])))
+        log_masses = class_log_density(prior, start.hyperparameters.coefficients)[0]
+        spiked = np.logaddexp(np.log(0.9) + log_masses, np.log(0.1) + bump - logsumexp(bump))
+        coefficients = np.linalg.lstsq(prior.coefficient_map[: prior.grid_size], spiked - spiked.mean(), rcond=None)[0]
+        state, expectation, _certified = model.converge(model._with_density(start, coefficients, np.zeros(1)), np.zeros(1))
+        evidence[exponent] = model.evidence(state, expectation)
+    assert evidence[1.0] > evidence[0.0] + EVIDENCE_TOLERANCE
+
+
 def test_a_computed_reading_carries_its_recorded_values_resolution_through_its_derivative() -> None:
     # eGFR-like readings, a power of a value recorded to 0.01 times a term in a continuous age: the readings differ in
     # every digit, but the noise they resolve is the recorded rounding times the reading's derivative (§3.2).
@@ -570,10 +596,9 @@ def test_a_computed_reading_carries_its_recorded_values_resolution_through_its_d
         person_index=person_index, values=values, design=np.ones((values.size, 1)), recorded=recorded, slopes=-1.2 * values / recorded
     )
     assert occasions.resolution == pytest.approx(0.01)
-    # At the log transform m + m log(y / m), m the geometric mean, a reading's rounding is m |dy/dx| delta / y =
-    # 1.2 m delta / x, smallest at the largest x.
-    centre = np.exp(np.mean(np.log(values)))
-    assert _Model(occasions, 0.0, WORKING_BYTES).resolution_variance == pytest.approx(np.square(1.2 * centre * 0.01 / recorded.max()) / 12.0)
+    # At the log transform m + m log(y / m), m the geometric mean, a reading's rounding is m |dy/dx| delta / y = 1.2 m delta / x.
+    widths = 1.2 * np.exp(np.mean(np.log(values))) * 0.01 / recorded
+    assert _Model(occasions, 0.0, WORKING_BYTES).resolution_variance == pytest.approx(np.mean(np.square(widths)) / (2.0 * np.pi))
 
 
 def test_readings_a_rounding_apart_are_one_reading_for_the_recording_resolution() -> None:
