@@ -308,12 +308,16 @@ def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() ->
     models = dual_solve.DualModels(weights, variances, covariates)
     chosen = np.array([124, 28, 85, 3])
     sites = dual_solve.ResolvedSites({0: chosen}, {0: np.ones(chosen.size)}, {0: np.zeros(chosen.size)})
-    designs = dual_solve.resolved_design(source, models, sites)
+    prior_mean = np.random.default_rng(16).standard_normal((genotypes.shape[1], 2))
+    count = dual_solve.PassCount()
+    designs, image = dual_solve.resolved_design(source, models, sites, prior_mean, count)
+    assert count.passes == 1
+    np.testing.assert_allclose(image, genotypes @ prior_mean, rtol=1e-12)
     _projector, design, _precision, _operator = _dense(genotypes, covariates, weights, variances, 0)
     np.testing.assert_allclose(designs[0], design[:, chosen], rtol=0.0, atol=genotypes.shape[0] * EPS * np.abs(design).max())
     repeated = dual_solve.ResolvedSites({0: np.array([3, 3])}, {0: np.ones(2)}, {0: np.zeros(2)})
     with pytest.raises(ValueError, match="distinct"):
-        dual_solve.resolved_design(source, models, repeated)
+        dual_solve.resolved_design(source, models, repeated, prior_mean, count)
 
 class _CodeTileSource:
     """A GenotypeBlockSource over code_products.CodeBlockTile tiles, as the store source streams them."""
@@ -983,39 +987,30 @@ def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_ite
     assert passes[1] <= passes[0], passes
 
 
-def test_an_unfinished_iterate_leaves_the_same_factor_and_reads_the_store_twice_less() -> None:
-    """``finish`` False (the mean-field route's iterate): over a cold iterate and a warm one at nearby sites, the factor
-    ``posterior_solve`` reads gives the same answers, certificates and duals, bit for bit, as the finished iterate's;
-    the only reads not made are the finish's; and the mean and its pieces, which only the finish forms, are unset
-    rather than left at an older iterate's."""
+def test_an_iterate_with_no_shift_solves_for_the_factor_alone() -> None:
+    """No ``site_shift`` (the mean-field route): over a cold iterate and a warm one at nearby sites, ``posterior_solve``
+    meets its certificate against the dense inverse; only the resolved sites' columns are solved, none where no site is
+    resolved; and the mean and its pieces are unset rather than left at an older iterate's."""
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(57)
-    rng = np.random.default_rng(58)
-    right = rng.standard_normal((genotypes.shape[1], 5))
-    runs = []
-    for finish in (True, False):
-        gaussian = dual_solve.DualGaussian(
-            source=DenseDualSource(genotypes, bounds), training=training, targets=response, offsets=offsets, covariates=covariates,
-            grams=_grams(bounds, True), probe_count=2, seed=7,
-        )
-        answers = []
-        for sites in (precision, precision * (1.0 + 1e-3)):
-            gaussian.iterate(
-                site_precision=sites, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)),
-                probe_residual_ratio=np.sqrt(EPS), indefinite_core=True, finish=finish,
-            )
-            for model in range(MODEL_COUNT):
-                solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
-                answers.append((solved, certificate, gaussian.last_posterior_duals.copy()))
-        runs.append((gaussian, answers, [label for label, _columns, _error in gaussian.count.records]))
-    (finished, finished_answers, finished_reads), (unfinished, unfinished_answers, unfinished_reads) = runs
-    for finished_answer, unfinished_answer in zip(finished_answers, unfinished_answers, strict=True):
-        for finished_value, unfinished_value in zip(finished_answer, unfinished_answer, strict=True):
-            np.testing.assert_array_equal(unfinished_value, finished_value)
-    assert finished_reads.count("finish") == 2 and "finish" not in unfinished_reads
-    assert [label for label in finished_reads if label != "finish"] == unfinished_reads
-    assert finished.mean is not None and len(finished.bulk_solves) == MODEL_COUNT
-    assert unfinished.mean is None and unfinished.genetic_image is None and unfinished.alpha is None
-    assert unfinished.linear_predictor is None and unfinished.bulk_solves == []
+    right = np.random.default_rng(58).standard_normal((genotypes.shape[1], 5))
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=training, targets=response, offsets=offsets, covariates=covariates,
+        grams=_grams(bounds, True), probe_count=0, seed=7,
+    )
+    # Every site far above its column's square: none is a spike, and none is resolved.
+    for sites in (precision, precision * (1.0 + 1e-3), np.full(precision.shape, 1e3 * float(np.max(gaussian.unit_squares / noise)))):
+        reads = gaussian.count.passes
+        gaussian.iterate(site_precision=sites, noise_variance=noise, probe_residual_ratio=np.sqrt(EPS), indefinite_core=True)
+        assert (gaussian.count.passes == reads) == (gaussian.resolved_count == 0)
+        for model in range(MODEL_COUNT):
+            posterior_precision = _dense_gaussian(genotypes, covariates, training, noise, sites, shift, response, offsets, model)[0]
+            solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
+            error = solved - np.linalg.solve(posterior_precision, right)
+            assert np.all(certificate <= 1e-6)
+            assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= 1e-6 * (1.0 + 1e-3))
+    assert gaussian.resolved_count == 0
+    assert gaussian.mean is None and gaussian.genetic_image is None and gaussian.alpha is None
+    assert gaussian.linear_predictor is None and gaussian.bulk_solves == []
 
 
 def test_a_single_models_complement_is_the_per_column_one() -> None:

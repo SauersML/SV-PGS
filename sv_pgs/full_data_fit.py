@@ -2011,14 +2011,13 @@ class _FullDataMeanField:
         if moved:
             self.sites[model] = state.sites
             self._install_metric()
-        precision, shift, noise = self.site_precision.copy(), self.site_shift.copy(), self.noise.copy()
+        precision, noise = self.site_precision.copy(), self.noise.copy()
         omega = self.member_squares[:, model] / state.noise
         live = state.variance > 0.0
         with np.errstate(divide="ignore"):
             precision[:, model] = np.where(live, 1.0 / np.where(live, state.variance, 1.0), np.inf) - omega
-            shift[:, model] = np.where(live, state.mean / np.where(live, state.variance, 1.0) - state.shift, 0.0)
         noise[model] = state.noise
-        self._iterate(precision, shift, noise)
+        self._iterate(precision, noise)
         self._solver_version[model] = state.version
         if moved:
             self.sites[model] = current
@@ -2479,29 +2478,25 @@ class _FullDataMeanField:
                     "extrapolated to go: unresolved"
                 )
 
-    def _iterate(self, site_precision: F64Array, site_shift: F64Array, noise: F64Array) -> None:
-        """The dual solver at q's precision and mean: sites tau = 1/v - omega and nu = m/v - h per member (identity
-        ties), whose Gaussian has precision diag(tau) + Xp'Xp / sigma^2 = R and mean m. Only its factor is read (the
-        fixed points' responses, ``posterior_solve``), so the solve stops there (``DualGaussian.iterate``'s ``finish``):
-        the dual solver's own mean, its image and its refresh's variance pieces were two more reads at every call,
-        one of them as wide as the resolved sites, that nothing of the route reads (q's mean is the oracle's)."""
+    def _iterate(self, site_precision: F64Array, noise: F64Array) -> None:
+        """The dual solver's factor at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian
+        has precision diag(tau) + Xp'Xp / sigma^2 = R. The fixed points' responses read it (``posterior_solve``); q's
+        mean is the oracle's, so the solver is given no shift and solves for none."""
         # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (``MemberSplit``).
-        group_precision, group_shift = group_sites(self.ties, site_precision, site_shift, algebraic=True)
+        group_precision = np.column_stack([MemberSplit(self.ties, column, algebraic=True).group_precision for column in site_precision.T])
         self._sync()
         started, passes = time.perf_counter(), self.gaussian.count.passes
         certificate = self.gaussian.iterate(
-            site_precision=group_precision, site_shift=group_shift, noise_variance=noise,
-            error_bound=np.full(self.model_count, np.sqrt(1.0 / self.draw_count)), probe_residual_ratio=_HALF_PRECISION,
+            site_precision=group_precision, noise_variance=noise, probe_residual_ratio=_HALF_PRECISION,
             # q's sites: a scale-mixture member's variance can exceed 1 / omega (its tau is then negative), so R is a
             # linear response's precision, symmetric and nonsingular, and not always a Gaussian's (``mean_field``'s
             # dense route solves the same system by a symmetric indefinite factorization).
-            indefinite_core=True, finish=False,
+            indefinite_core=True,
         )
-        # The factor's own line (no other names it): its reads, and the solve's width, the models' mean columns and the
-        # resolved sites', which sets each read's cost.
+        # The factor's own line (no other names it): its reads, and the resolved sites, whose number sets each read's cost.
         timing(
             "dual_iterate", time.perf_counter() - started, iterations=certificate.iterations, restarts=certificate.restarts,
-            passes=self.gaussian.count.passes - passes, columns=self.model_count + self.gaussian.resolved_count,
+            passes=self.gaussian.count.passes - passes, columns=self.gaussian.resolved_count,
         )
         self.version += 1
         self._solver_version[:] = self.version
@@ -2566,7 +2561,7 @@ class _FullDataMeanField:
         if entry is None:
             return [None] * self.model_count
         try:
-            self._iterate(self.site_precision, self.site_shift, self.noise)
+            self._iterate(self.site_precision, self.noise)
         except (np.linalg.LinAlgError, MemoryError) as error:
             # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
             # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
@@ -2687,7 +2682,7 @@ class _FullDataMeanField:
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
         if np.any(restored):
-            self._iterate(self.site_precision, self.site_shift, self.noise)
+            self._iterate(self.site_precision, self.noise)
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -3269,7 +3264,7 @@ def fit_full_data(
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, state in enumerate(oracle.best_state):
                     oracle._restore_state(state, model)
-                oracle._iterate(oracle.site_precision, oracle.site_shift, oracle.noise)
+                oracle._iterate(oracle.site_precision, oracle.noise)
                 return oracle, _ended_fits(oracle, 0.5 / draw_count)
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
@@ -3810,7 +3805,7 @@ def _mode_mixture(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
                 f"without settling: {len(means[model])} components, unresolved"
             )
-    main._iterate(main.site_precision, main.site_shift, main.noise)
+    main._iterate(main.site_precision, main.noise)
     main._panel_grams.clear()
     counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
