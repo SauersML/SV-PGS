@@ -135,8 +135,6 @@ fills {arm} and {trait}): its completed fit's and its partial's (a FIT_ARMS run'
 its own."""
 STARTS = ("warm_start_models", "mode_seed_models")
 """The run config's keys that name saved models a fit starts from: a round's own, never taken from a base's config."""
-MEAN_FIELD = "product_mixture"
-"""The draw law of a saved mean-field model, the only kind ``_warm_seeds`` starts a fit from (model.json's draw_laws)."""
 NULL_EFFECT = 1e-12
 """A saved model whose coefficients' mean |b| (``effect_scale``) is below this is a collapsed null: EB fitted no genetic
 signal. The asthma and CKD seeds aou-ws6 and aou-wk7 had 2.8e-21 and 5.4e-18, and both arms warm-started from them
@@ -619,7 +617,7 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
     """Where ``arm``'s fit of ``trait`` starts: ("warm", the first of its warm_from runs' saved models that
     ``workspace_pipeline._warm_seeds`` can take, and how many there are) or ("cold", why each run gives none). A model
     qualifies in a run whose store record has the key of the store this run keeps (``store``: the same store has the
-    same sites, which _warm_seeds requires) where its model.json lists a mean-field draw law and is of the commit's
+    same sites, which _warm_seeds requires) where its model.json is of the commit's
     ``model_format`` (artifact.MODEL_FORMAT, the only one load_model reads). The job ranks every model
     that qualifies (``_seed_rank``: the same arm's reliabilities, the same problem, an accepted fit, the newer), so with
     several it may take another than the one named. ("refused", why) where any model that qualifies is a collapsed null
@@ -651,8 +649,6 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
                 reasons.append(f"{folder}/model.json unreadable")
             elif shown.get("format") != model_format:
                 reasons.append(f"{folder} is a {shown.get('format')!r} model, not {model_format!r}")
-            elif MEAN_FIELD not in shown.get("draw_laws", ()):
-                reasons.append(f"{folder} holds no mean-field model")
             else:
                 if folder not in scales:
                     try:

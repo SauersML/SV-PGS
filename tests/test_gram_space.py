@@ -152,7 +152,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     sample_seconds, gram_seconds = pass_costs(band, source, np)
     assert sample_seconds > 0.0 and gram_seconds > 0.0
     fits = [
-        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
+        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic
@@ -245,7 +245,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
             log_variance_offset=None, budget=_budget(), work_dir=tmp_path / route, seed=3,
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert all(acceptance(models[route])["accepted"] for route in models)
+    assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)

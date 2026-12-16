@@ -115,7 +115,7 @@ from sv_pgs.cohort import (
     read_predicted_ancestry,
     resolve_cohort_rows,
 )
-from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
+from sv_pgs.artifact import NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
@@ -182,7 +182,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 7, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "fit": 9, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -3540,16 +3540,21 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                 raise ValueError(f"model record {record_path} names different models from its directory.")
             # The artifact is the source of the verdict.
             # Refresh it in cohort order so a swapped record cannot quarantine the wrong trait or certify a bad fit.
-            record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
+            record.update(models=list(fitted.model_names), acceptance=acceptance(fitted.certificate, fitted.refusals),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
-            record[CERTIFICATE_STATUS] = [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])]
-            record["fit_key"] = key
+            record.update(_endings(fitted), fit_key=key)
             if expected_offsets is not None:
                 record["offset_digests"] = expected_offsets
             if record != json.loads(record_path.read_text(encoding="utf-8")):
                 _write_json(record_path, record)
             del fitted
+
+
+def _endings(fitted: Any) -> dict[str, list[Any]]:
+    """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
+    criterion, its penalty weights and how many were never tried."""
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
 def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
@@ -3588,14 +3593,14 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
 
 def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
     """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
-    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    sites (``sites``); the log says why another starts no fit."""
     found: dict[str, Mapping[str, Any]] = {}
     for pattern in patterns:
         for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
             try:
                 metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                    raise ValueError("another store's sites, or no mean-field model")
+                if metadata["provenance"]["sites_digest"] != sites:
+                    raise ValueError("another store's sites")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
                 continue
@@ -3611,7 +3616,7 @@ def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
     """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
     ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
-    that indexes this store's sites and holds a mean-field model, in path order, and of each its model of this model's
+    that indexes this store's sites, in path order, and of each its model of this model's
     name where its fit trained on this model's training people alone (``_seed_compatible``), read whole (an unreadable
     one is skipped and logged). The patterns name both arms' models, and the arms share their training people, so the
     two arms' fits get the same starts."""
@@ -3637,8 +3642,7 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
 def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[Seed | None, ...] | None:
     """Each of ``request``'s models' seed (``warm_seeds``) from the saved models ``WorkspaceConfig.warm_start_models``
     names for this ``arm``, or None where none is configured: per trait, every saved model the patterns match that
-    indexes this store's sites (``artifact.sites_digest``, which ``warm_start`` maps rows by) and holds a mean-field
-    model, ranked by ``_seed_rank`` from its ``model.json`` alone. A model takes the best one that holds a model of its
+    indexes this store's sites (``artifact.sites_digest``, which ``warm_start`` maps rows by), ranked by ``_seed_rank`` from its ``model.json`` alone. A model takes the best one that holds a model of its
     own name (the same trait and fold) and whose fit trained on this model's training people alone
     (``_seed_compatible``), read whole; a model with no such seed starts cold. A pattern that names an arm in place of
     ``{arm}`` seeds this arm from that one (with_sv from snv_indel: the shared records' effects, the structural records'
@@ -3693,7 +3697,7 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
         "arms": {
             arm: {
                 "models": sum(len(record["models"]) for record in by_trait.values()),
-                "outer_criterion_met": sum(sum(record[CERTIFICATE_STATUS]) for record in by_trait.values()),
+                "outer_criterion_met": sum(sum(record["outer_criterion_met"]) for record in by_trait.values()),
                 "refusals": sum(len(record["refusals"]) for record in by_trait.values()),
                 "uncertified": [trait_name for trait_name, record in by_trait.items() if not record["acceptance"]["accepted"]],
             }
@@ -3802,11 +3806,11 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                             # Each checkpointed model's share of its group's time, by its index among the cohort's models.
                             "completed_fold_timings": [timing for timing in timings if timing["model_index"] in models],
                             "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
-                            CERTIFICATE_STATUS: [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])],
+                            **_endings(fitted),
                             "refusals": [str(refusal) for refusal in fitted.refusals],
                             # model_acceptance's verdict, recorded when the fit ends so the summary names an uncertified
                             # trait at once and the score step leaves out an unscorable one before reading the store.
-                            "acceptance": acceptance(fitted),
+                            "acceptance": acceptance(fitted.certificate, fitted.refusals),
                         },
                     )
                 _remove_own(work, directory)
@@ -4392,9 +4396,9 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     law holds each member's log u_j = o_j + d_j' theta (its unit offset and every annotation smooth at the fitted
     coefficients) and its class's lattice masses log pi_ck on the nodes t_k (``draw_laws.ProductMixtureDraws``), so the
     prior beta_j ~ sum_k pi_ck N(0, u_j e^t_k) has variance u_j sum_k pi_ck e^t_k and expected |beta_j|
-    sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit's default (mean-field)
-    inference saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws,
-    which hold no prior: the full-data fit's EP inference."""
+    sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit
+    saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws, which hold
+    no prior."""
     law = scoring.posterior_draws
     if not hasattr(law, "log_density"):
         return None

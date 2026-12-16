@@ -25,6 +25,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from tests.oracles import normal_law
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60
@@ -50,7 +51,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
     for field in dataclasses.fields(FitCertificate):
         kind = str(field.type)
         if kind == "tuple[str, ...]":
-            values[field.name] = ("model 1: no damped EP pass keeps the full-data precision positive definite",)
+            values[field.name] = ("model 1: the test refuses it",)
         elif kind.startswith("tuple["):
             values[field.name] = tuple(generator.normal(size=model + 1) for model in range(model_count))
         elif kind == "int":
@@ -63,7 +64,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.ones(model_count, dtype=bool), unresolved=np.zeros(model_count, dtype=np.int64),
                   budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
-                  far_field=np.zeros(model_count), far_field_scale=np.zeros(model_count), far_field_scale_error=np.zeros(model_count))
+                  far_field=np.zeros(model_count))
     return FitCertificate(**values)
 
 
@@ -111,7 +112,7 @@ class _StubDriver:
                     signed_means=means,
                     signed_scales=scales,
                     coefficients=coefficients,
-                    posterior_draws=coefficients[:, None] + generator.normal(scale=np.abs(coefficients).mean(), size=(store.n_variants, _DRAWS)),
+                    posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
                     covariate_covariance=np.zeros((alpha.size, alpha.size)),
@@ -247,7 +248,7 @@ def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_pa
     assert "certified" not in model.certificate and "certified" not in model.fit_counts
     np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
     save_model(tmp_path / "model", model)
-    assert "certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["certificate_terms"]
+    assert "certificate/certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["arrays"]
 
 
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
