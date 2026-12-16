@@ -543,7 +543,7 @@ class CodeBlockTile:
         if values.ndim != 2 or values.shape[0] != self._sample_count:
             raise ValueError(f"left must be [{self._sample_count}, K]")
         if self._host is not None:
-            return values
+            return np.ascontiguousarray(values)
         padded = self._padded_rows(values, samples)
         column_sums = values.sum(axis=0)
         digit_count = operand_digits_for(values, relative_error, xp)
