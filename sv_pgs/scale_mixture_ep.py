@@ -4522,6 +4522,11 @@ def hyper_step(
     # The weights, evidence and check before a band move (below), until the check after it has judged it.
     band: tuple[F64Array, _Evidence, _Stationarity] | None = None
     recheck_structure = False
+    # The highest V the search was certified to have reached. V is read again at a place it moved to, and a second reading can
+    # lie below the first by more than their errors: judged from the last reading alone, moves can then all rise while the
+    # search goes round. A move has to rise above this too, and V is bounded, so the search ends. Two readings that agree
+    # within their errors never come to this: the second one's upper bound is above it.
+    reached = -np.inf
     while not released:
         interior = (weights > lower) & (weights < upper)
         check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance)
@@ -4535,6 +4540,8 @@ def hyper_step(
                 break
             band = None
         moved = check.better
+        if moved is not None and not moved[1].value - moved[1].error > reached + tolerance:
+            break
         structural_retry = False
         if moved is None and check.gain <= tolerance:
             if not recheck_structure:
@@ -4575,13 +4582,15 @@ def hyper_step(
                 # The gain's lower bound (both values at their certified bounds, as ``_stationarity``'s better side) must
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
                 # gain per move bounds the number of moves by V's range, so the search ends.
-                if trial is not None and trial.value - trial.error > evidence.value + evidence.error + tolerance:
+                least = -np.inf if trial is None else trial.value - trial.error
+                before = max(evidence.value + evidence.error, reached)
+                if least > before + tolerance:
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and trial is not None and trial.value - trial.error > evidence.value + evidence.error:
+                if step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4589,6 +4598,7 @@ def hyper_step(
         if moved is None:
             break
         weights, evidence = moved
+        reached = max(reached, evidence.value - evidence.error)
         if check.better is None and not structural_retry:
             recheck_structure = True
             continue

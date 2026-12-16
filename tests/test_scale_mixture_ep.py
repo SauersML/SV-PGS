@@ -2274,6 +2274,41 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
             gc.enable()
 
 
+def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch):
+    """V reads 1 where a move arrives and 0 when the place is read again, so every move between two places is a certain rise
+    over the last reading. The search ends all the same, with the weights' gain as it was measured."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    count, size = len(prior.smoothing_blocks), start.coefficients.size
+    here, checks = np.zeros(count), []
+
+    def reading(value):
+        return engine._Evidence(
+            value=value, laplace_value=value, error=0.01, gradient=np.zeros(count), coefficients=start.coefficients, responses=np.zeros((size, count)),
+            penalized_value=value, newton_decrement=0.0, magnitude=1.0, precision=np.eye(size), inner_decrement=0.0,
+            effective_degrees=np.ones(count), penalty_sizes=np.ones(count),
+        )
+
+    def stationarity(view, weights, *arguments):
+        checks.append(weights.copy())
+        assert len(checks) < 20, "the search goes round"
+        towards = 0.5 if np.array_equal(weights, here) else -0.5
+        return engine._Stationarity(
+            gradient=np.full(count, towards), error=np.zeros(count), curvature=np.eye(count), steps=np.ones(count), folds=np.zeros(count),
+            gain=1.0, better=None,
+        )
+
+    monkeypatch.setattr(engine, "_smoothing_bounds", lambda *arguments: [(-2.0, 2.0)] * count)
+    monkeypatch.setattr(engine, "_maximize_evidence", lambda *arguments: (here.copy(), start.coefficients, reading(0.0)))
+    monkeypatch.setattr(engine, "_stationarity", stationarity)
+    monkeypatch.setattr(engine, "_best_certified", lambda *arguments: reading(1.0))
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
+    monkeypatch.setattr(engine, "_corrected", lambda *arguments: reading(0.0))
+    step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert len(checks) == 2 and step.stationarity_gain == 1.0
+    np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
+
+
 @pytest.mark.parametrize("fault", ["zero radius", "nan radius", "quadratic", "weights quadratic", "gradient", "spectrum", "proposal", "trial gradient", "boundary", "resolution"])
 def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault):
     """A numeric fault returns an uncertified model with its reason. The oracle's last point is returned, including the
