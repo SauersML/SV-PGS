@@ -308,13 +308,14 @@ def joined_families(old_ids: Sequence[str], old_families: np.ndarray, new_ids: S
 def new_people_rows(run, trait_index: int, new_ids: Sequence[str], exclude: frozenset[str] = frozenset()) -> dict[str, np.ndarray]:
     """One trait's new people (research ids) with an outcome and PCs, outside the cohort and unrelated to its fit rows."""
     from sv_pgs.cohort import AncestryPcs, ResearchId, build_cohort, kinship_components, read_kinship_pairs, read_predicted_ancestry
-    from sv_pgs.workspace_pipeline import _read_cohort, _read_table, trait_table
+    from sv_pgs.output_tables import read_table
+    from sv_pgs.workspace_pipeline import _read_cohort, trait_table
 
     cohort = _read_cohort(run)
     name = cohort.trait_names[trait_index]
     phenotypes = run.output("phenotypes")
     metadata = json.loads((phenotypes / f"{name}.tsv.metadata.json").read_text(encoding="utf-8"))
-    table = trait_table(_read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
+    table = trait_table(read_table(phenotypes / f"{name}.tsv"), metadata["covariate_columns"])
     ancestry = AncestryPcs.read(run.config.ancestry)
     labels = read_predicted_ancestry(run.config.ancestry)
     in_cohort = set(cohort.research_ids)

@@ -151,9 +151,7 @@ coupling to the block before, each at most the cap wide."""
 
 def _cap_limits(store: DosageStore, candidates: I64Array, training_columns: I64Array, covariate_count: int, budget: ComputeBudget) -> tuple[int, int]:
     """The largest cap the memory allows, and the largest chromosome's candidate count in cap steps (``_block_cap``)."""
-    sample_groups = np.full(store.n_samples, -1, dtype=np.int64)
-    sample_groups[training_columns] = 0
-    memory_cap = stage0_block_cap(budget, build_sample_layout(sample_groups), covariate_count + 1)
+    memory_cap = stage0_block_cap(budget, build_sample_layout(training_columns, store.n_samples), covariate_count + 1)
     chromosome_of_row = np.searchsorted(np.asarray(store.chromosome_starts), candidates, side="right") - 1
     largest = int(np.bincount(chromosome_of_row).max())
     return memory_cap, -(-largest // BLOCK_CAP_STEP) * BLOCK_CAP_STEP
@@ -623,8 +621,8 @@ def _fit_group(
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
     targets, the devices and Stage 0's version; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
-    caller that did not digest the store) keys this call's products to it alone.
+    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a caller that did not
+    digest the store) keys this call's products to it alone.
 
     A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
     fit it would have been: continued from its best state alone, without the outer loop's own (its refused releases, step

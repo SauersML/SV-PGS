@@ -1,4 +1,5 @@
 """Reject inputs that would silently change a model's likelihood or study folds."""
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -6,7 +7,7 @@ import pytest
 
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.workspace_pipeline import WorkspaceConfig
+from sv_pgs.workspace_pipeline import CONFIG_VALUES, WorkspaceConfig
 from tests.test_workspace_pipeline import BUDGET, workspace
 
 
@@ -56,3 +57,12 @@ def test_chromosome_aliases_cannot_duplicate_a_chromosome(workspace):
     synthetic, _client = workspace
     with pytest.raises(ValueError, match="each store chromosome once"):
         WorkspaceConfig.from_mapping(synthetic.raw | {"chromosomes": ["chr21", "chr021"]})
+
+
+def test_every_key_of_a_run_config_is_checked():
+    """A key is in ``CONFIG_VALUES`` once, or ``from_mapping`` treats it by name; the two popped sidecars become one field."""
+    checked = [key for *_check, keys in CONFIG_VALUES for key in keys]
+    fields = {field.name for field in dataclasses.fields(WorkspaceConfig)}
+    assert len(checked) == len(set(checked))
+    assert set(checked) - fields == {"strata_directory", "bubble_split"}
+    assert fields - set(checked) == {"imputed_halves", "popped", "direct_sv", "panel", "fit_region", "fit_regions", "test_fold"}

@@ -215,6 +215,33 @@ def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path,
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.parametrize("fault", ["two variants exchanged", "one code off by one"])
+def test_cuda_codes_that_arrive_wrong_end_the_read_that_brings_them(tmp_path: Path, monkeypatch, fault: str) -> None:
+    """Not the first read only: here the ledger refuses the resident set at first and the codes stream, healthy, before
+    a wrong copy fills the set that every later read would take."""
+    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    source, signed, _means, _scales = _source(tmp_path / "store", "cuda")
+    tile_of, row = source._tile, 1 if fault == "one code off by one" else 0
+
+    def faulty(block_index: int, slot: int) -> CodeBlockTile:
+        codes = source._signed[slot]
+        if block_index == 1 and row:
+            codes[1, 7] += 1 if signed[44, 7] < 127 else -1
+        elif block_index == 1:
+            codes[:2] = codes[1::-1].copy()
+        return tile_of(block_index, slot)
+
+    admit = source._admit_resident
+    monkeypatch.setattr(source, "_admit_resident", lambda: False)
+    assert len(list(source.iter_tiles())) == len(BLOCK_ROWS) and source._resident is None
+    monkeypatch.setattr(source, "_admit_resident", admit)
+    monkeypatch.setattr(source, "_tile", faulty)
+    with pytest.raises(RuntimeError, match=f"block 1: .* {1 if row else 2} of its 6 variants .* store row {BLOCK_ROWS[1][row]}[.]"):
+        source.fill()
+    assert not source.resident_complete
+
+
+@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
 def test_cuda_resident_codes_evicted_mid_read_stream_the_blocks_left(tmp_path: Path) -> None:
     # The resident codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read
     # from the store, the image is the same, and the next read admits the set again.

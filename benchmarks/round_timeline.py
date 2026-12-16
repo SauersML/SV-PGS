@@ -68,12 +68,12 @@ GROUP_PHASES = ("stage0", "far_field", "summary_band")
 """The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
-CURVATURE_PHASES = ("dual_iterate", "response_solve", "response_products")
+CURVATURE_PHASES = ("curvature_form", "dual_iterate", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
 iterate, the response's posterior solves and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "eb_iteration", "eb", "device_sweep", *CURVATURE_PHASES)
-"""The engine's phases, which belong inside the fit step; the resident fill, the streamed store reads and the device
-sweeps' busy shares are the device route's, so a CPU run has none."""
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
+"""The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
+route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_filter")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's filter (``fit_filter``)."""
 KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "file_digest", "genotype_file_fingerprint")
@@ -292,7 +292,6 @@ def run_fixture(directory: Path) -> str:
     from tests.oracles import fit_at_exponent
     from tests.test_workspace_pipeline import (
         BUDGET,
-        DIRECT_SV_NULL,
         _FakeBigQuery,
         _omop_rows,
         _persons,
@@ -303,7 +302,7 @@ def run_fixture(directory: Path) -> str:
     synthetic = _write_inputs(Path(directory) / "inputs")
     client = _FakeBigQuery(*_omop_rows(_persons()))
     raw = dict(
-        synthetic.raw, cross_fit=False, direct_sv={**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern},
+        synthetic.raw, cross_fit=False, direct_sv={"gatksv_calls": synthetic.gatksv_pattern},
         panel={"primary_fold": 0, "weights": {name: 1.0 for name in synthetic.raw["diseases"] + synthetic.raw["traits"]}},
     )
     config = WorkspaceConfig.from_mapping(raw)

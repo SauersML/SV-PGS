@@ -34,13 +34,13 @@ CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")
 MEMORY = re.compile(r"mem ([0-9.]+)/([0-9.]+) GiB")
 DISK = re.compile(r"disk r ([0-9.]+) w ([0-9.]+) MiB/s")
 NET = re.compile(r"net rx ([0-9.]+) tx ([0-9.]+) MiB/s")
-REPEATED = ("mean_field_solve", "eb_iteration", "device_sweep", "score_batch", "store_read", "dual_iterate", "response_solve", "response_products")
+REPEATED = ("mean_field_solve", "residual_check", "eb_iteration", "score_batch", "store_read", "dual_iterate", "response_solve", "response_products")
 """Phases a run has many of: summarized after the timeline (listed in it with --all)."""
 SHOWN_EXTRAS = (
     "sweeps", "per_sweep", "solve", "other", "load", "predict", "gb", "ld_gb", "genotype_pass", "blocks", "parts", "files", "columns",
-    "models", "rounds", "launches", "sampled", "codes", "state", "iterations", "restarts", "passes", "solves", "warm",
+    "models", "rounds", "codes", "state", "iterations", "restarts", "passes", "solves", "warm",
 )
-"""The timing lines' extras the report shows (with each ``gpu<i>`` busy share): durations, sizes and counts of the run's
+"""The timing lines' extras the report shows: durations, sizes and counts of the run's
 own work, never of people, where a read's codes came from (``codes``: the store, or Stage 0's kept codes), and a
 pipeline step's state (``workspace_pipeline._run_step``: reused, computed, part or failed)."""
 FRAMES_SHOWN = 4
@@ -204,7 +204,7 @@ def _usage(profile: Profile, start: float, end: float) -> dict:
 
 
 def _extras(phase: Phase) -> str:
-    shown = [(name, value) for name, value in phase.extra.items() if name in SHOWN_EXTRAS or re.fullmatch(r"gpu\d+", name)]
+    shown = [(name, value) for name, value in phase.extra.items() if name in SHOWN_EXTRAS]
     return " ".join(f"{name}={value}" for name, value in shown)
 
 
@@ -235,7 +235,7 @@ def _repeated(profile: Profile) -> list:
         seconds = [phase.seconds for phase in phases]
         medians = []
         for extra in sorted({key for phase in phases for key in phase.extra}):
-            if extra not in SHOWN_EXTRAS and not re.fullmatch(r"gpu\d+", extra):
+            if extra not in SHOWN_EXTRAS:
                 continue
             values = []
             for phase in phases:

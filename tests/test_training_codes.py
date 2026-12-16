@@ -360,7 +360,7 @@ def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -
         return ShardedDualSource(shards, plan_blocks((0, 1), [3, 3], 10), [(0, 3), (3, 6)], 10, np)
 
     shards = [Shard(True), Shard(True)]
-    assert sharded(shards).fill() and [shard.thread for shard in shards] == ["stage2-fill-0", "stage2-fill-1"]
+    assert sharded(shards).fill() and all(shard.thread.startswith("stage2-fill") for shard in shards) and shards[0].thread != shards[1].thread
     barrier.reset()
     assert not sharded([Shard(True), Shard(False)]).fill()
     barrier.reset()
@@ -473,11 +473,11 @@ def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_res
     assert from_store.fill()
     cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store-digest")
     codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
+    # ``_source`` reads the store itself, for the means: both sources are made before no read is allowed.
+    fresh, restarted = _source(store, "cuda", None, codes, cache), _source(store, "cuda", None, None, cache)
     monkeypatch.setattr(store, "read_codes", _no_read)
-    fresh = _source(store, "cuda", None, codes, cache)
     assert fresh.fill() and fresh._origin == "stage0"
     assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
-    restarted = _source(store, "cuda", None, None, cache)
     assert restarted.fill() and restarted._origin == "units"
     for source in (fresh, restarted):
         for held, read in zip(source._resident, from_store._resident, strict=True):
