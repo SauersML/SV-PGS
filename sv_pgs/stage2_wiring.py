@@ -926,7 +926,7 @@ def _fit_group(
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                     inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
-                    start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
+                    start_noise=fit.main_noise, start_mean=fit.member_mean,
                     mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
             return fit
@@ -977,7 +977,7 @@ def _fit_group(
                     # [sim] the refit from the prior repeated the whole nested search, 50 minutes of the fit, to reach the
                     # state the first fit had.
                     refit = solve(
-                        moved, starts=moved_hyperparameters, start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
+                        moved, starts=moved_hyperparameters, start_noise=fit.main_noise, start_mean=fit.member_mean,
                         mixture_start=fit.mixture_start(),
                     )
                 except (FloatingPointError, np.linalg.LinAlgError) as error:
