@@ -299,9 +299,9 @@ class FitCertificate:
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
-    # search's solves that ended at their derived work budgets, and one where the empirical Bayes spent its allowance
-    # of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's solve is in ``unresolved`` only,
-    # since the state returned is one whose own solve converged);
+    # search's solves that ended unresolved, one where it tried all its orders without settling, and one where the
+    # empirical Bayes spent its allowance of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's
+    # solve is in ``unresolved`` only, since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
     # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
     # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
@@ -1527,75 +1527,6 @@ class _PassBudget(Exception):
     """A second-start solve used the first start's count of passes without converging: abandoned, not refused."""
 
 
-def noise_floor(squares: F64Array, smallest_variance: F64Array, residual_dimension: float, entry_noise: float) -> float:
-    """A lower bound on every noise variance a mean-field ascent reaches from ``entry_noise``, or 0 where none follows.
-
-    The noise update is sigma^2 = (RSS + sum_j a_j v_j) / n' (a_j = ||x_j||^2, n' the residual dimension), and each
-    member's variance under its q_j is at least its smallest conditional variance, v_j >= 1 / (1/V_j + a_j / s) with V_j
-    its prior's smallest lattice variance and s the noise its sweep used. So the next noise is at least h(s) =
-    (1/n') sum_j a_j V_j s / (s + a_j V_j): increasing in s, with h(s)/s decreasing from p_+ / n' (p_+ the members with
-    a_j V_j > 0) to 0. Where p_+ > n', h has one positive fixed point s*, and s >= s* gives h(s) >= s*, s < s* gives
-    h(s) > s: every noise the ascent reaches is at least min(entry_noise, s*). Where p_+ <= n' the bound is 0 (the
-    likelihood alone keeps the noise from zero there, through the least-squares residual, which this bound does not
-    form). s* is found by bisection on log s to float64 resolution."""
-    weights = np.asarray(squares, dtype=np.float64) * np.asarray(smallest_variance, dtype=np.float64)
-    weights = weights[weights > 0.0]
-    dimension = float(residual_dimension)
-    if weights.shape[0] <= dimension:
-        return 0.0
-
-    def excess(log_noise: float) -> float:
-        return float(np.sum(weights / (np.exp(log_noise) + weights))) - dimension
-
-    # sum_j w_j / (s + w_j) falls from p_+ > n' to 0, and each term is at most W / (s + W) (W the largest w): at
-    # s = W (p_+ - n') / n' the sum is at most p_+ W / (s + W) = n', so the root lies at or below it.
-    high = float(np.log(float(np.max(weights)) * (weights.shape[0] - dimension) / dimension))
-    low = high
-    while excess(low) <= 0.0:
-        low -= 1.0
-    while high - low > _EPSILON * max(abs(high), 1.0):
-        middle = 0.5 * (low + high)
-        if excess(middle) > 0.0:
-            low = middle
-        else:
-            high = middle
-    return min(float(entry_noise), float(np.exp(low)))
-
-
-def elbo_ceiling(residual_dimension: float, floor: float) -> float:
-    """An upper bound on the ELBO at every noise >= ``floor``: ELBO <= log p(y | sigma^2) <= -(n'/2) log(2 pi sigma^2),
-    the Gaussian density of the projected residual at zero residual (the prior integrates to one); inf at floor 0."""
-    return -0.5 * float(residual_dimension) * float(np.log(2.0 * np.pi * floor)) if floor > 0.0 else np.inf
-
-
-@dataclass
-class SweepBudget:
-    """The work budget of a coordinate-ascent solve, derived from its problem: every iteration that does not end the
-    loop raises the ELBO by more than min(rho_k, tolerance) (a sweep's gain above its rounding rho_k, else the noise
-    update's gain above the tolerance, which the next ELBO includes), and every ELBO the loop reaches is at most the
-    ceiling C (``noise_floor``, ``elbo_ceiling``). So after the first sweep's ELBO E_1 the loop can take at most
-    (C - E_1) / min_k min(rho_k, tolerance) more iterations; one past that contradicts the bound, and the loop ends
-    unresolved there rather than run on. Where no ceiling is derived (C = inf) there is no finite budget, and the count
-    of iterations is what the solve reports."""
-
-    ceiling: float
-    tolerance: float
-    first: float | None = None
-    step: float = np.inf
-    iterations: int = 0
-
-    def exhausted(self, elbo: float, rounding: float) -> bool:
-        """Counts one iteration at ELBO ``elbo`` with rounding ``rounding``; True once the count passes the budget."""
-        self.iterations += 1
-        if self.first is None:
-            self.first = float(elbo)
-            return False
-        self.step = min(self.step, float(rounding), self.tolerance)
-        if not np.isfinite(self.ceiling) or not self.step > 0.0:
-            return False
-        return self.iterations - 1 > (self.ceiling - self.first) / self.step
-
-
 @dataclass(eq=False)
 class _ModelState:
     """One model's q and its scalars: the snapshot the oracle keeps of a model (a candidate fixed point, the best state,
@@ -1751,7 +1682,7 @@ class _FullDataMeanField:
         self.refreshes = 0
         self.reweights = 0
         self.passes = 0
-        # Each model's own passes over the store (its sweeps and its predictor-variance reads): a solve's work budget
+        # Each model's own passes over the store (its sweeps and its predictor-variance reads): a solve's pass budget
         # counts its model's, whichever other models' sweeps share its launches (``_solve_models``).
         self.model_passes = np.zeros(model_count, dtype=np.int64)
         # Where the panel route's members live (``device_sweep.SweepLayout``), built at the first device sweep; False
@@ -1764,7 +1695,7 @@ class _FullDataMeanField:
         self._solver_version = np.zeros(model_count, dtype=np.int64)
         self.undecided_blocks = 0
         self.information: list = []
-        # Solves that ended at their derived work budget (``SweepBudget``), per model, with their reasons in refusals.
+        # Per model, 1 once its allowance is spent, and the band route's solves whose far field did not settle (reasons in refusals).
         self.unresolved = np.zeros(model_count, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
@@ -2354,21 +2285,11 @@ class _FullDataMeanField:
         summands = 2 * self.prior.variant_count + int(self.training_counts[model])
         return value, (self.prior.grid_size + 1 + summands) * _EPSILON * (abs(residual_term) + fit_term + sizes)
 
-    def _sweep_budget(self, model: int, hyperparameters: MixtureHyperparameters) -> SweepBudget:
-        """This solve's work budget (``SweepBudget``): the ELBO ceiling at the noise floor from the prior's smallest
-        lattice variance per member at these hyperparameters; a binary model's ELBO bounds the Bernoulli log likelihood
-        of its labels, a log probability, so its ceiling is 0."""
-        if self.sites[model] is not None:
-            return SweepBudget(ceiling=0.0, tolerance=0.5 / self.draw_count)
-        smallest = np.exp(log_scale(self.prior, hyperparameters.coefficients) + float(np.min(self.prior.log_variance_grid)))
-        floor = noise_floor(self.member_squares[:, model], smallest, float(self.residual_dimension[model]), float(self.noise[model]))
-        return SweepBudget(ceiling=elbo_ceiling(float(self.residual_dimension[model]), floor), tolerance=0.5 / self.draw_count)
-
     def _solve_model(self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None = None) -> None:
         """Sweeps at the current noise, the noise moving to its stationary value between them, until the sweeps'
-        measured remainder (the geometric extrapolation of the last two gains) plus the noise's
-        pending gain is within the tolerance, or the solve's derived work budget (``SweepBudget``) is spent, which
-        raises ``FloatingPointError`` (the trial is refused, counted in ``unresolved``, and never reported solved).
+        measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is within the
+        tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth more
+        than the tolerance, and the ELBO is bounded, so the sweeps end.
         ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent."""
         solve = self._solve_steps(model, hyperparameters, pass_budget)
         swept = None
@@ -2429,7 +2350,6 @@ class _FullDataMeanField:
         previous_gain: float | None = None
         pending_noise: float | None = None
         passes_at_entry = int(self.model_passes[model])
-        budget = self._sweep_budget(model, hyperparameters)
         started = time.perf_counter()
         sweeps = 0
 
@@ -2490,14 +2410,6 @@ class _FullDataMeanField:
                 self._reweight(model, updated)
                 elbo = value + site_gain
                 gain = previous_gain = None
-            if budget.exhausted(value, rounding):
-                self.unresolved[model] += 1
-                done("unresolved")
-                raise FloatingPointError(
-                    f"model {model}: the mean-field solve spent its derived work budget ({budget.iterations} iterations against the ELBO "
-                    f"ceiling {budget.ceiling:.6g} from {budget.first:.6g} in steps of at least {budget.step:.3g}) with {remaining:.3g} nats "
-                    "extrapolated to go: unresolved"
-                )
 
     def _iterate(self, site_precision: F64Array, site_shift: F64Array, noise: F64Array) -> None:
         """The dual solver at q's precision and mean: sites tau = 1/v - omega and nu = m/v - h per member (identity
