@@ -59,15 +59,14 @@ from sv_pgs.tie_members import TieGroups
 
 @dataclass(frozen=True)
 class EvidenceCorrection:
-    """C in nats and its slopes: per effect in w_j, in b_j and in log P_j, and in the rows' weights at fixed P where they were given. ``levels`` holds l per window and ``shares`` the windows' d_b, both where C is stationary.
-    ``one_solution`` says whether I + diag(v) O is positive definite, without which ELBO + C is no evidence."""
+    """C in nats and its slopes: per effect in w_j, in b_j and in log P_j, and in the rows' weights at fixed P where they were given.
+    ``levels`` holds l per window and ``shares`` the windows' d_b, both where C is stationary."""
 
     value: float
     by_within: F64Array
     by_between: F64Array
     by_log_precision: F64Array
     by_weight: F64Array | None
-    one_solution: bool
     levels: tuple[F64Array, ...]
     shares: F64Array
 
@@ -242,8 +241,8 @@ def evidence_correction(
 
     A window finds its own l at a given a_b: l_j -> 1 + b_j e_j / (l_j t_j) is a descent direction, halved until the value
     falls. The d_b are found by substitution, all scaled to a secant step in their sum d. Each stops where its second-order
-    distance from the stationary value is within the tolerance. All is taken in correlation form (``_factored``):
-    e_j = -E_jj + |L^-1 E_j|^2.
+    distance from the stationary value is within the tolerance; until then the windows are solved no closer than d is known, and at
+    least four times closer in each round. All is taken in correlation form (``_factored``): e_j = -E_jj + |L^-1 E_j|^2.
 
     ``start``, the correction at an earlier point, saves rounds and does not change the answer: a window has one stationary l. With
     r = b / (l t) < 1 the second derivative in log l is at least (1 - r) [(1 + r) / 2 + e r] on the diagonal plus a positive
@@ -256,8 +255,9 @@ def evidence_correction(
     else:
         levels, effective = [array_module.asarray(level) for level in start.levels], start.shares.copy()
 
-    def solved(position: int, scale: float) -> tuple[float, float, F64Array, F64Array]:
-        """(1/2 [sum_j (l_j - 1 - log l_j) - log|I + E|], d_b, e, e / t) of one window at a_b = ``scale``, its l in ``levels``."""
+    def solved(position: int, scale: float, allowed: float) -> tuple[float, float, F64Array, F64Array]:
+        """(1/2 [sum_j (l_j - 1 - log l_j) - log|I + E|], d_b, e, e / t) of one window at a_b = ``scale``, its l, which ``levels``
+        then holds, within ``allowed`` / count nats of the least."""
         rows, gram = held.rows(position), held.gram(position)
         on = array_module.arange(gram.shape[0])
         # To half precision: 1 / P itself is the limit of a flat prior.
@@ -284,27 +284,25 @@ def evidence_correction(
                 level = 1.0 + between[rows] * relative / level
             else:
                 level = 0.5 * (level + at)
-            if float(array_module.sum((0.5 * (level - at)) ** 2 / at)) <= tolerance / count:
-                levels[position] = at
+            if float(array_module.sum((0.5 * (level - at)) ** 2 / at)) <= allowed / count:
+                levels[position] = at if allowed <= tolerance else level
                 return best, own, _to_host(excess), _to_host(relative)
-
-    def single(position: int, scale: float) -> bool:
-        rows = held.rows(position)
-        whole = bool(array_module.all(levels[position] == 1.0))
-        return whole or _factored(held.gram(position), within[rows] + between[rows], scale, array_module)[2] is not None
 
     rows_left = _Rows(residual_dimension, weights)
     before: tuple[float, float] | None = None
+    allowed = np.inf
     while True:
         total = float(counted @ effective)
         open_share, fall, shared = rows_left.at(total)
         scales = math.exp(open_share) / (1.0 - effective / residual_dimension)
-        values, shares, excesses, relatives = zip(*_side_by_side(held, working_bytes, solved, scales))
+        values, shares, excesses, relatives = zip(*_side_by_side(held, working_bytes, solved, scales, np.full(count, allowed)))
         updated = np.array(shares)
         # At the d_b it was formed with, the value is off by n' (da / 2a)^2 or less.
         moved = float(counted @ (updated - effective))
-        if residual_dimension * (0.5 * float(np.sum(np.abs(updated - effective))) * fall) ** 2 <= tolerance:
+        left = residual_dimension * (0.5 * float(np.sum(np.abs(updated - effective))) * fall) ** 2
+        if max(left, allowed) <= tolerance:
             break
+        allowed = max(tolerance, min(left, 0.25 * allowed))
         # As a function of d the sum of the new d_b falls, by at most -d dlog A / dd: what is left of d - sum has a slope between 1
         # and 1 more than that, the secant's within it. Never more than half the way to n', which d stays below.
         slope = 1.0 if before is None or total == before[0] else (before[1] - moved) / (total - before[0])
@@ -321,7 +319,7 @@ def evidence_correction(
         by_log_precision[rows] += 0.5 * times * excess
     return EvidenceCorrection(
         value=float(counted @ np.array(values)) + 0.5 * remaining, by_within=by_within, by_between=by_between,
-        by_log_precision=by_log_precision, by_weight=rows_left.slope(total), one_solution=all(_side_by_side(held, working_bytes, single, scales)),
+        by_log_precision=by_log_precision, by_weight=rows_left.slope(total),
         levels=kept, shares=effective,
     )
 

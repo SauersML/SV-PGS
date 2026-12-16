@@ -3009,7 +3009,6 @@ class _FullDataMeanField:
         point = FixedPoint(
             cavity=cavity, posterior=posterior, mean=mean, precision_norm=norm, effective_effects=float(self.effective[model]),
             restore=restore, evidence_offset=offset, evidence_term=evidence_term,
-            one_solution=state.correction is None or state.correction.one_solution,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point

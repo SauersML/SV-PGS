@@ -4821,8 +4821,6 @@ class FixedPoint:
     # ENSG00000274602.5 [real]). NaN where the oracle gives none (EP's fixed points): the path integral then.
     evidence_offset: float = np.nan
     evidence_term: EvidenceTerm | None = None
-    # Whether that evidence is a function of the hyperparameters alone here (``evidence.EvidenceCorrection.one_solution``).
-    one_solution: bool = True
 
     @property
     def followed(self) -> Cavity:
