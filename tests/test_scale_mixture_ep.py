@@ -2648,6 +2648,58 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
+@pytest.mark.parametrize("evidence", ["lower", "unknown"])
+def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evidence):
+    """The model of V at x promises 33 nats on another hill, where no trial has a certified value. The plan after its
+    refusal stays on x's own hill, which has nothing left to gain. The fit certifies there where the trial's penalized
+    evidence is below V at x, and ends uncertified with the promise in its remaining gain where nothing could judge it."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    here = initial_hyperparameters(prior)
+    size = here.coefficients.size
+    there = replace(here, coefficients=here.coefficients + 50.0 * np.eye(size)[0])
+    state = engine._State(
+        value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=1e-4, decrement=0.0, offset=0.0,
+    )
+    solved, own_hills = [], []
+
+    def at(coefficients, target):
+        return np.array_equal(coefficients, target.coefficients)
+
+    def fixed_points(hyperparameters):
+        (model,) = hyperparameters
+        solved.append(model.coefficients.copy())
+        offset = 0.0 if at(model.coefficients, here) else -1e6 if evidence == "lower" else np.nan
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=offset,
+        )]
+
+    def plan(*arguments, own_hill, **options):
+        own_hills.append(own_hill)
+        return engine.HyperStep(
+            hyperparameters=here if own_hill else there, evidence=0.0 if own_hill else 33.0, smoothing_gradient=0.0,
+            stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0, jumps=lambda: not own_hill,
+        )
+
+    def newton(view, weights, coefficients, *arguments):
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size),
+            total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda prior, trial, *arguments: state if at(trial.coefficients, here) else None)
+    monkeypatch.setattr(engine, "hyper_step", plan)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    (fit,) = fit_hyperparameters(prior, [here], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert own_hills == [False, True] and sum(at(coefficients, there) for coefficients in solved) == 1
+    assert at(fit.hyperparameters.coefficients, here) and at(solved[-1], here)
+    if evidence == "lower":
+        assert fit.certified and len(solved) == 3
+    else:
+        assert not fit.certified and fit.remaining_gain >= 33.0 and "another hill" in fit.refusal
+
+
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):
     """aou-m3f-y1 [real]: a release stood at a fixed point with no certified value, and its polish accepted six steps
     of "decrement inf indefinite, gain nan, state error inf" on the mode objective's own ratio while the radius grew
