@@ -685,6 +685,47 @@ def compact_mixtures(setting, found: dict) -> str:
     return "\n".join(lines)
 
 
+def same_data(rows: dict, earlier: dict) -> None:
+    now, then = rows["ridge"]["exact_evidence"], earlier["ridge"]["exact_evidence"]
+    if abs(now - then) > 1e-6 * abs(then):
+        raise ValueError(f"these are other data than the earlier run's: ridge's log evidence is {now:.6f} and was {then:.6f}")
+
+
+def learn(problem: Problem, family: LogNormalFamily, name: str, starts) -> tuple[dict, np.ndarray | None]:
+    """The prior at the higher of an evidence's optima from ``starts``, with the accuracy of the method's own means there."""
+    lower, upper = np.array(family.bounds).T
+    started, ends, notes = time.time(), [], []
+    for start in starts:
+        evidence = Evidence(problem, family, name)
+        try:
+            end = evidence.maximize(np.clip(start, lower, upper))
+            ends.append((evidence.value(end), len(ends), end, evidence.mean))
+            notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
+        except (ArithmeticError, np.linalg.LinAlgError) as error:
+            notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
+    row = {"from_two_starts": notes, "seconds": time.time() - started}
+    if not ends:
+        return row, None
+    own, _order, optimum, mean = max(ends)
+    return row | {**problem.summary(family.hyperparameters(optimum)), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean))}, optimum
+
+
+def added(problem: Problem, earlier: dict, sweeps: int, methods) -> dict:
+    """An earlier run's rows with those of further ``methods``, which start from its bound's and its corrected bound's priors
+    and are compared with the exact optimum it found."""
+    same_data(ridge(problem), earlier)
+    rows, family = dict(earlier), SHAPES[earlier["shape"]](problem)
+    starts, best = [np.array(rows[name]["parameters"]) for name in ("bound", "corrected") if "parameters" in rows.get(name, {})], np.array(rows["exact"]["parameters"])
+    for name in (name for name in methods if name not in rows):
+        rows[name], optimum = learn(problem, family, name, starts)
+        if optimum is not None:
+            rows[name] |= {"parameters": optimum.round(3).tolist(), **against_exact(problem, best, optimum, sweeps, family)}
+            gain, error = rows[name]["exact_evidence_less_best"]
+            if gain > max(NATS_LEFT, 4.0 * error):
+                rows["exact"] = {**rows["exact"], "NOT_THE_OPTIMUM": max(gain, rows["exact"].get("NOT_THE_OPTIMUM", 0.0))}
+    return rows
+
+
 def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dict | None = None, shape: str = "one", methods=("bound", "corrected", "ep"), total_sweeps: int | None = None,
                   learn_noise: bool = False) -> dict:
     """One data set: what each evidence learns, and what that costs against the exact evidence's own optimum. With an
@@ -696,28 +737,16 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
     starts = [np.append(start, np.log(0.9)) if learn_noise else start for start in family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0]))]
     optima, rows = {}, {"shape": shape, **({"truth": problem.summary(problem.true_density)} if hasattr(problem, "true_density") else {}), "linkage": linkage(problem), **ridge(problem)}
     if earlier is not None:
-        now, then = rows["ridge"]["exact_evidence"], earlier["ridge"]["exact_evidence"]
-        if abs(now - then) > 1e-6 * abs(then):
-            raise ValueError(f"these are other data than the earlier run's: ridge's log evidence is {now:.6f} and was {then:.6f}")
+        same_data(rows, earlier)
         for name in (name for name in methods if name in earlier):
             rows[name] = {key: earlier[name][key] for key in ("from_two_starts", "from_narrow_and_wide", "h2", "enrichment", "evenness", "own_evidence", "own_r2_slope", "own_error_by_block") if key in earlier[name]}
             if "parameters" in earlier[name]:
                 optima[name] = np.array(earlier[name]["parameters"])
     else:
         for name in methods:
-            started, ends, notes = time.time(), [], []
-            for start in ([optima[other] for other in ("bound", "corrected") if other in optima] if name == "modes" else starts):
-                evidence = Evidence(problem, family, name)
-                try:
-                    end = evidence.maximize(np.clip(start, lower, upper))
-                    ends.append((evidence.value(end), len(ends), end, evidence.mean))
-                    notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
-                except (ArithmeticError, np.linalg.LinAlgError) as error:
-                    notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
-            rows[name] = {"from_two_starts": notes, "seconds": time.time() - started}
-            if ends:
-                own, _order, optima[name], mean = max(ends)
-                rows[name] |= {**problem.summary(family.hyperparameters(optima[name])), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean))}
+            rows[name], optimum = learn(problem, family, name, [optima[other] for other in ("bound", "corrected") if other in optima] if name == "modes" else starts)
+            if optimum is not None:
+                optima[name] = optimum
     # The exact optimum, climbed from the corrected bound's; again from any other prior that turns out higher.
     start, climbs = optima.get("corrected", optima["bound"]), []
     truth = family.truth(problem.truth, problem.centres) if hasattr(problem, "true_density") and not learn_noise else None
@@ -896,8 +925,8 @@ def compact(setting, rows: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--part", choices=["fixed", "learned", "again", "mixture", "engine"], required=True)
-    parser.add_argument("--results", help="for ``again``, ``mixture`` and ``engine``: the log of a ``learned`` run with the same blocks and records")
+    parser.add_argument("--part", choices=["fixed", "learned", "again", "add", "mixture", "engine"], required=True)
+    parser.add_argument("--results", help="for ``again``, ``add``, ``mixture`` and ``engine``: the log of a ``learned`` run with the same blocks and records")
     parser.add_argument("--people", type=int, nargs="+", default=[100_000, 20_000])
     parser.add_argument("--blocks", type=int, default=32)
     parser.add_argument("--records", type=int, default=300)
@@ -952,6 +981,8 @@ def main() -> None:
                 setting, problem = tuple(rows["setting"]), problem_of(rows["setting"])
                 if arguments.part == "again":
                     show(setting, learned_prior(problem, arguments.sweeps, arguments.newton_steps, rows, rows.get("shape", "one"), arguments.evidences))
+                elif arguments.part == "add":
+                    show(setting, added(problem, rows, arguments.sweeps, arguments.evidences))
                 elif arguments.part == "mixture":
                     found = mixtures(problem, rows)
                     print("MIXTURE", json.dumps({"setting": setting, **found}, default=float), flush=True)

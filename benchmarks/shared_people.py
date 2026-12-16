@@ -132,7 +132,7 @@ def main() -> None:
         for job in as_completed([pool.submit(one, job) for job in jobs]):
             rows = job.result()
             found.append(rows)
-            print("RESULT", json.dumps(rows, default=float), flush=True)
+            print("PEOPLE", json.dumps(rows, default=float), flush=True)
             print(line(rows), flush=True)
             if len(found) % (len(jobs) // len(arguments.seeds)) == 0 and len(found) > len(jobs) // len(arguments.seeds):
                 print(table([rows for rows in found]), flush=True)
