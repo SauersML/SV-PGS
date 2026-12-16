@@ -202,16 +202,17 @@ class _WorkingModel:
         raw = state.curvature.on(basis)
         values, vectors = np.linalg.eigh(raw)
         self.resolution = _EPSILON * values.shape[0] * float(np.max(np.abs(values), initial=np.finfo(np.float64).tiny))
-        self.negative = vectors[:, values < -self.resolution] * np.sqrt(-values[values < -self.resolution])
+        negative = vectors[:, values < -self.resolution] * np.sqrt(-values[values < -self.resolution])
         self.null = basis.T @ prior.null_basis
         # The unpenalized directions have no prior to bound a step along a negative curvature: its magnitude does.
-        unbounded = self.null @ (self.null.T @ self.negative)
+        unbounded = self.null @ (self.null.T @ negative)
         self.curvature = (vectors * np.maximum(values, 0.0)) @ vectors.T + unbounded @ unbounded.T
+        # B is this curvature less the outer products of these columns.
+        self.excess = np.column_stack([negative, unbounded])
         self.linear = self.gradient + self.curvature @ self.origin
         self.constant = -float(self.gradient @ self.origin) - 0.5 * float(self.origin @ self.curvature @ self.origin)
         self.factors = [block.factor @ basis[block.coordinates] for block in prior.smoothing_blocks]
-        rows = [_penalized_rows(block.factor) @ basis[block.coordinates] for block in prior.smoothing_blocks]
-        self.rows = rows
+        self.rows = [_penalized_rows(block.factor) @ basis[block.coordinates] for block in prior.smoothing_blocks]
         self._reductions: dict[frozenset[int], _Reduction] = {}
         self.lower, self.upper = self._ranges(prior)
         self.start = np.clip(state.hyperparameters.log_smoothing, self.lower, np.where(np.isinf(state.hyperparameters.log_smoothing), np.inf, self.upper))
@@ -235,7 +236,8 @@ class _WorkingModel:
         for block, rows in zip(prior.smoothing_blocks, self.rows):
             sizes = np.square(np.linalg.svd(block.factor, compute_uv=False)[: rows.shape[0]])
             data = max(float(np.linalg.norm(rows @ self.curvature @ rows.T, 2)), floor)
-            ends.append((np.log(_HALF_PRECISION * data / sizes[-1]), np.log(data / (_HALF_PRECISION * sizes[0]))))
+            # A penalty whose spectrum spans more than 1 / eps resolves no weight whole: the ends then cross.
+            ends.append(sorted((np.log(_HALF_PRECISION * data / sizes[-1]), np.log(data / (_HALF_PRECISION * sizes[0])))))
         return np.array([end[0] for end in ends]), np.array([end[1] for end in ends])
 
     def _reduction(self, edges: frozenset[int]) -> _Reduction:
@@ -294,13 +296,13 @@ class _WorkingModel:
         return _Fit(value, gradient, coordinates, directions, shrinkage)
 
     def is_maximum(self, log_smoothing: F64Array, fit: _Fit) -> bool:
-        """Whether B + S, with B's negative curvature back, is positive definite: H - nn' is, for H positive definite,
-        exactly where n'H^-1 n has no eigenvalue at or above one."""
-        if not self.negative.shape[1]:
+        """Whether B + S itself is positive definite: H - nn' is, for H positive definite, exactly where n'H^-1 n has no
+        eigenvalue at or above one."""
+        if not self.excess.shape[1]:
             return True
         reduction = self._reduction(frozenset(int(position) for position in np.flatnonzero(np.isinf(log_smoothing))))
         inverse = (fit.directions * fit.shrinkage) @ fit.directions.T + reduction.unpenalized
-        return bool(np.linalg.eigvalsh(self.negative.T @ inverse @ self.negative)[-1] < 1.0)
+        return bool(np.linalg.eigvalsh(self.excess.T @ inverse @ self.excess)[-1] < 1.0)
 
     def ascend(self, start: F64Array, tolerance: float) -> tuple[F64Array, _Fit, float]:
         """V's maximum over the finite weights of ``start`` inside their ranges, and the gain left there where V is

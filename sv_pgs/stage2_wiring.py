@@ -1016,7 +1016,7 @@ def _fit_group(
 
         # ``inference``'s fixed points: the mean-field route by default until the EP route (with its double loop, which
         # passes the wiring store EP refused 59 of 65 calls on) is measured on bench-sim.
-        # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
+        # The quadrature at the fitted state (``tilted_moments.lattice_check``): the start lattice is
         # derived from the start's single-variant likelihoods only. Each model whose check passes is finished from the fit
         # as it stands; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
         # models are fitted again on the lattice moved for them, and those are checked there.

@@ -1,6 +1,6 @@
 """Stage 2: each model fitted on the full data, and its scoring models.
 
-Two fixed points serve ``scale_mixture_ep.fit_hyperparameters`` here: the mean-field product of ``mean_field`` on
+Two fixed points serve ``empirical_bayes.fit_hyperparameters`` here: the mean-field product of ``mean_field`` on
 the streamed design (``_FullDataMeanField``, ``fit_full_data(inference="mean_field")``: the public route's, since
 EP's oracle refused 59 of 65 calls on the wiring store, "the EP refreshes' updates line up with no contraction",
 2026-09-21) and EP as this docstring describes below (``inference="ep"``).
@@ -10,11 +10,11 @@ its mean is exact on the full-data operator and certified in the posterior metri
 eliminated exactly, so EP is unclipped. Every cavity comes from q's certified marginal variances
 (``marginal_variances``, leave-block-out). Block-Jacobi variances are block conditionals: their
 cavity-precision errors reach p99 28-58% at production, and they appear nowhere here.
-The variant side, from tilted moments to the prior's empirical Bayes, is ``scale_mixture_ep``.
+The variant side is ``scale_mixture_ep`` (the prior), ``tilted_moments`` and ``empirical_bayes``.
 
 The fit starts from the prior itself (moment-matched sites) at a start that splits each trait's residual variance
 into genetic and noise parts by Haseman-Elston moments of Stage 0's statistics (``moment_starts``), so the start's
-genetic variance never exceeds the phenotypic. ``scale_mixture_ep.fit_hyperparameters`` then alternates two steps.
+genetic variance never exceeds the phenotypic. ``empirical_bayes.fit_hyperparameters`` then alternates two steps.
 1. The EP fixed point at the current hyperparameters (``_FullDataFixedPoints``):
    a. Refresh: solve the mean at the current sites and compute the certified marginal variances z and the
       cavities (P = 1/z - tau). Negative sites are halved while the global precision is not positive definite or a
@@ -34,11 +34,9 @@ genetic variance never exceeds the phenotypic. ``scale_mixture_ep.fit_hyperparam
       (rho = sqrt of the move ratio), and the damping 1/(1 + rho) sends it to zero. It runs until the frozen move
       is below p_eff / K. Then comes the noise update sigma^2 = RSS / (n - k - gamma), with
       gamma = p - sum_j tau_j z_j (``noise_variance``), and the loop returns to (a).
-2. The outer step at that fixed point: the weights by the B-evidence (``hyper_step``), and x by Newton on the
-   total curvature B + S, accepted by the natural monotonicity test, with a trust region where B + S is
-   indefinite. It is never the plain EP-EM step, which diverges where (A + S)^-1 (B + S) exceeds 2 and has no
-   maximum to move to where A + S is indefinite.
-The fit ends when every model's Newton-B decrement plus its weights' remaining gain is at most 1/(2K).
+2. The outer step at that fixed point: the penalty weights and x together, to the maximum of the evidence's quadratic
+   model there, accepted on the evidence's realized change (``empirical_bayes``).
+The fit ends when every model's step has at most 1/(2K) nats left to gain.
 
 A binary model (``binary_likelihood``) runs on the mean-field route only: its likelihood is the Polya-Gamma bound,
 which at fixed sites is the weighted Gaussian problem with W = diag(omega), working response z = kappa / omega and unit
@@ -136,7 +134,7 @@ _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The sweeps a model's empirical Bayes may spend over the stages of one ``fit_full_data`` (the nested search's base and
 annotated stages, or a continuation's one) before it ends where it is (``_FullDataMeanField.pass_allowance``): the
-outer loop's own stopping rule has no bound on its work, and a fit that walks outside every basin walks on (chr22 T2D's
+outer loop's own stopping rule has no bound on its work, and a fit that keeps gaining goes on (chr22 T2D's
 fit of three models spent 10,252 sweeps [real], where the chr22 fits that certified spent 85-400). A model that has
 spent it is refused every new trial, so the loop ends uncertified by its own rules, and the fit returns its best-ELBO
 state with its certificate's outer criterion unmet. The round's empirical Bayes has 75 minutes on its slowest arm at
@@ -551,7 +549,7 @@ def _posterior(
     error in the posterior metric, and -(Sigma o Sigma) W by the leave-block-out map. ``ensure`` puts the dual
     solver back at this refresh's sites before it is asked (a later trial may have moved it). ``starts`` (held across
     fixed points by the oracle) warm-starts each solve from the last solve's duals for the same directions
-    (``scale_mixture_ep.solve_key``): the certified CG stops on its own certificate from any start, so this is exact,
+    (``prior_curvature.solve_key``): the certified CG stops on its own certificate from any start, so this is exact,
     and at nearby fixed points it starts close to the answer."""
     solve = gaussian.bulk_solves[model]
     reached: list[float] = []
@@ -759,7 +757,7 @@ class _NoDefinitePass(NoFixedPoint):
 
 
 class _FullDataFixedPoints:
-    """``scale_mixture_ep.FixedPoints`` on the full data: each model's certified EP fixed point at its
+    """``empirical_bayes.FixedPoints`` on the full data: each model's certified EP fixed point at its
     hyperparameters, with its noise variance stationary, warm from the previous call (the module docstring's step 1)."""
 
     def __init__(
@@ -1647,7 +1645,7 @@ class _FullDataMeanField:
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
 
-    """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route (``mean_field``): each model's product
+    """``empirical_bayes.FixedPoints`` on the full data by the mean-field route (``mean_field``): each model's product
     q = prod_j q_j by coordinate ascent on the ELBO, one pass over the streamed LD blocks per sweep, with the noise
     stationary between sweeps; the same fixed point, ELBO, certificate and draws as the dense route, on a design the
     store streams.
@@ -2547,7 +2545,7 @@ class _FullDataMeanField:
 
         A model at a fixed point this oracle returned for it, asked at the same hyperparameters, keeps that point
         unsolved while other models are solved: the outer loop of a joint fit asks every model at each call, a model
-        whose fit has ended or that waits included (``scale_mixture_ep.fit_hyperparameters``). Restoring an accepted
+        whose fit has ended or that waits included (``empirical_bayes.fit_hyperparameters``). Restoring an accepted
         point after a refused trial restores its held record too; the trial's record cannot make that accepted point
         look unsolved. Both the state identity and the hyperparameters must match: another state's basin at the same
         hyperparameters is not interchangeable. A call where every model is so solves them all, as before: the outer
@@ -2556,8 +2554,8 @@ class _FullDataMeanField:
 
         A model whose passes have reached its ``pass_allowance`` (``EB_PASSES``) is refused every trial after this
         oracle's first call (None, as a trial with no fixed point), and is solved again only at the point it holds: the
-        outer loop halves, polishes and plans once more against refusals that cost no sweep, then returns the model
-        uncertified (``scale_mixture_ep.fit_hyperparameters``), and the fit returns its best-ELBO state
+        outer loop shortens its step against refusals that cost no sweep, then returns the model
+        uncertified (``empirical_bayes.fit_hyperparameters``), and the fit returns its best-ELBO state
         (``restore_best``). Its first refusal is logged, counted in ``unresolved`` and marked in ``allowance_spent``
         (``fit_full_data`` gives the certificate its reason)."""
         _collect_cycles()
@@ -3184,10 +3182,8 @@ def fit_full_data(
     flagged rather than lost; a continuation (``starts``: a seed's start, or a lattice check's refit) raises instead,
     for its caller to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
     continued = starts is not None
-    # The empirical Bayes' per-variant passes (the data objective, its derivatives, the tilted
-    # moments) run on the Gaussian's device (``scale_mixture_ep.device_scope``), as the small-n
-    # route's do: on the host each was a numba pass over every variant on the VM's cores while its GPUs waited, the
-    # fit's silent bulk (AoU chr22 disease fits: twenty-minute stretches inside hyper_step's evidence maximizations).
+    # The empirical Bayes' per-variant passes (the data objective, its derivatives, the tilted moments) run on the
+    # Gaussian's device (``tilted_moments.device_scope``), as the small-n route's do.
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
@@ -3365,7 +3361,7 @@ def fit_full_data(
     if starts is None and prior.annotation_groups and mean_field is not None:
         budget_unresolved += np.asarray(base_points.unresolved, dtype=np.int64)
     refusals = list(fixed_points.refusals)
-    # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).
+    # An outer loop that ended a model by its no-progress budget says so (``empirical_bayes.EB_STALL_TRIALS``).
     refusals.extend(fit.refusal for fit in fits if fit.refusal)
     for model in np.flatnonzero(allowance_spent):
         refusals.append(

@@ -22,7 +22,7 @@ covariate). G is dense: its carriers are sparse (13-17x fewer kernel flops as sp
 and cavity 0.40 s vs 0.20 s, formed Sigma 2.5 s vs 2.1 s; n = 534, p = 8,916, one core).
 
 The fixed-point iteration and the outer loop are Stage 2's (``full_data_fit._FullDataFixedPoints`` and
-``scale_mixture_ep.fit_hyperparameters``), with every certified quantity replaced by its exact value: the mean move
+``empirical_bayes.fit_hyperparameters``), with every certified quantity replaced by its exact value: the mean move
 r' Sigma r, the variances diag Sigma, and no cavity-information certificate (the variances are exact).
 
 The genotype side is Stage 0's (``genotype_statistics``) on a dense training matrix: signed codes (code - 127), their
@@ -146,7 +146,7 @@ class _Design:
         return group_values[self.members] if self.tied else group_values
 
     def _device(self):
-        """(array module, carriers, basis) on the fit's device (``scale_mixture_ep.device_scope``): the design's
+        """(array module, carriers, basis) on the fit's device (``tilted_moments.device_scope``): the design's
         products are its sample-side cost (Xp diag(w) Xp' at n^2 p was 7.8 s of a 73 s device fit on
         ENSG00000254709.8 [real]), so they run where the fit runs, on one held copy, and hand back host arrays."""
         xp = _DEVICE.get()
@@ -760,7 +760,7 @@ def _symmetrize_upper(matrix: F64Array) -> None:
 
 
 class _DensePosterior:
-    """q's responses at one fixed point (``scale_mixture_ep.GaussianPosterior``): Sigma R, -(Sigma o Sigma) W and the
+    """q's responses at one fixed point (``prior_curvature.GaussianPosterior``): Sigma R, -(Sigma o Sigma) W and the
     curvature's linear response, all exactly, over the members.
 
     Sigma = sigma^2 (E G E' + diag(delta)) (``_Kernel.units``), so Sigma o Sigma = E (G o G) E' sigma^4 + diag(a) with
@@ -822,7 +822,7 @@ class _DensePosterior:
 
     def linear_response(self, left: F64Array, right: F64Array, diagonal: F64Array, weight: F64Array, rhs: F64Array) -> F64Array:
         """The exact X of (I - (I - diag(w) S2) M) X = B, S2 = Sigma o Sigma and M = diag(left) Sigma diag(right) +
-        diag(diagonal) (``scale_mixture_ep.GaussianPosterior``), over the members.
+        diag(diagonal) (``prior_curvature.GaussianPosterior``), over the members.
 
         Response units are the members that share a unit and all four coefficients. On a vector constant within them
         the matrix is the p_r x p_r one below; on a vector that sums to zero within each, S2 acts as diag(a) and M as
@@ -1352,7 +1352,7 @@ def _new_profile() -> dict:
 
 
 class _DenseFixedPoints:
-    """``scale_mixture_ep.FixedPoints`` for one model on a dense training matrix: ``full_data_fit``'s fixed-point
+    """``empirical_bayes.FixedPoints`` for one model on a dense training matrix: ``full_data_fit``'s fixed-point
     iteration (refresh, the check, mean-only EP with frozen cavity precisions, the noise update), each quantity exact."""
 
     def __init__(
@@ -2471,7 +2471,7 @@ def _solve_small_n(
 
         oracle = MeanFieldFixedPoints(statistics, prior, start_noise, draw_count, working_bytes, start_means=(start_mean,), sites=sites)
     try:
-        # The variant side's objective and moments on ``array_module`` (``scale_mixture_ep.device_scope``); the
+        # The variant side's objective and moments on ``array_module`` (``tilted_moments.device_scope``); the
         # fixed points' dense sample-side algebra stays on the host.
         with device_scope(array_module):
             (outer,) = fit_hyperparameters(prior, [start], oracle, working_bytes // 2, tolerance)

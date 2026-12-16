@@ -713,11 +713,7 @@ def laplace_evidence(
     allowed direction is profiled, so V is the log-likelihood there.
 
     The inner problem (the penalized marginal likelihood in x) is not concave in general: the observed
-    information of a scale mixture can be indefinite. So a strict maximum is required, and the Laplace V is not
-    corrected toward the exact integral here (the engine's Tierney-Kadane certification is not applied). The
-    engine's rounding test (Demmel's componentwise bound, computed on its profiled factor in the [N, C] basis) is
-    not applied either, since that factor is private to the engine, and the same bound on the full -H here is too
-    conservative to use.
+    information of a scale mixture can be indefinite. So a strict maximum is required.
     """
     if not np.all(np.isfinite(log_smoothing)):
         return log_likelihood

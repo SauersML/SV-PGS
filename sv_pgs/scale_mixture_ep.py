@@ -455,8 +455,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
 
 def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Array:
     """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
-    computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
-    of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
+    computes the same, but its array-API dispatch costs ~0.2 ms a call."""
     largest = np.max(values, axis=axis, keepdims=True)
     shift = np.where(np.isfinite(largest), largest, 0.0)
     shifted = values - shift
