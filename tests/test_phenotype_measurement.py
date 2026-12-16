@@ -203,6 +203,56 @@ def test_the_likelihood_is_a_density_over_the_reading_at_the_log_transform():
     assert abs(total - 1.0) <= tolerance + error
 
 
+def _held_grid(first) -> LevelGrid:
+    """``first``'s grid with half its admissible steps and twice its reaches: certified, and grown by none of the nearby
+    densities a difference evaluates. Every likelihood on it is one trapezoid rule on the same centred nodes, a finite
+    mixture, for which Louis' identity is exact."""
+    grid = first.grid
+    return LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+
+
+def _assert_curvature(information: np.ndarray, log_likelihood, base: np.ndarray, rounding: float) -> None:
+    """``information`` is minus the Hessian of ``log_likelihood`` at ``base``, by central differences.
+
+    Richardson: a central difference's error is O(h^2), so |D(h) - D(h/2)| 4/3 estimates D(h/2)'s; each of its four
+    log-likelihoods rounds by at most ``rounding``, and the difference divides that by h^2."""
+
+    def central(step: float) -> np.ndarray:
+        shifts = step * np.eye(base.shape[0])
+        return np.array([[
+            log_likelihood(base + row + column) - log_likelihood(base + row - column)
+            - log_likelihood(base - row + column) + log_likelihood(base - row - column)
+            for column in shifts] for row in shifts]) / (4.0 * step * step)
+
+    step = float(np.finfo(np.float64).eps ** 0.25)
+    coarse, fine = central(step), central(0.5 * step)
+    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
+    np.testing.assert_array_less(np.abs(-information - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(information))
+
+
+def _likelihood_rounding(prior: ScaleMixturePrior, residuals: np.ndarray, posterior) -> float:
+    """gamma_n sum_i |l_i|, with the 4 (K + J) operations of a node's sum (an exp, a log, an add and a product per term)."""
+    return rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
+
+
+def _in_capped_memory(budget: int, script: str) -> str:
+    """What ``script`` prints in a process whose address space is capped at what it maps after its imports plus three
+    working budgets: an allocation past the plan ends it with a MemoryError."""
+    capped = f"""
+import resource
+import numpy as np
+import sv_pgs.phenotype_measurement
+budget = {budget}
+with open("/proc/self/status") as status:
+    mapped = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
+resource.setrlimit(resource.RLIMIT_AS, (mapped + 3 * budget, mapped + 3 * budget))
+""" + textwrap.dedent(script)
+    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
+    result = subprocess.run([sys.executable, "-c", capped], env={**os.environ, **threads}, capture_output=True, text=True, check=False)
+    assert result.returncode == 0, result.stderr[-4000:]
+    return result.stdout.strip()
+
+
 def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
     generator = np.random.default_rng(6)
     residuals = np.column_stack([generator.normal(0.0, 2.0, 30)] * 3) + generator.standard_t(3, (30, 3))
@@ -217,41 +267,16 @@ def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
         return float(level_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, False, WORKING_BYTES).log_likelihood.sum())
 
     log_masses = class_log_density(prior, base)[0]
-    # Half the admissible steps stay certified at the nearby densities of the differences, so every likelihood
-    # below is one trapezoid rule on the same centred nodes, a finite mixture, for which Louis' identity is exact.
     first = level_posterior(residuals, 4.0, log_masses, variances, tolerance, None, False, WORKING_BYTES)
-    grid = first.grid
-    # Twice the reaches, so no perturbed density grows a grid either.
-    fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+    fixed = _held_grid(first)
     posterior = level_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, True, WORKING_BYTES)
     masses = np.exp(log_masses)
     louis = mapping.T @ (posterior.counts.sum() * (np.diag(masses) - np.outer(masses, masses)) - posterior.missing_information) @ mapping
-
-    def central(step: float) -> np.ndarray:
-        size = base.shape[0]
-        hessian = np.empty((size, size))
-        for row in range(size):
-            for column in range(size):
-                shift_row, shift_column = np.eye(size)[row] * step, np.eye(size)[column] * step
-                hessian[row, column] = (
-                    log_likelihood(base + shift_row + shift_column) - log_likelihood(base + shift_row - shift_column)
-                    - log_likelihood(base - shift_row + shift_column) + log_likelihood(base - shift_row - shift_column)
-                ) / (4.0 * step * step)
-        return hessian
-
-    # Richardson: a central difference's error is O(h^2), so |D(h) - D(h/2)| 4/3 estimates D(h/2)'s; each of its
-    # four log-likelihoods rounds by at most gamma_n sum_i |l_i|, with the 4 (K + J) operations of a node's sum
-    # (an exp, a log, an add and a product per term), and the difference divides that by h^2.
-    step = float(np.finfo(np.float64).eps ** 0.25)
-    coarse, fine = central(step), central(0.5 * step)
-    rounding = rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
-    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
-    np.testing.assert_array_less(np.abs(-louis - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(louis))
+    _assert_curvature(louis, log_likelihood, base, _likelihood_rounding(prior, residuals, posterior))
 
 
 def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
-    # Louis' 2 x 2 information for (log tau^2, a), a scaling every noise variance by e^a, against central
-    # differences of one fixed trapezoid rule (a finite mixture, for which Louis' identity is exact).
+    # Louis' 2 x 2 information for (log tau^2, a), a scaling every noise variance by e^a.
     generator = np.random.default_rng(12)
     residuals = generator.normal(0.0, 2.0, (40, 1)) + generator.normal(0.0, 1.0, (40, 3))
     prior = _lattice(0.05, 400.0, 12, 120)
@@ -260,30 +285,13 @@ def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
     variances = np.exp(prior.log_variance_grid)
     tolerance, level_variance = person_tolerance(40), 4.0
     first = level_posterior(residuals, level_variance, log_masses, variances, tolerance, None, True, WORKING_BYTES)
-    grid = first.grid
-    fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
+    fixed = _held_grid(first)
     posterior = level_posterior(residuals, level_variance, log_masses, variances, tolerance, fixed, True, WORKING_BYTES)
 
     def log_likelihood(shift: np.ndarray) -> float:
         return float(level_posterior(residuals, level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1]), tolerance, fixed,
                                      False, WORKING_BYTES).log_likelihood.sum())
-
-    def central(step: float) -> np.ndarray:
-        hessian = np.empty((2, 2))
-        for row in range(2):
-            for column in range(2):
-                shift_row, shift_column = np.eye(2)[row] * step, np.eye(2)[column] * step
-                hessian[row, column] = (
-                    log_likelihood(shift_row + shift_column) - log_likelihood(shift_row - shift_column)
-                    - log_likelihood(-shift_row + shift_column) + log_likelihood(-shift_row - shift_column)
-                ) / (4.0 * step * step)
-        return hessian
-
-    step = float(np.finfo(np.float64).eps ** 0.25)
-    coarse, fine = central(step), central(0.5 * step)
-    rounding = rounding_gamma(4 * (prior.grid_size + residuals.shape[1])) * float(np.abs(posterior.log_likelihood).sum())
-    estimate = 4.0 / 3.0 * np.abs(coarse - fine) + 4.0 * rounding / (4.0 * (0.5 * step) ** 2)
-    np.testing.assert_array_less(np.abs(-posterior.split_information - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(posterior.split_information))
+    _assert_curvature(posterior.split_information, log_likelihood, np.zeros(2), _likelihood_rounding(prior, residuals, posterior))
 
 
 def test_the_split_certificate_needs_a_positive_definite_margin_above_rounding():
@@ -307,18 +315,10 @@ def test_a_lattice_past_the_memory_budget_raises_instead_of_allocating():
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_AS caps the address space on Linux")
 def test_the_profile_fit_stays_within_its_memory_budget():
-    # The Box-Cox profile fit in a process whose address space is capped at what it maps after its imports plus
-    # three working budgets. The E-step's pieces and the lattice's matrices each stay within one budget, and the
-    # third covers the rest at this size. So an allocation past the plan fails the test as a MemoryError. The
-    # data are the MCV-like occasions whose profile once reached an exponent needing a 19.5 GiB lattice.
-    script = textwrap.dedent("""
-        import resource
-        import numpy as np
+    # The E-step's pieces and the lattice's matrices each stay within one budget, and the third covers the rest at this
+    # size. The data are the MCV-like occasions whose profile once reached an exponent needing a 19.5 GiB lattice.
+    assert _in_capped_memory(1 << 27, """
         from sv_pgs.phenotype_measurement import Occasions, fit_occasion_model
-        budget = 1 << 27
-        with open("/proc/self/status") as status:
-            mapped = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
-        resource.setrlimit(resource.RLIMIT_AS, (mapped + 3 * budget, mapped + 3 * budget))
         generator = np.random.default_rng(7)
         counts = generator.integers(1, 7, 150)
         person_index = np.repeat(np.arange(150), counts)
@@ -329,9 +329,6 @@ def test_the_profile_fit_stays_within_its_memory_budget():
         fit = fit_occasion_model(Occasions(person_index=person_index, values=values, design=design, recorded=values, slopes=np.ones_like(values)), budget)
         print(fit.exponent, fit.prior.grid_size)
     """)
-    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
-    result = subprocess.run([sys.executable, "-c", script], env={**os.environ, **threads}, capture_output=True, text=True, check=False)
-    assert result.returncode == 0, result.stderr[-4000:]
 
 
 def test_a_certified_rule_past_the_memory_budget_raises_before_allocating():
@@ -342,26 +339,17 @@ def test_a_certified_rule_past_the_memory_budget_raises_before_allocating():
     hyperparameters = _density(prior, {0: 0.5, prior.grid_size - 1: 0.5})
     log_masses = class_log_density(prior, hyperparameters.coefficients)[0]
     variances = np.exp(prior.log_variance_grid)
-    script = textwrap.dedent(f"""
-        import resource
-        import numpy as np
-        from sv_pgs.phenotype_measurement import PieceTooLarge, level_posterior
-        budget = 1 << 24
-        with open("/proc/self/status") as status:
-            mapped = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
-        resource.setrlimit(resource.RLIMIT_AS, (mapped + 3 * budget, mapped + 3 * budget))
-        try:
-            level_posterior(np.array([[0.0]]), 1e10, np.array({log_masses.tolist()}), np.array({variances.tolist()}), 1e-6, None, False, budget)
-        except PieceTooLarge:
-            print("raised")
-    """)
     if not sys.platform.startswith("linux"):
         with pytest.raises(PieceTooLarge):
             level_posterior(np.array([[0.0]]), 1e10, log_masses, variances, 1e-6, None, False, 1 << 24)
         return
-    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
-    result = subprocess.run([sys.executable, "-c", script], env={**os.environ, **threads}, capture_output=True, text=True, check=False)
-    assert result.returncode == 0 and result.stdout.strip() == "raised", result.stderr[-4000:]
+    assert _in_capped_memory(1 << 24, f"""
+        from sv_pgs.phenotype_measurement import PieceTooLarge, level_posterior
+        try:
+            level_posterior(np.array([[0.0]]), 1e10, np.array({log_masses.tolist()}), np.array({variances.tolist()}), 1e-6, None, False, budget)
+        except PieceTooLarge:
+            print("raised")
+    """) == "raised"
 
 
 def test_the_fit_needs_repeated_occasions():
