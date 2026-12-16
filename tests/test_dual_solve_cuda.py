@@ -22,7 +22,7 @@ def test_cuda_certified_solve_matches_the_host() -> None:
         right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
         count = dual_solve.PassCount()
         bound = array_module.asarray(_solve_bound(np.asarray(right.get() if hasattr(right, "get") else right)))
-        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, relaxed=True)
         solution = result.solution.get() if hasattr(result.solution, "get") else result.solution
         results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
     (host, host_bound), (device, _device_bound) = results
@@ -38,7 +38,7 @@ def test_cuda_code_tiles_with_relaxed_digits_keep_the_certificate() -> None:
     count = dual_solve.PassCount()
     host_right = cupy.asnumpy(right)
     bound = cupy.asarray(_solve_bound(host_right))
-    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, relaxed=True)
     assert bool(cupy.all(result.residual_norm <= bound))
     assert any(relative_error > 0.0 for relative_error in result.relative_errors)
     exact = host_right - np.column_stack([
@@ -112,10 +112,14 @@ def test_cuda_posterior_solves_match_the_host() -> None:
         gaussian.iterate(site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
                          error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
         solved, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        outputs.append(np.asarray(solved.get() if hasattr(solved, "get") else solved))
-    host, device = outputs
-    # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
-    assert float(np.abs(host - device).max()) <= np.sqrt(EPS) * float(np.abs(host).max()) * genotypes.shape[0]
+        # With no mean, the first solve at the sites solves the resolved columns with its own.
+        gaussian.iterate(site_precision=array_module.asarray(precision), noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
+        assert gaussian._resolved[0].size > 0
+        joint, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
+        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, joint)])
+    for host, device in zip(*outputs):
+        # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
+        assert float(np.abs(host - device).max()) <= np.sqrt(EPS) * float(np.abs(host).max()) * genotypes.shape[0]
 
 
 def test_cuda_rank_losing_covariates_match_the_host() -> None:
@@ -131,7 +135,7 @@ def test_cuda_rank_losing_covariates_match_the_host() -> None:
         host_right = np.asarray(right.get() if hasattr(right, "get") else right)
         assert np.all(np.isfinite(host_right))
         bound = array_module.asarray(_solve_bound(host_right))
-        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, relaxed=True)
         solution = np.asarray(result.solution.get() if hasattr(result.solution, "get") else result.solution)
         assert np.all(np.isfinite(solution))
         results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
@@ -139,11 +143,10 @@ def test_cuda_rank_losing_covariates_match_the_host() -> None:
     assert np.all(np.linalg.norm(host - device, axis=0) <= 2.0 * host_bound * (1.0 + genotypes.shape[0] * EPS))
 
 
-def test_the_operator_inside_a_tight_device_ledger_forms_its_complement_by_column_blocks() -> None:
-    """``apply_operator`` on a device whose ledger leaves room for a few columns' complement temporaries only: the
-    sample-side operand and the image's complement are formed a block of columns at a time (``DualModels.column_block``),
-    no allocation is refused, and S V is the host's (a genome fit's
-    block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, forming it whole)."""
+def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
+    """``apply_operator`` on a device whose ledger leaves six samples x columns arrays beside the columns it is given: no allocation is
+    refused, and S V is the host's (a genome fit's block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, when the
+    complement alone formed seven)."""
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
@@ -163,9 +166,7 @@ def test_the_operator_inside_a_tight_device_ledger_forms_its_complement_by_colum
     pool.free_all_blocks()
     held = int(pool.total_bytes())
     column_bytes = samples * np.dtype(np.float64).itemsize
-    # The operator's own outputs (the operand, the image and S V) and the tiles' products, whole, plus room for the
-    # complement's temporaries of a few columns: far below the seven whole samples x columns arrays it formed before.
-    capacity = held + 6 * columns * column_bytes + len(dual_solve._COMPLEMENT_ARRAYS) * 4 * column_bytes
+    capacity = held + 6 * columns * column_bytes
     budget = ComputeBudget(
         device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(capacity,),
         device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
@@ -173,6 +174,5 @@ def test_the_operator_inside_a_tight_device_ledger_forms_its_complement_by_colum
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
     # the device's held bytes past the capacity: the operator completing is the bound holding.
     with memory_scope(budget):
-        assert models.column_block(samples, columns) < columns
         got = dual_solve.apply_operator(source, models, device_values, device_columns, 0.0, dual_solve.PassCount(), "device")
     np.testing.assert_allclose(cupy.asnumpy(got), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))

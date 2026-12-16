@@ -38,9 +38,9 @@ GROUP_PHASES = ("stage0", "far_field", "summary_band")
 """The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
-CURVATURE_PHASES = ("curvature_form", "dual_iterate", "response_solve", "response_products")
-"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
-iterate, the response's posterior solves and its genotype products."""
+CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
+"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
+response's posterior solves, the factor's among them, and its genotype products."""
 ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""

@@ -42,6 +42,7 @@ from typing import Any, Callable, Protocol, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.data import TieMap
 from sv_pgs.genotype_buffers import (
@@ -1051,24 +1052,6 @@ def _project_block(
     return summary, {"gram": host_gram, **{name: buffer.to_host(values) for name, values in arrays.items()}}, totals, state
 
 
-def _covariate_gram_pseudo_inverse(covariates: NDArray[np.float64]) -> NDArray[np.float64]:
-    """``(C^T C)^+`` on the numerical column space of ``C``, so ``C (C^T C)^+ C^T = H_C`` even when ``C`` has
-    lost rank on the training set.
-
-    The covariates are shared by every trait, so a sex-restricted disease's training set (prostate
-    cancer: men only) makes the sex indicator equal the intercept and age x female zero. Singular values
-    of ``C`` at or below the numerical-rank tolerance ``max(n, k) eps s_max`` (Golub and Van Loan 5.4.1)
-    span no direction of its column space; the others give the pseudo-inverse from ``C``'s own SVD, so the
-    Gram's squared condition number never enters.
-    """
-    if not covariates.shape[1]:
-        return np.zeros((0, 0))
-    _, singular_values, right_vectors = np.linalg.svd(covariates, full_matrices=False)
-    kept = singular_values > max(covariates.shape) * np.finfo(np.float64).eps * singular_values[0]
-    basis = right_vectors[kept]
-    return (basis.T / singular_values[kept] ** 2) @ basis
-
-
 def build_genotype_buffers(
     budget: ComputeBudget, layout: SampleLayout, plan: GenotypePassPlan, cross_product_columns: NDArray[np.float64] | None
 ) -> list[GenotypeBuffer]:
@@ -1132,10 +1115,11 @@ def compute_genotype_statistics(
     store_columns[indices] = sample_side
     covariate_gram = covariate_matrix.T @ covariate_matrix
     covariate_target = covariate_matrix.T @ target_matrix
+    _, singular, directions = column_space(covariate_matrix)
     projection = _Projection(
         covariate_count=covariate_matrix.shape[1],
         column_sums=sample_side.sum(axis=0),
-        covariate_gram_pseudo_inverse=_covariate_gram_pseudo_inverse(covariate_matrix),
+        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T,
         covariate_target=covariate_target,
     )
     writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])
