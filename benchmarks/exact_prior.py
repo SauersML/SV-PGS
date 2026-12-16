@@ -399,7 +399,8 @@ class Evidence:
     def __init__(self, problem: Problem, family: LogNormalFamily, name: str) -> None:
         self.problem, self.family, self.name = problem, family, name
         self.points, self.calls, self.refused = problem.points("ep" if name == "ep" else "bound"), 0, 0
-        if name == "free":
+        self.indefinite = 0  # pieces whose R is not positive definite at the last prior: their correction counts as nothing
+        if name in ("free", "inside"):
             self.roots = []
             for part in problem.parts:
                 values, vectors = np.linalg.eigh(problem.grams[0][np.ix_(part, part)])
@@ -416,18 +417,21 @@ class Evidence:
         if self.name == "modes":
             total, self.held, self.summed_mean, self.counting = summed_evidence(self.problem, values, self.held)
             return total
+        if self.name == "inside":
+            return inside_evidence(self.problem, self.points, values, self.roots)
         (point,) = self.points([values])
         if point is None:
             raise ArithmeticError(self.points.log[-1])
         self.cavity = point.cavity
         if self.name == "free":
-            return self.points.evidence + free_response(self.points, self.problem.parts, self.roots, self.problem.rank)
+            return self.points.evidence + free_response(self.points, self.problem.parts, self.roots, self.problem.rank)[0]
         parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
-        return self.points.evidence + (linear_response(self.points, parts[self.name])[0] if self.name in parts else 0.0)
+        correction, self.indefinite = linear_response(self.points, parts[self.name]) if self.name in parts else (0.0, 0)
+        return self.points.evidence + correction
 
     def with_gradient(self, parameters) -> tuple[float, np.ndarray]:
         value = self.value(parameters)
-        if self.name in ("corrected", "by_part", "free", "modes"):
+        if self.name in ("corrected", "by_part", "free", "inside", "modes"):
             step = 0.05 if self.name == "modes" else 0.02
             moves = step * np.eye(parameters.shape[0])
             return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
@@ -483,14 +487,19 @@ def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) 
     return total, indefinite
 
 
-def free_response(points: BlockPoints, parts: list[np.ndarray], roots: list[np.ndarray], people: float) -> float:
+def free_response(points: BlockPoints, parts: list[np.ndarray], roots: list[np.ndarray], people: float, cavity: np.ndarray | None = None) -> tuple[float, np.ndarray]:
     """The linear response over all records from the LD blocks ``parts`` alone, where these share their people but are
     otherwise independent, so that their terms in people's space add like free random matrices. With a block's effective
-    number of parameters per person s = tr[t G / noise (A + t G / noise)^-1] / people, A = 1 / v - omega, and
+    number of parameters per person s = tr[t G / noise (A + t G / noise)^-1] / people, A = 1 / v less the cavity precision
+    (omega, or the blocks' ``cavity`` times it), and
     t = (1 - sum of all s) / (1 - s), log|R| is the sum of log|A + t G / noise| + people log(1 - s), less people
-    log(1 - sum of all s). ``roots`` holds an L with L L' = G for every block. Not defined where a block's part of R is
-    not positive definite."""
+    log(1 - sum of all s). ``roots`` holds an L with L L' = G for every block. Where A > 0 there is always a t in (0, 1].
+    Raises where there is none, or where a block's part of R is not positive definite. Returns the response and the blocks' t."""
     omega = points.squares / points.noise
+    if cavity is not None:
+        omega = omega.copy()
+        for part, value in zip(parts, cavity):
+            omega[part] *= value
 
     def one(job):
         part, root = job
@@ -503,7 +512,12 @@ def free_response(points: BlockPoints, parts: list[np.ndarray], roots: list[np.n
     scale = np.ones(len(parts))
     for _round in range(1_000):
         shares = np.array([np.sum(value * spectrum / (1.0 + value * spectrum)) for value, (_held, spectrum, _inverse) in zip(scale, found)]) / people
-        moved = (1.0 - shares.sum()) / (1.0 - shares)
+        if np.any(shares >= 1.0):
+            raise ArithmeticError("a block explains more than all people")
+        others = shares / (scale * (1.0 - shares))
+        moved = 1.0 / (1.0 + others.sum() - others)  # at rest the same as (1 - sum of all s) / (1 - s), and it settles from above
+        if np.any((moved <= 0.0) | (moved > 1.0 + 1e-9)):
+            raise ArithmeticError("no share of the people is left for the noise")
         change, scale = np.abs(moved - scale).max(), moved
         if change < 1e-12:
             break
@@ -513,7 +527,42 @@ def free_response(points: BlockPoints, parts: list[np.ndarray], roots: list[np.n
         np.linalg.cholesky(value * (root @ root.T) / points.noise + np.diag(1.0 / points.variance[part] - omega[part]))
     log_determinant = sum(held + float(np.sum(np.log(np.abs(1.0 + value * spectrum)))) for value, (held, spectrum, _inverse) in zip(scale, found))
     log_determinant += people * float(np.sum(np.log1p(-shares)) - np.log1p(-shares.sum()))
-    return 0.5 * (sum(inverse for _held, _spectrum, inverse in found) - log_determinant)
+    return 0.5 * (sum(inverse for _held, _spectrum, inverse in found) - log_determinant), scale
+
+
+def inside_evidence(problem: Problem, points: BlockPoints, values: MixtureHyperparameters, roots: list[np.ndarray]) -> float:
+    """The mean field that knows the chance LD between the blocks. What the other blocks leave unexplained acts on a record
+    as noise, so its own precision in the sweep is t omega, with ``free_response``'s t at that fixed point; nothing else
+    changes. For a Gaussian prior and unlinked records the variances are then the posterior's. The evidence is expectation
+    propagation's with these cavities; at t = 1 it is the bound with its linear response."""
+    log_density = np.ascontiguousarray(class_log_density(points.prior, values.coefficients))
+    log_node_variance = log_scale(points.prior, values.coefficients)[:, None] + points.prior.log_variance_grid[None, :]
+    node_variance, points.noise = np.exp(log_node_variance), problem.noise_of(values)
+    gram, score, count = problem.grams[0], problem.scores[0], problem.scores[0].size
+    cavity, squares, settled = np.ones(len(problem.parts)), np.empty(count), False
+    for sweep in range(5_000):
+        for part, value in zip(problem.parts, cavity):
+            squares[part] = value * points.squares[part]
+        before = points.mean.copy()
+        divergence, _spread, _sizes = _sweep_block(gram, score - gram @ points.mean, np.arange(count), np.ones(count), squares, points.prior.class_index, log_density, node_variance,
+                                                   log_node_variance, points.noise, points.mean, points.variance, points.shift, points.third, points.fourth, np.zeros(count), 0.0, np.zeros(count))
+        moved = float(np.max(np.abs(points.mean - before) / np.sqrt(points.variance)))
+        if settled and moved < 1e-6:
+            break
+        if sweep % 5 == 4 or moved < 1e-6:
+            try:
+                response, new = free_response(points, problem.parts, roots, problem.rank, cavity)
+            except (ArithmeticError, np.linalg.LinAlgError):
+                if moved < 1e-6:
+                    raise
+                continue  # on the way there; at rest it counts
+            settled, cavity = np.abs(new - cavity).max() < 1e-8, new
+    else:
+        raise ArithmeticError("the sweeps with the chance LD inside do not settle")
+    mean, own = points.mean, squares / points.noise
+    normalizers = float(points.shift @ mean) - 0.5 * float(own @ (mean**2 + points.variance)) - divergence
+    fitted = 0.5 * float(mean @ (gram @ mean)) / points.noise - 0.5 * float(own @ mean**2)
+    return normalizers + fitted + response - 0.5 * problem.degrees * np.log(2.0 * np.pi * points.noise) - 0.5 * problem.square / points.noise
 
 
 def response_spectrum(points: BlockPoints, values: MixtureHyperparameters) -> dict:
@@ -751,16 +800,16 @@ def learn(problem: Problem, family: LogNormalFamily, name: str, starts) -> tuple
         evidence = Evidence(problem, family, name)
         try:
             end = evidence.maximize(np.clip(start, lower, upper))
-            ends.append((evidence.value(end), len(ends), end, evidence.mean, evidence.points.variance.copy()))
+            ends.append((evidence.value(end), len(ends), end, evidence.mean, evidence.points.variance.copy(), evidence.indefinite))
             notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
         except (ArithmeticError, np.linalg.LinAlgError) as error:
             notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
     row = {"from_two_starts": notes, "seconds": time.time() - started}
     if not ends:
         return row, None
-    own, _order, optimum, mean, variance = max(ends)
+    own, _order, optimum, mean, variance, indefinite = max(ends)
     claimed = float(variance @ np.concatenate([np.diag(test) for test in problem.tests])) / problem.genetic()
-    return row | {**problem.summary(family.hyperparameters(optimum)), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean)),
+    return row | {**problem.summary(family.hyperparameters(optimum)), "indefinite_pieces": indefinite, "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean)),
                   **({} if name == "modes" else {"own_error_real_and_claimed": (float(problem.errors(mean).sum()), claimed)})}, optimum
 
 
@@ -793,7 +842,7 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
     if earlier is not None:
         same_data(rows, earlier)
         for name in (name for name in methods if name in earlier):
-            rows[name] = {key: earlier[name][key] for key in ("from_two_starts", "from_narrow_and_wide", "h2", "enrichment", "evenness", "own_evidence", "own_r2_slope", "own_error_by_block", "own_error_real_and_claimed") if key in earlier[name]}
+            rows[name] = {key: earlier[name][key] for key in ("from_two_starts", "from_narrow_and_wide", "h2", "enrichment", "evenness", "own_evidence", "own_r2_slope", "own_error_by_block", "own_error_real_and_claimed", "indefinite_pieces") if key in earlier[name]}
             if "parameters" in earlier[name]:
                 optima[name] = np.array(earlier[name]["parameters"])
     else:

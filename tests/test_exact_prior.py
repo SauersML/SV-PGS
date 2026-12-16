@@ -104,8 +104,54 @@ def test_the_chance_ld_between_blocks_follows_from_the_blocks(linked):
             whole, by_block = (linear_response(free.points, parts)[0] for parts in (None, problem.parts))
             missing = whole - by_block
             assert missing > 1.0
-            assert free_response(free.points, problem.parts, free.roots, problem.rank) == pytest.approx(whole, abs=0.05 * missing)
+            assert free_response(free.points, problem.parts, free.roots, problem.rank)[0] == pytest.approx(whole, abs=0.05 * missing)
             assert value == pytest.approx(free.points.evidence + whole, abs=0.05 * missing)
+
+
+def test_the_chance_ld_leaves_out_ld_across_a_block_border_and_refuses_an_indefinite_response():
+    """Ten records at a block's end near copies of the next block's first ten: the blocks alone miss that LD, and hold it
+    again once the two are one block. Where a block's part of R is not positive definite there is no number."""
+    rng, people, noise = np.random.default_rng(8), 1_000, 0.6
+    design = rng.normal(size=(people, 400))
+    design[:, 50:60] = 0.95 * design[:, 40:50] + np.sqrt(1.0 - 0.95**2) * design[:, 50:60]
+    gram = design.T @ design
+    with ThreadPoolExecutor(1) as pool:
+        problem = Problem.given([gram], [design.T @ rng.normal(size=people)], [np.zeros(400, dtype=np.int64)], noise, people, pool)
+        points, parts = problem.points("bound"), np.split(np.arange(400), 8)
+        points.variance[:] = 0.6 / points.squares * noise
+        whole, _indefinite = linear_response(points)
+
+        def of(parts):
+            return free_response(points, parts, [np.linalg.cholesky(gram[np.ix_(part, part)]) for part in parts], float(people))[0]
+
+        apart, joined = of(parts), of([np.arange(100), *parts[2:]])
+        print(f"over all records {whole:.3f}, from the blocks {apart:.3f}, with the two linked blocks as one {joined:.3f}")
+        assert abs(joined - whole) < 0.25 * (whole - apart)
+        points.variance[40:60] = 1.2 / points.squares[40:60] * noise
+        with pytest.raises(np.linalg.LinAlgError):
+            of([np.arange(100), *parts[2:]])
+
+
+def test_the_chance_ld_inside_the_sweeps_gives_the_exact_variances_and_evidence():
+    """Unlinked records in the same people and a narrow prior, where the exact posterior is nearly the Gaussian one: the
+    variances of the plain mean field are too small there and its evidence too low."""
+    rng, people, count, noise = np.random.default_rng(9), 1_500, 900, 0.7
+    design, effects = rng.normal(size=(people, count)), np.sqrt(0.3 / 900) * rng.normal(size=count)
+    with ThreadPoolExecutor(1) as pool:
+        problem = Problem.given([design.T @ design], [design.T @ (design @ effects + np.sqrt(noise) * rng.normal(size=people))], [np.zeros(count, dtype=np.int64)], noise, people, pool)
+        problem.parts, problem.rank = np.split(np.arange(count), 9), float(people)
+        family = LogNormalFamily(problem)
+        at = np.array([np.log(0.3 / count), family.widths[0]])
+        values, bound, inside = family.hyperparameters(at), Evidence(problem, family, "bound"), Evidence(problem, family, "inside")
+        lower, higher = bound.value(at), inside.value(at)
+        found = problem.exact(values, 400, 1)[0]
+        mean = np.mean([chain.mean[0] for chain in found], axis=0)
+        variance = np.mean([chain.second[0] for chain in found], axis=0) - mean**2
+        exact, _error = problem.exact_evidence(values, 20, 1)
+        assert np.mean(inside.points.variance) == pytest.approx(np.mean(variance), rel=0.02)
+        assert np.mean(bound.points.variance) < 0.97 * np.mean(variance)
+        assert higher == pytest.approx(exact, abs=0.1 * (exact - lower))
+        assert np.max(np.abs(inside.points.mean - mean) / np.sqrt(variance)) < 0.3
 
 
 @pytest.mark.parametrize("fall", [2.0, 0.15, 0.0, -1.0, -30.0])

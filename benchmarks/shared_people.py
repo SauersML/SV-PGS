@@ -4,7 +4,8 @@ Between distant blocks there is LD by chance, about 1 / n in r^2 for every pair 
 over a genome the bound's shortfall from them grows like p^2 / 4n. Here all records share their people, at a genome's
 ratio of records to people, few enough for the exact posterior. The bound, the bound with its linear response over all
 records at once, with the linear response summed over the blocks, and with that sum completed by the chance LD between the
-blocks (``free_response``) each learn the prior; the posterior is on all records together each time. The genetic variance in the test people is exactly h2. The noise variance is known, or learned with
+blocks (``free_response``) each learn the prior, and so does the mean field with that LD inside its sweeps
+(``inside_evidence``); the posterior is on all records together each time. The genetic variance in the test people is exactly h2. The noise variance is known, or learned with
 the prior on the same evidence; the learned h2 is the effects' share of the learned total variance.
 
     uv run --with msprime python -m benchmarks.shared_people --seeds 0 1 2 3
@@ -25,7 +26,7 @@ from benchmarks.exact_prior import Problem, learned_prior
 PEOPLE, TEST_PEOPLE, RATIO = 3_000, 20_000, 0.6
 # (regions, records of each, bases of each); without a length the records are independent.
 DESIGNS = {"independent": (6, 300, None), "dense": (6, 300, 150_000), "thinned": (18, 100, 1_000_000)}
-ARMS = ("bound", "corrected", "by_part", "free")
+ARMS = ("bound", "corrected", "by_part", "free", "inside")
 
 
 def cohort(design: str, seed: int, most_people: int):
@@ -77,12 +78,17 @@ def one(job) -> dict:
         if learn_noise:
             problem.square, problem.degrees = float(trait @ trait), problem.rank
         rows = learned_prior(problem, sweeps, steps, None, "two", arms, max(20, sweeps // 20), learn_noise)
-    return {"setting": (design, heritability, causal, seed), "records": count, "people": people, "effective_over_people": effective / people, "seconds": time.time() - started, **rows}
+    return {"setting": (design, heritability, causal, seed), "records": count, "people": people, "effective_over_people": effective / people, "column_variance": float(np.mean(np.sum(train**2, axis=1))) / people, "seconds": time.time() - started, **rows}
 
 
 def values_of(rows: dict, arm: str) -> list[float]:
+    """Learned h2, r2 and slope under the exact posterior; r2 and slope of the arm's one solution; and the real over the claimed
+    squared error of both. The columns' variance inside the ancestries is below 1, so the prior variances are weighted by it."""
     row = rows[arm]
-    return [row["h2"] / (row["h2"] + row["noise"]), *row["exact_r2_slope"], *row.get("own_r2_slope", (np.nan, np.nan)),
+    if "exact_r2_slope" not in row:
+        return [np.nan] * 7
+    genetic = row["h2"] * rows["column_variance"]
+    return [genetic / (genetic + row["noise"]), *row["exact_r2_slope"], *row.get("own_r2_slope", (np.nan, np.nan)),
             *(row[key][0] / row[key][1] if key in row else np.nan for key in ("error_real_and_claimed", "own_error_real_and_claimed"))]
 
 
@@ -91,26 +97,46 @@ def line(rows: dict) -> str:
     text = [f"SHARED {rows['setting']} {rows['records']} records, {rows['people']} people, effective records over people {rows['effective_over_people']:.2f}, {rows['seconds']:.0f} s"
             + (f" EXACT OPTIMUM NOT REACHED by {best['NOT_THE_OPTIMUM']:.2f}" if "NOT_THE_OPTIMUM" in best else "")]
     for arm in ("exact", *(arm for arm in ARMS if arm in rows), "ridge"):
-        row = rows[arm]
+        row, (h2, accuracy, slope, own, own_slope, error, own_error) = rows[arm], values_of(rows, arm)
+        refused = sum(note["priors_without_a_solution"] for note in row.get("from_two_starts", []))
+        notes = (f", {refused} trial priors without a solution" if refused else "") + (f", R NOT POSITIVE DEFINITE in {row['indefinite_pieces']}" if row.get("indefinite_pieces") else "")
+        if np.isnan(h2):
+            text.append(f"  {arm}: NO SOLUTION{notes}")
+            continue
         lost = f", lost {-row['exact_evidence_less_best'][0]:.3f} ({row['exact_evidence_less_best'][1]:.3f})" if "exact_evidence_less_best" in row else ""
-        own = f", one solution r2 {row['own_r2_slope'][0]:.4f} slope {row['own_r2_slope'][1]:.3f}" if "own_r2_slope" in row else ""
-        text.append(f"  {arm}: h2 {values_of(rows, arm)[0]:.4f} noise {row['noise']:.4f}, r2 {row['exact_r2_slope'][0]:.4f} slope {row['exact_r2_slope'][1]:.3f}{own}, error over claimed {values_of(rows, arm)[5]:.2f} {values_of(rows, arm)[6]:.2f}{lost}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
+        text.append(f"  {arm}: h2 {h2:.4f} noise {row['noise']:.4f}, r2 {accuracy:.4f} slope {slope:.3f}, one solution r2 {own:.4f} slope {own_slope:.3f}, error over claimed {error:.2f} {own_error:.2f}"
+                    f"{lost}{notes}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
     return "\n".join(text)
 
 
 def table(found: list[dict]) -> str:
-    """Per setting and arm the mean over traits and its standard error, and the same for the arm less the exact one on the same traits."""
+    """Per setting and arm the mean over traits and its standard error, and the same for the arm less the exact one and less the
+    correction over all records on the same traits, with the largest difference of any trait. Traits where an arm has no
+    solution, or its R is not positive definite at its optimum, are counted and left out."""
     text = []
+
+    def shown(label: str, values: np.ndarray) -> str:
+        if len(values) < 2:
+            return f"{label}fewer than 2 traits"
+        return label + ", ".join(f"{mean:.4f} ({error:.4f})" for mean, error in zip(values.mean(axis=0), values.std(axis=0, ddof=1) / np.sqrt(len(values))))
+
     for setting in dict.fromkeys(rows["setting"][:3] for rows in found):
         traits = [rows for rows in found if rows["setting"][:3] == setting]
-        text.append(f"TABLE {setting} {len(traits)} traits: h2, r2, slope under the exact posterior; r2, slope of one solution; real over claimed squared error, exact posterior and one solution")
-        exact = np.array([values_of(rows, "exact") for rows in traits])
-        for arm in ("exact", *(arm for arm in ARMS if arm in traits[0])):
-            values = np.array([values_of(rows, arm) for rows in traits])
-            shown = [values] if arm == "exact" else [values, values[:, :3] - exact[:, :3]]
-            if arm in ("by_part", "free"):  # against the correction over all records at once
-                shown.append(values[:, :3] - np.array([values_of(rows, "corrected") for rows in traits])[:, :3])
-            text.append(f"  {arm}: " + "".join(label + ", ".join(f"{mean:.4f} ({error:.4f})" for mean, error in zip(part.mean(axis=0), part.std(axis=0, ddof=1) / np.sqrt(len(traits)))) for label, part in zip(("", "; less exact ", "; less corrected "), shown)))
+        missed = sum("NOT_THE_OPTIMUM" in rows["exact"] for rows in traits)
+        text.append(f"TABLE {setting} {len(traits)} traits{f', EXACT OPTIMUM NOT REACHED in {missed}' if missed else ''}: h2, r2, slope under the exact posterior; r2, slope of one solution; "
+                    "real over claimed squared error, exact posterior and one solution")
+        arms = [arm for arm in ARMS if arm in traits[0]]
+        values = {arm: np.array([values_of(rows, arm) for rows in traits]) for arm in ("exact", *arms)}
+        solved = {arm: ~np.isnan(values[arm][:, 0]) for arm in values}
+        sound = {arm: solved[arm] & np.array([not rows[arm].get("indefinite_pieces") for rows in traits]) for arm in values}
+        for arm in values:
+            parts = [shown("", values[arm][sound[arm]])]
+            for other in ("exact", "corrected") if arm not in ("exact", "bound", "corrected") else () if arm == "exact" else ("exact",):
+                apart = (values[arm] - values[other])[sound[arm] & sound[other], :3]
+                parts.append(shown(f"less {other} ", apart) + (f", at most {np.abs(apart[:, 0]).max():.4f} in h2 and {np.abs(apart[:, 1]).max():.4f} in r2" if len(apart) else ""))
+            if not sound[arm].all():
+                parts.append(f"LEFT OUT: {np.sum(~solved[arm])} without a solution, {np.sum(solved[arm] & ~sound[arm])} with R not positive definite")
+            text.append(f"  {arm}: " + "; ".join(parts))
     return "\n".join(text)
 
 
