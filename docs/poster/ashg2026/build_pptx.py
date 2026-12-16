@@ -4,10 +4,10 @@ the All of Us results once they are drawn.
 
     uv run --with matplotlib python docs/poster/ashg2026/sim_gallery.py     # figures/gallery and its numbers.json
     uv run --no-project --with defusedxml --with lxml --with pillow --with qrcode python docs/poster/ashg2026/build_pptx.py \
-        [template.pptx] [output.pptx] [figures directory]
+        template.pptx output.pptx docs/poster/ashg2026/figures clean.py
 
-The template defaults to ~/Downloads/ASHG draft.PH.pptx and the output to ~/Downloads/ASHG SV-PGS poster.pptx; render
-the output to PDF (soffice --headless --convert-to pdf) to inspect it.
+clean.py is any script that deletes the parts of an unpacked deck, given as a folder, that no slide refers to. Render the
+output to PDF (soffice --headless --convert-to pdf) to inspect it.
 
 The template is read from outside the repository and nothing of it is committed: its own content (another study's All
 of Us results) must not enter this public repository. Its header, University of Minnesota wordmark and section bars are
@@ -44,7 +44,8 @@ OUTPUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / "Downloads" /
 FIGURES = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE / "figures"
 GALLERY = FIGURES / "gallery"
 IMPUTATION = FIGURES / "imputation"
-SKILL = Path.home() / ".claude/skills/synced/cf317dd8-fe6e-4d5f-8d52-41758c24f59e_65ab35e1-5c99-4c20-a531-f6c547fa9553/pptx"
+CLEAN = Path(sys.argv[4]) if len(sys.argv) > 4 else None
+"""The script that takes an unpacked deck's folder and deletes the parts no slide refers to."""
 EMU = 914400
 
 # ------------------------------------------------------------------ the grid, type and colours (inches, points)
@@ -674,6 +675,8 @@ def aou_blocks() -> list[Block]:
 
 
 def build() -> None:
+    if CLEAN is None:
+        raise SystemExit("usage: build_pptx.py TEMPLATE OUTPUT FIGURES CLEAN")
     numbers_path = GALLERY / "numbers.json"
     if not numbers_path.is_file():
         raise SystemExit(f"{numbers_path} is missing: run sim_gallery.py first")
@@ -754,7 +757,7 @@ def build() -> None:
     rels = re.sub(r"<Relationship [^>]*/>", "", rels).replace("</Relationships>", "".join(kept) + "</Relationships>")
     slide_path.write_text(xml)
     rels_path.write_text(rels)
-    subprocess.run([sys.executable, str(SKILL / "scripts/clean.py"), str(work)], check=True, capture_output=True)
+    subprocess.run([sys.executable, str(CLEAN), str(work)], check=True, capture_output=True)
     OUTPUT.unlink(missing_ok=True)
     subprocess.run(["zip", "-Xqr", str(OUTPUT), "."], cwd=work, check=True)
     shutil.rmtree(work)
