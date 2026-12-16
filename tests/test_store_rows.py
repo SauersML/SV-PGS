@@ -13,6 +13,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
+from sv_pgs.training_codes import TrainingCodes
 from tests.test_dosage_store import _write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
@@ -103,14 +104,15 @@ def test_a_reader_s_buffers_are_charged_while_it_lives(store_and_codes) -> None:
         assert broker.held(HOST) == before
 
 
-def test_a_reader_s_charge_does_not_keep_the_cache_of_its_holder(store_and_codes) -> None:
-    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the holder has a reader. When
-    the ledger goes, so do both."""
+@pytest.mark.parametrize("charged", [StoreRowReader, lambda store: TrainingCodes(np.arange(3), np.arange(5))])
+def test_a_charge_does_not_keep_the_cache_of_its_holder(store_and_codes, charged) -> None:
+    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the source has a reader and
+    the codes Stage 0 kept. When the ledger goes, so do all."""
     store, _codes = store_and_codes
 
     class Holder:
         def __init__(self) -> None:
-            self.reader = StoreRowReader(store)
+            self.charged = charged(store)
             assert broker.admit(HOST, 1, "a cache", self.drop) is not None
 
         def drop(self) -> None:

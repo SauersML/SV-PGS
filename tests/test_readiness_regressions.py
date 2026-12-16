@@ -3,10 +3,13 @@ from types import SimpleNamespace
 import os
 
 import numpy as np
+import pytest
 
+from all_of_us.effects import variant_effects
+from all_of_us.run import genotype_file_fingerprint
 from sv_pgs.content_identity import file_digest
-from sv_pgs.draw_laws import DenseDraws
-from sv_pgs.workspace_pipeline import genotype_file_fingerprint, variant_effects
+from tests.oracles import normal_law
+
 
 
 def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restored(tmp_path):
@@ -23,13 +26,10 @@ def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restor
 
 
 def test_effect_uncertainty_is_centered_on_the_known_mean():
-    draws = np.random.default_rng(1).normal(1, .01, (1, 64))
     model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]),
-                            coefficients=np.array([1.]), posterior_draws=DenseDraws(draws))
+                            coefficients=np.array([1.]), posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
     effects = variant_effects(model, np.array([127]), 1 << 20)
-    expected = np.sqrt(np.mean((draws - 1) ** 2))
-    assert expected > 0
-    np.testing.assert_allclose(effects.standard_deviation, [expected])
+    np.testing.assert_allclose(effects.standard_deviation, [np.hypot(.01, .02)])
 
 
 def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles():
@@ -44,28 +44,33 @@ def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles(
     assert chromosome_identity(**sv) != chromosome_identity(**(sv | dict(ends=[601])))
 
 
+def _certificate():
+    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+    return {name: np.array([0.]) for name in ('unresolved', 'budget_unresolved', 'restored_best', *FINITE_TERMS, *ENDING_TERMS)} | {'outer_criterion_met': np.array([True])}
+
+
 def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
-    from sv_pgs.model_acceptance import acceptance
-    model = SimpleNamespace(model_names=('null',), scoring=(), refusals=('no variable genetic columns',),
-                            certificate=dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([0]), restored_best=np.array([False]), far_field_scale=np.array([0.])))
-    assert acceptance(model)['accepted']
-    assert not acceptance(model)['deployment_validated']
-    for term, value in (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True)):
-        bad = SimpleNamespace(**(vars(model) | {'certificate': model.certificate | {term: np.array([value])}}))
-        assert not acceptance(bad)['accepted']
-    model.certificate['unresolved'] = np.array([3])
-    assert acceptance(model)['accepted']  # Failed trials do not invalidate a converged final state.
-    model.refusals = ('lattice check unresolved: refit failed',)
-    assert not acceptance(model)['accepted']
+    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, acceptance
+    good, notes = _certificate(), ('no variable genetic columns',)
+    assert acceptance(good, notes)['accepted']
+    bad = {'outer_criterion_met': False, 'budget_unresolved': 1, 'restored_best': True} | {name: np.nan for name in FINITE_TERMS}
+    for term, value in bad.items():
+        verdict = acceptance(good | {term: np.array([value])}, notes)
+        assert not verdict['accepted'] and [issue['code'] for issue in verdict['issues'] if issue['severity'] == 'fatal'] == [term]
+        with pytest.raises(KeyError, match=term):
+            acceptance({name: values for name, values in good.items() if name != term}, notes)
+    for term in ENDING_TERMS:
+        with pytest.raises(KeyError, match=term):
+            acceptance({name: values for name, values in good.items() if name != term}, notes)
+    assert acceptance(good | {'unresolved': np.array([3])}, notes)['accepted']  # Failed trials do not invalidate a converged final state.
+    assert not acceptance(good, ('lattice check unresolved: refit failed',))['accepted']
 
 
 def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
     from sv_pgs.model_acceptance import require_scorable
-    import pytest
-    model = SimpleNamespace(model_names=('trait',), scoring=(), refusals=('lattice check unresolved: refit failed',),
-                            certificate=dict(outer_criterion_met=np.array([False]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([1]), restored_best=np.array([True]), far_field_scale=np.array([0.])))
+    model = SimpleNamespace(refusals=('lattice check unresolved: refit failed',),
+                            certificate=_certificate() | {name: np.array([value]) for name, value in
+                                                          (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True))})
     require_scorable(model)
     model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
     with pytest.raises(ValueError, match='fit_failed'):
@@ -74,7 +79,6 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
 
 def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allele(tmp_path):
     import json
-    import pytest
     from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
     from sv_pgs.artifact import predict
     from sv_pgs.dosage_store import DosageStore
@@ -111,24 +115,3 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     variance, positive = law.marginal_summary(0, 1, center)
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
-
-
-def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_route_is_truncated():
-    from sv_pgs.model_acceptance import acceptance
-    certificate = dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]), budget_unresolved=np.array([0]),
-                       restored_best=np.array([False]))
-    # The band-accelerated full-data route records the band's far-field diagnostic and a far-field scale of 0.
-    accelerated = SimpleNamespace(model_names=('model',), scoring=(), refusals=(),
-                                  certificate=certificate | {'far_field': np.array([0.03]), 'far_field_scale': np.array([0.0])})
-    assert acceptance(accelerated)['accepted']
-    # The pure summary route left its far field out of the likelihood and records the measured scale.
-    summary = SimpleNamespace(**(vars(accelerated) | {'certificate': accelerated.certificate | {'far_field_scale': np.array([1.2])}}))
-    assert not acceptance(summary)['accepted'] and 'far_field_scale' in {issue['code'] for issue in acceptance(summary)['issues']}
-
-
-def test_exact_zero_draws_are_neither_positive_nor_negative_effects():
-    model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]), coefficients=np.array([0.]),
-                            posterior_draws=DenseDraws(np.array([[0., 0., -1., 1.]])))
-    effects = variant_effects(model, np.array([127]), 1 << 20)
-    assert effects.probability_positive[0] == .25
-    assert effects.probability_negative[0] == .25

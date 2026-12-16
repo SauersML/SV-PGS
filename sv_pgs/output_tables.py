@@ -14,7 +14,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeAlias
 
 import numpy as np
 
@@ -53,15 +53,16 @@ class Table:
         return (*(number_text(cell) if isinstance(cell, float) else cell for cell in cells), *blanks, *notes)
 
 
+Rows: TypeAlias = list[tuple[Any, ...]]
 PEOPLE = "n cases"
 _INTERVAL = "estimate standard_error ci_low ci_high"
 
 ACCURACY = Table("accuracy.tsv", "trait arm cell level", PEOPLE, labels="metric", values="value")
 """Each arm's held-out metrics per trait and cell. ``pgs_`` names those of the genetic score alone; a disease's log loss, Brier
 score and calibration line are its frozen probabilities', the line descriptive."""
-COMPARISON = Table("comparison.tsv", "trait cell level", PEOPLE, labels="metric", values="estimate standard_error z p_value", notes="inference")
+COMPARISON = Table("comparison.tsv", "trait cell level", PEOPLE, labels="metric", values="estimate standard_error z p_value", notes="inference certified")
 """The paired difference of the arms on the same people, positive where ``with_sv`` predicts better, with a family-clustered
-variance (DeLong's, for an AUC)."""
+variance (DeLong's, for an AUC). ``certified`` is yes where every fit of both arms is, and else no (UNCERTIFIED says which)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
 """Each trait left out of every other table as unscorable, with its arms and their models' codes."""
 UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")

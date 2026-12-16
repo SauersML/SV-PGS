@@ -34,7 +34,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, Sequence
@@ -42,6 +42,7 @@ from typing import Any, Callable, Protocol, Sequence
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.data import TieMap
 from sv_pgs.genotype_buffers import (
@@ -532,7 +533,7 @@ _LD_ARRAYS = {
     "diagonal": ("ld_diagonal.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
-    # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the EP windows) and
+    # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the solver's windows) and
     # its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
     "lag_excess": ("ld_lag_excess.f64", np.float64),
     "square_columns": ("ld_square_columns.f64", np.float64),
@@ -790,6 +791,41 @@ class GenotypeSufficientStatistics:
     boundaries: LdBlockBoundaries
 
 
+STATISTICS = "statistics.npz"
+
+
+def save_statistics(directory: Path, statistics: GenotypeSufficientStatistics) -> None:
+    """Stage 0's arrays beside its LD files (``directory``/ld): every field with its stored dtype and exact values, the
+    tie map as its three arrays and the boundaries' cut costs per chromosome, never a pickle."""
+    ties, boundaries = statistics.tie_map, statistics.boundaries
+    arrays = {name: np.asarray(getattr(statistics, name)) for name in _names(statistics) if name not in ("ld", "tie_map", "boundaries")}
+    arrays.update(tie_kept=ties.kept_indices, tie_reduced=ties.original_to_reduced, tie_signs=ties.signs)
+    arrays.update({f"boundary_{name}": np.asarray(getattr(boundaries, name)) for name in _names(boundaries) if name != "cut_costs"})
+    names = sorted(boundaries.cut_costs)
+    arrays["cut_names"] = np.array(names, dtype=np.str_)
+    arrays.update({f"cut{index}": np.asarray(boundaries.cut_costs[name]) for index, name in enumerate(names)})
+    np.savez(directory / STATISTICS, **arrays)
+
+
+def load_statistics(directory: Path) -> GenotypeSufficientStatistics:
+    """The statistics ``save_statistics`` wrote in ``directory``, its LD store opened from ``directory``/ld."""
+    with np.load(directory / STATISTICS, allow_pickle=False) as saved:
+        arrays: dict[str, Any] = {name: np.array(saved[name]) for name in saved.files}
+    for name in ("sample_count", "covariate_rank", "boundary_block_cap", "boundary_forced_cuts"):
+        arrays[name] = int(arrays[name])
+    ties = TieMap(arrays.pop("tie_kept"), arrays.pop("tie_reduced"), arrays.pop("tie_signs"))
+    boundary = {
+        "cut_costs": {str(name): arrays.pop(f"cut{index}") for index, name in enumerate(arrays.pop("cut_names"))},
+        "chromosomes": tuple(str(name) for name in arrays.pop("boundary_chromosomes")),
+    }
+    boundary.update({name.removeprefix("boundary_"): arrays.pop(name) for name in list(arrays) if name.startswith("boundary_")})
+    return GenotypeSufficientStatistics(**arrays, tie_map=ties, boundaries=LdBlockBoundaries(**boundary), ld=LdGramStore(directory / "ld"))
+
+
+def _names(record: Any) -> list[str]:
+    return [each.name for each in fields(record)]
+
+
 @dataclass(frozen=True, slots=True)
 class _Projection:
     covariate_count: int
@@ -1019,24 +1055,6 @@ def _project_block(
     return summary, {"gram": host_gram, **{name: buffer.to_host(values) for name, values in arrays.items()}}, totals, state
 
 
-def _covariate_gram_pseudo_inverse(covariates: NDArray[np.float64]) -> NDArray[np.float64]:
-    """``(C^T C)^+`` on the numerical column space of ``C``, so ``C (C^T C)^+ C^T = H_C`` even when ``C`` has
-    lost rank on the training set.
-
-    The covariates are shared by every trait, so a sex-restricted disease's training set (prostate
-    cancer: men only) makes the sex indicator equal the intercept and age x female zero. Singular values
-    of ``C`` at or below the numerical-rank tolerance ``max(n, k) eps s_max`` (Golub and Van Loan 5.4.1)
-    span no direction of its column space; the others give the pseudo-inverse from ``C``'s own SVD, so the
-    Gram's squared condition number never enters.
-    """
-    if not covariates.shape[1]:
-        return np.zeros((0, 0))
-    _, singular_values, right_vectors = np.linalg.svd(covariates, full_matrices=False)
-    kept = singular_values > max(covariates.shape) * np.finfo(np.float64).eps * singular_values[0]
-    basis = right_vectors[kept]
-    return (basis.T / singular_values[kept] ** 2) @ basis
-
-
 def build_genotype_buffers(
     budget: ComputeBudget, layout: SampleLayout, plan: GenotypePassPlan, cross_product_columns: NDArray[np.float64] | None
 ) -> list[GenotypeBuffer]:
@@ -1100,10 +1118,11 @@ def compute_genotype_statistics(
     store_columns[indices] = sample_side
     covariate_gram = covariate_matrix.T @ covariate_matrix
     covariate_target = covariate_matrix.T @ target_matrix
+    _, singular, directions = column_space(covariate_matrix)
     projection = _Projection(
         covariate_count=covariate_matrix.shape[1],
         column_sums=sample_side.sum(axis=0),
-        covariate_gram_pseudo_inverse=_covariate_gram_pseudo_inverse(covariate_matrix),
+        covariate_gram_pseudo_inverse=(directions / singular**2) @ directions.T,
         covariate_target=covariate_target,
     )
     writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])

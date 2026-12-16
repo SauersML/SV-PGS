@@ -84,6 +84,7 @@ def test_why_a_job_failed_is_batch_s_exit_first_then_the_task_s_and_the_driver_s
     # A store fan-out's task markers carry its chromosome index.
     assert planner.classify(record, [[0], [1]], [f"{MARK}_task_7-exit-restore"])[0] == "restore"
     assert planner.classify(record, [[1]], [f"{MARK}_task_exit-install"])[0] == "install"
+    assert planner.classify(record, [[1]], [f"{MARK}_task_exit-memory"])[0] == "memory" and "memory" not in planner.RESUBMITTED
     assert planner.classify(record, [[2]], [])[0] == "unknown"
     # A driver the kernel killed is not resubmitted, though its last push failed after it.
     assert planner.classify(record, [[137]], [])[0] == "killed"

@@ -19,13 +19,13 @@ from pathlib import Path
 import subprocess
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
-"""sv_pgs.workspace_pipeline.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
+"""all_of_us.run.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
 COMPLETE_FILE = "_COMPLETE.json"
 PARTIAL = ".partial"
 STORE = "store"
 BASES = ".bases"
 CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
-"""sv_pgs.run_mirror.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
+"""all_of_us.mirror.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
 ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
@@ -63,7 +63,7 @@ def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], 
         parts = inside.split("/")
         if parts[0] == "run" and len(parts) >= 4 and parts[1] in complete and parts[2] == STORE:
             payloads[parts[1]].append(("/".join(parts[3:]), size, crc))
-    # As sv_pgs.run_mirror._replaced_stores: every completed step's store but the last one's.
+    # As all_of_us.mirror._replaced_stores: every completed step's store but the last one's.
     linked = [step for step in STEP_NAMES if step in payloads][:-1]
     part = {}
     for inside, _size, _crc, _date in entries:
@@ -108,7 +108,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
         + "".join(f"{totals[name] / 1e12:>18.3f}" for name in PARTS)
     )
     shared = sorted((group for group in holders.values() if len(group) > 1), key=lambda group: -group[0][2] * (len(group) - 1))
-    # sv_pgs.run_mirror.Base.reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
+    # all_of_us.mirror.Base.reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
     carried: dict[str, list[str]] = defaultdict(list)
     for run, entries in runs.items():
         for inside, _size, _crc, _date in entries:
@@ -128,28 +128,13 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
     if carried:
         lines.append("")
         lines.append("base mirrors that carry other runs' completed steps (keep each while those runs are kept):")
-        redundant = []
         for base in sorted(carried):
-            kept = {inside: (size, crc) for inside, size, crc, _date in runs.get(base, ())}
+            kept = {inside for inside, _size, _crc, _date in runs.get(base, ())}
             gone = not base.startswith("gs://") and not any(f"run/{step}/{COMPLETE_FILE}" in kept for step in CARRIED)
             lines.append(
                 f"  {base}: carries {', '.join(sorted(carried[base]))}"
                 + ("  HOLDS NO COMPLETED STEP: their next restores make those steps again" if gone else "")
             )
-            for run in sorted(carried[base]):
-                for step in CARRIED:
-                    own = {inside: (size, crc) for inside, size, crc, _date in runs[run] if inside.startswith(f"run/{step}/")}
-                    if f"run/{step}/{COMPLETE_FILE}" in own and own == {inside: held for inside, held in kept.items() if inside.startswith(f"run/{step}/")}:
-                        redundant.append((run, step, base, sum(size for size, _crc in own.values())))
-        if redundant:
-            lines.append("")
-            lines.append(
-                "completed steps a run holds as its base does, object for object (size and CRC32C): its jobs that read the "
-                "base (BASE_RUN, run-mirror --base) restore them from there, so this copy can be deleted once no job of "
-                "the run runs older code:"
-            )
-            for run, step, base, size in redundant:
-                lines.append(f"  {run}/run/{step}/ as {base}/run/{step}/: {size / 1e12:.3f} TB, ${size / 2**30 * usd_per_gib_month:.2f}/month")
     return "\n".join(lines)
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import gzip
+import importlib
 import json
 import shutil
 from collections import Counter
@@ -24,17 +25,20 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import workspace_pipeline
-from sv_pgs.run_mirror import push, restore
-from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
+from all_of_us import score as score_step
+from all_of_us.config import WorkspaceConfig
+from all_of_us.mirror import push, restore
+from all_of_us.pipeline import run_pipeline
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
+from sv_pgs.units import RECORD
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, _single_model_batches, make_workspace
+from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 
 BOOKKEEPING = ("batches",)
-"""The score and effects steps' committed batches (``postfit_checkpoint``): restart state whose records carry a fresh
+"""The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
 generation each time they are written, not an output; the step's outputs are assembled from them and compared."""
 HANDOFF = ("fit_key", "model_files")
-"""What the mirror adds to a fit step's model record as it pushes it (``run_mirror._push_partial``): the key the model
+"""What the mirror adds to a fit step's model record as it pushes it (``all_of_us.mirror._push_partial``): the key the model
 was fitted under and its files' sizes, so an arm handed to another run carries them. The models themselves, and every
 other field of the record, are compared byte for byte."""
 
@@ -79,7 +83,7 @@ def _assert_same(actual: dict[str, object], expected: dict[str, object]) -> None
             assert actual[name] == value, name
 
 
-# (step, where it stops: a workspace_pipeline function or a binding, the calls that finish before it stops, whether
+# (step, where it stops: a function its module calls or a binding, the calls that finish before it stops, whether
 # the step keeps them: the restart makes again only the calls it does not keep)
 STOPS = [
     ("samples", "_calibration_pairs", 0, False),
@@ -94,6 +98,8 @@ STOPS = [
     ("effects", "variant_effects", 1, True),
     ("export", "exportable_tables", 0, False),
 ]
+MODULES = {"phenotypes": "traits", "cohort": "people", "export": "pipeline"}
+"""The steps whose module has another name."""
 
 
 class _Calls:
@@ -121,15 +127,16 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
         # Several score batches, as the whole-genome workload's memory makes, so the score step has batches to keep.
-        patch.setattr(workspace_pipeline, "score_batches", _single_model_batches)
+        patch.setattr(score_step, "score_batches", lambda model_bytes, host_bytes: [range(model, model + 1) for model in range(len(model_bytes))])
         bindings = _bindings(_Recorder(), client)
         bindings = dataclasses.replace(bindings, load_model=calls.counted("bindings.load_model", bindings.load_model))
-        for _step, where, _finished, _kept in STOPS:
+        for step, where, _finished, _kept in STOPS:
             if where.startswith("bindings."):
                 name = where.removeprefix("bindings.")
                 bindings = dataclasses.replace(bindings, **{name: calls.counted(where, getattr(bindings, name))})
             else:
-                patch.setattr(workspace_pipeline, where, calls.counted(where, getattr(workspace_pipeline, where)))
+                module = importlib.import_module(f"all_of_us.{MODULES.get(step, step)}")
+                patch.setattr(module, where, calls.counted(where, getattr(module, where)))
         # With a GATK-SV call set, so the direct_sv step has chromosomes to merge and with_sv fits its rows.
         config = WorkspaceConfig.from_mapping({
             **synthetic.raw, "calibration_fraction": .3, "annotated_prior": False,
@@ -186,8 +193,8 @@ def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_
 
 @pytest.mark.parametrize("step,where,payload", [("score", "bindings.predict", "predictions.npz"), ("effects", "variant_effects", "*.tsv.gz")])
 def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_made_again(whole, step, where, payload) -> None:
-    """The step stopped after its last batch, its own tables half written; then the same with one batch's file damaged at
-    its size, under its completion record."""
+    """The step stopped after its last batch, its own tables half written; then the same with one batch's file cut
+    short, under its record."""
     partial = whole.run / f"{step}.partial"
     expected = {name: value for name, value in whole.outputs.items() if name.split("/")[0] == step}
     for damaged in (False, True):
@@ -198,8 +205,8 @@ def test_an_interrupted_assembly_opens_no_model_and_a_damaged_batch_alone_is_mad
             if path.is_file() and path.name != KEY_FILE:
                 path.write_bytes(b"interrupted assembly")
         if damaged:
-            batch = next(path for record in sorted(partial.glob("batches/*/complete.json")) for path in sorted(record.parent.glob(payload)))
-            batch.write_bytes(bytes([batch.read_bytes()[0] ^ 1]) + batch.read_bytes()[1:])
+            batch = next(path for record in sorted(partial.glob(f"batches/*/{RECORD}")) for path in sorted(record.parent.glob(payload)))
+            batch.write_bytes(batch.read_bytes()[:-1])
         whole.through(step)
         assert whole.calls.made[where] == damaged and bool(whole.calls.made["bindings.load_model"]) == damaged
         _assert_same(_outputs(whole.run, (step,)), expected)
