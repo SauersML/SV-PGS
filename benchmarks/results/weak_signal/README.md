@@ -1,7 +1,14 @@
 # Where does a weak signal get lost?
 
-In nine simulated traits the exact posterior under one Gaussian prior finds a signal, but the full learned prior ends at "no
-effect". This experiment asks which part of the method loses it. The fits are not here yet.
+**Answer.** In learning the rich prior, not in the approximate posterior. With the true prior given, SV-PGS finds the signal (mean
+r2 0.083 over the nine traits), and one learned Gaussian finds it in all five traits it was fitted to; with the full prior learned it
+ends at "no effect" in all nine (0.026, which is 0.057 less, standard error 0.024).
+
+The nine simulated traits were chosen because the full prior had failed in them although the exact posterior under one Gaussian finds
+a signal, so this doesn't say how often it happens. In one of them (wrong, 0.007, seed 3) no method predicts anything.
+
+The fits so far are from an older commit, `66a2022b` (`git fetch origin tag experiment/convergence/66a2022b`). On `d8ded4db` the full
+prior gives the same r2 in all nine to four digits (`../convergence`). The methods without a row below are still to come.
 
 ## What is compared
 
@@ -14,6 +21,7 @@ genetic value of 5,000 other people.
 | `oracle` | the true one, given | SV-PGS |
 | `full` | learned | SV-PGS |
 | `full_near_start` | learned, begun near what `exact_gaussian` finds | SV-PGS |
+| `one_density` | one density for all variants, learned, without annotations | SV-PGS |
 | `one_gaussian` | one Gaussian, its variance learned | SV-PGS |
 | `exact_gaussian` | one Gaussian, its variance by restricted maximum likelihood (ridge regression) | exact |
 
