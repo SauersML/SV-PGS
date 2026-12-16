@@ -1559,6 +1559,8 @@ _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "proj
 
 
 class _FullDataMeanField:
+    # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
+    solver_band: GramBand | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -1962,10 +1964,10 @@ class _FullDataMeanField:
 
     # the design, streamed
 
-    def _member_pieces(self) -> Iterator[tuple[object, I64Array, I64Array]]:
-        """(tile, members, their columns in the tile) per piece, the blocks and their members in order."""
+    def _member_pieces(self, widest: int | None = None) -> Iterator[tuple[object, I64Array, I64Array]]:
+        """(tile, members, their columns in the tile) per piece of at most ``widest`` members, the blocks and their members in order."""
         for (start, stop, tile), members in zip(self.gaussian.source.blocks(), self.member_blocks):
-            for piece_start, piece_stop in self._pieces(members.shape[0]):
+            for piece_start, piece_stop in self._pieces(members.shape[0], widest):
                 piece = members[piece_start:piece_stop]
                 yield tile, piece, self.ties.group[piece] - start
 
@@ -1975,10 +1977,10 @@ class _FullDataMeanField:
         np.add.at(grouped, self.ties.group, self.sign.reshape((-1,) + (1,) * (values.ndim - 1)) * values)
         return grouped
 
-    def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
+    def _pieces(self, count: int, widest: int | None = None) -> Iterator[tuple[int, int]]:
         """Column ranges of a block whose two dense (n x width) float64 arrays (the tile's columns and their
-        projection) fit the working set."""
-        width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize))
+        projection) fit the working set, or ``widest`` columns each."""
+        width = widest or max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize))
         for start in range(0, count, width):
             yield start, min(start + width, count)
 
@@ -2760,7 +2762,7 @@ class _FullDataMeanField:
         draws = np.empty((effect.shape[1], draw_count), dtype=np.float32)
         # Each draw's (read, chain) among the averaged reads' chains, evenly spaced.
         kept = [divmod((draw + 1) * averaged * GIBBS_CHAINS // draw_count - 1, GIBBS_CHAINS) for draw in range(draw_count)]
-        width = min(GIBBS_WIDTH, max(1, self.working_bytes // (2 * self.sample_count * _FLOAT_BYTES)))
+        width = min(GIBBS_WIDTH, self._dense_columns())
         gram_bytes = np.dtype(np.float32).itemsize * width * effect.shape[1]
         lease = None if self._broker is None else self._broker.reserve(HOST, gram_bytes + draws.nbytes, "the Gibbs sweeps' Grams and draws")
         grams: list[np.ndarray] = []
