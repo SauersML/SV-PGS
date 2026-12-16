@@ -80,7 +80,7 @@ def _run(root: Path) -> Path:
     _complete(root / "samples", "a")
     _write(root / "store" / "store" / "chunk" / "0", np.arange(64, dtype=np.uint8).tobytes())
     _complete(root / "store", "b")
-    (root / "store" / "calibration").mkdir()
+    (root / "store" / "fill").mkdir()
     _complete(root / "store.superseded-0123", "old")
     _write(root / "fit" / KEY_FILE, "fitkey")
     _write(root / "fit" / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
@@ -105,11 +105,11 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
         f"restart/{unit}/{name}" for unit in (STAGE0, MODEL) for name in (RECORD, "ld/gram.f32", "statistics.npz")
     }
     assert _tree(restored) == expected and f"fit/models/snv_indel/asthma/{RECORD}" in expected
-    assert (restored / "store" / "calibration").is_dir()
+    assert (restored / "store" / "fill").is_dir()
 
 
 def test_store_shards_push_their_converted_chromosomes_into_one_step_and_a_restore_takes_each_whole_one(tmp_path: Path) -> None:
-    """Each converted chromosome is a unit: its store arrays and its fill, reported and calibration files, its record
+    """Each converted chromosome is a unit: its store arrays and its fill and reported files, its record
     chromosomes/<chromosome>.json last. chr1's files are not chr10's, and a chromosome without its record, or a batch's
     decoded codes, stays behind."""
     remote = DirectoryRemote(tmp_path / "mirror")
@@ -124,7 +124,6 @@ def test_store_shards_push_their_converted_chromosomes_into_one_step_and_a_resto
             _write(step / "store" / "loci" / chromosome / "tr_start" / "values", b"loci")
             for directory in ("fill", "reported"):
                 _write(step / directory / f"{chromosome}.npy", chromosome.encode())
-            _write(step / "calibration" / f"{chromosome}.npz", b"pairs")
             _write(step / "batches" / chromosome / "batch0.codes.npy", b"decoded")
         _write(step / "chromosomes" / f"{chromosomes[0]}.json", "{}")
         shards.append(step.parent)
@@ -350,7 +349,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     run = _stores(tmp_path / "run", steps)
     for step in steps:
         _write(run / step / "summary.json", json.dumps({"step": step, "payload": step * len(step)}))
-        (run / step / "calibration").mkdir()
+        (run / step / "fill").mkdir()
     mirror, restored = tmp_path / "mirror", tmp_path / "restored"
     push(run, DirectoryRemote(mirror))
     # One worker, so the objects are read in the order they were queued.
@@ -394,7 +393,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     assert _followed(restored / "measurement") == _followed(run / "measurement")
     assert _tree(restored / "direct_sv") == _tree(run / "direct_sv")
     for step in steps:
-        assert (restored / step / "calibration").is_dir()
+        assert (restored / step / "fill").is_dir()
         payload = restored / step / "store"
         linked = mounted and step != "direct_sv"
         assert payload.is_symlink() == linked

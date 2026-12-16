@@ -59,6 +59,15 @@ def test_streamed_ld_band_matches_dense_projection_across_block_boundaries(tmp_p
         np.testing.assert_allclose(actual, expected, atol=2e-7)
 
 
+def test_a_score_names_the_part_that_structural_records_carry():
+    train = training_view(False)
+    rows, means, effects = np.array([2, 5, 7]), np.array([0.5, 1.0, 1.5]), np.array([1.0, -2.0, 3.0])
+    scores = ldpred2_auto.Model(rows, means, effects, np.array([0.0, 1.0, 0.0])).score(train)
+    parts = (train.codes(rows).astype(np.float32) / np.float32(127.0) - means[:, None]) * effects[:, None]
+    np.testing.assert_allclose(scores["total"], parts.sum(axis=0))
+    np.testing.assert_allclose(scores["structural"], parts[1])
+
+
 def test_empty_common_snv_set_is_an_explicit_failure():
     train = training_view(False)
     train.codes = lambda rows: np.zeros((len(rows), train.n_samples), dtype=np.uint8)

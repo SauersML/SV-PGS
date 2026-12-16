@@ -55,7 +55,7 @@ DIRECTORIES = ".directories.json"
 restored from this list."""
 STORE = "store"
 """A step's store payload, <step>/store: a full copy of the genotype codes."""
-STORE_CHROMOSOME_FILES = ("fill", "reported", "calibration", "rows")
+STORE_CHROMOSOME_FILES = ("fill", "reported", "rows")
 """The store and direct_sv steps' per-chromosome files beside their store, <directory>/<chromosome>.<suffix>. Inside
 store/, a chromosome's files are those under a directory named for it."""
 CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
