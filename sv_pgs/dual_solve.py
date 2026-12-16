@@ -368,20 +368,21 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
     return squares
 
 
-def resolved_spikes(spikes: Any, columns: int, sample_count: int, array_module: Any) -> np.ndarray:
+def resolved_spikes(spikes: Any, columns: int, room: int, sample_count: int, array_module: Any) -> np.ndarray:
     """The variants to eliminate: the k of largest spike s = D ||xt||^2 whose elimination makes the solves cheapest.
 
     Eliminating k sites adds k columns to the ``columns`` solved anyway, and CG on the rest's spectrum [1, 1 + E_k] takes
-    iterations in proportion to sqrt(1 + E_k) (Chebyshev's bound), so k minimizes (k + columns) sqrt(1 + E_k). With
+    iterations in proportion to sqrt(1 + E_k) (Chebyshev's bound), so k <= ``room`` minimizes (k + columns) sqrt(1 + E_k). With
     L = sum s / n and M = sum s^2 / n over the rest, E_k = (sqrt(L) + sqrt(M / L))^2: for independent columns of one spike
-    it is Marchenko and Pastur's edge. A few sites far above the rest go; the many equal sites of a ridge stay."""
+    it is Marchenko and Pastur's edge. A few sites far above the rest go; the equal sites of a ridge stay where they are many
+    more than ``columns``."""
     order = array_module.argsort(-spikes)
     # Sums over the rest from its smallest member up, for every k, the last with no rest at all.
     first, second = (
         array_module.concatenate([array_module.cumsum(spikes[order[::-1]] ** power)[::-1], array_module.zeros(1)]) / sample_count for power in (1, 2)
     )
     edge = array_module.where(first > 0.0, (array_module.sqrt(first) + array_module.sqrt(second / array_module.where(first > 0.0, first, 1.0))) ** 2, 0.0)
-    count = int(array_module.argmin((columns + array_module.arange(edge.shape[0])) * array_module.sqrt(1.0 + edge)))
+    count = int(array_module.argmin(((columns + array_module.arange(edge.shape[0])) * array_module.sqrt(1.0 + edge))[: room + 1]))
     return _host(order[:count])
 
 
@@ -1068,13 +1069,22 @@ class DualGaussian:
         positive = precision > 0.0
         variances = array_module.where(positive, 1.0 / array_module.where(positive, precision, 1.0), 0.0)
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
+        nonpositive = [_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
+        # The columns the ledger can still grant (``_DUAL_LIVE_COLUMN_ARRAYS``) beside those the solve has in any case.
+        broker = current_broker()
+        column_bytes = len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * source.sample_count
+        pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
+        room = source.variant_count * self.model_count
+        if broker is not None and pool in broker.capacities:
+            room = max(broker.reclaimable(pool) // column_bytes - mean_count - int(self.probes.shape[1]) - sum(sites.size for sites in nonpositive), 0)
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
-            nonpositive = _host(array_module.flatnonzero(~positive[:, model]))
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
             # The model's columns of this solve, or the one column of a later solve where this one has none.
-            columns = max(nonpositive.size + int(mean_count > 0) + self.probe_count, 1)
-            resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, columns, int(self.training_counts[model]), array_module)).astype(np.int64)
+            columns = max(nonpositive[model].size + int(mean_count > 0) + self.probe_count, 1)
+            chosen = resolved_spikes(candidate, columns, room, int(self.training_counts[model]), array_module)
+            room -= chosen.size
+            resolved[model] = np.union1d(nonpositive[model], chosen).astype(np.int64)
         bulk_variances = variances.copy()
         for model, indices in resolved.items():
             bulk_variances[array_module.asarray(indices), model] = 0.0
@@ -1092,15 +1102,11 @@ class DualGaussian:
         column_models = np.concatenate(
             [np.arange(mean_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
         )
-        broker = current_broker()
         if broker is not None and array_module is np:
             # The solve's sample-side arrays on the host (``_DUAL_LIVE_COLUMN_ARRAYS``, n x columns float64 each), charged
             # to the shared ledger before they are formed and released when ``iterate`` returns (on a device the ledger's
             # allocator meters them).
-            self._iterate_lease = broker.reserve(
-                HOST, len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * source.sample_count * int(column_models.shape[0]),
-                "the dual solve's sample-side arrays",
-            )
+            self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's sample-side arrays")
         stacked = array_module.concatenate(blocks, axis=1)
         widths = [mean_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
         offsets = np.concatenate([[0], np.cumsum(widths)])

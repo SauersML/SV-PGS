@@ -12,6 +12,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import dual_solve
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from tests.oracles import DenseDualSource, covariance_products, mean_from_dual, rounded_operand
 from tests.memory_budget import run_within_budget
 
@@ -910,6 +911,35 @@ def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
         error = solution - np.linalg.solve(posterior_precision, right)
         rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
         assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
+def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
+    """Forty unequal strong sites and memory for three more columns: the three strongest go and the solve is still the dense one.
+    A solve as wide as the equal sites are many eliminates them all, unless the ledger is full."""
+    assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, room, 400, np).size for columns, room in ((1, 100), (129, 100), (129, 0))] == [0, 100, 0]
+    rng = np.random.default_rng(68)
+    sample_count, variant_count = 300, 90
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    precision = np.full((variant_count, 1), float(sample_count))
+    precision[:40, 0] /= np.geomspace(1e2, 1e8, 40)
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, [(0, 50), (50, variant_count)]), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
+    )
+    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    assert gaussian.resolved_count > 3
+    column_bytes = len(dual_solve._DUAL_LIVE_COLUMN_ARRAYS) * sample_count * 8
+    broker = MemoryBroker({HOST: 3 * column_bytes})
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
+    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
+    right = rng.standard_normal((variant_count, 2))
+    posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-6))
+    error = solution - np.linalg.solve(posterior_precision, right)
+    rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+    assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
 
 
 def _all_resolved_problem(seed: int):
