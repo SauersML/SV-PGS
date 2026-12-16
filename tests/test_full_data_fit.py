@@ -93,11 +93,11 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     gaussian = DualGaussian(
         source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
+    fit = fit_full_data(gaussian=gaussian, statistics=statistics, priors=[prior], draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
     # with no more outer iterations than the fit from the prior took.
     continued = fit_full_data(
-        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+        gaussian=gaussian, statistics=statistics, priors=[prior], draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
         starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
     )
     if not continued.certificate.restored_best[0]:
@@ -120,7 +120,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts += [fit.component_weights[:, 0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
+    scoring = scoring_models(fit, [prior], statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
     # The draws are a law, drawn by tiles when scored; nothing members x draws is held by the scoring model.
     from sv_pgs.draw_laws import ProductMixtureDraws
 
@@ -162,7 +162,7 @@ def _mean_field_fit(tmp_path: Path, engine=fit_full_data):
             source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
         )
         return engine(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
+            gaussian=gaussian, statistics=statistics, priors=[prior], draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
         )
 
     return fit
@@ -311,8 +311,8 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
     search = full_data_fit.fit_hyperparameters
     refused = []
 
-    def with_a_refused_trial(prior, starts, oracle, working_bytes, tolerance, courses):
-        fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
+    def with_a_refused_trial(priors, starts, oracle, working_bytes, tolerance, courses):
+        fits = search(priors, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
 
         def unresolved(model, *_sweep):
@@ -348,7 +348,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
     refused: list[list] = []
 
-    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
+    def walking(priors, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
@@ -377,7 +377,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
     fit = _mean_field_fit(tmp_path)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
+    def walking(priors, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
@@ -473,14 +473,14 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     gaussian = DualGaussian(
         source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
+    fit = fit_full_data(gaussian=gaussian, statistics=statistics, priors=[prior], draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
     # refresh is solved, none refused: all a refusal may name is an earlier stage's search that ended open.
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean.shape == (member_count, 1)
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
+    scoring = scoring_models(fit, [prior], statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
     scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
@@ -524,7 +524,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         gaussian = DualGaussian(
             source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
+        return _FullDataMeanField(gaussian, statistics, [prior] * len(columns), _DRAWS, 1 << 22, 13, noise[columns])
 
     return oracle, starts, statistics, prior
 
@@ -675,7 +675,7 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
 
         monkeypatch.setattr(oracle, "_iterate", iterated)
         monkeypatch.setattr(oracle.gaussian, "posterior_solve", solved)
-        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
+        return fit_hyperparameters([prior] * len(columns), [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
 
     whole, none = fitted(0)
     fits, refusals = fitted(2)
@@ -844,7 +844,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
-    mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
+    mixture = _mode_mixture(main, main.gaussian, statistics, [prior] * 2, _DRAWS, 1 << 22, 13, tuple(starts))
     assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
     for model in range(2):
         count = int(mixture.counts[model])
@@ -1013,7 +1013,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
     def mixture(columns: list[int]):
         oracle = oracle_of(columns)
         assert all(point is not None for point in oracle([starts[column] for column in columns]))
-        return _mode_mixture(oracle, oracle.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
+        return _mode_mixture(oracle, oracle.gaussian, statistics, [prior] * len(columns), _DRAWS, 1 << 22, 13, tuple(starts[column] for column in columns))
 
     together = mixture([0, 1])
     for column in range(2):
@@ -1046,7 +1046,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         mains.append(main)
         assert all(point is not None for point in main(list(starts)))
         factored.clear()
-        return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
+        return main, _mode_mixture(main, main.gaussian, statistics, [prior] * 2, _DRAWS, 1 << 22, 13, tuple(starts))
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
     _main, plain = mixture()
@@ -1094,7 +1094,7 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
         mains.append(main)
         assert all(point is not None for point in main(list(starts)))
         solves.clear()
-        return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts), moments, start)
+        return main, _mode_mixture(main, main.gaussian, statistics, [prior] * 2, _DRAWS, 1 << 22, 13, tuple(starts), moments, start)
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     _main, plain = mixture(None)
@@ -1277,7 +1277,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
 
     fit = _mean_field_fit(tmp_path)
 
-    def failing(prior, starts, oracle, working_bytes, tolerance, courses):
+    def failing(priors, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         raise np.linalg.LinAlgError("the test's quadratic failed")
 

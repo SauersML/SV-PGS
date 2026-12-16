@@ -373,9 +373,9 @@ def test_the_nested_outer_loop_takes_the_release_its_polished_state_plans() -> N
             return points
         return solve
 
-    (base_fit,) = fit_hyperparameters(base, [initial_hyperparameters(base)], fixed_points(base), 1 << 28, 1.0 / 128.0)
+    (base_fit,) = fit_hyperparameters([base], [initial_hyperparameters(base)], fixed_points(base), 1 << 28, 1.0 / 128.0)
     start = embed_hyperparameters(base, prior, base_fit.hyperparameters)
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points(prior), 1 << 28, 1.0 / 128.0)
+    (fit,) = fit_hyperparameters([prior], [start], fixed_points(prior), 1 << 28, 1.0 / 128.0)
     assert base_fit.iterations >= 2 and fit.iterations >= 1
     assert _released_duplications(prior, fit.hyperparameters)
 

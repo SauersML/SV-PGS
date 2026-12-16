@@ -282,20 +282,19 @@ def test_a_seed_read_from_memory_is_named_by_its_content() -> None:
     assert content_digest(first) != content_digest(dataclasses.replace(first, settled=True))
 
 
-def test_a_group_fits_on_its_seeds_lattice_only_where_every_seed_shares_one_that_covers_the_start() -> None:
+def test_a_model_fits_on_its_seeds_lattice_only_where_that_covers_the_start() -> None:
     prior = _prior(_CLASSES, _NODES)
     hyperparameters = _hyperparameters(prior)
     fine, _fine_hyperparameters = halved_lattice(prior, hyperparameters)
     seed = _seed(prior, hyperparameters, _ROWS, np.ones(12), np.ones(12))
     fine_seed = _seed(fine, _fine_hyperparameters, _ROWS, np.ones(12), np.ones(12))
     # The refined lattice covers the start's nodes at half their spacing.
-    np.testing.assert_array_equal(seed_lattice([fine_seed], _NODES), fine.log_variance_grid)
-    np.testing.assert_array_equal(seed_lattice([seed, seed], _NODES), _NODES)
-    # A coarser lattice, one that misses the top, mixed lattices, or a model without a seed: the start's own.
-    np.testing.assert_array_equal(seed_lattice([seed], fine.log_variance_grid), fine.log_variance_grid)
-    np.testing.assert_array_equal(seed_lattice([seed], _NODES + 1.0), _NODES + 1.0)
-    np.testing.assert_array_equal(seed_lattice([seed, fine_seed], _NODES), _NODES)
-    np.testing.assert_array_equal(seed_lattice([fine_seed, None], _NODES), _NODES)
+    np.testing.assert_array_equal(seed_lattice(fine_seed, _NODES), fine.log_variance_grid)
+    np.testing.assert_array_equal(seed_lattice(seed, _NODES), _NODES)
+    # A coarser lattice, one that misses the top, or no seed: the start's own.
+    np.testing.assert_array_equal(seed_lattice(seed, fine.log_variance_grid), fine.log_variance_grid)
+    np.testing.assert_array_equal(seed_lattice(seed, _NODES + 1.0), _NODES + 1.0)
+    np.testing.assert_array_equal(seed_lattice(None, _NODES), _NODES)
 
 
 

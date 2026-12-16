@@ -36,7 +36,7 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
     from sv_pgs import full_data_fit
 
-    def ended(prior, starts, oracle, working_bytes, tolerance, courses):
+    def ended(priors, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
 
@@ -378,7 +378,7 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
     assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], [4], [5]]
 
 
-def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, budget: ComputeBudget | None = None, **arguments):
+def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, budget: ComputeBudget | None = None, trait_types: tuple[TraitType, ...] | None = None, **arguments):
     from sv_pgs.stage2_wiring import fit_models
 
     work_dir.mkdir(parents=True, exist_ok=True)
@@ -386,8 +386,8 @@ def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: n
     return fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates,
         covariate_columns=np.ones((training.shape[1], covariates.shape[1]), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or _budget(), work_dir=work_dir, seed=seed,
-        draw_count=16, **arguments,
+        trait_types=trait_types or (TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or _budget(), work_dir=work_dir,
+        seed=seed, draw_count=16, **arguments,
     )
 
 
@@ -496,32 +496,30 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
-# Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
-# correlation 0.951 against the sample-route reference. The sample-only comparison remains an extended check.
-@pytest.mark.parametrize("route", [pytest.param("samples", marks=pytest.mark.slow), "gram"])
-def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
-    fit it gets alone, up to the Monte Carlo error of the probes and draws it shares with its group and the start lattice
-    that covers its group's. Whether the outer criterion is met is the engine's own outcome on this store either way, and
-    it flips both ways between a model's fits.
+@pytest.mark.parametrize("route", ["samples", "gram"])
+def test_a_models_fit_does_not_depend_on_the_others_in_its_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """A strong trait, a weak one and a yes/no trait on the same people: each one's lattice, scores and noise are, to rounding,
+    those of its fit alone. Timing chooses the route, for a group and for a model alone, so it is pinned."""
+    from sv_pgs import scale_mixture_ep, stage2_wiring
 
-    Each model alone is fitted on the sample route, the full-data likelihood both routes share and the reference route:
-    alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
-    fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
-    the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
-    from sv_pgs import stage2_wiring
-
-    from sv_pgs import scale_mixture_ep
-
-    store, covariate, model_targets, training, held_out = _three_traits(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
+    store, covariate, _targets, genetic = _store(tmp_path / "store", 7)
+    generator = np.random.default_rng(12)
+    genetic = (genetic - genetic.mean()) / genetic.std()
+    traits = np.column_stack([
+        0.4 * covariate + 2.0 * genetic + 0.3 * generator.standard_normal(store.n_samples),
+        -0.2 * covariate + 0.2 * genetic + generator.standard_normal(store.n_samples),
+        genetic + generator.standard_normal(store.n_samples) > 0.3,
+    ])
+    kinds = (TraitType.QUANTITATIVE, TraitType.QUANTITATIVE, TraitType.BINARY)
+    held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
+    training = np.repeat(~held_out[:, None], 3, axis=1)
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
     lines: list[str] = []
     engine_log = scale_mixture_ep.log
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
-    together = _fitted_group(store, covariate, model_targets, training, tmp_path / "together", 5)
+    together = _fitted_group(store, covariate, traits, training, tmp_path / "together", 5, trait_types=kinds)
     # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
-    # and shortened). On the Gram route a polish from a state of error 1.36 took 101 and then 217 units there and came
-    # back to a certified state of error 15.1 five fixed points later.
+    # and shortened).
     errors: dict[str, float] = {}
     for line in lines:
         found = re.search(r"model (\d+) (plan \d+|inner step accepted|joint trial)", line)
@@ -533,20 +531,20 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
         if kind != "joint trial" or line.endswith(": accepted"):
             errors[model] = value
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    for model in (1, 4):  # another trait on each training set
-        alone = _fitted_group(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
+    strong, weak = (together.scoring[model].posterior_draws.log_variance_grid for model in range(2))
+    assert strong.shape != weak.shape or np.max(np.abs(strong - weak)) > 0.1, "two traits on one lattice show nothing here"
+    for model, kind in enumerate(kinds):
+        alone = _fitted_group(store, covariate, traits[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5, trait_types=(kind,))
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert joint.posterior_draws.key == single.posterior_draws.key
-        assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
-        rows = held_out[model % 2]
-        scores = [
-            score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
-        ]
-        assert np.corrcoef(*scores)[0, 1] > 0.99
-        assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))
-        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=0.05)
+        np.testing.assert_array_equal(joint.posterior_draws.log_variance_grid, single.posterior_draws.log_variance_grid)
+        scores = [score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[held_out, 0] for scoring in (joint, single)]
+        difference = float(np.max(np.abs(scores[0] - scores[1])) / np.std(scores[1]))
+        print(f"model {model}: largest difference of a score {difference:.3g} standard deviations")
+        assert difference < 1e-9, f"model {model}"
+        np.testing.assert_allclose(together.noise_variance[model], alone.noise_variance[0], rtol=1e-9)
+        assert together.certificate.outer_criterion_met[model] == alone.certificate.outer_criterion_met[0]
 
 
 @pytest.mark.parametrize("refused", ["joint", "every"])
@@ -815,7 +813,7 @@ def test_of_a_fit_and_its_uncertified_lattice_refit_the_higher_bound_is_kept(tmp
     failures = {"quadratic": np.linalg.LinAlgError, "memory": MemoryError}
 
     def fitting(**arguments):
-        nodes.append(arguments["prior"].grid_size)
+        nodes.append(arguments["priors"][0].grid_size)
         assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
         if len(nodes) > 1 and refit in failures:
             raise failures[refit]("the lattice refit failed")
@@ -872,7 +870,8 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
-    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
+    def stage(priors, starts, oracle, working_bytes, tolerance, courses):
+        (prior,) = priors
         assert all(point is not None for point in oracle(list(starts)))
         met = len(stages) != gives_up
         # Only the first stage tries a weight, and only it ends below a place it had.
@@ -910,7 +909,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)
+    monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seed, nodes: nodes)
     monkeypatch.setattr(stage2_wiring.warm_seeds, "warm_start", lambda seed, prior, *arguments: SimpleNamespace(
         hyperparameters=scale_mixture_ep.initial_hyperparameters(prior), noise=1.0, mean=np.zeros(prior.variant_count),
         components=np.zeros((1, prior.variant_count)), component_noises=np.ones(1), settled=False, note="the test's seed",

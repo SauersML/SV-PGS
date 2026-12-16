@@ -92,7 +92,7 @@ def _solved(problem):
         source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, _budget(), 1 << 26)),
         training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
-    oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
+    oracle = _FullDataMeanField(gaussian, statistics, [problem.prior], _DRAWS, _BYTES, 13, np.ones(1))
     (point,) = oracle([problem.hyperparameters])
     assert point is not None, oracle.refusals
     return oracle, np.asarray(point.mean), float(oracle.noise[0])
