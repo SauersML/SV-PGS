@@ -4165,6 +4165,7 @@ def _maximize_evidence(
     held_edges: frozenset[int] = frozenset(),
     held_finite: frozenset[int] = frozenset(),
     own_hill: bool = False,
+    one_release: bool = False,
 ) -> tuple[F64Array, F64Array, _Evidence]:
     """Maximize V over every weight in (0, infinity]: the interior by the trust-region ascent inside the resolvable
     range, and the lambda = infinity edge evaluated exactly (x confined to the block's null space), never by fitting
@@ -4175,7 +4176,8 @@ def _maximize_evidence(
     the block at its edge, and what the fit then certifies is the stationarity it reached, as
     ``OuterFit`` says. There is no lambda = 0 edge (see the module
     docstring), so a start weight of -inf means its range's lower end, and one past its upper end the edge. Every V is the best certified maximum over the warm, flat and
-    global log-normal starts, or with ``own_hill`` the warm start's. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
+    global log-normal starts, or with ``own_hill`` the warm start's. With ``one_release`` at most one edge weight is
+    released. Returns the log weights (+inf at an edge), x in full coordinates, and V there.
     """
     lower = np.array([bound[0] for bound in bounds])
     upper = np.array([bound[1] for bound in bounds])
@@ -4271,7 +4273,7 @@ def _maximize_evidence(
                     screen=current_value + tolerance,
                 )
                 if trial is not None and trial[1].value > current_value + tolerance:
-                    released_once.add(position)
+                    released_once.update(edges if one_release else {position})
                     infinite, weights, moved = frozenset(trial_infinite), trial_weights, True
                     coefficients = trial[0] @ trial[1].coefficients
                     break
@@ -4482,6 +4484,7 @@ def hyper_step(
     held_finite: frozenset[int] = frozenset(),
     release_provisional: bool = False,
     own_hill: bool = False,
+    one_release: bool = False,
 ) -> HyperStep:
     """Maximize the B-evidence over every penalty weight in [0, infinity], with x at the penalized maximum for each, to
     ``tolerance`` nats: the resolution the fit certifies (1/(2K) for a scorer with K posterior draws).
@@ -4508,8 +4511,9 @@ def hyper_step(
     ``release_provisional`` (the outer loop's call), a search that released a block returns at once with an infinite
     stationarity gain: the outer loop takes the release at its own fixed point and its next hyper step there searches
     the weights afresh, so the released weights' polish and certificate here would be discarded; a standalone call
-    keeps the full certificate. ``own_hill`` leaves out the search's flat and log-normal starts, which can find another
-    hill of the model than the one x stands on.
+    keeps the full certificate. With ``one_release`` the step frees at most one block: several freed at once were refused
+    together, which says nothing of each. ``own_hill`` leaves out the search's flat and
+    log-normal starts, which can find another hill of the model than the one x stands on.
 
     The search is over the EP evidence's local model about the fixed point at ``hyperparameters.coefficients``, where
     ``correction`` was solved (``_Anchor``): x_rho maximizes F - 1/2 (x - x_k)'C(x - x_k) - P, whose curvature
@@ -4524,7 +4528,8 @@ def hyper_step(
         hyperparameters, log_smoothing=np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
     )
     log_smoothing, coefficients, evidence = _maximize_evidence(
-        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite, own_hill
+        prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, correction, working_bytes, bounds, tolerance, held_edges, held_finite,
+        own_hill, one_release,
     )
     final_infinite = frozenset(int(position) for position in np.flatnonzero(log_smoothing == np.inf))
     final_view, final_allowed = _restricted_prior(prior, final_infinite)
@@ -4622,8 +4627,10 @@ def hyper_step(
         resumed_bounds = _smoothing_bounds(
             prior, _data_objective(prior, final_allowed @ evidence.coefficients, cavity, working_bytes)
         ) if structural_retry else bounds
+        freed = one_release and bool(_freed(log_smoothing, hyperparameters.log_smoothing))
         resumed = _maximize_evidence(
-            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance, held_edges, held_finite, own_hill
+            prior, resumed_smoothing, final_allowed @ evidence.coefficients, cavity, correction, working_bytes, resumed_bounds, tolerance,
+            final_infinite if freed else held_edges, held_finite, own_hill, one_release,
         )
         if resumed[2].value > evidence.value:
             bounds = resumed_bounds
@@ -5058,10 +5065,11 @@ class _Search:
         self.anchor: tuple[_Place, list[float], float] | None = None
         # The certified place an inner step left for one without a certified value.
         self.departure: _Place | None = None
-        # What the last plan was made from: the place, whether x was polished there, the blocks held at an infinite weight
-        # and off it, and ``own_hill``.
-        self.planned_at: tuple[MixtureHyperparameters, bool, frozenset[int], frozenset[int], bool] | None = None
-        # Blocks whose move away from, or to, an infinite weight was refused: later plans hold them where they are.
+        # What the last plan was made from: the place, whether x was polished there, the refused moves away from an infinite
+        # weight and to it, and ``own_hill``.
+        self.planned_at: tuple[MixtureHyperparameters, bool, frozenset[frozenset[int]], frozenset[int], bool] | None = None
+        # The blocks of each refused move away from an infinite weight, and all blocks whose move to it was refused: later
+        # plans hold those where they are, but of the releases only the blocks that were refused alone (``_refused``).
         self.refused_releases: set[frozenset[int]] = set()
         self.refused_edges: set[int] = set()
         # A step to another hill of V's model was refused: until the weights move again, plans stay on x's own.
@@ -5109,7 +5117,7 @@ class _Search:
         if uncertain and state.polished and self._polishes_further() and (yield from self._polish(plan.remaining)):
             return
         self.history.append(float(plan.remaining))
-        previous, planned = self.planned_at, (self.place.hyperparameters, state.polished, self._held(), frozenset(self.refused_edges), self.own_hill)
+        previous, planned = self.planned_at, (self.place.hyperparameters, state.polished, frozenset(self.refused_releases), frozenset(self.refused_edges), self.own_hill)
         self.planned_at = planned
         if uncertain and previous is not None and previous[1:] == planned[1:] and all(
             np.array_equal(getattr(previous[0], name), getattr(planned[0], name)) for name in ("coefficients", "log_smoothing")
@@ -5128,10 +5136,20 @@ class _Search:
 
     # Planning.
 
+    def _refused(self) -> frozenset[int]:
+        """The blocks whose release was refused alone. Where several were freed together and refused, one bad block may have
+        hidden the others' gain, so later plans free them one at a time."""
+        return frozenset().union(*(blocks for blocks in self.refused_releases if len(blocks) == 1))
+
+    def _suspects(self) -> bool:
+        """Whether a block at an infinite weight was refused with others and not yet alone."""
+        together, weights = frozenset().union(*self.refused_releases) - self._refused(), self.place.hyperparameters.log_smoothing
+        return any(weights[block] == np.inf for block in together)
+
     def _held(self) -> frozenset[int]:
         """The blocks whose infinite weight a plan from the place may not free: all of them before x is polished, since a
         release is judged against x's maximum."""
-        state, refused = self.place.state, frozenset().union(*self.refused_releases)
+        state, refused = self.place.state, self._refused()
         if state is not None and state.polished:
             return refused
         return refused | frozenset(int(position) for position in np.flatnonzero(self.place.hyperparameters.log_smoothing == np.inf))
@@ -5142,7 +5160,7 @@ class _Search:
             return hyper_step(
                 self.prior, self.place.hyperparameters, self.place.point.cavity, self.place.correction, self.working_bytes, self.weight_tolerance,
                 held_edges=self._held(), held_finite=frozenset(self.refused_edges), release_provisional=True,
-                own_hill=self.own_hill,
+                own_hill=self.own_hill, one_release=self._suspects(),
             )
         except np.linalg.LinAlgError as error:
             raise self._ends(np.inf, np.inf, f"no quadratic model of the evidence at the weights: {error}")
@@ -5200,7 +5218,7 @@ class _Search:
         """Whether no plan from the place could free some infinite weight that was never tried. A certificate there would
         cover the finite weights only: a fit with annotations starts at the maximum without them, every annotation at an
         infinite weight, and has nothing left to gain in the others."""
-        return bool(self._held() - frozenset().union(*self.refused_releases))
+        return bool(self._held() - self._refused())
 
     def _polishes_first(self, plan: _Plan) -> bool:
         """Whether x goes to its maximum before ``plan`` is tried: a plan that may certify, where it could not free every
@@ -5571,10 +5589,12 @@ class _Search:
         return True
 
     def _rose(self) -> None:
-        """The weights have moved and V has risen for certain: another hill may be tried again."""
+        """The weights have moved and V has risen for certain: what was refused for its place alone may be tried again."""
         self._progressed()
         self.own_hill = False
-        self.unjudged.pop(frozenset(), None)
+        # A promise stays open where later plans hold its blocks; every other move is planned again from here.
+        held = self._refused() | self.refused_edges
+        self.unjudged = {blocks: gain for blocks, gain in self.unjudged.items() if blocks and blocks <= held}
 
     def _progressed(self) -> None:
         """V has risen for certain, or x has reached a certified place."""

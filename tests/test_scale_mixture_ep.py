@@ -1397,8 +1397,9 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
 
 
 def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
-    """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place and the
-    blocks it may not free and may not move to their edge, the hyperparameters it moves to and the gain it promises. V is
+    """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place, the
+    blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
+    moves to and the gain it promises. V is
     ``value`` of the hyperparameters, None where they have no fixed point, known without error, and x is at its maximum
     everywhere. ``moves`` are how far the second solve, the third and so on move q's mean, the last of them every later one
     as well. Returns the start, the fit and the hyperparameters solved in turn."""
@@ -1421,8 +1422,8 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
             error=0.0, decrement=0.0, offset=0.0,
         )
 
-    def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, **options):
-        target, promised = propose(hyperparameters, held_edges, held_finite)
+    def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, one_release, **options):
+        target, promised = propose(hyperparameters, held_edges, held_finite, one_release)
         return engine.HyperStep(
             hyperparameters=target, evidence=value(hyperparameters) + promised, evidence_error=0.0, smoothing_gradient=0.0,
             stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
@@ -1453,7 +1454,7 @@ def test_a_refused_move_of_a_weight_leaves_open_only_what_nothing_judged(monkeyp
     nothing is left."""
     moved = lambda hyperparameters: hyperparameters.log_smoothing[0] != weight
 
-    def propose(place, held_edges, held_finite):
+    def propose(place, held_edges, held_finite, one_release):
         if moved(place) or 0 in (held_edges if np.isinf(weight) else held_finite):
             return place, 0.0
         weights = place.log_smoothing.copy()
@@ -1474,6 +1475,37 @@ def test_a_place_that_was_not_at_its_fixed_point_is_solved_further(monkeypatch, 
     start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), moves)
     assert all(np.array_equal(asked.coefficients, start.coefficients) for asked in solved)
     assert fit.certified == certified and len(solved) == (len(moves) + 1 if certified else 4)
+
+
+def test_the_blocks_of_a_refused_release_are_then_freed_one_at_a_time(monkeypatch):
+    """The first plan frees blocks 0 and 1 together and loses, because block 1 costs more than block 0 gains. That release
+    must not hold block 0, whose own gain is 2 nats; block 1 is held once it lost alone."""
+    worth = {frozenset(): 0.0, frozenset({0}): 2.0, frozenset({1}): -3.0, frozenset({0, 1}): -1.0}
+    freed = lambda hyperparameters: frozenset(np.flatnonzero(np.isfinite(hyperparameters.log_smoothing)).tolist())
+
+    def propose(place, held_edges, held_finite, one_release):
+        blocks = [block for block in (0, 1) if block not in held_edges | freed(place)][:1 if one_release else 2]
+        weights = place.log_smoothing.copy()
+        weights[blocks] = 0.0
+        return replace(place, log_smoothing=weights), 3.0 if blocks else 0.0
+
+    _start, fit, solved = _scripted_fit(monkeypatch, np.inf, lambda hyperparameters: worth[freed(hyperparameters)], propose)
+    assert [sorted(freed(asked)) for asked in solved] == [[], [0, 1], [0], [0, 1], [0]]
+    assert fit.certified and freed(fit.hyperparameters) == {0}
+
+
+def test_a_step_of_one_release_frees_one_block():
+    """From the start with every penalty weight infinite the model frees several blocks in one step, and with
+    ``one_release`` a single one."""
+    prior, cavity = _problem(variant_count=400, seed=3, node_count=12)
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
+    together, alone = (
+        np.count_nonzero(np.isfinite(hyper_step(
+            prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE, release_provisional=True, one_release=one,
+        ).hyperparameters.log_smoothing))
+        for one in (False, True)
+    )
+    assert together > 1 and alone == 1
 
 
 def test_a_trial_refused_at_xs_maximum_is_solved_once(monkeypatch):
