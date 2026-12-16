@@ -986,6 +986,9 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     expected = np.asarray(settled)
     np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
     np.testing.assert_array_equal(mixture.unresolved, (~expected).astype(np.int64) + charged * orders.count(None))
+    # Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component.
+    new = [any(means is not None and means[model] ** 2 > 4.0 / len(orders) for means in orders) for model in range(2)]
+    np.testing.assert_array_equal(mixture.counts, 1 + np.array(new))
     assert len(mixture.refusals) == int((~expected).sum())
     assert all("without settling" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
     np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)
