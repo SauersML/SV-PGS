@@ -2936,20 +2936,16 @@ def _lines(
     return values
 
 
-def _line_tops(lines: Callable[[dict[int, F64Array]], dict[int, F64Array]], value: float, slopes: F64Array) -> F64Array:
-    """How far each line of unit curvature rises from ``value`` at x to its own hill's top, to fourth order in its slope s:
+def _line_top(lines: Callable[[dict[int, F64Array]], dict[int, F64Array]], value: float, column: int, slope: float) -> float:
+    """How far a line of unit curvature rises from ``value`` at x to its own hill's top, to fourth order in its ``slope`` s:
     the top of s t - t^2 / 2 + k3 t^3 / 6 + k4 t^4 / 24 lies s^2 / 2 + k3 s^3 / 6 + (k4 / 24 + k3^2 / 8) s^4 above x. The
     signed terms are taken at their size, so a skewed hill is not cut short. Zero at a maximum. k3 and k4 are central
     differences at the step h where the rounding of k4, eps |value| / h^4, meets its truncation, of order h^2."""
-    step = (_EPSILON * max(abs(value), 1.0)) ** (1.0 / 6.0)
-    around = lines({column: step * np.array([-2.0, -1.0, 1.0, 2.0]) for column in range(slopes.shape[0])})
-    tops = np.zeros(slopes.shape[0])
-    for column, size in enumerate(np.abs(slopes)):
-        far_below, below, above, far_above = around[column] - value
-        third = (far_above - 2.0 * above + 2.0 * below - far_below) / (2.0 * step**3)
-        fourth = (far_above - 4.0 * above - 4.0 * below + far_below) / step**4
-        tops[column] = size**2 / 2.0 + abs(third) * size**3 / 6.0 + (abs(fourth) / 24.0 + third**2 / 8.0) * size**4
-    return tops
+    step, size = (_EPSILON * max(abs(value), 1.0)) ** (1.0 / 6.0), abs(slope)
+    far_below, below, above, far_above = lines({column: step * np.array([-2.0, -1.0, 1.0, 2.0])})[column] - value
+    third = (far_above - 2.0 * above + 2.0 * below - far_below) / (2.0 * step**3)
+    fourth = (far_above - 4.0 * above - 4.0 * below + far_below) / step**4
+    return float(size**2 / 2.0 + abs(third) * size**3 / 6.0 + (abs(fourth) / 24.0 + third**2 / 8.0) * size**4)
 
 
 def _line_log_integrals(
@@ -2958,7 +2954,7 @@ def _line_log_integrals(
 ) -> tuple[F64Array, F64Array]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log, and the error
-    it reached. It raises where the objective rises more than ``tolerance`` above the top of x's own hill (``_line_tops``,
+    it reached. It raises where the objective rises more than ``tolerance`` above the top of x's own hill (``_line_top``,
     from the lines' ``slopes`` at x) at a node: the integral is then another hill's, or the way to it.
 
     Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
@@ -2997,7 +2993,7 @@ def _line_log_integrals(
     if not count:
         return np.zeros(0), np.zeros(0)
     lines = _lines(prior, log_smoothing, origin, directions, cavity, working_bytes)
-    limits = _line_tops(lines, value, slopes) + tolerance
+    tops: dict[int, float] = {}
     share = max(share, _HALF_PRECISION)
     nodes = np.concatenate([-_KRONROD_NODES[:-1], _KRONROD_NODES[::-1]])
     kronrod = np.concatenate([_KRONROD_WEIGHTS[:-1], _KRONROD_WEIGHTS[::-1]])
@@ -3022,8 +3018,10 @@ def _line_log_integrals(
             halves = 0.5 * (highs - lows)
             points = points_of[column]
             rise = float(np.max(evaluated[column])) - value
-            if rise > limits[column]:
-                raise FloatingPointError(f"the objective rises {rise:.3g} past its value at x along a direction, where x has at most {limits[column]:.3g} left to gain")
+            if rise > tolerance:
+                tops[column] = tops[column] if column in tops else _line_top(lines, value, column, float(slopes[column]))
+                if rise > tops[column] + tolerance:
+                    raise FloatingPointError(f"the objective rises {rise:.3g} past its value at x along a direction, where x has at most {tops[column] + tolerance:.3g} left to gain")
             with np.errstate(over="ignore", invalid="ignore"):
                 whole = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
                 folded = whole - np.exp(-0.5 * np.square(steps_of[column])).reshape(points.shape) / np.square(points)

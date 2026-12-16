@@ -237,7 +237,7 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
     assert model.provenance.offset_digest == offset_digest(None)
 
 
-def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
     """The outer loop's check leaves out the fixed points' own error along a step, so it certifies no fit. The status the
     artifact carries is named for what the loop did establish, and no public surface has a ``certified`` flag."""
     names = {field.name for field in dataclasses.fields(FitCertificate)}

@@ -1655,6 +1655,20 @@ def test_a_joint_trial_that_x_could_still_lift_is_judged_where_x_is_polished(mon
     assert fit.certified == (polished > 0.0), fit.refusal
 
 
+def test_a_fit_certifies_only_after_a_plan_that_could_free_every_weight(monkeypatch):
+    """x starts short of its maximum, with every penalty weight at infinity, and no plan from there may free one. Nothing is left
+    to gain, but the fit certifies only after a plan from x's maximum, which may free them all."""
+    held, course = [], engine.Course()
+
+    def propose(place, held_edges, *_held):
+        held.append(len(held_edges))
+        return place, 0.0
+
+    climb = lambda solves: (0.5 if solves == 1 else 0.0, 1.0)
+    start, fit, _solved = _scripted_fit(monkeypatch, np.inf, lambda hyperparameters: 0.0, propose, climb=climb, course=course)
+    assert fit.certified and held == [start.log_smoothing.size, 0] and len(course.tried) == start.log_smoothing.size
+
+
 def test_a_step_of_one_release_frees_one_block():
     """From the start with every penalty weight infinite the model frees several blocks in one step, and with
     ``one_release`` a single one."""
@@ -2940,8 +2954,10 @@ def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_vari
     assert rises and min(rises) >= -_EVIDENCE_TOLERANCE, rises
 
 
-@pytest.mark.parametrize("later", [0.3, -0.3], ids=["won and lost again", "refused"])
-def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
+@pytest.mark.parametrize(
+    "later, reason", [(0.3, "no certain rise of V over 8 polished places"), (-0.3, "polished state's joint trial refused")], ids=["won and lost again", "refused"],
+)
+def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later, reason):
     """Every plan promises .3, and V is 0 wherever x is polished. "Won and lost again": each joint step brings the .3, and the
     polish from there loses it. "Refused": only the first joint step brings them, for good; every later one loses .3 and is
     refused, and then a step of x is accepted that changes nothing (100,000 simulated people: six such turns, until the
@@ -2996,7 +3012,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
     monkeypatch.setattr(engine, "_newton_b", newton)
     monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert not fit.certified and "no certified rise of V in 8 trials" in fit.refusal
+    assert not fit.certified and reason in fit.refusal, fit.refusal
     assert value(fit.hyperparameters.coefficients) == 0.0
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
@@ -3306,7 +3322,7 @@ def test_the_first_step_from_a_place_without_a_value_is_taken_unless_the_penaliz
     monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
     monkeypatch.setattr(engine, "_outer_state", lambda prior, here, *arguments: reached if here is trial else None)
     monkeypatch.setattr(engine._Search, "_polish", lambda search, *arguments, **options: polished.append(search.place.hyperparameters) or iter(()))
-    search = engine._Search(0, prior, start, point(0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    search = engine._Search(0, prior, start, point(0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE, engine.Course())
     step = search._enter(trial)
     assert next(step) is trial
     with pytest.raises(StopIteration):
@@ -3386,79 +3402,6 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
-
-
-def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
-    """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
-    value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    start = initial_hyperparameters(prior)
-    size, values = start.coefficients.size, {True: 5.0, False: 2.0}
-
-    def value(hyperparameters):
-        return values[np.array_equal(hyperparameters.coefficients, start.coefficients)]
-
-    def fixed_points(hyperparameters):
-        return [FixedPoint(
-            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
-            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
-        )]
-
-    def step(_prior, hyperparameters, *arguments, **keywords):
-        if value(hyperparameters) == values[True]:
-            raise FloatingPointError("no maximum here: x takes an inner step first")
-        return engine.HyperStep(
-            hyperparameters=hyperparameters, evidence=values[False], evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0),
-            stationarity_errors=np.zeros(0), stationarity_gain=0.0,
-        )
-
-    slope = np.full(size, 0.1)
-    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
-    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: engine._State(
-        value=value(hyperparameters), error=0.001, decrement=0.0, offset=0.0,
-    ))
-    monkeypatch.setattr(engine, "hyper_step", step)
-    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
-    monkeypatch.setattr(engine, "_gain", lambda *arguments: (0.1, 0.0))
-    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
-        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
-        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
-    ))
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
-
-
-def test_a_fit_can_certify_with_every_annotation_never_tried():
-    """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
-    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
-
-    def fixed_points(prior, cavity, hyperparameters):
-        points = []
-        for model in hyperparameters:
-            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
-            points.append(FixedPoint(
-                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
-                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
-            ))
-        return points
-
-    ended_so = []
-    for seed in range(19, 27):
-        prior, cavity = _problem(variant_count=150, seed=seed)
-        course = engine.Course()
-        (fit,) = fit_hyperparameters(
-            prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
-        )
-        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
-        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
-
-
 
 
 def _independent_effects(count: int, signals: int, size: float, seed: int):
