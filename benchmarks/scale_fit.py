@@ -56,7 +56,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[training][:, None],
         training=np.ones((count, 1), dtype=bool), model_names=np.array([trait]), trait_types=np.array([trait]),
     )
-    np.savez(out / "test.npz", sample_indices=test, covariates=covariates[test])
+    np.savez(out / "test.npz", sample_indices=test, covariates=covariates[test], covariate_names=people["covariate_names"])
     moments = full_data_fit.moment_starts
     full_data_fit.moment_starts = lambda *given: [replace(moment, mean_variance=start * moment.mean_variance) for moment in moments(*given)]
     measured = stage2_wiring.pass_costs
