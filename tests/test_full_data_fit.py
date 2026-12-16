@@ -51,12 +51,12 @@ class _StoreCodes:
             yield start, stop, self.store.read_codes(start, stop)
 
 
-def _store(root: Path, seed: int, tied: bool = False):
+def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
     """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5). With
     ``tied``, every tenth record repeats its predecessor and every tenth one after it is its predecessor's negation
     (dosage 2 - d): exact training ties of both signs, as a hard-genotype store has by the tens of thousands."""
     generator = np.random.default_rng(seed)
-    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in (("chr21", 180), ("chr22", 140))}
+    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in zip(("chr21", "chr22"), counts)}
     if tied:
         for values in codes.values():
             values[1::10] = values[0::10][: values[1::10].shape[0]]
@@ -305,7 +305,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
 
 def test_a_solve_the_base_stage_left_unresolved_reaches_the_certificate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A solve that ends at its work budget in the nested search's first stage, the prior without annotations, counts in
-    the fit's certificate as one of the annotated stage does."""
+    the fit's certificate as one of the annotated stage does, and changes nothing else that the fit returns."""
     from sv_pgs import full_data_fit
 
     loop = full_data_fit._timed_hyperparameters
@@ -318,10 +318,15 @@ def test_a_solve_the_base_stage_left_unresolved_reaches_the_certificate(tmp_path
             oracle.unresolved[0] += 1
         return fits
 
+    fit = _mean_field_fit(tmp_path, annotated=True)
+    resolved = fit()
+    assert resolved.certificate.budget_unresolved[0] == 0 and resolved.certificate.outer_criterion_met[0]
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", unresolved_base)
-    certificate = _mean_field_fit(tmp_path, annotated=True)().certificate
+    unresolved = fit()
     assert stages == [0, 1]
-    assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
+    assert unresolved.certificate.budget_unresolved[0] == 1 and not unresolved.certificate.outer_criterion_met[0]
+    for name in ("member_mean", "member_shift", "member_omega", "covariate_coefficients", "component_weights", "noise_variance"):
+        np.testing.assert_array_equal(getattr(unresolved, name), getattr(resolved, name), err_msg=name)
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1033,7 +1038,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         # An order every model joins, factored as an oracle's call factors it.
         entry = solved(self, hyperparameters, solving)
         if entry is not None and self is not mains[-1] and len(solving) == self.model_count:
-            iterate(self, self.site_precision, self.site_shift, self.noise)
+            iterate(self, self.site_precision, self.noise)
         return entry
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", factoring)

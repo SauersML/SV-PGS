@@ -829,11 +829,9 @@ def _download_pieces(objects: list[tuple[Remote, Path, str, int]], piece: int) -
             raise
 
 
-def _restore_downloads(objects: list[tuple[Remote, Path, str]], sizes: Sequence[int]) -> list[str | None] | None:
-    """The planned restore's objects in one pool, with each file's digest in the same order. A carried step may read
-    another mirror; GCS objects still use spawned processes with each process's own clients (``_download_in_process``).
-    A file of more than one piece (``_piece_bytes``) is read in pieces (``_download_pieces``), in a pool of its own
-    beside this one."""
+def _restore_downloads(objects: list[tuple[Remote, Path, str]], sizes: Sequence[int]) -> list[str | None]:
+    """The planned restore's objects, with each file's digest in the same order: a file of more than one piece
+    (``_piece_bytes``) read in pieces (``_download_pieces``), in a pool beside the one that reads the others whole."""
     if not objects:
         return []
     unwrapped = []
@@ -844,32 +842,34 @@ def _restore_downloads(objects: list[tuple[Remote, Path, str]], sizes: Sequence[
         unwrapped.append((source, path, name))
     piece = _piece_bytes(sum(sizes), len(os.sched_getaffinity(0)))
     large = [index for index, size in enumerate(sizes) if size > piece]
+    whole = [index for index, size in enumerate(sizes) if size <= piece]
+    digests: list[str | None] = [None] * len(unwrapped)
+    with ThreadPoolExecutor(max_workers=1) as beside:
+        pieced = beside.submit(_download_pieces, [(*unwrapped[index], sizes[index]) for index in large], piece) if large else None
+        for index, digest in zip(whole, _download_whole([unwrapped[index] for index in whole]) or ()):
+            digests[index] = digest
+        for index, digest in zip(large, pieced.result() if pieced else ()):
+            digests[index] = digest
     if large:
-        whole = [index for index in range(len(unwrapped)) if index not in set(large)]
-        with ThreadPoolExecutor(max_workers=1) as beside:
-            pieced = beside.submit(_download_pieces, [(*unwrapped[index], sizes[index]) for index in large], piece)
-            downloaded = _restore_downloads([unwrapped[index] for index in whole], [sizes[index] for index in whole])
-            hashed = pieced.result()
         LOGGER.info(
             "run mirror: %d files of %.1f GB read in pieces of %.3f GB", len(large), sum(sizes[index] for index in large) / 1e9, piece / 1e9,
         )
-        digests: list[str | None] = [None] * len(unwrapped)
-        for index, digest in zip(whole, downloaded or [None] * len(whole)):
-            digests[index] = digest
-        for index, digest in zip(large, hashed):
-            digests[index] = digest
-        return digests
-    first = unwrapped[0][0]
-    if all(source is first for source, _path, _name in unwrapped):
-        return first.download_many([(path, name) for _source, path, name in unwrapped])
-    if all(isinstance(source, GcsRemote) for source, _path, _name in unwrapped):
+    return digests
+
+
+def _download_whole(objects: list[tuple[Remote, Path, str]]) -> list[str | None] | None:
+    """Each object in one stream, all in one pool. A carried step may read another mirror; GCS objects still use spawned
+    processes with each process's own clients (``_download_in_process``)."""
+    sources = [source for source, _path, _name in objects]
+    if all(source is sources[0] for source in sources):
+        return sources[0].download_many([(path, name) for _source, path, name in objects]) if objects else []
+    if all(isinstance(source, GcsRemote) for source in sources):
         with ProcessPoolExecutor(max_workers=len(os.sched_getaffinity(0)), mp_context=multiprocessing.get_context("spawn")) as pool:
             return list(pool.map(
-                _download_in_process, [source._url for source, _path, _name in unwrapped],
-                [name for _source, _path, name in unwrapped], [path for _source, path, _name in unwrapped],
+                _download_in_process, [source._url for source in sources], [name for _source, _path, name in objects], [path for _source, path, _name in objects],
             ))
     with ThreadPoolExecutor(max_workers=len(os.sched_getaffinity(0))) as pool:
-        return list(pool.map(lambda item: item[0].download(item[2], item[1]), unwrapped))
+        return list(pool.map(lambda item: item[0].download(item[2], item[1]), objects))
 
 
 def restore(
@@ -945,7 +945,7 @@ def restore(
         downloads.extend((source, path, entry) for path, entry in pairs)
     downloads.sort(key=lambda item: (-objects[item[2]], item[2]))
     digests = _restore_downloads(downloads, [objects[entry] for _source, _path, entry in downloads])
-    restored = {path: digest for (_source, path, _entry), digest in zip(downloads, digests or ())}
+    restored = {path: digest for (_source, path, _entry), digest in zip(downloads, digests)}
     for step, name, aside, target, source, origin, marker, pairs in planned:
         if marker is not None and source.read(f"{step}/{COMPLETE_FILE}") != marker:
             raise RuntimeError(f"{step} changed on {origin} while it was restored; restore again.")

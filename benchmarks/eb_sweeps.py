@@ -126,12 +126,11 @@ class _Ledger:
             def panel_sweeps(self, requests, kernels=None):
                 started = time.perf_counter()
                 swept = original(self, requests, kernels)
-                if swept is not None:
-                    label = ledger.label()
-                    ledger.sweeps[label] = ledger.sweeps.get(label, 0) + len(swept)
-                    ledger.sweep_seconds[label] = ledger.sweep_seconds.get(label, 0.0) + time.perf_counter() - started
-                    if ledger.run is not None and ledger.phase[-1].startswith("eb:"):
-                        ledger.run["sweeps"] += len(swept)
+                label = ledger.label()
+                ledger.sweeps[label] = ledger.sweeps.get(label, 0) + len(swept)
+                ledger.sweep_seconds[label] = ledger.sweep_seconds.get(label, 0.0) + time.perf_counter() - started
+                if ledger.run is not None and ledger.phase[-1].startswith("eb:"):
+                    ledger.run["sweeps"] += len(swept)
                 return swept
             return panel_sweeps
 

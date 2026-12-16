@@ -14,7 +14,7 @@ from scipy.sparse.linalg import LinearOperator, gmres
 
 import sv_pgs.krylov_recycle as krylov
 import sv_pgs.scale_mixture_ep as engine
-from sv_pgs.krylov_recycle import RecycledSpace, block_gcro_dr
+from sv_pgs.krylov_recycle import block_gcro_dr
 from sv_pgs.scale_mixture_ep import GaussianPosterior, MixtureHyperparameters, initial_hyperparameters, moment_matched_prior_sites, scale_mixture_prior
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _data, _dense_ep, _hyperparameters
 
@@ -76,30 +76,6 @@ def test_one_block_space_serves_every_column_in_fewer_applications_than_flattene
     assert result.applications < len(calls)
 
 
-def test_a_recycled_space_saves_applications_across_a_sequence_of_nearby_operators() -> None:
-    # A few outlying small eigenvalues are what stall a restarted cycle: the kept harmonic Ritz space captures them,
-    # and a recycled one hands them to the next, nearby operator instead of rediscovering them.
-    size, width = 100, 4
-    generator = np.random.default_rng(5)
-    basis = np.eye(size) + 0.3 * generator.standard_normal((size, size)) / np.sqrt(size)
-    values = np.concatenate([np.geomspace(1e-4, 1e-3, width), np.linspace(0.5, 1.0, size - width)])
-    base = basis @ np.diag(values) @ np.linalg.inv(basis)
-    perturbation = generator.standard_normal((size, size)) / size
-    rights = [generator.standard_normal((size, width)) for _step in range(5)]
-    # Memory for short cycles, where restarting costs the most.
-    memory = 24 * size * width * EPS.dtype.itemsize
-    totals = {}
-    for name, recycled in (("fresh", None), ("recycled", RecycledSpace())):
-        totals[name] = 0
-        for step, right in enumerate(rights):
-            matrix = base + 1e-6 * step * perturbation
-            result = _solve(matrix, right, relative_tolerance=1e-9, working_bytes=memory, recycled=recycled)
-            assert result.residual_norm <= result.target * (1.0 + np.sqrt(EPS))
-            np.testing.assert_allclose(result.residual_norm, np.linalg.norm(right - matrix @ result.solution), rtol=1e-8)
-            totals[name] += result.applications
-    assert totals["recycled"] < totals["fresh"]
-
-
 def test_an_exact_preconditioner_converges_in_one_block_step() -> None:
     matrix = _operator(7, 60, 1e4)
     inverse = np.linalg.inv(matrix)
@@ -127,7 +103,7 @@ def test_the_local_response_inverts_each_block_of_its_local_matrix(monkeypatch) 
     root = generator.standard_normal((size, size))
     covariance = root @ root.T / size + np.eye(size)
     monkeypatch.setattr(krylov, "_prepare", lambda solve, grams: (None, None, None, None))
-    monkeypatch.setattr(krylov, "_block_terms", lambda solve, grams, cross, variance, core, block: SimpleNamespace(covariance=covariance[np.ix_(blocks[block], blocks[block])]))
+    monkeypatch.setattr(krylov, "_cached_block_terms", lambda solve, grams, cross, variance, core, block: SimpleNamespace(covariance=covariance[np.ix_(blocks[block], blocks[block])]))
     solve = SimpleNamespace(site_precision=np.ones(size))
     grams = SimpleNamespace(blocks=blocks)
     left, right, diagonal, weight = (generator.uniform(0.5, 1.5, size) for _vector in range(4))

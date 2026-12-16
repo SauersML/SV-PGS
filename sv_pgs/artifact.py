@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass, replace
@@ -23,10 +24,11 @@ from typing import Any, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array
+from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
+from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import law_from_arrays
 from sv_pgs.feature_identity import layout_digest, portable
@@ -41,6 +43,8 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.model_acceptance import acceptance, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+
+LOGGER = logging.getLogger(__name__)
 
 MODEL_FORMAT = "svpgs-model v3"
 _METADATA = "model.json"
@@ -228,6 +232,21 @@ class FittedModel:
     @property
     def trait_types(self) -> tuple[TraitType, ...]:
         return tuple(model.trait_type for model in self.scoring)
+
+    @property
+    def converged(self) -> BoolArray:
+        """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
+        model is the best state it reached."""
+        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+
+    def warn_unconverged(self) -> None:
+        """One warning for each model that did not converge, with the fit's own reasons."""
+        for index in np.flatnonzero(~self.converged):
+            own = f"model {index}: "
+            LOGGER.warning(
+                "%s DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution%s",
+                self.model_names[index], "".join(f"; {reason.removeprefix(own)}" for reason in self.refusals if reason.startswith(own)),
+            )
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
@@ -462,6 +481,23 @@ class Prediction:
     predictive_variance: F64Array
 
 
+def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDArray, names: Sequence[str]) -> tuple[NDArray, F64Array]:
+    """The people's store columns and covariates, refused unless each is one person of the store with every covariate."""
+    samples, values = np.asarray(sample_indices), np.asarray(covariates, dtype=np.float64)
+    if samples.ndim != 1 or samples.size == 0 or samples.dtype.kind not in "iu":
+        raise InputError("sample_indices must be a vector of integer store columns (a mask's are np.flatnonzero(mask)).")
+    if samples.min() < 0 or samples.max() >= store.n_samples:
+        raise InputError(f"sample_indices must be columns of the store, 0 to {store.n_samples - 1}.")
+    if np.unique(samples).size != samples.size:
+        raise InputError("sample_indices names a store column more than once.")
+    if values.shape != (samples.size, len(names)):
+        raise InputError(f"covariates must be [{samples.size} people, {len(names)} covariates {list(names)}], not {list(values.shape)}.")
+    missing = [name for name, column in zip(names, values.T) if not np.all(np.isfinite(column))]
+    if missing:
+        raise InputError(f"covariates {missing} have values that are not finite; every person scored needs every covariate.")
+    return samples.astype(np.int64), values
+
+
 def predict(model: FittedModel, store: DosageStore, sample_indices: np.ndarray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store samples ``sample_indices``, whose covariates are ``covariates`` in the model's
     ``covariate_names`` order without the intercept, from one read of the store."""
@@ -492,21 +528,18 @@ def predict_models(
     for model in models:
         require_scorable(model)
         if layout != model.provenance.sites_digest:
-            raise ValueError(f"{store.root} has a different variant layout than the store the model was fitted on.")
+            raise InputError(f"{store.root} has a different variant layout than the store the model was fitted on.")
         if not portable(store.root, read_manifest(store.root)):
             if complete_store_digest is None:
                 complete_store_digest = store_digest(store.root)
             if complete_store_digest != model.provenance.store_digest:
-                raise ValueError("Legacy or build-unspecified store cannot score new samples: reconvert with exact allele identities and a genome build")
+                raise InputError("Legacy or build-unspecified store cannot score new samples: reconvert with exact allele identities and a genome build")
         if model.covariate_names != covariate_names:
             raise ValueError("models scored in one read must share their covariate names.")
     names = [name for model in models for name in model.model_names]
     scorings = tuple(scoring for model in models for scoring in model.scoring)
     noise_variance = np.concatenate([np.asarray(model.noise_variance, dtype=np.float64) for model in models])
-    samples = np.asarray(sample_indices, dtype=np.int64)
-    covariate_matrix = np.asarray(covariates, dtype=np.float64)
-    if covariate_matrix.shape != (samples.shape[0], len(covariate_names)):
-        raise ValueError("covariates must be [samples, the model's covariates].")
+    samples, covariate_matrix = _checked_people(store, sample_indices, covariates, covariate_names)
     for index, scoring in enumerate(scorings):
         if not scoring.draw_count:
             raise ValueError(f"model {names[index]!r} has no posterior draws, so no predictive variance.")
@@ -546,24 +579,34 @@ def predict_models(
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
-    """Score the people in ``people_path`` (an NPZ holding ``sample_indices`` [n], their store columns, and
-    ``covariates`` [n, k] in the model's covariate order without the intercept) and write an NPZ of
-    ``model_names`` and the prediction's arrays [n, models]. An existing output is never overwritten."""
+    """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
+    ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's
+    arrays [n, models], the people in the order given. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
-    with np.load(people_path, allow_pickle=False) as people:
-        if sorted(people.files) != ["covariates", "sample_indices"]:
-            raise ValueError("the people file must hold exactly sample_indices and covariates.")
-        sample_indices = np.array(people["sample_indices"])
-        covariates = np.array(people["covariates"])
+    model.warn_unconverged()
+    people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
+    if model.covariate_names and "covariate_names" not in people:
+        raise InputError(
+            f"{people_path} does not name its covariates: add covariate_names=np.array({list(model.covariate_names)}) to it. "
+            "This is the model's order; if the file's columns are in another order, give the names in the file's order."
+        )
+    names, values = [str(name) for name in np.atleast_1d(people.get("covariate_names", []))], people["covariates"]
+    if sorted(names) != sorted(model.covariate_names):
+        raise InputError(f"{people_path} has the covariates {names}; the model's are {list(model.covariate_names)}.")
+    if values.ndim == 2 and values.shape[1] == len(names):
+        values = values[:, [names.index(name) for name in model.covariate_names]]
     with DosageStore.open(store_path) as store:
-        prediction = predict(model, store, sample_indices, covariates, budget)
+        prediction = predict(model, store, people["sample_indices"], values, budget)
     with open(output, "xb") as handle:
         np.savez(
             handle,
             model_names=np.array(model.model_names),
+            converged=model.converged,
+            sample_indices=people["sample_indices"],
             genetic_mean=prediction.genetic.means,
             genetic_variance=prediction.genetic.variances,
             draw_counts=np.array(prediction.genetic.draw_counts, dtype=np.int64),

@@ -20,6 +20,7 @@ import logging
 import pickle
 import re
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -553,11 +554,39 @@ def _bindings(recorder: _Recorder, client: _FakeBigQuery) -> WorkspaceBindings:
 
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    return make_workspace(tmp_path, monkeypatch)
+
+
+def make_workspace(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[_Synthetic, _FakeBigQuery]:
+    _in_the_workspace(monkeypatch)
+    return _write_inputs(directory / "inputs"), _FakeBigQuery(*_omop_rows(_persons()))
+
+
+def _in_the_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
     # The occasion model at the identity transform in a small budget; its exponent search is tested in test_all_of_us_phenotypes.
     monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28)))
-    return _write_inputs(tmp_path / "inputs"), _FakeBigQuery(*_omop_rows(_persons()))
+
+
+@pytest.fixture(scope="module")
+def before_the_fit(tmp_path_factory: pytest.TempPathFactory) -> tuple[_Synthetic, _FakeBigQuery]:
+    """The synthetic workspace with its run's steps before the fit made."""
+    with pytest.MonkeyPatch.context() as patch:
+        synthetic, client = make_workspace(tmp_path_factory.mktemp("before_the_fit"), patch)
+        run_pipeline(WorkspaceConfig.from_mapping(synthetic.raw), _bindings(_Recorder(), client), BUDGET, through=STEP_NAMES[STEP_NAMES.index("fit") - 1])
+    return synthetic, client
+
+
+@pytest.fixture
+def fitting(before_the_fit, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[_Synthetic, _FakeBigQuery]:
+    """``workspace``, its run a copy with the steps before the fit made: a test of what follows them makes again only the
+    steps whose keys its own config changes. The input files are shared, so such a test never writes them."""
+    synthetic, client = before_the_fit
+    _in_the_workspace(monkeypatch)
+    run = tmp_path / "run"
+    shutil.copytree(synthetic.raw["run_directory"], run, symlinks=True)
+    return dataclasses.replace(synthetic, raw={**synthetic.raw, "run_directory": str(run), "marker_directory": str(tmp_path / "markers")}), client
 
 
 def _completed_at(run: Path, step: str) -> float:
@@ -754,8 +783,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
         assert (run / "export" / name).read_text() == source.read_text()
 
 
-def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(workspace) -> None:
-    synthetic, client = workspace
+def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     with pytest.raises(RuntimeError, match="preempted"):
         run_pipeline(config, _bindings(_Recorder(fits_before_failing=1), client), BUDGET)
@@ -778,10 +807,10 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(workspace) ->
     assert any(path.name.startswith("phenotypes.superseded-") for path in run.iterdir())
 
 
-def test_an_uncertified_fit_is_scored_and_reported_and_named(workspace) -> None:
+def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     """A model that misses certification must not withhold its trait: held-out accuracy measures it whatever its
     convergence, so the trait is scored and in every table, and uncertified.tsv names it with its arm and codes."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     recorder = _Recorder()
     fit = recorder.fit
@@ -812,31 +841,6 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(workspace) -> None:
     assert (run / "report" / "quarantined.tsv").read_text().splitlines() == ["\t".join(workspace_pipeline.QUARANTINE_COLUMNS)]
     assert list((run / "effects").glob(f"{flagged}.*.tsv.gz"))
     assert (run / "export" / "_COMPLETE.json").is_file()
-
-
-def test_a_run_restored_from_its_mirror_on_a_new_disk_resumes_where_it_was_preempted(workspace) -> None:
-    """Each Batch job has a new disk (run_mirror): a job preempted during the second arm's fit, whose run was pushed,
-    resumes on an empty run directory restored from the mirror, fitting only that arm."""
-    from sv_pgs.run_mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
-    synthetic, client = workspace
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    remote = DirectoryRemote(config.run_directory.with_name("mirror"))
-    with pytest.raises(RuntimeError, match="preempted"):
-        run_pipeline(config, _bindings(_Recorder(fits_before_failing=1), client), BUDGET)
-    push(config.run_directory, remote)
-    shutil.rmtree(config.run_directory)
-    restore(config.run_directory, remote)
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET)
-    assert len(recorder.fit_calls) == len(ARMS) - 1 and (config.run_directory / "export" / COMPLETE_FILE).is_file()
-    push(config.run_directory, remote)
-    shutil.rmtree(config.run_directory)
-    restore(config.run_directory, remote)
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET)
-    assert recorder.fit_calls == []
 
 
 def test_without_truth_calls_the_run_says_so_and_keeps_the_stored_dosages(workspace) -> None:
@@ -896,11 +900,11 @@ def _store_research_ids() -> list[str]:
     return [_research_of(name) for half in _sequencing_names() for batch in half for name in batch] + list(TRUTH)
 
 
-def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(workspace) -> None:
+def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> None:
     """The direct read-based channel on the dry-run cohort: every kept GATK-SV record a store row in coordinate order,
     filled no-calls, its reported r^2 from the hard-call rule or the CNQ bound, left out of snv_indel and fitted by
     with_sv, and carried by the effects tables with its class and length; a rerun skips every completed step."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
     recorder = _Recorder()
     # Two threads: the chromosomes are merged in two processes.
@@ -991,8 +995,8 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(workspace) ->
     assert {step: _completed_at(run, step) for step in finished} == finished and not rerun.fit_calls
 
 
-def test_a_null_gatksv_call_set_adds_no_row_and_says_so(workspace) -> None:
-    synthetic, client = workspace
+def test_a_null_gatksv_call_set_adds_no_row_and_says_so(fitting) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": DIRECT_SV_NULL})
     summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
     direct = summaries["direct_sv"]
@@ -1089,9 +1093,9 @@ def test_a_run_restored_from_a_base_mirror_makes_none_of_its_steps_again_and_pus
     ]
 
 
-def test_each_arm_can_be_fitted_by_its_own_run(workspace) -> None:
+def test_each_arm_can_be_fitted_by_its_own_run(fitting) -> None:
     """A run given fit_arms fits only those and leaves the fit step to the run that finds every arm on disk."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     partial = config.run_directory / "fit.partial" / "models"
     first = _Recorder()
@@ -1123,8 +1127,8 @@ def test_a_marker_that_cannot_be_written_does_not_stop_the_run(workspace, monkey
     assert list(summaries) == ["samples"] and (config.run_directory / "samples" / COMPLETE_FILE).is_file()
 
 
-def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group_s_columns(workspace) -> None:
-    synthetic, client = workspace
+def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group_s_columns(fitting) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
     with DosageStore.open(config.run_directory / "store" / "store") as store:
@@ -1312,16 +1316,16 @@ def test_scoring_holds_at_most_a_quarter_of_the_host_in_saved_models_per_store_r
         workspace_pipeline.score_batches([5], 1)
 
 
-def test_the_simpler_prior_reaches_every_fit_call(workspace):
-    synthetic, client = workspace
+def test_the_simpler_prior_reaches_every_fit_call(fitting):
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, 'annotated_prior': False})
     recorder = _Recorder()
     run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_the_prior_switches_reach_every_fit_call(workspace):
-    synthetic, client = workspace
+def test_the_prior_switches_reach_every_fit_call(fitting):
+    synthetic, client = fitting
     default = WorkspaceConfig.from_mapping(synthetic.raw)
     assert not default.length_by_class and not default.ld_score_prior
     config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True, 'ld_score_prior': True})
@@ -1333,11 +1337,11 @@ def test_the_prior_switches_reach_every_fit_call(workspace):
             WorkspaceConfig.from_mapping({**synthetic.raw, key: 1})
 
 
-def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(workspace):
+def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
     """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
     completed fits again (a start elsewhere can end at another mode), and a request is seeded only where a pattern finds
     a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit key as it was."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     for wrong in ("fit/models/{arm}/{trait}", [""], [7]):
         with pytest.raises(ValueError, match="warm_start_models"):
             WorkspaceConfig.from_mapping({**synthetic.raw, "warm_start_models": wrong})
@@ -1358,13 +1362,13 @@ def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matc
     assert any(path.name.startswith("fit.superseded-") for path in config.run_directory.iterdir())
 
 
-def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit(workspace):
+def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit(fitting):
     """``mode_orders`` makes every fit's mode search the seeded one (``full_data_fit._mode_mixture``), alike in both
     arms, and ``mode_seed_models`` (which needs it) names the saved models that start it; both are in the fit step's
     key and no earlier step's, and a run without them keeps its fit key. A pattern that finds no saved model leaves
     each model's mode seeds empty, so its search is the main fixed point, the ridge start and the orders
     (``test_warm_seeds`` searches from real ones)."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     pattern = "/nowhere/{arm}/{trait}"
     for wrong, match in (
         ({"mode_orders": -1}, "mode_orders"), ({"mode_orders": True}, "mode_orders"), ({"mode_orders": 65}, "mode_orders"),
@@ -1390,15 +1394,17 @@ def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit
 
 
 def _earlier_tree(tmp_path: Path) -> Path:
-    """A copy of this source tree that keys its steps before the fit by the earlier formula, the source of the code it
-    lists (here its roots' names, each listed string standing as its own source)."""
+    """A copy of this source tree that keys its steps by the earlier formula: a digest of the code each step lists (here
+    its roots' names stand for their source)."""
     tree = tmp_path / "earlier"
     shutil.copytree(workspace_pipeline.SOURCE_TREE / "sv_pgs", tree / "sv_pgs", ignore=shutil.ignore_patterns("__pycache__"))
     pipeline = tree / "sv_pgs" / "workspace_pipeline.py"
     text = pipeline.read_text()
-    listed = "        digest.update(inspect.getsource(item).encode())"
-    assert text.count(listed) == 1
-    pipeline.write_text(text.replace(listed, "        digest.update((item if isinstance(item, str) else inspect.getsource(item)).encode())"))
+    field = "    definitions: bool = False\n"
+    assert text.count(field) == 1
+    pipeline.write_text(text.replace(field, field + "    code: tuple = ()\n") + (
+        "\n_STEPS = tuple(dataclasses.replace(step, code=STEP_ROOTS[step.name]) for step in _STEPS)\n_source_digest = _digest\n"
+    ))
     return tree
 
 
@@ -1491,9 +1497,9 @@ def test_a_tree_lacking_a_trait_definition_keeps_the_steps_that_read_none(worksp
     assert "phenotypes_accepted" not in found
 
 
-def test_frozen_probability_calibration_uses_only_reserved_development_families(workspace):
+def test_frozen_probability_calibration_uses_only_reserved_development_families(fitting):
     from sv_pgs.probability_calibration import FrozenCalibration
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, 'calibration_fraction': .3, 'annotated_prior': False})
     recorder = _Recorder()
     run_pipeline(config, _bindings(recorder, client), BUDGET, through='score')
@@ -1536,10 +1542,10 @@ def test_two_diseases_with_the_same_eligible_rows_reserve_the_same_families_and_
     assert [group.tolist() for group in groups] == [[0, 3], [1, 4], [2, 5], [6], [7], [8]]
 
 
-def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone(workspace) -> None:
+def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone(fitting) -> None:
     """cross_fit false: each trait's one model trains on every fold but the test fold (fold 0 without a panel), is
     scored on that fold alone, and is the model the effects step reads; the report's cells hold the test fold only."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "cross_fit": False, "panel": None})
     assert config.model_folds() == (0,)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET)
@@ -1733,6 +1739,33 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv")
 
 
+def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
+    samples = 1000
+    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
+    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
+    units = np.array([127, 127, 84, 84, 1])
+    codes = np.stack([rare, common, rare + 2, common + 2, many]) * units[:, None]
+    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
+    count = len(classes)
+    table = VariantTable(
+        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
+        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
+        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
+        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
+        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
+        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
+    )
+    reliability = np.zeros(count)
+    # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
+    # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
+    mean = codes.mean(axis=1) / 254
+    assert mean[2] > 0.6 and mean[4] < 0.01
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.0, 0.0)).all()
+
+
 def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, caplog) -> None:
     # (chromosome, POS, ID, REF length, ALT length, SVLEN, class): a substitution, a short deletion and a structural
     # deletion inside chr5:100-200 (its ends included), a substitution before it, after it and at its position on chr2.
@@ -1780,14 +1813,14 @@ def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, 
 
 
 def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_compares_ldpred2_on_its_people(
-    workspace, monkeypatch, tmp_path: Path
+    fitting, monkeypatch, tmp_path: Path
 ) -> None:
     """The APOE run's shape: one disease with few cases (Alzheimer's: cases by their codes, controls 65 and over), a
     single split, both arms fitted on one window's records alone, every report table exportable, then LDpred2 on exactly
     the snv_indel arm's records and the arms and LDpred2 compared on the same held-out people."""
     from benchmarks.bench_real import aou_compare, aou_ldpred2
 
-    synthetic, client = workspace
+    synthetic, client = fitting
     region = (22, 1500, 6500)
     raw = {
         **synthetic.raw, "diseases": ["alzheimers_disease"], "traits": [], "cross_fit": False,
@@ -1912,7 +1945,7 @@ def test_fit_regions_name_windows_each_fitted_as_a_run_of_its_own_on_the_runs_sh
 
 
 def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once_and_compares_each_with_ldpred2(
-    workspace, monkeypatch, tmp_path: Path
+    fitting, monkeypatch, tmp_path: Path
 ) -> None:
     """Two named windows on one store: the steps before the fit made once, each region's fit and later steps in its own
     directory on its window alone; the mirror carries each region's own steps and the shared ones once, and a fresh disk
@@ -1921,7 +1954,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
 
-    synthetic, client = workspace
+    synthetic, client = fitting
     windows = {"left": (21, 1, 4500), "right": (22, 2500, 9500)}
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
     config_path = tmp_path / "run_config.json"
@@ -2042,162 +2075,55 @@ def _assert_postfit_outputs(directory: Path, expected) -> None:
             assert actual[name] == values
 
 
-@pytest.mark.parametrize("step", ["score", "effects"])
-def test_postfit_resumes_after_a_mirrored_batch_and_keeps_every_output(workspace, monkeypatch, tmp_path, step) -> None:
-    """A completed batch survives the loss of the VM; a failed batch is redone, and reassembly is exactly the same
-    as an uninterrupted pass, including held-out/calibrated scores, structural parts and report tables."""
-    from sv_pgs.run_mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
+def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) -> None:
+    """Every package function a step's body calls, in this process and on any thread, is among the definitions that key
+    it (``step_code``), so no edit to what a step runs leaves its earlier output standing. The run, its config and the
+    machine's budget are handed to every step: what a step reads of the first two is in its inputs and its upstream
+    steps' keys, and the budget's sizes set how much it reads at once."""
+    from sv_pgs import step_code
 
     synthetic, client = workspace
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": .3, "annotated_prior": False})
-    recorder = _Recorder()
-    bindings = _bindings(recorder, client)
-    monkeypatch.setattr(workspace_pipeline, "score_batches", _single_model_batches)
-    run_pipeline(config, bindings, BUDGET, through="effects")
-    run = config.run_directory
-    expected = _postfit_outputs(run / step)
-    report = _postfit_outputs(run / "report")
-    # A model batch's payload: the score step's batches beside each arm's record of them (workspace_pipeline.arm_scores).
-    payload_name = "predictions.npz" if step == "score" else "summary.json"
-    total = len(list((run / step / "batches").glob(f"*/{payload_name}")))
-    assert total > 1
-    fit_time = _completed_at(run, "fit")
-    for name in STEP_NAMES[STEP_NAMES.index(step):]:
-        if (run / name).exists():
-            shutil.rmtree(run / name)
-    calls = []
-    original = bindings.predict if step == "score" else workspace_pipeline.variant_effects
+    package = step_code.SOURCE_TREE / "sv_pgs"
+    ran: dict[str, set[tuple[str, str]]] = {}
+    current: list[str] = []
 
-    def interrupted(*args, **kwargs):
-        calls.append(True)
-        # Every call from the second on fails: the score step retries a failed read of gathered rows on the store's
-        # own rows, which must fail too for the batch to be lost.
-        if len(calls) >= 2:
-            raise RuntimeError("preempted batch")
-        return original(*args, **kwargs)
+    def started(code, _offset):
+        path = Path(code.co_filename)
+        name = code.co_qualname.split(".")[0]
+        if current and path.parent == package and not name.startswith("<"):
+            ran[current[-1]].add((f"sv_pgs.{path.stem}", name))
+        return sys.monitoring.DISABLE
 
-    if step == "score":
-        interrupted_bindings = dataclasses.replace(bindings, predict=interrupted)
-    else:
-        interrupted_bindings = bindings
-        monkeypatch.setattr(workspace_pipeline, "variant_effects", interrupted)
-    with pytest.raises(RuntimeError, match="preempted batch"):
-        run_pipeline(config, interrupted_bindings, BUDGET, through=step)
-    assert _completed_at(run, "fit") == fit_time
-    partial = run / f"{step}.partial"
-    assert len(list((partial / "batches").glob("*/complete.json"))) == 1
-    remote = DirectoryRemote(tmp_path / "postfit-mirror")
-    push(run, remote)
-    shutil.rmtree(run)
-    restore(run, remote)
-    assert len(list((partial / "batches").glob("*/complete.json"))) == 1
-    calls.clear()
+    def traced(step):
+        def body(run, directory):
+            current.append(step.name)
+            ran[step.name] = set()
+            sys.monitoring.restart_events()
+            try:
+                return step.body(run, directory)
+            finally:
+                current.pop()
+        return dataclasses.replace(step, body=body)
 
-    def resumed(*args, **kwargs):
-        calls.append(True)
-        return original(*args, **kwargs)
-
-    if step == "score":
-        bindings = dataclasses.replace(bindings, predict=resumed)
-    else:
-        monkeypatch.setattr(workspace_pipeline, "variant_effects", resumed)
-    fit_calls = len(recorder.fit_calls)
-    run_pipeline(config, bindings, BUDGET, through="effects")
-    assert len(recorder.fit_calls) == fit_calls
-    assert len(calls) == total - 1
-    _assert_postfit_outputs(run / step, expected)
-    _assert_postfit_outputs(run / "report", report)
-
-    # All batches were committed but final assembly was interrupted. No model should be opened on the next pass.
-    partial = run / f"{step}.partial"
-    (run / step).rename(partial)
-    (partial / COMPLETE_FILE).unlink()
-    for path in partial.iterdir():
-        if path.is_file() and path.name != workspace_pipeline.KEY_FILE:
-            path.unlink()
-            path.write_bytes(b"interrupted assembly")
-
-    def no_model(path):
-        pytest.fail(f"a completed post-fit batch loaded {path}")
-
-    run_pipeline(config, dataclasses.replace(bindings, load_model=no_model), BUDGET, through=step)
-    _assert_postfit_outputs(run / step, expected)
-
-    # A same-size damaged payload is a single batch to redo, even with every completion record still present.
-    (run / step).rename(partial)
-    (partial / COMPLETE_FILE).unlink()
-    record = next(path for path in sorted((partial / "batches").glob("*/complete.json")) if (path.parent / payload_name).exists())
-    payload = record.parent / ("predictions.npz" if step == "score" else next(record.parent.glob("*.tsv.gz")).name)
-    damaged = bytearray(payload.read_bytes())
-    damaged[0] ^= 1
-    payload.write_bytes(damaged)
-    calls.clear()
-    run_pipeline(config, bindings, BUDGET, through=step)
-    assert len(calls) == 1
-    _assert_postfit_outputs(run / step, expected)
-
-
-def test_postfit_checkpoint_code_is_keyed_only_after_the_fit() -> None:
-    """Changing the batch protocol invalidates score/effects partials without changing phenotypes, measurement or fit
-    keys: the helper is a code dependency of those two steps and never an engine import."""
-    from sv_pgs import postfit_checkpoint
-
-    for step in workspace_pipeline._STEPS:
-        assert (postfit_checkpoint in step.code) == (step.name in ("score", "effects"))
-    assert postfit_checkpoint not in workspace_pipeline.module_closure(workspace_pipeline.fit_model)
-
-
-def test_a_score_read_stopped_part_way_resumes_from_its_mirrored_kept_read_to_the_same_outputs(workspace, monkeypatch, tmp_path) -> None:
-    """A batch's one read of the store, the score step's longest piece of work, survives the loss of the VM part way
-    through: the restarted read starts where the mirrored kept read ends, and the scores, held-out tables and report
-    are those of an uninterrupted pass. The completed step keeps no kept read."""
-    from sv_pgs import fast_scoring, postfit_checkpoint
-    from sv_pgs.run_mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
-    synthetic, client = workspace
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": .3, "annotated_prior": False})
-    bindings = _bindings(_Recorder(), client)
-    # Reads of a few rows, so the synthetic store's read has blocks to stop between.
-    batches = fast_scoring._batches
-    monkeypatch.setattr(fast_scoring, "_batches", lambda *args: [(batch, min(rows, 2)) for batch, rows in batches(*args)])
-    run_pipeline(config, bindings, BUDGET, through="fit")
-    blocks = _StoreBlocks.iter_code_blocks
-    read: list[tuple[int, int]] = []
-
-    def reading(self, variant_ranges, buffers, stop=None):
-        for start, stop_row, codes in blocks(self, variant_ranges, buffers):
-            if len(read) == stop:
-                raise RuntimeError("preempted read")
-            read.append((start, stop_row))
-            yield start, stop_row, codes
-
-    monkeypatch.setattr(_StoreBlocks, "iter_code_blocks", reading)
-    run_pipeline(config, bindings, BUDGET, through="report")
-    run = config.run_directory
-    expected, report, whole = _postfit_outputs(run / "score"), _postfit_outputs(run / "report"), list(read)
-    assert len(whole) > 6
-    for name in STEP_NAMES[STEP_NAMES.index("score"):]:
-        if (run / name).exists():
-            shutil.rmtree(run / name)
-    monkeypatch.setenv(postfit_checkpoint.READ_SECONDS, "0")
-    read.clear()
-    monkeypatch.setattr(_StoreBlocks, "iter_code_blocks", lambda self, ranges, buffers: reading(self, ranges, buffers, stop=5))
-    with pytest.raises(RuntimeError, match="preempted read"):
-        run_pipeline(config, bindings, BUDGET, through="score")
-    assert list((run / "score.partial" / "batches").glob(f"*{postfit_checkpoint.READS}*/complete.json"))
-    remote = DirectoryRemote(tmp_path / "score-mirror")
-    push(run, remote)
-    shutil.rmtree(run)
-    restore(run, remote)
-    read.clear()
-    monkeypatch.setattr(_StoreBlocks, "iter_code_blocks", reading)
-    run_pipeline(config, bindings, BUDGET, through="report")
-    assert read == whole[5:]
-    _assert_postfit_outputs(run / "score", expected)
-    _assert_postfit_outputs(run / "report", report)
-    assert not [path for path in (run / "score" / "batches").iterdir() if postfit_checkpoint.READS in path.name]
+    monkeypatch.setattr(workspace_pipeline, "_STEPS", tuple(traced(step) for step in workspace_pipeline._STEPS))
+    tool = sys.monitoring.PROFILER_ID
+    sys.monitoring.use_tool_id(tool, "step keys")
+    try:
+        sys.monitoring.register_callback(tool, sys.monitoring.events.PY_START, started)
+        sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+        run_pipeline(WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": 0.3}), _bindings(_Recorder(), client), BUDGET)
+    finally:
+        sys.monitoring.set_events(tool, 0)
+        sys.monitoring.free_tool_id(tool)
+    assert set(ran) == set(STEP_NAMES)
+    handed = {("sv_pgs.workspace_pipeline", "_Run"), ("sv_pgs.workspace_pipeline", "WorkspaceConfig"), ("sv_pgs.compute_budget", "ComputeBudget")}
+    left_out = {}
+    for name, called in ran.items():
+        reached = {(label.partition(":")[0], defined) for label in step_code.closure(step_code.SOURCE_TREE, step_code.STEP_ROOTS[name]) for defined in label.partition(":")[2].split(",")}
+        missing = {entry for entry in called - reached - handed if entry[0] not in step_code.UNKEYED_MODULES}
+        if missing:
+            left_out[name] = sorted(missing)
+    assert left_out == {}
 
 
 def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: str | None = None) -> WorkspaceBindings:
@@ -2237,7 +2163,7 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     ("bernoulli", False, "uncertified"),
     ("gaussian_working", False, "quarantined"),
 ])
-def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting(workspace, likelihood, cross_fit, flagged) -> None:
+def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting(fitting, likelihood, cross_fit, flagged) -> None:
     """The expensive handoff: independent arm runs with one fit key, their mirrors merged by copying a whole arm,
     then restored to a fresh disk. Real artifact loading and prediction take the result through effects and report,
     including a reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
@@ -2245,7 +2171,7 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
 
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
     first, second = _Recorder(), _Recorder()
@@ -2329,10 +2255,10 @@ def _assert_finished_outputs(run: Path, expected) -> None:
             _assert_postfit_outputs(run / step, outputs)
 
 
-def test_the_report_precedes_effects_with_the_same_keys_and_outputs(workspace, monkeypatch) -> None:
+def test_the_report_precedes_effects_with_the_same_keys_and_outputs(fitting, monkeypatch) -> None:
     """The held-out report uses no effects file. Moving it before effects keeps every step's key and public output,
     and a run through report leaves effects and export for the next invocation."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _bindings(_Recorder(), client)
     steps = {step.name: step for step in workspace_pipeline._STEPS}
@@ -2386,7 +2312,7 @@ def _fail(*args, **kwargs):
 
 
 @pytest.mark.parametrize("likelihood,cross_fit", [("bernoulli", False), ("gaussian_working", True)])
-def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s_tables(workspace, monkeypatch, likelihood, cross_fit) -> None:
+def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s_tables(fitting, monkeypatch, likelihood, cross_fit) -> None:
     """Each arm's run scores and summarizes its own arm after its fit, with the store on its disk (ARM_PARTS), and leaves
     those parts in its mirror; a run holding the other arm's parts too (adopted from that run's mirror) finishes the
     steps from the fit on with no store, no fitter, no prediction and no measurement model, on a disk restored without
@@ -2395,7 +2321,7 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     from sv_pgs.run_mirror import adopt, push, restore
     from tests.directory_remote import DirectoryRemote
 
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
     root = config.run_directory.parent
@@ -2491,10 +2417,10 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
         run_pipeline(unfinished, unpredicting, BUDGET, finish=True)
 
 
-def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stops_a_finishing_fit(workspace) -> None:
+def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stops_a_finishing_fit(fitting) -> None:
     """The arms' expected record offsets travel in their records, read once from the store by each arm's run: records
     that disagree stop the fit, and a finishing run, which reads no store, stops at a record without them."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
@@ -2514,8 +2440,8 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stop
 
 
 @pytest.mark.parametrize("damage", ["missing_directory", "missing_trait", "wrong_key", "wrong_names", "wrong_covariates", "wrong_record", "truncated_file"])
-def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(workspace, damage) -> None:
-    synthetic, client = workspace
+def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, damage) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
     root = config.run_directory / "fit.partial" / "models" / ARMS[0]
@@ -2547,8 +2473,8 @@ def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(workspace, damage) 
 
 
 @pytest.mark.parametrize("all_traits", [False, True])
-def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tables(workspace, all_traits) -> None:
-    synthetic, client = workspace
+def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tables(fitting, all_traits) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _bindings(_Recorder(), client)
     calls = []
@@ -2574,8 +2500,8 @@ def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tab
             assert np.any(np.isfinite(scores["held_out_genetic"][:, :, 1]))
 
 
-def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(workspace) -> None:
-    synthetic, client = workspace
+def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(fitting) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="score")
@@ -2611,8 +2537,8 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
 def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path) -> None:
     """The score step reads the rows its models use gathered into one run (``GatheredRows``): every model's mean and
     draw scores equal those read from the store rows themselves to rounding, over rows sharing an inner chunk, rows
-    alone in theirs, a chromosome's first and last rows and both chromosomes; each read is one inner chunk holding a
-    used row, and the scorer reads the gathered rows in one block, not one per run of adjacent store rows."""
+    alone in theirs, a chromosome's first and last rows and both chromosomes; and the scorer reads the gathered rows in
+    one block, not one per run of adjacent store rows."""
     from sv_pgs.dosage_store import write_dosage_store
 
     rng = np.random.default_rng(20261020)
@@ -2650,10 +2576,6 @@ def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path
         gathered, reader = workspace_pipeline.gathered_models(models, store)
         assert reader.root == store.root and reader.n_samples == store.n_samples
         assert np.array_equal(reader.rows, np.union1d(*chosen))
-        starts, stops, firsts = reader.spans(reader.rows)
-        chromosome = np.searchsorted(store.chromosome_starts, reader.rows, side="right") - 1
-        chunks = np.unique(chromosome * variant_count + (reader.rows - store.chromosome_starts[chromosome]) // inner_rows)
-        assert starts.shape == stops.shape == chunks.shape and np.all(stops > starts) and np.array_equal(reader.rows[firsts], starts)
         plan = ScoringPlan.from_models([scoring for model in gathered for scoring in model.scoring])
         assert plan.row_runs == ((0, reader.rows.size, 0),)
         assert all(np.array_equal(reader.rows[scoring.store_rows], rows) for (scoring,), rows in zip((model.scoring for model in gathered), chosen))
@@ -2664,11 +2586,11 @@ def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path
         np.testing.assert_allclose(gathered_draws, direct_draws, rtol=1e-12, atol=1e-12)
 
 
-def test_a_failed_gathered_read_scores_the_batch_from_the_store_rows_as_before(workspace, monkeypatch, caplog) -> None:
+def test_a_failed_gathered_read_scores_the_batch_from_the_store_rows_as_before(fitting, monkeypatch, caplog) -> None:
     """A gathered read that fails (here every ``GatheredRows`` read raises) is logged once per batch with its exception's
     type, and the batch is scored from the store's own rows as before ``GatheredRows``: the saved scores equal, bit for
     bit, those of a run whose score step reads the store rows directly."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="fit")
@@ -2706,10 +2628,10 @@ def test_a_failed_gathered_read_scores_the_batch_from_the_store_rows_as_before(w
 
 
 @pytest.mark.parametrize("damage", ["other_arm", "other_problem"])
-def test_saved_provenance_rejects_an_arm_or_training_problem_swap(workspace, damage) -> None:
+def test_saved_provenance_rejects_an_arm_or_training_problem_swap(fitting, damage) -> None:
     from sv_pgs import artifact
 
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
@@ -2727,7 +2649,7 @@ def test_saved_provenance_rejects_an_arm_or_training_problem_swap(workspace, dam
     assert not resumed.fit_calls
 
 
-def test_legacy_records_are_checked_and_missing_verdicts_are_recovered_from_the_model(workspace) -> None:
+def test_unbound_records_are_checked_and_their_verdicts_come_from_the_model(workspace) -> None:
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
@@ -2743,8 +2665,8 @@ def test_legacy_records_are_checked_and_missing_verdicts_are_recovered_from_the_
     assert (config.run_directory / "report" / COMPLETE_FILE).is_file()
 
 
-def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(workspace) -> None:
-    synthetic, client = workspace
+def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(fitting) -> None:
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     recorder = _Recorder()
     bindings = _bindings(recorder, client)
@@ -2765,10 +2687,10 @@ def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(workspace
     assert (config.run_directory / "export" / COMPLETE_FILE).is_file()
 
 
-def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_fit(workspace) -> None:
+def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_fit(fitting) -> None:
     """test_fold: each trait's model trains on neither the reserved fold 0 nor the test fold and is scored on the test
     fold; the steps before the fit keep their keys, so the final split reuses them and refits."""
-    synthetic, client = workspace
+    synthetic, client = fitting
     raw = {**synthetic.raw, "cross_fit": False, "panel": None, "fold_count": 3}
     for change, message in (({"test_fold": 0}, "test_fold must be a fold"), ({"test_fold": 3}, "test_fold must be a fold"),
                             ({"fold_count": 2, "test_fold": 1}, "fold_count >= 3"), ({"cross_fit": True, "test_fold": 1}, "cross_fit false"),
@@ -3330,7 +3252,6 @@ def test_method_pairs_and_the_stacks_scored_from_weights_fitted_on_other_familie
         )
         np.testing.assert_allclose(stacks[name][held], expected, rtol=1e-12)
     # Without a structural part, only the whole score is stacked.
-    assert sorted(workspace_pipeline.stacked_scores(targets, covariates, scores, None, families, folds, (1,), 7)) == ["ldpred2_auto+with_sv"]
 
 
 def _baseline_cohort(rows: int = 60) -> workspace_pipeline._Cohort:

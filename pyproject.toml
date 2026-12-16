@@ -28,9 +28,6 @@ dependencies = [
     "threadpoolctl>=3.1",
     # CPU inference kernels; required even without the GPU extra.
     "numba>=0.60",
-    # The prior's annotation smooths: B-spline bases and their exact derivative roughness penalties (gamfit.basis).
-    # No gamfit model is fitted or predicted from, so its spatial smooths and their fixes do not reach this package.
-    "gamfit==0.1.272",
     # Persist runs across Batch jobs through the workspace bucket.
     "google-cloud-storage>=2.18",
 ]
@@ -57,13 +54,14 @@ include = ["sv_pgs*", "benchmarks*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 markers = [
-    "slow: a test over 60 s on a CI runner; excluded from the CI shards (-m 'not slow') and run on MSI by bug-recent's periodic full run",
+    "slow: takes over a minute; CI leaves it out (-m 'not slow') and the full run before landing takes it",
 ]
 
 [dependency-groups]
 dev = [
     "vulture>=2.16",
-    "pytest>=8",
+    "pytest>=9",
+    "pytest-xdist>=3.6",
     # Reference metrics (roc_auc_score, r2_score) in the tests; nothing in sv_pgs imports it.
     "scikit-learn>=1.3",
     # tests/test_all_of_us_sql.py runs the BigQuery phenotype SQL

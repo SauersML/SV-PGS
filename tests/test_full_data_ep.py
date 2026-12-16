@@ -66,7 +66,7 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
     from tests.test_full_data_fit import _SAMPLES, _TRAINING, _budget, _store
 
-    store, covariate, targets, _genetic = _store(Path(tmp_path) / "store", 7)
+    store, covariate, targets, _genetic = _store(Path(tmp_path) / "store", 7, counts=(90, 20))
     training = np.arange(_TRAINING)
     covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
@@ -264,7 +264,7 @@ def test_a_regions_extent_read_against_its_far_pairs_measured_null_is_its_true_s
 
 def test_warm_start_gives_a_tied_members_negative_site_a_positive_one() -> None:
     """A negative site inside a tie group becomes its group's smallest positive site (a zero would leave the group's
-    split improper: ``tied_weights``); an untied negative site is zeroed; a group with no positive site is left for the
+    split improper where two are: ``MemberSplit``); an untied negative site is zeroed; a group with no positive site is left for the
     prior (not finite)."""
     from sv_pgs.full_data_fit import warm_start_sites
     from sv_pgs.tie_members import TieGroups, group_sites
@@ -277,4 +277,4 @@ def test_warm_start_gives_a_tied_members_negative_site_a_positive_one() -> None:
     assert kept[2, 0] == 0.0
     assert not np.isfinite(kept[3, 0]) and not np.isfinite(kept[4, 0])
     assert kept[0, 0] == 2.0 and kept[5, 0] == 1.5
-    group_sites(ties, np.where(np.isfinite(kept), kept, 1.0)[[0, 1, 2, 3, 4, 5]], kept_shift)
+    group_sites(ties, np.where(np.isfinite(kept), kept, 1.0), kept_shift)

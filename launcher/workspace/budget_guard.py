@@ -1,4 +1,7 @@
-"""Reserve each job once against an immutable, workspace-local $3,000 study envelope.
+"""Reserve each job once against its run's immutable budget plan, at most $3,000.
+
+The ledger is the run's own (submit.sh: svpgs/<RUN_ID>/budget), so runs do not share it: nothing here limits what several
+runs cost together. round.py caps a round (spend_cap_usd) and spend.py adds up every run's jobs.
 
 No cloud client library is needed on the submission host. Reservations use GCS generation
 preconditions, so two launchers cannot spend the same slot. A failed submission retains its
@@ -106,7 +109,7 @@ def reserve(plan, slot, spec, rate, retries, root, run=subprocess.run, tasks=1, 
         if created.returncode:
             existing = run(["gcloud", "storage", "cat", plan_uri], capture_output=True, check=True)
             if canonical(json.loads(existing.stdout)) != canonical(plan):
-                raise ValueError("the study already has a different budget plan; its envelope cannot be reset")
+                raise ValueError("the run already has a different budget plan, which cannot be reset")
         record = {
             "slot": slot, "reserved_usd": plan["slots"][slot], "hourly_usd": rate, "task_count": tasks,
             "max_retry_count": retries, "max_run_seconds": seconds,

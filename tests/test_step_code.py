@@ -1,4 +1,4 @@
-"""What keys a step before the fit (``step_code``): the definitions its roots reach, read from a tree's text, without
+"""What keys a step (``step_code``): the definitions its roots reach, read from a tree's text, without
 docstrings, comments, annotations, the log or the trait tables; and on this tree, that every step's roots resolve and
 an edit outside what a step runs leaves its digest as it was."""
 
@@ -11,6 +11,7 @@ import pytest
 
 from sv_pgs import step_code, workspace_pipeline
 from sv_pgs.step_code import (
+    BEFORE_FIT,
     PHENOTYPE_ENTRY_POINTS,
     STEP_ROOTS,
     UNKEYED_TABLES,
@@ -108,16 +109,16 @@ def test_a_step_is_keyed_by_what_its_roots_reach_and_nothing_else(tmp_path: Path
         closure(base, ("sv_pgs.absent:body",))
 
 
-def test_every_step_before_the_fit_resolves_on_this_tree_without_the_log_or_the_tables() -> None:
+def test_every_step_resolves_on_this_tree_without_the_log_or_the_tables() -> None:
     tree = workspace_pipeline.SOURCE_TREE
-    assert tuple(STEP_ROOTS) == workspace_pipeline.STEP_NAMES[: workspace_pipeline.STEP_NAMES.index("fit")]
-    assert all(step.code == STEP_ROOTS[step.name] for step in workspace_pipeline._STEPS if step.name in STEP_ROOTS)
+    assert set(STEP_ROOTS) == set(workspace_pipeline.STEP_NAMES) and BEFORE_FIT == workspace_pipeline.STEP_NAMES[: workspace_pipeline.STEP_NAMES.index("fit")]
     for name, roots in STEP_ROOTS.items():
         reached = closure(tree, roots)
         assert not any(label.startswith("sv_pgs.progress:") for label in reached), name
         assert not any(f"{module}:{table}" in reached for module, table in UNKEYED_TABLES), name
-        # A step before the fit never reaches the driver's steps after it, nor the step table.
-        assert not any(label in reached for label in ("sv_pgs.workspace_pipeline:_STEPS", "sv_pgs.workspace_pipeline:_fit_step", "sv_pgs.workspace_pipeline:run_pipeline")), name
+        # No step reaches another step's body, nor the driver.
+        others = {f"sv_pgs.workspace_pipeline:_{other}_step" for other in STEP_ROOTS if other != name}
+        assert not {"sv_pgs.workspace_pipeline:_STEPS", "sv_pgs.workspace_pipeline:_run_step", "sv_pgs.workspace_pipeline:run_pipeline", *others} & set(reached), name
     # A run of diseases alone never reaches the measurements' occasion model, and one of traits alone the disease query.
     diseases = closure(tree, STEP_ROOTS["phenotypes"], unreached=left_out({"diseases": ["gout"], "traits": []})["phenotypes"])
     traits = closure(tree, STEP_ROOTS["phenotypes"], unreached=left_out({"diseases": [], "traits": ["ldl_cholesterol"]})["phenotypes"])

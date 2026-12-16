@@ -17,12 +17,11 @@ to their training means), so they are scored in closed form from the fitted ``Sc
 codes.
 
 Every bench-real arm here passes the harness's reliability (``bench_real_log_reliability``: 1 for the panel's hard
-calls, Beagle's DR2 for an imputed overlay's columns) to the small-n route's unit contract
-(``imputation_reliability.ColumnMeasurement``), with calibration slope 1 (calibrated conditional means): the
+calls, Beagle's DR2 for an imputed overlay's columns) to the small-n route (``imputation_reliability``): the
 reliability enters the frequency function's argument log Var(G), never a second offset. On the default dataset every
 reliability is 1, so a bench-real number there measures the prior and the inference, not the measurement model. bench-sim's
 store carries the arm's imputation r^2 as its ``quality`` column (``bench_sim_annotations``); ``log_variance_offset=None``
-in ``_fit_one`` means that column (``stage2_wiring.store_measurement``), not perfect measurement.
+in ``_fit_one`` means that column (``stage2_wiring.store_log_reliability``), not perfect measurement.
 
 The prediction is the posterior-mean genetic score (plus the fitted intercept for bench-real, whose phenotype is
 already residualized). Covariate effects are left out, as the harnesses adjust for covariates themselves.
@@ -194,7 +193,7 @@ def bench_sim_annotations(variants: Mapping[str, np.ndarray]) -> tuple[dict[str,
     """The store's prior columns and the rows kept.
 
     ``quality`` is the arm's imputation r^2 (GLIMPSE2 INFO or Beagle DR2), which the prior reads as the measurement
-    reliability (``stage2_wiring.store_measurement``). A record at r^2 = 0 carries no information about its genotype (its
+    reliability (``stage2_wiring.store_log_reliability``). A record at r^2 = 0 carries no information about its genotype (its
     standardized prior variance r^2 Var(G) tau^2 is 0), so its effect is exactly zero
     and the record is left out.
     """

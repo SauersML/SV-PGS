@@ -44,19 +44,18 @@ def test_every_sweep_reaches_a_phase_and_compare_reads_the_report(tmp_path: Path
 
 def test_a_device_s_batched_pass_counts_one_sweep_per_model(monkeypatch: pytest.MonkeyPatch) -> None:
     """On a device the models of a solve round are swept in one batched pass (``_panel_sweeps``), never through
-    ``_sweep``: the ledger counts each model's share, and nothing for a pass that fell back to the decoded route."""
+    ``_sweep``: the ledger counts each model's share."""
     import contextlib
 
     from sv_pgs.full_data_fit import _FullDataMeanField
 
-    answers = [{0: (0.0, 0.0, 0.0, 0.0), 1: (0.0, 0.0, 0.0, 0.0)}, None]
-    monkeypatch.setattr(_FullDataMeanField, "_panel_sweeps", lambda self, requests, kernels=None: answers.pop(0), raising=False)
+    answer = {0: (0.0, 0.0, 0.0, 0.0), 1: (0.0, 0.0, 0.0, 0.0)}
+    monkeypatch.setattr(_FullDataMeanField, "_panel_sweeps", lambda self, requests, kernels=None: answer)
     ledger = eb_sweeps._Ledger()
     with contextlib.ExitStack() as stack:
         ledger.install(stack)
         ledger.phase.append("mixture")
-        assert _FullDataMeanField._panel_sweeps(None, {0: None, 1: None}) is not None
-        assert _FullDataMeanField._panel_sweeps(None, {0: None, 1: None}) is None
+        assert _FullDataMeanField._panel_sweeps(None, {0: None, 1: None}) is answer
     assert ledger.sweeps == {"mixture": 2}
 
 

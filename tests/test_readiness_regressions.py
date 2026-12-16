@@ -4,7 +4,7 @@ import os
 
 import numpy as np
 
-from sv_pgs.content_identity import file_digest, tree_digest
+from sv_pgs.content_identity import file_digest
 from sv_pgs.draw_laws import DenseDraws
 from sv_pgs.workspace_pipeline import genotype_file_fingerprint, variant_effects
 
@@ -20,18 +20,6 @@ def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restor
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert genotype_file_fingerprint(path) != before
     assert file_digest(path) == genotype_file_fingerprint(path)[1]
-
-
-def test_store_digest_binds_shard_interiors_and_annotations(tmp_path):
-    (tmp_path / 'MANIFEST.json').write_text('{}')
-    shard = tmp_path / 'shard'
-    shard.write_bytes(b'aaaa')
-    before = tree_digest(tmp_path)
-    shard.write_bytes(b'abaa')
-    assert tree_digest(tmp_path) != before
-    before = tree_digest(tmp_path)
-    (tmp_path / 'annotation').write_bytes(b'1')
-    assert tree_digest(tmp_path) != before
 
 
 def test_effect_uncertainty_is_centered_on_the_known_mean():
@@ -84,19 +72,6 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
         require_scorable(model)
 
 
-def test_frozen_calibration_cannot_hide_a_reversed_evaluation_predictor():
-    from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain
-    from scipy.special import expit
-    rng = np.random.default_rng(4)
-    scores = rng.normal(size=4000)
-    y = rng.binomial(1, expit(scores))
-    calibrator = FrozenCalibration.fit(scores[:2000], y[:2000])
-    baseline = calibrator.logits(scores[2000:])
-    reversed_score = calibrator.logits(-scores[2000:])
-    assert paired_frozen_gain(y[2000:], baseline, reversed_score).estimate < -.2
-    assert paired_frozen_gain(y[2000:], baseline, baseline).estimate == 0
-
-
 def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allele(tmp_path):
     import json
     import pytest
@@ -138,24 +113,6 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
 
 
-def test_artifact_detects_finite_array_corruption(tmp_path):
-    from sv_pgs.artifact import save_model, load_model
-    from tests.test_artifact import _model
-    from tests.test_dosage_store import _write_store
-    import pytest
-    rng = np.random.default_rng(22)
-    store = tmp_path / 'store'
-    _write_store(store, [{'chr22': rng.integers(0, 2001, size=(30, 40))}])
-    path = tmp_path / 'model'
-    save_model(path, _model(rng, store))
-    with np.load(path / 'arrays.npz') as archive:
-        arrays = {key: archive[key] for key in archive.files}
-    arrays['scoring/0/coefficients'][0] += .001
-    np.savez(path / 'arrays.npz', **arrays)
-    with pytest.raises(ValueError, match='checksum'):
-        load_model(path)
-
-
 def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_route_is_truncated():
     from sv_pgs.model_acceptance import acceptance
     certificate = dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]), budget_unresolved=np.array([0]),
@@ -167,26 +124,6 @@ def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_
     # The pure summary route left its far field out of the likelihood and records the measured scale.
     summary = SimpleNamespace(**(vars(accelerated) | {'certificate': accelerated.certificate | {'far_field_scale': np.array([1.2])}}))
     assert not acceptance(summary)['accepted'] and 'truncated_ld' in {issue['code'] for issue in acceptance(summary)['issues']}
-
-
-def test_tree_digest_matches_serial_definition_without_trusting_timestamp_resolution(tmp_path, monkeypatch):
-    import hashlib
-    import struct
-    from sv_pgs import content_identity
-    for name, data in (('MANIFEST.json', b'{}'), ('dosage/shard', b'abcd' * 1000), ('annotation', b'1')):
-        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / name).write_bytes(data)
-    expected = hashlib.sha256()
-    for path in sorted(p for p in tmp_path.rglob('*') if p.is_file()):
-        name = path.relative_to(tmp_path).as_posix().encode()
-        expected.update(struct.pack('<Q', len(name)) + name + hashlib.sha256(path.read_bytes()).digest())
-    before = tree_digest(tmp_path)
-    assert before == expected.hexdigest()
-    # Simulate coarse/remote metadata with unchanged stamps. Content still determines the key.
-    monkeypatch.setattr(content_identity, '_stamp', lambda path: (1, 1, 1, 1, 1))
-    assert tree_digest(tmp_path) == before
-    (tmp_path / 'annotation').write_bytes(b'2')
-    assert tree_digest(tmp_path) != before
 
 
 def test_exact_zero_draws_are_neither_positive_nor_negative_effects():

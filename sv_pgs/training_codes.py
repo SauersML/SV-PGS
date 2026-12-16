@@ -47,7 +47,6 @@ from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
-from sv_pgs.store_block_source import consecutive_runs
 
 CODE_CACHE_SWITCH = "SVPGS_CODE_CACHE"
 """The environment variable that, set to 0, keeps no codes (``code_cache_on``); unset or anything else, they are kept.
@@ -147,11 +146,10 @@ class TrainingCodes:
         with self.in_use():
             if self.off is not None:
                 return False
-            held = self.codes
-            filled = 0
-            for first, last in consecutive_runs(np.asarray(positions, dtype=np.int64)):
-                out[filled : filled + last - first] = held[first:last]
-                filled += last - first
+            cuts = np.flatnonzero(np.diff(positions) != 1) + 1
+            for first, last in zip([0, *cuts.tolist()], [*cuts.tolist(), positions.shape[0]]):
+                start = int(positions[first])
+                out[first:last] = self.codes[start : start + last - first]
         return True
 
     def unsigned(self, rows: I64Array) -> U8Array | None:

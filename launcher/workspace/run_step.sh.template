@@ -257,16 +257,11 @@ drive() {
 # An arm-only driver exits successfully with its arm's parts (StepPart): its models in fit.partial, its scores and
 # effects in score.partial and effects.partial, made while the store was on this disk. Its success is not a completed
 # run, which holds both arms and reaches the requested final step, in every region's directory when the run fits regions
-# (workspace_pipeline.completed_through). Its status: 0 completed, 3 not yet, any other the check failed. A staged tree
-# from before completed_through drives each step it runs to its end, so there the driver's success is the completed run:
-# the check's ImportError made evaluate jobs of runs aou-wl5 and aou-we6 end SUCCEEDED having done nothing (fastpgs).
-# Only a workspace_pipeline without completed_through counts so; a module that does not import is a failed check.
+# (workspace_pipeline.completed_through). Its status: 0 completed, 3 not yet, any other the check failed.
 completed() {
   "$RUN/venv/bin/python" -c '
 import sys
 from sv_pgs import workspace_pipeline
-if not hasattr(workspace_pipeline, "completed_through"):
-    sys.exit(0)
 config = workspace_pipeline.WorkspaceConfig.read(sys.argv[1])
 sys.exit(0 if workspace_pipeline.completed_through(config, sys.argv[2]) else 3)' "$OPS/run_config.json" "${THROUGH}"
 }

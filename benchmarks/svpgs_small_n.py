@@ -4,11 +4,11 @@ fitted from the training genotypes in memory with exact dense algebra (no dosage
 The arms are ``svpgs_method``'s: the full model, ``fit_expression_no_sv_terms`` and ``fit_expression_no_annotations``
 (the variant classes each arm's prior sees). The prediction is the posterior-mean genetic score plus the intercept.
 
-The unit contract (``imputation_reliability.ColumnMeasurement``) is the harness's: every column's raw unit is one ALT
+The unit contract (``imputation_reliability``) is the harness's: every column's raw unit is one ALT
 allele, its encoding scale the training-only ``bench_real_encoding``, its reliability the harness's
-``variants.reliability`` (1 for the panel's hard calls, Beagle's DR2 for an imputed overlay's columns), and its
-calibration slope 1: a hard call is measured exactly and a Beagle DS is a calibrated posterior mean (its measured
-energy-weighted slope on the panel calls is 0.87 on the chr16 overlay [real genotypes]), so the reliability reaches the
+``variants.reliability`` (1 for the panel's hard calls, Beagle's DR2 for an imputed overlay's columns), and it
+is taken as a calibrated conditional mean: a hard call is measured exactly and a Beagle DS is a posterior mean (its
+measured energy-weighted slope on the panel calls is 0.87 on the chr16 overlay [real genotypes]), so the reliability reaches the
 prior through the frequency function's argument log Var(G) = log Var(D) - log r^2, never as a second offset. On the
 default dataset every reliability is 1, so a number from these arms measures the prior and the inference, not the
 measurement model; the imputed-overlay feature sets (``--overlay``, snv_svimp) are the ones that exercise it.

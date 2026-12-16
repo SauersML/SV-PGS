@@ -79,7 +79,7 @@ def test_a_mandatory_lease_evicts_panels_and_never_fails_for_them():
 
 
 def test_a_device_s_panels_are_charged_to_its_own_pool_and_a_reweight_drops_only_its_model_s():
-    # The batched sweep builds each block's Grams on the block's device (``device_sweep.sweep_models``): each panel is
+    # The batched sweep builds each block's Grams on the block's device (``device_sweep.PanelSweeps``): each panel is
     # named by and charged to that device's pool, and one model's metric moving releases that model's panels alone.
     size = sum(value.nbytes for value in _part())
     broker = MemoryBroker({"device0": 4 * size, "device1": 4 * size})

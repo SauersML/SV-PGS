@@ -447,7 +447,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
                 phase_timer.timing(phase, time.perf_counter() - started)
         return timed
 
-    steps = tuple(dataclasses.replace(entry, body=local_phenotypes, code=(sys.modules[__name__], local_phenotypes)) if entry.name == "phenotypes" else entry
+    steps = tuple(dataclasses.replace(entry, body=local_phenotypes) if entry.name == "phenotypes" else entry
                   for entry in pipeline._STEPS)
     tracing = tracemalloc.is_tracing()
     if not tracing:

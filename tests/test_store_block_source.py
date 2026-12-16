@@ -10,7 +10,7 @@ from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.store_block_source import StoreGenotypeBlockSource, consecutive_runs
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_dosage_store import _two_half_dosage, _write_store
 
 cupy = _try_import_cupy()
@@ -56,8 +56,7 @@ def _bits(array) -> np.ndarray:
     return np.ascontiguousarray(host).view(np.uint64)
 
 
-@pytest.mark.parametrize("codec", ["raw", "rowdict"])
-def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str) -> None:
+def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A job's device arrays do not survive a preemption; the gathered codes do, as restart units (``restart_store``). A
     fresh source over a store whose every block has its unit reads them, with its own means and scales, and gives
     exactly the products of the source that read the store; one block without its unit sends the whole read back to
@@ -68,7 +67,7 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
 
     from sv_pgs.restart_store import CodeCache, RestartStore
 
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     selected = np.arange(_signed_store_codes(_two_half_dosage()).shape[1], dtype=np.int64)[::2]
     cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store contents")
     first, _, _, _ = _source(tmp_path / "store", "cuda", selected)
@@ -82,8 +81,7 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
     def forbidden(*args, **kwargs):
         pytest.fail("a complete prepared set must not read the dosage store")
 
-    monkeypatch.setattr(second, "_iter_decoded_tiles", forbidden)
-    monkeypatch.setattr(second, "_iter_device_tiles", forbidden)
+    monkeypatch.setattr(second, "_iter_read", forbidden)
     found = [cupy.asnumpy(tile.rmatmat(left)) for _, tile in second._iter_streamed(0)]
     assert len(found) == len(expected)
     for actual, reference in zip(found, expected):
@@ -95,7 +93,7 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
     assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
 
 
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_cpu_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, codec: str) -> None:
     _write_store(tmp_path / "store", _two_half_dosage(), codec)
     source, signed, means, scales = _source(tmp_path / "store", "cpu")
@@ -114,7 +112,7 @@ def test_cpu_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, co
     assert source.sample_count == signed.shape[1]
 
 
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 def test_training_sample_tiles_keep_exact_codes_and_products(tmp_path, codec, device):
     if device == "cuda" and cupy is None:
@@ -138,7 +136,7 @@ def test_training_sample_tiles_keep_exact_codes_and_products(tmp_path, codec, de
             right = xp.asarray(rng.normal(size=(tile.variant_count, 2)))
             assert np.array_equal(_bits(tile.rmatmat(left)), _bits(expected.rmatmat(left)))
             assert np.array_equal(_bits(tile.matmat(right)), _bits(expected.matmat(right)))
-    source._store.close()
+    source._reader._store.close()
 
 
 @pytest.mark.parametrize("indices", [[], [1, 1], [2, 0], [-1], [0.5], [10**6]])
@@ -158,7 +156,7 @@ def test_blocks_must_hold_ascending_distinct_rows(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, codec: str) -> None:
     _write_store(tmp_path / "store", _two_half_dosage(), codec)
     source, signed, means, scales = _source(tmp_path / "store", "cuda")
@@ -192,11 +190,10 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-@pytest.mark.parametrize("codec", ["zstd", "rowdict"])
-def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path, codec: str, monkeypatch) -> None:
+def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path, monkeypatch) -> None:
     # The first read keeps every block's signed codes on the device; a second read builds the same tiles from them
     # without touching the store.
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     source, _signed, _means, _scales = _source(tmp_path / "store", "cuda")
     rng = np.random.default_rng(4)
     rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]
@@ -213,17 +210,15 @@ def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path,
     def no_read(*_args, **_kwargs):
         raise AssertionError("a resident read touched the store")
 
-    monkeypatch.setattr(source._store, "iter_codes", no_read)
-    monkeypatch.setattr(source._store, "read_codes_to_device", no_read)
+    monkeypatch.setattr(source._reader._store, "read_codes", no_read)
     assert np.array_equal(_bits(image()), _bits(first))
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-@pytest.mark.parametrize("codec", ["zstd", "rowdict"])
-def test_cuda_resident_codes_evicted_mid_read_stream_the_blocks_left(tmp_path: Path, codec: str) -> None:
+def test_cuda_resident_codes_evicted_mid_read_stream_the_blocks_left(tmp_path: Path) -> None:
     # The resident codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read
     # from the store, the image is the same, and the next read admits the set again.
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     source, _signed, _means, _scales = _source(tmp_path / "store", "cuda")
     rng = np.random.default_rng(5)
     rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]
@@ -271,10 +266,3 @@ def test_inside_a_cuda_scope_every_allocation_is_charged_before_it_is_made() -> 
     # Outside the scope the default allocator is back.
     cupy.zeros(1 << 20, dtype=cupy.uint8)
 
-
-def test_consecutive_runs_tile_the_rows_with_one_range_per_unbroken_stretch() -> None:
-    rows = np.array([3, 4, 5, 9, 11, 12, 40], dtype=np.int64)
-    runs = consecutive_runs(rows)
-    assert runs == [(3, 6), (9, 10), (11, 13), (40, 41)]
-    np.testing.assert_array_equal(np.concatenate([np.arange(start, stop) for start, stop in runs]), rows)
-    assert consecutive_runs(np.array([7], dtype=np.int64)) == [(7, 8)]

@@ -176,59 +176,6 @@ def _products(cp):
         _close(cp.asnumpy(image), dense @ right)
 
 
-
-def _sweep_panels(cp):
-    """test_device_sweep_cuda's code-panel sweep against the host sweep on the same projected problem.
-
-    The fits sweep through the batched route (``device_sweep.sweep_models``, which the fits below observe); a source
-    whose tiles hold no codes still takes ``sweep_piece``, so this separate check also runs CodePanels' held-code
-    projection and residual kernels on every visible device. Three sweeps reuse the panel Grams, including
-    the last partial panel, and check every moment and both scalar ELBO pieces against the host sweep.
-    """
-    import numpy as np
-    from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.device_sweep import PANEL, CodePanels, PanelGrams, sweep_piece
-    from sv_pgs.mean_field import _sweep as host_sweep
-
-    rng = np.random.default_rng(11)
-    samples, members, nodes = 160, 3 * PANEL + 5, 31
-    codes = rng.integers(-60, 61, size=(members, samples)).astype(np.int8)
-    means, scales = codes.mean(axis=1), codes.std(axis=1)
-    dense = ((codes - means[:, None]) / scales[:, None]).T
-    covariates = np.column_stack([np.ones(samples), rng.normal(size=(samples, 2))])
-    solve = np.linalg.pinv(covariates.T @ covariates)
-    projected = np.asfortranarray(dense - covariates @ (solve @ (covariates.T @ dense)))
-    target = rng.normal(size=samples)
-    target -= covariates @ (solve @ (covariates.T @ target))
-    grid = np.linspace(np.log(1e-5), np.log(0.5), nodes)
-    density = np.full((1, nodes), -np.log(nodes))
-    log_variance = np.tile(grid, (members, 1))
-    variance = np.exp(log_variance)
-    squares = np.sum(projected * projected, axis=0)
-    rows, classes = np.arange(members), np.zeros(members, dtype=np.int64)
-    host = {name: np.zeros(members) for name in ("mean", "variance", "shift", "third", "fourth")}
-    device = {name: cp.zeros(members) for name in host}
-    host_residual, device_residual = target.copy(), cp.asarray(target)
-    tile = CodeBlockTile(cp.asarray(codes), cp.asarray(means), cp.asarray(scales), cp, WORKSPACE_BYTES)
-    panels = CodePanels(cp, tile, cp.asarray(rows), cp.ones(members))
-    grams = PanelGrams()
-    for _ in range(3):
-        parts = host_sweep(projected, squares, rows, classes, density, variance, log_variance, 0.9,
-                           host["mean"], host_residual, host["variance"], host["shift"], host["third"], host["fourth"], rows)
-        pieces = cp.zeros((members, 3))
-        sweep_piece(
-            cp, decode=lambda first, last: cp.asarray(dense[:, first:last]), width=members, mask=cp.ones(samples),
-            covariates=cp.asarray(covariates), covariate_pinv=cp.asarray(solve), residual=device_residual, grams=grams,
-            model=0, members=rows, squares=cp.asarray(squares), class_index=cp.asarray(classes), log_density=cp.asarray(density),
-            node_variance=cp.asarray(variance), log_node_variance=cp.asarray(log_variance), noise=0.9, pieces=pieces,
-            panels=panels, **device,
-        )
-        for name in host:
-            _close(cp.asnumpy(device[name]), host[name], rtol=1e-9, atol=1e-11 * (1.0 + np.abs(host[name]).max()))
-        _close(cp.asnumpy(device_residual), host_residual)
-        _close(cp.asnumpy(pieces.sum(axis=0))[:2], np.asarray(parts[:2]), rtol=1e-9, atol=1e-9 * parts[3])
-    _require(len(grams._grams) == -(-members // PANEL), "the sweep did not retain every panel Gram")
-
 def _resident_shards(source):
     from sv_pgs.device_plan import ShardedDualSource
 
@@ -295,7 +242,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
         sample_weights=None if sites is None else sites.weights[:, None], probe_sample_indices=np.arange(TRAINING),
     )
     observed = {"curvature": 0, "responses": 0, "derivatives": 0, "sweeps": 0, "widths": []}
-    curvature, derivatives, sweep, mixture = engine.curvature_correction, engine._variant_derivatives, full.sweep_models, full._mode_mixture
+    curvature, derivatives, sweep, mixture = engine.curvature_correction, engine._variant_derivatives, full.PanelSweeps.sweep, full._mode_mixture
 
     response_columns = engine._total_curvature_columns
 
@@ -316,11 +263,11 @@ def _fit(source, statistics, prior, covariates, target, binary):
         observed["derivatives"] += 1
         return result
 
-    def counted_sweep(*args, **kwargs):
-        # The batched sweep over the held codes (``device_sweep.sweep_models``): its layout's pieces are the widths.
-        result = sweep(*args, **kwargs)
+    def counted_sweep(sweeps, *args):
+        # The batched sweep over the held codes: its layout's pieces are the widths.
+        result = sweep(sweeps, *args)
         observed["sweeps"] += 1
-        observed["widths"].extend(last - first for block in args[2].blocks for first, last in block.pieces)
+        observed["widths"].extend(last - first for block in sweeps._layout.blocks for first, last in block.pieces)
         return result
 
     def measured_mixture(main, *args, **kwargs):
@@ -334,7 +281,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
         "sv_pgs.store_block_source.StoreGenotypeBlockSource._iter_streamed", side_effect=AssertionError("resident fit touched disk")
     )
     with resident_read, patch.object(engine, "curvature_correction", counted_curvature), patch.object(engine, "_variant_derivatives", counted_derivatives), \
-            patch.object(full, "sweep_models", counted_sweep), patch.object(full, "_mode_mixture", measured_mixture), \
+            patch.object(full.PanelSweeps, "sweep", counted_sweep), patch.object(full, "_mode_mixture", measured_mixture), \
             patch.object(engine, "_total_curvature_columns", counted_response):
         fit = full.fit_full_data(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=working_bytes,
@@ -393,7 +340,6 @@ def _worker(root):
             with cp.cuda.Device(device_id):
                 checks.run(f"variant_derivatives GPU {device_id}", lambda: _derivatives(cp))
                 checks.run(f"code_products GPU {device_id}", lambda: _products(cp))
-                checks.run(f"device_sweep code panels GPU {device_id}", lambda: _sweep_panels(cp))
         problem = checks.run("mosaic store", lambda: _store(root / "store"))
         if problem is None:
             return 1

@@ -55,6 +55,7 @@ from typing import Any
 import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import solve_triangular
+from scipy.linalg.lapack import dpotri
 from scipy.optimize import brentq
 from scipy.stats import norm
 from scipy.stats import t as student_t
@@ -68,7 +69,9 @@ class BulkSolve:
 
     ``resolved_cross`` is C = Xt' K_S^-1 Xt_L, formed in the refresh's final pass: dense (p x |L|), or only
     on each block's LD window as a ``WindowCross`` (what production stores). ``bulk_trace`` and
-    ``bulk_square_trace`` are tr(K_S^-1)/n and tr(K_S^-2)/n, from the bulk solve's probe columns.
+    ``bulk_square_trace`` are tr(K_S^-1)/n and tr(K_S^-2)/n, from the bulk solve's probe columns. Xt's columns are
+    orthogonal to the covariates, so every trace here is over the covariates' complement and n = ``sample_count`` is its
+    dimension: K_S is the identity on the covariates' span, which would add k (1 - tr(K_S^-1)/n) / n to the first.
     ``kernel_square_trace`` is tr(Q^2)/n for Q = K_S^-1 - Z_L core^-1 Z_L' (Z_L = K_S^-1 Xt_L), the
     sample-side operator that couples any two bulk variants once the resolved sites are eliminated. Its
     probe columns are the bulk probes corrected through core: Q z = K_S^-1 z - Z_L core^-1 Xt_L' K_S^-1 z.
@@ -343,20 +346,19 @@ positive start reaches the same root, so a stale entry costs steps, never accura
 
 def _far_field_factored(whitened: Any, solve: BulkSolve, array_module: Any, start: float | None = None) -> tuple[float, Any]:
     """omega_F, the root of w - omega_S - (omega_S2 / n) sum lambda / (1 + w lambda) (to float64), with B's spectral
-    sums from the Cholesky factor L of
-    M = I + w B: tr M^-1 = ||L^-1||_F^2 and ||M^-1||_F^2 = ||L^-T L^-1||_F^2, three |W|^3 / 3 products per step.
+    sums read from M^-1 for
+    M = I + w B: tr M^-1 and ||M^-1||_F^2.
     Newton starts from omega_S, or from ``start`` (the previous window's root: neighbouring windows share most of
     their far field, so their roots are close and one or two steps remain). The equation is increasing and concave,
-    so Newton from below the root rises monotonically and from above lands below it in one step and then rises; it
-    ends where a step no longer moves omega past float64's resolution, or no longer shrinks (rounding). Returns omega_F
-    and the factor of I + omega_F B, which the caller's solves reuse."""
+    so Newton from below the root rises monotonically and from above lands below it in one step and then rises. With
+    t = w lambda / (1 + w lambda) and c = omega_S2 / n, a step of relative size d leaves a relative error of at most
+    d^2 (c / w^2) sum t^3 / (1 + (c / w^2) sum t^2) <= d^2, so the step no larger than the square root of float64's
+    resolution is the last. Returns omega_F and the factor of I + omega_F B, which the caller's solves reuse."""
     xp = array_module
     size = int(whitened.shape[0])
     diagonal = xp.arange(size)
     weight = solve.bulk_square_trace / solve.sample_count
     current = solve.bulk_trace if start is None else float(start)
-    identity = xp.eye(size)
-    previous_step = np.inf
 
     def factor(value: float) -> Any:
         matrix = whitened * value
@@ -365,31 +367,31 @@ def _far_field_factored(whitened: Any, solve: BulkSolve, array_module: Any, star
 
     lower = factor(current)
     while True:
-        inverse = _triangular_inverse(xp, lower, identity)
-        inverse_trace = float(_to_host(xp.sum(inverse * inverse)))
-        full = inverse.T @ inverse
-        del inverse
-        inverse_square = float(_to_host(xp.sum(full * full)))
-        del full
+        inverse_trace, inverse_square = _inverse_sums(xp, lower)
         spectral = (size - inverse_trace) / current
         spectral_square = (size - 2.0 * inverse_trace + inverse_square) / (current * current)
-        value = current - solve.bulk_trace - weight * spectral
-        slope = 1.0 + weight * spectral_square
-        step = abs(value / slope)
-        if not step > np.finfo(np.float64).eps * current or not step < previous_step:
-            return current, lower
-        previous_step = step
-        current -= value / slope
+        step = (current - solve.bulk_trace - weight * spectral) / (1.0 + weight * spectral_square)
+        current -= step
         lower = factor(current)
+        if not abs(step) > np.sqrt(np.finfo(np.float64).eps) * current:
+            return current, lower
 
 
-def _triangular_inverse(xp: Any, lower: Any, identity: Any) -> Any:
-    """L^-1 for a lower-triangular L, on numpy or cupy."""
+def _inverse_sums(xp: Any, lower: Any) -> tuple[float, float]:
+    """tr M^-1 and ||M^-1||_F^2 for M = L L'. The host forms one triangle of M^-1 (LAPACK potri, 2 |W|^3 / 3 operations);
+    cupy has no potri, so a device forms L^-1 and its Gram."""
     if xp is np:
-        return solve_triangular(lower, identity, lower=True)
+        inverse, _information = dpotri(lower, lower=1)
+        diagonal = np.diag(inverse)
+        # L's own upper triangle is zero, and potri leaves it so.
+        return float(np.sum(diagonal)), float(2.0 * np.vdot(inverse, inverse) - np.vdot(diagonal, diagonal))
     from cupyx.scipy.linalg import solve_triangular as device_triangular
 
-    return device_triangular(lower, identity, lower=True)
+    inverse = device_triangular(lower, xp.eye(lower.shape[0]), lower=True)
+    trace = float(xp.sum(inverse * inverse))
+    full = inverse.T @ inverse
+    del inverse
+    return trace, float(xp.sum(full * full))
 
 
 def _window_quadratic(
