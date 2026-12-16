@@ -1877,38 +1877,45 @@ class _FullDataMeanField:
         # Each draw's (read, chain) among the averaged reads' chains, evenly spaced.
         kept = [divmod((draw + 1) * averaged * GIBBS_CHAINS // draw_count - 1, GIBBS_CHAINS) for draw in range(draw_count)]
         width = min(GIBBS_WIDTH, self._dense_columns())
-        gram_bytes = np.dtype(np.float32).itemsize * width * effect.shape[1]
-        lease = None if self._broker is None else self._broker.reserve(HOST, gram_bytes + draws.nbytes, "the Gibbs sweeps' Grams and draws")
-        grams: list[np.ndarray] = []
-        for read in range(GIBBS_SETTLING + averaged):
-            for piece, (tile, rows, local) in enumerate(self._member_pieces(width)):
-                projected = self._projected_columns(tile, local, model) * xp.asarray(self.sign[rows])[None, :]
-                if read == 0:
-                    grams.append(np.asarray(_host(projected.T @ projected), dtype=np.float32))
-                log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
-                with np.errstate(over="ignore"):
-                    node_variance = np.exp(log_node_variance)
-                first = read * GIBBS_SWEEPS * GIBBS_CHAINS
-                uniform = np.empty((2, GIBBS_CHAINS, GIBBS_SWEEPS, rows.shape[0]))
-                for chain in range(GIBBS_CHAINS):
-                    for index in range(GIBBS_SWEEPS):
-                        uniform[:, chain, index] = sweep_uniforms(rows.astype(np.uint64), first + index * GIBBS_CHAINS + chain, key)
-                field = np.ascontiguousarray(_host(residual.T @ projected))
-                before, law_sum = effect[:, rows], np.zeros((GIBBS_CHAINS, rows.shape[0]))
-                after = before.copy()
-                gibbs_sweeps(
-                    grams[piece], np.ascontiguousarray(self.member_squares[rows, model]), self.class_index[rows], log_density, node_variance, log_node_variance,
-                    noise, after, field, law_sum, uniform[0], ndtri(uniform[1]),
-                )
-                effect[:, rows] = after
-                residual -= projected @ xp.asarray((after - before).T)
-                if read >= GIBBS_SETTLING:
-                    total[rows] += law_sum.sum(axis=0)
-            for draw, (at, chain) in enumerate(kept):
-                if at == read - GIBBS_SETTLING:
-                    draws[:, draw] = effect[chain]
-        if lease is not None:
-            lease.release()
+        # The pieces' Grams, each a cache of the ledger: where a mandatory lease needs its bytes, the piece's next read forms it again.
+        grams: dict[int, np.ndarray] = {}
+        with contextlib.ExitStack() as held:
+            held.callback(grams.clear)
+            if self._broker is not None:
+                held.enter_context(self._broker.reserve(HOST, effect.nbytes + draws.nbytes, "the Gibbs sweeps' effects and draws"))
+            for read in range(GIBBS_SETTLING + averaged):
+                for piece, (tile, rows, local) in enumerate(self._member_pieces(width)):
+                    projected = self._projected_columns(tile, local, model) * xp.asarray(self.sign[rows])[None, :]
+                    gram = grams.get(piece)
+                    if gram is None:
+                        gram_bytes = np.dtype(np.float32).itemsize * rows.shape[0] ** 2
+                        lease = None if self._broker is None else self._broker.reserve(HOST, gram_bytes, "a Gibbs piece's Gram")
+                        gram = grams[piece] = np.asarray(_host(projected.T @ projected), dtype=np.float32)
+                        if lease is not None:
+                            lease.release_with(gram)
+                            lease.keep(lambda piece=piece: grams.pop(piece, None))
+                    log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
+                    with np.errstate(over="ignore"):
+                        node_variance = np.exp(log_node_variance)
+                    first = read * GIBBS_SWEEPS * GIBBS_CHAINS
+                    uniform = np.empty((2, GIBBS_CHAINS, GIBBS_SWEEPS, rows.shape[0]))
+                    for chain in range(GIBBS_CHAINS):
+                        for index in range(GIBBS_SWEEPS):
+                            uniform[:, chain, index] = sweep_uniforms(rows.astype(np.uint64), first + index * GIBBS_CHAINS + chain, key)
+                    field = np.ascontiguousarray(_host(residual.T @ projected))
+                    before, law_sum = effect[:, rows], np.zeros((GIBBS_CHAINS, rows.shape[0]))
+                    after = before.copy()
+                    gibbs_sweeps(
+                        gram, np.ascontiguousarray(self.member_squares[rows, model]), self.class_index[rows], log_density, node_variance, log_node_variance,
+                        noise, after, field, law_sum, uniform[0], ndtri(uniform[1]),
+                    )
+                    effect[:, rows] = after
+                    residual -= projected @ xp.asarray((after - before).T)
+                    if read >= GIBBS_SETTLING:
+                        total[rows] += law_sum.sum(axis=0)
+                for draw, (at, chain) in enumerate(kept):
+                    if at == read - GIBBS_SETTLING:
+                        draws[:, draw] = effect[chain]
         timing("gibbs_sweeps", time.perf_counter() - started, model=model, reads=GIBBS_SETTLING + averaged)
         return total / (averaged * GIBBS_CHAINS * GIBBS_SWEEPS), draws
 
