@@ -57,6 +57,7 @@ PARTS = {
     "the exact posterior, learning SVs and others apart": ("exact_by_class", FIT),
     "the exact posterior, learning all together": ("exact_together", FIT),
     "every weight of the default prior tried before a fit may end": ("full_all_tried", "full"),
+    "the default prior with the SVs in a class of their own": ("full_sv_class", "full"),
 }
 """What is made right, and the two scores whose difference it is."""
 STRENGTHS = {"below 3": (0.0, 3.0), "3 to 10": (3.0, 10.0), "10 to 30": (10.0, 30.0), "3 to 30": (3.0, 30.0), "30 and above": (30.0, np.inf)}

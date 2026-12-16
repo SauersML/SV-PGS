@@ -37,6 +37,8 @@ SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "peopl
        "effect_held", "one_density", "density_per_class", "strength_alone", "one_causal_record", "averaged_neighbours")
 FORMS, PACKAGE = SVS[-3:], {"one_density": "recovered_B", "density_per_class": "recovered_C"}
 SETTING = "scenario", "heritability", "trained", "people"
+POOLED = "all", "all"
+"""The scenario and heritability of a row over all of them."""
 SPLIT = 10.0, 4.0
 """The forms part for an SV of at least the first strength, less than the second of it beyond the SNPs, and with a near copy."""
 
@@ -149,10 +151,11 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
     """Columns and rows of ``recovered.tsv`` from the rows of ``svs.tsv``."""
     columns = (*SETTING, "group", "value", "svs", "seeds", "recovered", "se", *(f"{form}{end}" for form in FORMS for end in ("", "_off_by", "_off_by_se")))
     rows = []
-    for setting in sorted({tuple(sv[name] for name in SETTING) for sv in svs}):
-        chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING) == setting]
-        value = {name: numbers(chosen, name) for name in ("seed", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
-        strength, tagged = value["people_x_h2"] / (1.0 - float(setting[1])), value["r2_from_snps"]
+    each = sorted({tuple(sv[name] for name in SETTING) for sv in svs})
+    for setting in [*each, *sorted({(*POOLED, *setting[2:]) for setting in each})]:
+        chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING[2:]) == setting[2:] and setting[:2] in (POOLED, tuple(sv[name] for name in SETTING[:2]))]
+        value = {name: numbers(chosen, name) for name in ("seed", "heritability", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
+        strength, tagged = value["people_x_h2"] / (1.0 - value["heritability"]), value["r2_from_snps"]
         close, left = value["near_copies"] > 0, strength * (1.0 - tagged)
         split = np.where(strength < SPLIT[0], "", np.where(~close, "none", np.where(left < SPLIT[1], "some, can't be told apart", "some, can be told apart")))
         groups = [("all", "", np.ones(len(chosen), dtype=bool))]
@@ -177,15 +180,17 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
 def tables(folder: Path) -> dict[str, str]:
     """Each of the folder's own tables by its file name."""
     svs = read(folder / "svs.tsv")
-    return {"recovered.tsv": text(*recovered(svs)), "fitted.tsv": text(*fitted(svs))}
+    columns, rows = fitted(svs)
+    return {"recovered.tsv": text(*recovered(svs))} | ({"fitted.tsv": text(columns, rows)} if rows else {})
 
 
-def compared() -> list[dict]:
-    """The rows of ``compare.tsv``."""
+def compared(fits: list[dict]) -> list[dict]:
+    """The rows of ``compare.tsv``: the pairs of which ``fits`` has both."""
+    present = {row["method"] if row["variants"] == "all" else f"{row['method']}, {row['variants']}" for row in fits}
     with_svs, without, guessed = "exact", "exact, without SVs", "exact, guessed SVs"
     gains = [(with_svs, without), (with_svs, guessed), (guessed, without), ("one_density", "one_density, without SVs"), ("full", "full, without SVs")]
     short = [("one_density", with_svs), ("full", with_svs), ("one_density, without SVs", without), ("full, without SVs", without)]
-    return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("sv_share", gains), ("", short)) for pair in pairs]
+    return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("sv_share", gains), ("", short)) for pair in pairs if present.issuperset(pair)]
 
 
 def label(edges: tuple[float, ...], at: int) -> str:
@@ -210,7 +215,7 @@ def main() -> None:
         package_svs(args.fits_svs, svs)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "fits.tsv").write_text(text(FITS, fits))
-    (args.out / "compare.tsv").write_text(text(("first", "second", "measure", "per"), compared()))
+    (args.out / "compare.tsv").write_text(text(("first", "second", "measure", "per"), compared(fits)))
     (args.out / "svs.tsv").write_text(text(SVS, svs))
     for name, content in tables(args.out).items():
         (args.out / name).write_text(content)

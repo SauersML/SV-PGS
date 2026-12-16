@@ -112,3 +112,13 @@ def test_an_sv_with_hardly_anything_of_its_own_hardly_counts():
     whole = recovered(svs)[1][0]
     np.testing.assert_allclose(whole["recovered"], (0.012 * 0.75 - 0.000002 * 30) / 0.012002)
     np.testing.assert_allclose(whole["one_causal_record_off_by"], whole["recovered"] - 0.5)
+
+
+def test_the_row_over_all_settings_pools_their_svs_by_weight():
+    same = {"scenario": "sv", "trained": "all", "people": "1000", "r2_from_snps": "0.4", "near_copies": "1", "others_causal": "0"}
+    forms = dict.fromkeys(("strength_alone", "one_causal_record", "averaged_neighbours"), "0.5")
+    svs = [{**same, **forms, "seed": "0", "heritability": "0.05", "people_x_h2": "20", "weight": "0.012", "recovered": "0.75"},
+           {**same, **forms, "seed": "1", "heritability": "0.005", "people_x_h2": "5", "weight": "0.004", "recovered": "0.25"}]
+    rows = {(row["scenario"], row["heritability"], row["group"], row["value"]): row for row in recovered(svs)[1]}
+    np.testing.assert_allclose(rows["all", "all", "all", ""]["recovered"], (0.012 * 0.75 + 0.004 * 0.25) / 0.016)
+    assert rows["all", "all", "near copies of a strong SV", "some, can be told apart"]["svs"] == 1  # the weak one isn't strong
