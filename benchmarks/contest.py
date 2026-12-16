@@ -95,6 +95,13 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     return found
 
 
+def put(path: Path, write: Callable[[Path], object]) -> None:
+    """The file appears whole or not at all, also when two jobs fit the same trait at once."""
+    with tempfile.TemporaryDirectory(prefix="partial.", dir=path.parent) as own:
+        write(Path(own) / path.name)
+        os.replace(Path(own) / path.name, path)
+
+
 def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
     target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
     if target.exists():
@@ -107,9 +114,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         except (RuntimeError, ValueError) as error:
             result["failed"] = str(error)
         else:
-            np.savez(target.with_suffix(".npz"), **scores)
+            put(target.with_suffix(".npz"), lambda path: np.savez(path, **scores))
             result, found = result | measured, measures(cohort, target)
-    target.write_text(json.dumps(result, indent=1))
+    put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
 

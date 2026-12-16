@@ -37,7 +37,6 @@ from sv_pgs.dosage_store import (
     DosageStore,
     HalfSamples,
     VARIANT_CLASSES,
-    VARIANT_CLASS_LEGEND,
     VariantTable,
     chromosome_number,
     open_column,
@@ -66,8 +65,7 @@ GATKSV_FILTER_POLICY = (
     "are dropped, each counted by reason"
 )
 DIRECT_RELIABILITY = (
-    "no truth pairs, so every direct row takes the measurement model's no-truth form (fit_measurement_model without "
-    "calibration, per ancestry group, pooled over the fit rows' groups) from its reported r^2 (gatksv_store_rows): "
+    "the measurement model (per ancestry group, pooled over the fit rows' groups) from the row's reported r^2 (gatksv_store_rows): "
     "Var(row) / (Var(row) + v) within groups, v the mean over the store's samples of a call's error (0 for a hard-call "
     "ALT count, the call set's own claim of exactness; e_i = 10^(-CNQ_i / 10) for a copy number, at least one copy per "
     "miscall: an upper bound) and of a filled no-call's prediction error; 0, a -inf offset that leaves the row out, for a "
@@ -192,7 +190,6 @@ def merged_measurement_model(imputed: Any, direct: Any, is_direct: BoolArray) ->
 
     return dataclasses.replace(
         imputed,
-        scales=merged("scales"),
         residual_variance=merged("residual_variance"),
         log_reliability=merged("log_reliability"),
         certificate={"imputed_records": imputed.certificate, "direct_rows": direct.certificate},
@@ -434,7 +431,6 @@ def _direct_chromosome(
     np.savez(
         directory / "rows" / f"{chromosome}.npz",
         merged_rows=direct_merged.astype(np.int64),
-        classes=direct_classes,
         reported_reliability=joined("reliability", np.float64),
         sums=joined("sums", np.float64, group_count),
         squares=joined("squares", np.float64, group_count),
@@ -488,21 +484,21 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
 
     Each chromosome is kept once it is whole, and merged in a process of its own with its share of the host, its blocks of rows
     removed once it is written. A direct row's reliability is
-    the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY). The two records of a pair stay columns
+    the measurement model's from its reported r^2 (DIRECT_RELIABILITY). The two records of a pair stay columns
     of their own, in one unbreakable group (``group_first``), so that no engine block splits them.
-    With ``direct_sv`` null the step adds nothing: the measurement step's store and model pass through unchanged, and the
-    summary and certificate say so.
+    With ``direct_sv`` null the step adds nothing: the store and the imputed records' measurement model pass through
+    unchanged, and the summary and certificate say so.
     """
     config = run.config
-    measured = run.summary("measurement")["store"]
+    imputed_store = Path("store") / "store"
     if config.direct_sv is None:
         statement = (
-            "not read: direct_sv is null, so no direct row is added; the measurement step's store and measurement model pass "
+            "not read: direct_sv is null, so no direct row is added; the store and the imputed records' measurement model pass "
             "through unchanged"
         )
         write_json(directory / "certificate.json", {"gatksv_calls": statement})
         return {
-            "store": measured,
+            "store": imputed_store.as_posix(),
             "measurement_model": (Path("measurement") / MEASUREMENT_MODEL_FILE).as_posix(),
             "direct_rows": 0,
             "gatksv_calls": statement,
@@ -510,7 +506,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     samples = read_samples(run)
     cohort = read_cohort(run)
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
-    source_root = config.run_directory / measured
+    source_root = config.run_directory / imputed_store
     root = directory / "store"
     for subdirectory in ("chromosomes", "rows", "blocks"):
         (directory / subdirectory).mkdir(exist_ok=True)
@@ -558,28 +554,23 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
         "rows": int(sum(fact["direct_rows"] for fact in facts)),
     }
     finish_store(
-        config, root, facts, halves, half_measurements=attributes["half_measurements"], gates=attributes["gates"],
-        recalibrated=bool(attributes["recalibrated"]), direct_calls=call_set,
+        config, root, facts, halves, half_measurements=attributes["half_measurements"], gates=attributes["gates"], direct_calls=call_set,
     )
 
-    # The direct rows' measurement model: the no-truth form per ancestry group from their reported r^2 and the fitted
-    # cohort's moments in their own units, pooled over the groups as the measurement step pools the imputed records'.
+    # The direct rows' measurement model: one per ancestry group from their reported r^2 and the fitted cohort's moments in
+    # their own units, pooled over the groups as the measurement step pools the imputed records'.
     rows = [np.load(directory / "rows" / f"{chromosome}.npz") for chromosome in config.chromosomes]
     chromosome_starts = np.concatenate([[0], np.cumsum([fact["records"] for fact in facts])]).astype(np.int64)
     is_direct = np.zeros(int(chromosome_starts[-1]), dtype=bool)
     for chromosome_start, arrays in zip(chromosome_starts[:-1].tolist(), rows):
         is_direct[chromosome_start + arrays["merged_rows"]] = True
     reliability = np.concatenate([arrays["reported_reliability"] for arrays in rows])
-    strata = np.asarray(VARIANT_CLASS_LEGEND)[np.concatenate([arrays["classes"] for arrays in rows]).astype(np.int64)]
     sums = np.concatenate([arrays["sums"] for arrays in rows])
     squares = np.concatenate([arrays["squares"] for arrays in rows])
     counts = np.bincount(column_groups[fit_columns], minlength=group_count).astype(np.int64)
     group_means, group_variances = group_moments(counts, sums, squares)
-    results = [
-        run.bindings.fit_measurement_model(None, mean, variance, strata, reported_reliability=reliability)
-        for mean, variance in zip(group_means, group_variances)
-    ]
-    direct_model = run.bindings.pooled_measurement_model(results, np.column_stack(group_means), np.column_stack(group_variances), counts)
+    models = [run.bindings.group_measurement_model(variance, reliability) for variance in group_variances]
+    direct_model = run.bindings.pooled_measurement_model(models, np.column_stack(group_means), np.column_stack(group_variances), counts)
     imputed_model = run.bindings.load_measurement_model(run.output("measurement") / MEASUREMENT_MODEL_FILE)
     merged_measurement_model(imputed_model, direct_model, is_direct).save(directory / MEASUREMENT_MODEL_FILE)
 
@@ -599,7 +590,6 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     certificate = {
         "caller": "GATK-SV",
         "call_set": call_set,
-        "uncalibrated_records": total["direct_rows"],
         "reliability_source": DIRECT_RELIABILITY,
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
@@ -625,7 +615,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
 
 
 def final_store(run: Run) -> Path:
-    """The store the fit, score and effects read: the direct_sv step's (the measurement step's when it adds no row)."""
+    """The store the fit, score and effects read: the direct_sv step's (the store step's when it adds no row)."""
     return run.config.run_directory / run.summary("direct_sv")["store"]
 
 
