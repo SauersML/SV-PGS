@@ -43,7 +43,11 @@ SPLIT = 10.0, 4.0
 
 
 def shown(value) -> str:
-    return "" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
+    return "" if value is None or value != value else f"{value:.5g}" if isinstance(value, float) else str(value)
+
+
+def numbers(rows: list[dict[str, str]], name: str) -> np.ndarray:
+    return np.array([float(row[name] or "nan") for row in rows])
 
 
 def text(columns: tuple[str, ...], rows: list[dict]) -> str:
@@ -139,7 +143,7 @@ def fitted(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
             chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING[1:]) == setting and sv[fit]]
             if not chosen:
                 continue
-            strength, tagged, seed, weight, exact, own = (np.array([float(sv[name]) for sv in chosen]) for name in ("people_x_h2", "r2_from_snps", "seed", "weight", "recovered", fit))
+            strength, tagged, seed, weight, exact, own = (numbers(chosen, name) for name in ("people_x_h2", "r2_from_snps", "seed", "weight", "recovered", fit))
             counts = (weight > 0) & np.isfinite(exact) & np.isfinite(own)
             by_strength, by_tagging = (np.searchsorted(GROUPS[name], value, side="right") for name, value in (("people_x_h2", strength), ("r2_from_snps", tagged)))
             for at in (None, *range(len(GROUPS["people_x_h2"]) + 1)):
@@ -159,7 +163,7 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
     rows = []
     for setting in sorted({tuple(sv[name] for name in SETTING) for sv in svs}):
         chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING) == setting]
-        value = {name: np.array([float(sv[name]) for sv in chosen]) for name in ("seed", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
+        value = {name: numbers(chosen, name) for name in ("seed", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
         strength, tagged = value["people_x_h2"] / (1.0 - float(setting[1])), value["r2_from_snps"]
         close, left = value["near_copies"] > 0, strength * (1.0 - tagged)
         split = np.where(strength < SPLIT[0], "", np.where(~close, "none", np.where(left < SPLIT[1], "some, can't be told apart", "some, can be told apart")))
