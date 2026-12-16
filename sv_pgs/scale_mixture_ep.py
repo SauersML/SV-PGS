@@ -4365,13 +4365,12 @@ class FixedPoint:
     mean: F64Array
     precision_norm: Callable[[F64Array], float | F64Array]
     effective_effects: float | F64Array
+    # G, the evidence's part beyond the fixed-cavity F = sum_j log Z_j. A mean-field fixed point has ELBO = F + G with G's
+    # x-gradient zero at fixed q, so F + G compares two fixed points exactly.
+    evidence_offset: float
     # Puts the oracle back at this fixed point, where it offers that. The search does so before every trial, so a trial's
     # fixed point depends on its hyperparameters and the place it left, never on the refused trials between.
     restore: Callable[[], None] | None = None
-    # G, the evidence's part beyond the fixed-cavity F = sum_j log Z_j, where the oracle knows it. A mean-field fixed
-    # point has ELBO = F + G with G's x-gradient zero at fixed q, so F + G compares two fixed points exactly, with no
-    # path integral (``_path_gain``). NaN where the oracle gives none.
-    evidence_offset: float = np.nan
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -4418,8 +4417,7 @@ class OuterFit:
     # Why an uncertified fit ended; empty otherwise.
     refusal: str = ""
     # How far, in nats, the loop's last certified state lies below an earlier one, both on this prior: that one's V less its
-    # error, less this one's V and its error. 0 where the errors cover the difference, or no V can be compared (none at the
-    # end, or fixed points without ``FixedPoint.evidence_offset``).
+    # error, less this one's V and its error. 0 where the errors cover the difference, or there is no V at the end.
     fell: float = 0.0
 
 
@@ -4550,26 +4548,27 @@ class _State:
     """V's formula at a place (x, rho) and its fixed point, with x itself, not re-maximized:
     W = E(x) - P(x) + 1/2 log|S|_+ - 1/2 log|B + S|_N + T, within ``error`` of V(rho).
 
-    ``value`` is W with the fixed-cavity F(x) in E's place, ``rest`` is W - F(x), and ``value`` + ``offset`` is in E's
-    units (``FixedPoint.evidence_offset``). ``gradient``, ``fixed_curvature`` (A) and ``correction`` (C, B = A + C) are in
-    full x. ``decrement`` is x's own Newton decrement, and ``unsettled`` what V moves by while x goes to its maximum, the part
-    of ``error`` that a polish takes away: V's determinants move at first order in x, so far more than the decrement."""
+    ``value`` is W with the fixed-cavity F(x) in E's place, the units a plan from here is made in, and ``level`` is W itself,
+    by which two places are compared. ``decrement`` is x's own Newton decrement, and ``unsettled`` what V moves by while x goes
+    to its maximum, the part of ``error`` that a polish takes away: V's determinants move at first order in x, so far more
+    than the decrement."""
 
     value: float
-    rest: float
-    gradient: F64Array
-    fixed_curvature: F64Array
-    correction: CurvatureCorrection
+    # E - F at the fixed point (``FixedPoint.evidence_offset``).
+    offset: float
     error: float
     decrement: float
     # Inner steps have taken x to its maximum at rho.
     polished: bool = False
     # What the inner steps' contraction leaves (``_geometric_tail``).
     tail: float = 0.0
-    offset: float = np.nan
     unsettled: float = 0.0
     # The polish ended where no further step brings x closer to its maximum.
     at_resolution: bool = False
+
+    @property
+    def level(self) -> float:
+        return self.value + self.offset
 
     @property
     def distance(self) -> float:
@@ -4606,39 +4605,9 @@ def _outer_state(
             reason = "B + S is not finite"
         log(f"eb state: no certified value at |x| {np.linalg.norm(place):.4g}: {reason}")
         return None
-    mapping = prior.coefficient_map
-    fixed = -(mapping.T @ data.hessian @ mapping)
     return _State(
-        value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient, fixed_curvature=0.5 * (fixed + fixed.T),
-        correction=correction, error=corrected.error, decrement=evidence.inner_decrement, offset=float(point.evidence_offset),
-        unsettled=evidence.inner_error,
+        value=corrected.value, offset=point.evidence_offset, error=corrected.error, decrement=evidence.inner_decrement, unsettled=evidence.inner_error,
     )
-
-
-def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Array) -> tuple[float, float]:
-    """(G, eps): V's realized gain from ``start`` to ``end`` over ``move`` = x_end - x_start, and its resolution.
-
-    Where both states know E (``_State.offset``) the gain is their difference and eps both states' errors. Otherwise E's
-    change is its path integral by the trapezoid rule with the Euler-Maclaurin end correction,
-    (g_start + g_end)'s / 2 + s'(B_end - B_start)s / 12, exact where E is quartic along s; eps then adds the end
-    correction's size, which is the next term's scale and no bound on the omitted ones."""
-    if np.isfinite(start.offset) and np.isfinite(end.offset):
-        return (end.value + end.offset) - (start.value + start.offset), start.error + end.error
-    if not np.any(move):
-        return end.rest - start.rest, start.error + end.error
-    along = (prior.coefficient_map @ move)[:, None]
-
-    def curvature(state: _State) -> float:
-        return float(move @ state.fixed_curvature @ move) + float(state.correction.on(along)[0, 0])
-
-    end_correction = (curvature(end) - curvature(start)) / 12.0
-    gain = 0.5 * float((start.gradient + end.gradient) @ move) + end_correction + end.rest - start.rest
-    return gain, abs(end_correction) + start.error + end.error
-
-
-def _level(state: _State) -> float:
-    """V at a polished place, in E's units where the place knows E: what two places too far apart for a path are compared by."""
-    return state.value + state.offset if np.isfinite(state.offset) else state.value
 
 
 def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
@@ -4650,8 +4619,13 @@ def _remaining_gain(predicted: float, model_error: float, state: _State, step: H
     return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
 
 
+def _gain(start: _State, end: _State) -> tuple[float, float]:
+    """V's realized gain from ``start`` to ``end``, and its resolution: both values' errors."""
+    return end.level - start.level, start.error + end.error
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
-    """Whether a move that realized ``gain`` within ``resolution`` (``_path_gain``) raises V by more than ``tolerance`` at
+    """Whether a move that realized ``gain`` within ``resolution`` (``_gain``) raises V by more than ``tolerance`` at
     its lower bound. The end's decrement is credited: x short of its maximum leaves V above W there, never below."""
     return gain - resolution + end.decrement > tolerance
 
@@ -5014,7 +4988,7 @@ class _Search:
         The step maximizes that at the place's cavities, so where it falls the fixed point has moved too far for the step's
         model, and x takes inner steps first."""
         point = yield from self._solve(trial)
-        if point is not None and not self._evidence_change(trial, point) < -self.tolerance and self._takes(self._placed(trial, point)):
+        if point is not None and self._evidence_change(trial, point) >= -self.tolerance and self._takes(self._placed(trial, point)):
             return
         self.halvings += 1
         yield from self._polish(np.inf, to_maximum=False)
@@ -5022,7 +4996,7 @@ class _Search:
     def _evidence_change(self, trial: MixtureHyperparameters, point: FixedPoint) -> float:
         """What E - P gains from the place to ``trial``, with the same weights in P at both ends: V's part that needs no
         determinant. They are the trial's, but the place's own where the trial's is infinite: x has no roughness left there,
-        so the trial gains what the place pays for its own. NaN where a fixed point does not know E."""
+        so the trial gains what the place pays for its own."""
         own = self.place.hyperparameters.log_smoothing
         weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, np.where(own < np.inf, own, -np.inf))
 
@@ -5032,9 +5006,9 @@ class _Search:
         return penalized(trial.coefficients, point) - penalized(self.place.hyperparameters.coefficients, self.place.point)
 
     def _release(self, plan: _Plan) -> _Trials[None]:
-        """A step that frees infinite weights. Its x-part is the whole way from one density to another, too long for a path
-        integral and with nothing to halve toward, so it is taken without a test, x is polished there, and
-        ``_settle_release`` judges the two polished places."""
+        """A step that frees infinite weights. Its x-part is the whole way from one density to another, with
+        nothing to halve toward, so it is taken without a test, x is polished there, and ``_settle_release`` judges the two
+        polished places."""
         left, gains = self.place, self.gains
         point = yield from self._solve(plan.step.hyperparameters)
         reached = None if point is None else self._placed(plan.step.hyperparameters, point)
@@ -5121,8 +5095,7 @@ class _Search:
             self.whole_uncertifiable = end is None
         gain, resolution, accepted = -np.inf, np.nan, False
         if end is not None:
-            move = trial.coefficients - self.place.hyperparameters.coefficients
-            gain, resolution = _path_gain(self.prior, state, end, move)
+            gain, resolution = _gain(state, end)
             margin = gain + end.decrement - self.tolerance
             if state.polished and 0.0 < margin <= resolution:
                 # As in ``_certificate``: only the values' errors hide a gain past the tolerance.
@@ -5130,7 +5103,7 @@ class _Search:
                 finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin)
                 if finer is not None:
                     reached, end = replace(reached, state=finer), finer
-                    gain, resolution = _path_gain(self.prior, state, end, move)
+                    gain, resolution = _gain(state, end)
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
@@ -5164,7 +5137,7 @@ class _Search:
         state, end, move = self._state(), again.state, self._mean_move(again.point)
         if end is None or not move < self.moved:
             return False
-        change, _resolution = _path_gain(self.prior, state, end, again.hyperparameters.coefficients - self.place.hyperparameters.coefficients)
+        change = end.level - state.level
         if move <= 2.0 * self.tolerance and abs(change) <= self.tolerance:
             return False
         log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
@@ -5267,7 +5240,7 @@ class _Search:
             return "unresolved trial"
         end, rise = reached.state, np.nan
         if start is not None and end is not None:
-            rise, _resolution = _path_gain(self.prior, start, end, trial.coefficients - self.place.hyperparameters.coefficients)
+            rise = end.level - start.level
         # A certified place is left for one without a value only where its error is mostly not x's decrement: no step of x
         # then changes the certificate, and shorter ones would only halve.
         departs = start is not None and end is None and np.isfinite(newton.decrement) and start.decrement <= 0.5 * start.error
@@ -5293,7 +5266,7 @@ class _Search:
         radius = _next_radius(newton, proposal, self.radius, float(np.linalg.norm(proposal)), gain, rounding) if grows else self.radius
         self._arrive(reached)
         self.gains, self.radius = gains, radius
-        self.walked = trial, max(below - change, 0.0) if np.isfinite(change) else 0.0
+        self.walked = trial, max(below - change, 0.0)
         if end is not None:
             self._progressed()
         return "accepted"
@@ -5308,11 +5281,8 @@ class _Search:
 
     def _polished(self, state: _State) -> None:
         """The place counts as polished. Only such places are ranked by V, and a search whose V no longer rises from one to the
-        next has nothing to go on for, whatever its steps between them seem to gain. A place that does not know E is not
-        ranked: V is then its own cavity's, and another fixed point has another cavity."""
+        next has nothing to go on for, whatever its steps between them seem to gain."""
         self.place = replace(self.place, state=replace(state, polished=True))
-        if not np.isfinite(state.offset):
-            return
         here = self._peak()
         if self.best is None or here.value > self.best.value:
             self.best = here
@@ -5334,7 +5304,7 @@ class _Search:
 
     def _peak(self) -> _Peak:
         state = self._state()
-        return _Peak(self.place.hyperparameters, _level(state), state.error, state.decrement)
+        return _Peak(self.place.hyperparameters, state.level, state.error, state.decrement)
 
     def _below_best(self) -> bool:
         """Whether an earlier polished place has the higher V for certain."""
@@ -5353,7 +5323,7 @@ class _Search:
         assert start is not None
         realized = resolution = np.nan
         if end is not None:
-            realized, resolution = _level(end) - _level(start), end.error + start.error
+            realized, resolution = _gain(start, end)
         # How far the model erred on a refused release is no error of the next plan's, which holds those blocks.
         self.remainder = np.inf
         if end is not None and _rises(realized, resolution, end, self.tolerance):

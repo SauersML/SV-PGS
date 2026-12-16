@@ -113,12 +113,12 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
         return original_gaussian(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "DualGaussian", training_only_gaussian)
-    # The outer loop's log and each joint trial's start state (``scale_mixture_ep._path_gain``), in order.
+    # The outer loop's log and each joint trial's start state (``scale_mixture_ep._gain``), in order.
     from sv_pgs import scale_mixture_ep
 
     events: list = []
-    path_gain, engine_log = scale_mixture_ep._path_gain, scale_mixture_ep.log
-    monkeypatch.setattr(scale_mixture_ep, "_path_gain", lambda prior, start, end, move: (events.append(start), path_gain(prior, start, end, move))[1])
+    gain, engine_log = scale_mixture_ep._gain, scale_mixture_ep.log
+    monkeypatch.setattr(scale_mixture_ep, "_gain", lambda start, end: (events.append(start), gain(start, end))[1])
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (events.append(message), engine_log(message))[1])
     model = fit_model.fit(
         fit_model.FitRequest(

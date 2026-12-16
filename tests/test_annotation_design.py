@@ -582,7 +582,7 @@ def test_the_nested_outer_loop_takes_the_release_its_polished_state_plans() -> N
                 points.append(FixedPoint(
                     cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
                     precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
-                    effective_effects=float(np.sum(cavity.precision * moments.variance)),
+                    effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
                 ))
             return points
         return solve
