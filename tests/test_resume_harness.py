@@ -86,11 +86,11 @@ def _assert_same(actual: dict[str, object], expected: dict[str, object]) -> None
 # (step, where it stops: a function its module calls or a binding, the calls that finish before it stops, whether
 # the step keeps them: the restart makes again only the calls it does not keep)
 STOPS = [
-    ("samples", "_calibration_pairs", 0, False),
+    ("samples", "kinship_folds", 0, False),
     ("store", "_convert_chromosome", 1, True),
     ("phenotypes", "prepare_all_of_us_measurement_sample_table", 0, False),
     ("cohort", "development_calibration", 0, False),
-    ("measurement", "assemble_half", 1, False),
+    ("measurement", "bindings.group_measurement_model", 1, False),
     ("direct_sv", "_direct_chromosome", 1, True),
     ("fit", "bindings.fit", 1, True),
     ("score", "bindings.predict", 1, True),
