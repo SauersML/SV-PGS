@@ -128,28 +128,13 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
     if carried:
         lines.append("")
         lines.append("base mirrors that carry other runs' completed steps (keep each while those runs are kept):")
-        redundant = []
         for base in sorted(carried):
-            kept = {inside: (size, crc) for inside, size, crc, _date in runs.get(base, ())}
+            kept = {inside for inside, _size, _crc, _date in runs.get(base, ())}
             gone = not base.startswith("gs://") and not any(f"run/{step}/{COMPLETE_FILE}" in kept for step in CARRIED)
             lines.append(
                 f"  {base}: carries {', '.join(sorted(carried[base]))}"
                 + ("  HOLDS NO COMPLETED STEP: their next restores make those steps again" if gone else "")
             )
-            for run in sorted(carried[base]):
-                for step in CARRIED:
-                    own = {inside: (size, crc) for inside, size, crc, _date in runs[run] if inside.startswith(f"run/{step}/")}
-                    if f"run/{step}/{COMPLETE_FILE}" in own and own == {inside: held for inside, held in kept.items() if inside.startswith(f"run/{step}/")}:
-                        redundant.append((run, step, base, sum(size for size, _crc in own.values())))
-        if redundant:
-            lines.append("")
-            lines.append(
-                "completed steps a run holds as its base does, object for object (size and CRC32C): its jobs that read the "
-                "base (BASE_RUN, run-mirror --base) restore them from there, so this copy can be deleted once no job of "
-                "the run runs older code:"
-            )
-            for run, step, base, size in redundant:
-                lines.append(f"  {run}/run/{step}/ as {base}/run/{step}/: {size / 1e12:.3f} TB, ${size / 2**30 * usd_per_gib_month:.2f}/month")
     return "\n".join(lines)
 
 
