@@ -296,6 +296,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
     from sv_pgs.config import TraitType
+    from tests.oracles import normal_law
     from tests.test_dosage_store import _two_half_dosage, _write_store
 
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
@@ -303,7 +304,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
         rows = np.arange(0, store.n_variants, 3, dtype=np.int64)
         model = ScoringModel(
             store_rows=rows, signed_means=np.zeros(rows.shape[0]), signed_scales=np.ones(rows.shape[0]), coefficients=np.full(rows.shape[0], 0.01),
-            posterior_draws=np.zeros((rows.shape[0], 2)), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
+            posterior_draws=normal_law(np.zeros(rows.shape[0]), np.ones(rows.shape[0]), 2), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
             covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])

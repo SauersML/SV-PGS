@@ -1,8 +1,8 @@
 """Saved fits as the start of another fit's mode search (``full_data_fit._mode_mixture``).
 
 Two fits to be compared, such as a study's two arms, score the same modes only if both have looked for them, so each search starts
-from the modes of the same saved fits (``artifact.save_model``). For every fixed point of its mixture, a saved mean-field model of
-a quantitative trait holds each member's natural parameters, and with them its exact posterior mean (``component_mean``) and the
+from the modes of the same saved fits (``artifact.save_model``). For every fixed point of its mixture, a saved model of a
+quantitative trait holds each member's natural parameters, and with them its exact posterior mean (``component_mean``) and the
 fixed point's noise variance (``component_noises``).
 
 ``start_components`` carries them to another fit's members by store row: a member keeps its raw effect, and one that the saved fit
@@ -109,14 +109,14 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
 
 
 def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
-    """Each model of ``model`` that can start another's search, by name: a quantitative one with a member, fitted by mean field, so
-    that its draws' law is the product mixture."""
+    """Each model of ``model`` that can start another's search, by name: a quantitative one with a member. A binary
+    model's fixed point is its sites, which no saved model holds."""
     seeds: dict[str, Seed] = {}
     # The law pads a group's shorter mixtures with their first component at weight zero.
     counts = np.asarray(model.certificate["mixture_components"], dtype=np.int64)
     for name, scoring, noise, count in zip(model.model_names, model.scoring, np.asarray(model.noise_variance), counts.tolist()):
         law = scoring.posterior_draws
-        if scoring.trait_type != TraitType.QUANTITATIVE or getattr(law, "kind", None) != "product_mixture" or scoring.store_rows.shape[0] == 0:
+        if scoring.trait_type != TraitType.QUANTITATIVE or scoring.store_rows.shape[0] == 0:
             continue
         seeds[name] = Seed(
             source=source, model_name=name, digest=digest, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),

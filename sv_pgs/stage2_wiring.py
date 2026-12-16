@@ -30,7 +30,6 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -44,6 +43,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
@@ -272,7 +272,10 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         signed_means=np.zeros(0),
         signed_scales=np.zeros(0),
         coefficients=np.zeros(0),
-        posterior_draws=np.zeros((0, draw_count)),
+        posterior_draws=ProductMixtureDraws(
+            class_index=np.zeros(0, dtype=np.int64), log_scale=np.zeros(0), log_density=np.zeros((0, 1)), log_variance_grid=np.zeros(1),
+            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), weights=np.ones(1), key=(0, 0), draw_count=draw_count,
+        ),
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
         predictive_intercept_shift=0.0,
@@ -290,7 +293,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         mean_move=np.zeros(1),
         draw_tolerance=np.full(1, 1.0 / draw_count),
         noise_gain=np.zeros(1),
-        mean_error=np.zeros(1),
         # p_eff = 0: there are no effects, so the prediction tolerance p_eff / K is 0 and the move is 0 with it.
         effective_effects=np.zeros(1),
         outer_iterations=np.zeros(1, dtype=np.int64),
@@ -315,8 +317,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
         far_field=np.zeros(1),
-        far_field_scale=np.zeros(1),
-        far_field_scale_error=np.zeros(1),
     )
     return _ModelFit(
         scoring=scoring,
@@ -443,8 +443,7 @@ def _quarantine_codes(fit: _ModelFit) -> list[str]:
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    decision = acceptance(SimpleNamespace(certificate=terms, refusals=certificate.refusals, model_names=("model",), scoring=(fit.scoring,)))
-    return [issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
 
 
 def stage2_source(

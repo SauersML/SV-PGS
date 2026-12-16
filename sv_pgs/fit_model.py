@@ -52,15 +52,12 @@ class CertificateParts:
 def certificate_parts(certificate: FitCertificate, model_count: int) -> CertificateParts:
     """The certificate as arrays with one row per model, counts of the whole fit, and refusals.
 
-    Sequences of different lengths are padded with NaN; ``<name>_count`` holds the length of each. A term the fit did not
-    record (None) is refused."""
+    Sequences of different lengths are padded with NaN; ``<name>_count`` holds the length of each."""
     terms: dict[str, np.ndarray] = {}
     counts: dict[str, int] = {}
     refusals: tuple[str, ...] = ()
     for field in dataclasses.fields(certificate):
         value = getattr(certificate, field.name)
-        if value is None:
-            raise ValueError(f"certificate term {field.name!r} was not recorded by this fit; an artifact never invents one.")
         if isinstance(value, tuple) and all(isinstance(entry, str) for entry in value):
             refusals = value
         elif isinstance(value, tuple):

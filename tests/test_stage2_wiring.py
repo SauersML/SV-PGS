@@ -12,7 +12,6 @@ import errno
 import os
 import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -109,7 +108,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
             start = None
     assert trials
     assert model.certificate["far_field"][0] == 0.0
-    assert model.certificate["far_field_scale"][0] == 0.0
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")
@@ -657,7 +655,7 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
     (reason,) = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
     assert reason.startswith("model 0: the band route's fit would be quarantined (outer_criterion_met") and reason.endswith("fitted again alone on the sample route")
     parts = certificate_parts(fitted.certificate, 1)
-    decision = acceptance(SimpleNamespace(certificate=parts.terms, refusals=parts.refusals, model_names=("model 4",), scoring=tuple(fitted.scoring)))
+    decision = acceptance(parts.terms, parts.refusals)
     assert decision["accepted"], decision["issues"]
 
 
