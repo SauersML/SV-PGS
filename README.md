@@ -43,7 +43,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, encode
 
 people, records = 2000, 500
 rng = np.random.default_rng(1)
-# ALT-allele dosages [records, people] from 0 to 2: hard calls here, imputed dosages work the same way.
+# ALT-allele dosages [records, people] from 0 to 2: hard calls here; for imputed dosages see below.
 dosages = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
 codes = encode_dosage_milli(1000 * dosages)
 sum_code, sum_code2 = code_sums(codes)
@@ -94,8 +94,18 @@ np.savez(
     model_names=np.array(["trait"]),
     trait_types=np.array(["quantitative"]),                  # or "binary"
 )
-np.savez("people.npz", sample_indices=np.flatnonzero(~training), covariates=age[~training, None])
+np.savez(
+    "people.npz",
+    sample_indices=np.flatnonzero(~training),                # store columns: integers, each once, in any order
+    covariates=age[~training, None],                         # [people, covariates], no intercept
+    covariate_names=np.array(["age"]),                       # the model's, in any order
+)
 ```
+
+Imputed dosages must be posterior means, such as the DS field of GLIMPSE2 or Beagle. A drawn or best-guess genotype is
+not calibrated, and the fit does not correct it: its effects come out too small. State how well each record is imputed
+in the `quality` column, as the squared correlation r² of its dosage with the true genotype (Beagle's DR2, GLIMPSE2's
+INFO). Without that column every record counts as measured exactly.
 
 Points to know:
 
@@ -104,12 +114,18 @@ Points to know:
 - **One store for everyone.** Put the people you will score in the same store as the training people. A model scores
   another store only when both were built by the pipeline below, name their genome build, and hold the same variants
   and alleles.
+- **Covariates by name.** `people.npz` names its covariates, so that columns in another order are put right. A model
+  without covariates needs no `covariate_names`. `score` refuses an older file without them and prints the line to add,
+  `covariate_names=np.array([...])` with the model's names in the model's order. If the file's columns are in another
+  order, give the names in that order.
 - **Missing genotypes.** The store holds no missing value. Fill a no-call before writing it, for example with the
   record's mean dosage.
 - **Copy numbers.** `sv_pgs.copy_number` encodes integer copy numbers; such a record's effect is per copy.
-- **Output.** `scores.npz` holds `model_names` and, per person and model, `genetic_mean` and `genetic_variance` (the
-  score), `linear_predictor` (with the intercept and covariates), and `predictive_mean` and `predictive_variance`. For
-  a binary trait `predictive_mean` is the probability of being a case.
+- **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
+  `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
+  `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
+  `converged` says, per model, whether its fit reached its own stopping criterion. Where it is false, the scores are the
+  best state the fit reached, not its solution; `fit` and `score` both print a warning with the reason.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline

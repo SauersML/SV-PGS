@@ -1,32 +1,18 @@
-"""The empirical-Bayes trajectory monitor: at each call of a mean-field fit's outer loop, the posterior mean it solved
-scored on each model's evaluation rows (its held-out fold), logged beside the call's ELBO and how far its
-hyperparameters moved since the call before. A fit's held-out signal then shows hours before the fit ends, and whether
-it still rises once the ELBO and the hyperparameters have nearly settled says how many outer iterations are worth
-their cost.
+"""The empirical-Bayes monitor: a log line for each call of a mean-field fit's outer loop, with the call's ELBO, how far
+the hyperparameters moved, and how well the posterior mean predicts each model's evaluation rows (its held-out fold).
+It shows long before a fit ends whether more outer iterations still help.
 
-Monitoring only. Nothing in the fit reads what it computes: not the outer loop's steps, their acceptance or when it
-stops, not the mode mixture, the lattice check, the certificate, the saved model or its checkpoint key. The log is its
-only output, and a fit with the monitor is the fit without it, bit for bit (tests/test_eb_monitor.py), wherever the
-host ledger holds the fit's caches beside the monitor's codes (``EvaluationCodes``: the one way it can touch a fit is
-the room they take). The evaluation rows' targets reach the fit for it alone (``fit_model.FitRequest.evaluation``),
-enter no key, checkpoint or saved model, and leave it only as aggregates: the genetic score's partial r^2 against the
-trait's covariates (the report's ``pgs_partial_r2``) and, for a disease, its AUC (the report's ``pgs_auc``), beside
-the call's ELBO and step norm. No row, count or case count is logged.
+The log is its only output. No step, stopping rule, certificate, checkpoint key or saved model reads it, so a fit with
+the monitor is the fit without it, bit for bit (tests/test_eb_monitor.py). It can touch a fit only through the host
+memory its codes take (``EvaluationCodes``). Of the evaluation rows it logs aggregates only: the report's
+``pgs_partial_r2`` and, for a disease, its ``pgs_auc``; never a row or a count.
 
-Its genotypes cost no read of the store. Stage 0's pass reads every sample of every candidate record
-(``genotype_statistics.DosageStoreTileSource``), and ``training_codes.CodeTee`` hands each tile to ``EvaluationCodes``,
-which keeps its evaluation columns as the pass goes (candidates x evaluation rows, int8 on the host, charged to the
-ledger; where the ledger cannot admit them the fit runs without a monitor). A fit whose Stage 0 did not read every
-member's record has no codes: the monitor says so and scores nothing.
+It reads no genotypes of its own. Stage 0's pass reads every sample of every candidate record, and
+``training_codes.CodeTee`` hands each tile to ``EvaluationCodes``, which keeps the evaluation columns. A fit whose
+Stage 0 did not read every member's record is logged without scores.
 
-A score is one pass over those codes with the members' weights m_j / s_j (the posterior mean over each member's
-training scale, Stage 0's), a Stage 0 block cap of records at a time in float32, every model of the call at once. Its
-time is held to MONITOR_SHARE of the fit's time since the monitor began: a call is scored only while the scores so far
-and the last one's time fit that share, so a score slower than the share of a call is taken every few calls instead of
-at each. Every call is logged, scored or not.
-
-MONITOR_SWITCH set to 0 turns it off entirely (``stage2_wiring.fit_models`` then drops the evaluation rows): no codes
-are kept, nothing is charged to the ledger, and nothing is scored or logged."""
+A score is one pass over those codes, for every model of the call at once. It is taken only while the scores' time stays
+within MONITOR_SHARE of the fit's, so slow scores come every few calls."""
 from __future__ import annotations
 
 import contextlib
@@ -45,16 +31,13 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
 MONITOR_SHARE = 0.05
-"""The monitor's time as a share of the fit's at most (the lead's specification of the monitor, which no result
-reads): one score more is taken only while the scores so far and the last one's time fit it."""
+"""The scores' largest share of the fit's time. It bounds what the log may cost; no result depends on it."""
 
 MONITOR_SWITCH = "SVPGS_EB_MONITOR"
-"""The environment variable that, set to 0, turns the monitor off entirely (``monitor_on``); unset or anything else,
-it is on. No fit result depends on it, so no step's key reads it."""
+"""The environment variable that, set to 0, turns the monitor off: no codes, no scores, no log lines."""
 
 
 def monitor_on() -> bool:
-    """Whether the monitor runs (``MONITOR_SWITCH``)."""
     return os.environ.get(MONITOR_SWITCH, "").strip() != "0"
 
 
@@ -121,17 +104,15 @@ class GroupEvaluation:
 
 class EvaluationCodes:
     """The evaluation rows' signed codes of Stage 0's candidate records [candidates, evaluation rows], int8 on the host,
-    kept from Stage 0's own tiles (``training_codes.CodeTee``) with which candidates a tile has filled, and a float32 buffer of a
-    Stage 0 block cap of them, the scores' working rows. Both are a cache of the ledger (``memory_broker``): admitted
-    only from what the host has left, and evicted (the monitor then off) whenever a lease of the fit needs the room, so
-    no allocation of the fit fails for them. They do take room from the fit's own host caches: one admitted later finds
-    that much less, and a lease that evicts takes idle caches newest first, the fit's before these. On a host ledger
-    near its capacity the fit may then recompute a Gram block or window terms it would have kept (the same numbers,
-    later), or, on the host route only, solve a curvature system without its warm start (``full_data_fit._hold_start``:
-    to the same tolerance from another start); on the device route that start is the device's. Where the ledger cannot
-    admit them the constructor raises ``MemoryError``. A tile the codes cannot take (or any failure of theirs) turns
-    them off; it never reaches Stage 0. The lease holds the codes only weakly and is released when they are collected,
-    so a group's fit that ends early or fails leaves nothing on the ledger (an enclosing scope's ledger outlives it)."""
+    filled from Stage 0's own tiles (``training_codes.CodeTee``), and a float32 buffer of one block cap of them.
+
+    They are a cache of the ledger (``memory_broker``): admitted only from what the host has left (``MemoryError`` where
+    they do not fit), and evicted, which turns the monitor off, when the fit needs the room. Caches the fit admits later
+    find that much less, so near the host's capacity it may recompute a Gram block it would have kept (the same numbers,
+    later), or on the host route solve a curvature system from another start (to the same tolerance).
+
+    A failure here turns the codes off and never reaches Stage 0. The lease holds them only weakly, so a fit that fails
+    leaves nothing on the ledger."""
 
     def __init__(self, candidates: I64Array, columns: I64Array, chunk_rows: int) -> None:
         self.candidates = np.asarray(candidates, dtype=np.int64)

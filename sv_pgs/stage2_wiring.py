@@ -6,7 +6,7 @@ rows, the covariates and the records, never on a target, so the group's models s
 (each further model adds right-hand-side columns, not passes). Each group gets:
 Stage 0 on its training rows and covariate columns with every model's target as a column, the start lattice covering its
 models' single-variant likelihoods, the prior with one class per variant class present, the records' unit offsets and
-frequency function from the store's unit contract (``store_measurement``), the store's other sidecar columns as its
+frequency function from the store's units and reliabilities (``imputation_reliability``), the store's other sidecar columns as its
 annotation groups (``annotation_design``), the dual Gaussian with a column per model, ``fit_full_data`` by the
 mean-field fixed points (``full_data_fit._FullDataMeanField``) and ``scoring_models``. Stage 0's pass keeps the training
 codes of every record it reads (``training_codes``): Stage 2's resident codes are filled from them, every device at once,
@@ -35,13 +35,13 @@ from typing import Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType, VariantClass
+from sv_pgs.config import ModelConfig, TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -58,31 +58,22 @@ from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
     largest_block_cap, stage0_block_cap,
 )
-from sv_pgs.imputation_reliability import ColumnMeasurement, checked_log_reliability
+from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     BY_CLASS_ANNOTATIONS, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, ld_score_annotation, smooth_shift_record,
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, WarmStart, definition_sources, facts, load_statistics, module_sources, save_statistics, unit_key,
+    REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.step_code import unit_digests
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes, code_cache_on
 from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
 _EPSILON = float(np.finfo(np.float64).eps)
-
-
-def _remove_group_scratch(directory: Path) -> None:
-    """Release unreachable solver/ledger cycles before deleting their memory-mapped LD files.
-
-    NFS keeps an unlinked but mapped file as .nfs*, so rmtree otherwise fails with ENOTEMPTY after a successful fit.
-    Refcounting alone cannot release closures and cache-eviction callbacks that refer back to their owners.
-    """
-    gc.collect()
-    shutil.rmtree(directory)
 
 
 def _move_lattice(
@@ -113,22 +104,24 @@ _FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
-"""Sidecar columns that are a measurement's reliability, read by the unit contract (``store_measurement``), never annotations."""
+"""Sidecar columns that are a measurement's reliability (``store_log_reliability``), never annotations."""
 
 IDENTIFIER_COLUMNS = ("tr_locus",)
 """Sidecar columns that name a record's locus (the workspace pipeline's TR locus id): a label, never a quantity, so
 never a smooth's argument."""
 
 
-def store_log_reliability(store: DosageStore) -> F64Array:
-    """Each record's log r^2 from the store's ``quality`` column, its reported imputation r^2.
+def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | None = None) -> F64Array:
+    """Each record's log r^2: the caller's ``log_variance_offset`` (the measurement model's), or else the log of the
+    store's ``quality`` column, its reported imputation r^2 (``imputation_reliability.checked_log_reliability``).
 
     A store without the column carries no measurement, and the only model that lets its records be
     fitted at all is perfect measurement, r^2 = 1. A hard-called benchmark store means exactly that;
     a store that has lost its column does not, and the two are told apart by reading the line this
-    logs, not by the prior. A quality the column does hold must be a reliability
-    (``checked_log_reliability``): a value above 1, below 0 or missing is corrupt metadata.
+    logs, not by the prior.
     """
+    if log_variance_offset is not None:
+        return checked_log_reliability(log_variance_offset, "the caller's log_variance_offset")
     quality = store.variant_table.annotations.get("quality")
     if quality is None:
         log(f"stage2 wiring: no quality column, so all {store.n_variants:,} records are taken as measured exactly (r^2 = 1)")
@@ -136,32 +129,6 @@ def store_log_reliability(store: DosageStore) -> F64Array:
     with np.errstate(divide="ignore", invalid="ignore"):
         offsets = np.log(np.asarray(quality, dtype=np.float64))
     return checked_log_reliability(offsets, "the store's quality column")
-
-
-def store_measurement(store: DosageStore, log_variance_offset: F64Array | None) -> ColumnMeasurement:
-    """The unit contract of every store record (``imputation_reliability.ColumnMeasurement``), from the store's own
-    metadata: its raw unit (one ALT allele, or one copy for a ``VariantClass.COPY_NUMBER`` record, whose value is
-    CN - modal CN), its encoding scale ``codes_per_unit``, calibration slope 1 (the store holds calibrated conditional
-    means: a GLIMPSE2 or Beagle DS, the measurement step's rewritten D*, or a hard call), and the log reliability from
-    the caller's ``log_variance_offset`` (the measurement model's) or else the store's ``quality`` column, named as its
-    source."""
-    table = store.variant_table
-    copy_number = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
-    if log_variance_offset is None:
-        reliability, source = store_log_reliability(store), (
-            "the store's quality column (reported imputation r^2)" if "quality" in table.annotations else "none: every record measured exactly"
-        )
-    else:
-        reliability, source = checked_log_reliability(log_variance_offset, "the caller's log_variance_offset"), "the caller's log reliability (the measurement model's)"
-    # Each record's label is a reference to one of two shared strings. A string per record (np.where's fixed-width array,
-    # then a new object for each of its entries, ~72 bytes a record) was ~14 GB built and ~9 GB held through the fit at
-    # the All of Us genome's 126.7M records, for the same labels; np.full makes a string per entry too, fill does not.
-    raw_unit = np.empty(store.n_variants, dtype=object)
-    raw_unit.fill("ALT allele")
-    raw_unit[copy_number] = "copy"
-    return ColumnMeasurement.build(
-        store.n_variants, log_reliability=reliability, codes_per_unit=table.codes_per_unit, raw_unit=raw_unit, reliability_source=source,
-    )
 
 
 def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliability: F64Array, config: ModelConfig) -> I64Array:
@@ -253,22 +220,19 @@ class _ModelFit:
 
 def _prior_schema_digest(
     *, nodes: F64Array, floor: F64Array, top: F64Array, class_index: I64Array, offsets: F64Array, rows: I64Array,
-    annotations: F64Array | None = None, annotation_names: Sequence[str] = (), measurement: ColumnMeasurement | None = None,
+    annotations: F64Array | None = None, annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
 ) -> str:
     """The prior's schema, which its fitted coefficients do not carry: the lattice its density is written on, the
     variant class of each row the prior covers, those rows in the store, the offset each one was given, and the
-    annotation design theta multiplies (its columns by name), and the covered rows' unit contract (raw unit, encoding
-    scale, calibration slope, log reliability and its source: ``imputation_reliability.ColumnMeasurement``). Without it the saved hyperparameters name no density
+    annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
+    reliabilities. Without it the saved hyperparameters name no density
     (``artifact.Provenance.prior_digest``). Empty arrays for a model with no prior at all (the null genetic model)."""
     return named_digest({
         "nodes": nodes, "floor": floor, "top": top, "class_index": class_index, "offsets": offsets, "rows": rows,
         "annotations": np.zeros((0, 0)) if annotations is None else annotations,
         "annotation_names": np.array(list(annotation_names), dtype=str),
-        **({} if measurement is None else {
-            "raw_unit": np.asarray(measurement.raw_unit[rows], dtype=str), "codes_per_unit": measurement.codes_per_unit[rows],
-            "calibration_slope": measurement.calibration_slope[rows], "log_reliability": measurement.log_reliability[rows],
-            "reliability_source": np.array([measurement.reliability_source], dtype=str),
-        }),
+        **({} if codes_per_unit is None else {"codes_per_unit": codes_per_unit}),
+        **({} if log_reliability is None else {"log_reliability": log_reliability}),
     })
 
 
@@ -278,8 +242,7 @@ class _CovariateFit:
 
     ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
     ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
-    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span
-    (``small_n._covariate_basis``): the targets then lie in the covariates' span to working precision, so the data
+    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span: the targets then lie in the covariates' span to working precision, so the data
     say nothing about a residual for a genetic model to explain.
     """
 
@@ -531,7 +494,7 @@ def _stage0(
     """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
     holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
     configuration, the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
-    the source of Stage 0's modules with every module they import and of the unit's codec, never the engine's, and the
+    the source Stage 0's pass and the unit's codec reach, never the engine's, and the
     block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
     chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
     chromosomes allow its cap, the largest such first: recomputed from the disk a restored unit already fills, the cap
@@ -543,8 +506,8 @@ def _stage0(
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
                                                  budget.cpu_threads if budget.device_kind == "cpu" else None)),
-        "source": module_sources("sv_pgs.genotype_statistics", "sv_pgs.dosage_store"),
-        "codec": definition_sources([("sv_pgs.restart_store", "save_statistics"), ("sv_pgs.restart_store", "load_statistics")]),
+        "source": unit_digests()["stage0"],
+        "codec": unit_digests()["statistics"],
     })
     usable = min(_cap_limits(store, candidates, training_columns, covariates.shape[1], budget))
     built = [
@@ -587,7 +550,7 @@ def _band(
     the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
-        "source": definition_sources([("sv_pgs.gram_space", "summary_band"), ("sv_pgs.gram_space", "BandStore")]),
+        "source": unit_digests()["band"],
     })
     key = unit_key(named)
     found = restart.unit("band", key)
@@ -616,7 +579,7 @@ def _fit_group(
     training_columns: I64Array,
     covariates: F64Array,
     targets: F64Array,
-    measurement: ColumnMeasurement,
+    log_reliability: F64Array,
     budget: ComputeBudget,
     work_dir: Path,
     seed: int,
@@ -630,7 +593,6 @@ def _fit_group(
     restart: RestartStore | None = None,
     group: str = "group",
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     evaluation: GroupEvaluation | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
@@ -681,12 +643,14 @@ def _fit_group(
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
     targets, the configuration, the devices and Stage 0's modules; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and producing definitions), each block's codes (``CodeCache``) and each model's best mean-field
-    start (``WarmStart``, keyed by ``request_key``). A ``store_key`` of None (a caller that did not digest the store)
-    keys this call's products to it alone."""
+    their own inputs and producing definitions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
+    caller that did not digest the store) keys this call's products to it alone.
+
+    A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
+    fit it would have been. ``fit_full_data``'s ``warm_start`` keeps the best state but not the outer loop's own (its
+    refused releases, step radii and sweeps spent), from which a fit can end at another optimum."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
-    request_key = request_key if request_key is not None else uuid.uuid4().hex
     # No variant is filtered by rarity or any threshold. Only a derived bound may leave one out.
     config = ModelConfig(minimum_minor_allele_frequency=0.0)
     binary = trait_type == TraitType.BINARY
@@ -723,7 +687,7 @@ def _fit_group(
 
     if not genetic:
         return [result for result in results if result is not None]
-    candidates = stage0_candidates(store, training_columns, measurement.log_reliability, config)
+    candidates = stage0_candidates(store, training_columns, log_reliability, config)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
     count = len(genetic)
@@ -764,11 +728,8 @@ def _fit_group(
     monitor = None if evaluation is None else EbMonitor.start(
         evaluation_codes, member_rows, np.asarray(statistics.means), np.asarray(statistics.scales), evaluation,
     )
-    # The unit contract (``imputation_reliability.ColumnMeasurement``): each member's offset log(kappa^2 Var(D)) in its
-    # stored value's raw units (code sd over codes_per_unit; a copy number's differ), with kappa = 1 because the store
-    # holds calibrated conditional means (a GLIMPSE2/Beagle DS, or the measurement step's rewritten D*), and its log
-    # true-genotype variance, the frequency function's argument, where the reliability enters.
-    offsets, log_genotype_variance = measurement.standardized_terms(member_rows, np.asarray(statistics.scales))
+    codes_per_unit, member_reliability = store.variant_table.codes_per_unit[member_rows], log_reliability[member_rows]
+    offsets, log_genotype_variance = standardized_terms(np.asarray(statistics.scales), codes_per_unit, member_reliability)
     classes, class_index = np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)
     class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
     table = store.variant_table
@@ -840,7 +801,7 @@ def _fit_group(
         stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
         far_named = facts({
             "stage0": stage0_unit[1]["id"], "store": store_key, "training": training_columns, "covariates": covariates, "draws": draw_count,
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": definition_sources([("sv_pgs.gram_space", "far_field_scale")]),
+            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": unit_digests()["farfield"],
         })
         far_unit = restart.unit("farfield", unit_key(far_named))
         if far_unit is None:
@@ -879,7 +840,7 @@ def _fit_group(
         elif laid_out:
             band.release()
             band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
-            shutil.rmtree(work_dir / "band")
+            discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
@@ -960,7 +921,7 @@ def _fit_group(
             digest = _prior_schema_digest(
                 nodes=fitted_prior.log_variance_grid, floor=np.array([fitted_prior.kernel_floor]), top=np.array([fitted_prior.kernel_top]),
                 class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
-                annotation_names=annotations.names, measurement=measurement,
+                annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
             )
             for model in finished:
                 certificate = _model_certificate(fit.certificate, model, joint)
@@ -990,7 +951,7 @@ def _fit_group(
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                 inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, monitor=watched, mode_orders=mode_orders,
-                **{"warm_start": WarmStart(restart, group, request_key), **continuation},
+                **continuation,
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
                 # The band's far-field stopping estimate can miss a slowly converging direction: a grouped fixture
@@ -1004,7 +965,7 @@ def _fit_group(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                     inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
                     start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
-                    warm_start=WarmStart(restart, group, request_key), mixture_start=fit.mixture_start(), mode_orders=mode_orders,
+                    mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
             return fit
 
@@ -1027,9 +988,8 @@ def _fit_group(
                     position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
                     for position, entry in enumerate(starting)
                 }
-                # Not from the restart store's states either: the seeded fit kept its own there, under this prior's key. The
-                # seeded search keeps its mode starts.
-                fit = solve(fit_prior, warm_start=None, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
+                # The seeded search keeps its mode starts.
+                fit = solve(fit_prior, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
@@ -1177,7 +1137,6 @@ def fit_models(
     restart: RestartStore | None = None,
     identity: Mapping[str, str] | None = None,
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
@@ -1195,7 +1154,7 @@ def fit_models(
     ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
     digests), so a fit whose checkpoints no longer match logs which named input changed; a group is fitted again unless
     every one of its models is, and a group's seed is the request's with its models' indices, so a rerun fits it the same
-    way. A group's other units (Stage 0, the band, its codes and EB starts: ``_fit_group``) are released once its models
+    way. A group's other units (Stage 0, the band and its codes: ``_fit_group``) are released once its models
     are checkpointed. ``seeds`` (one per model, None for a model without one) are the earlier fits the models' empirical
     Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a sequence per model) and ``mode_orders`` make
     each mode search the seeded one (``_fit_group``); the caller's ``identity`` names them (``fit_model.fit_identity``)."""
@@ -1213,7 +1172,7 @@ def fit_models(
         # One key's checkpoints a request: another key's, which no fit of this request reads, are released here, the
         # mirror's at its next push.
         restart.mutable("checkpoints", checkpoint_key, group=REQUEST, named=named, supersede=True)
-    measurement = store_measurement(store, log_variance_offset)
+    log_reliability = store_log_reliability(store, log_variance_offset)
     if evaluation is not None and not monitor_on():
         log(f"eb monitor: off ({MONITOR_SWITCH}=0): no codes kept, nothing scored")
         evaluation = None
@@ -1235,7 +1194,7 @@ def fit_models(
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.
             if group_dir.exists():
-                _remove_group_scratch(group_dir)
+                discard(group_dir)
             group_dir.mkdir(parents=True)
             log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on {rows.shape[0]:,} training rows")
             started = time.perf_counter()
@@ -1251,7 +1210,7 @@ def fit_models(
                         np.asarray(store_columns[rows], dtype=np.int64),
                         group_covariates,
                         group_targets,
-                        measurement,
+                        log_reliability,
                         budget,
                         group_dir,
                         _seed(seed, *group.tolist()),
@@ -1265,7 +1224,6 @@ def fit_models(
                         restart,
                         group_dir.name,
                         store_key,
-                        request_key,
                         None if seeds is None else [seeds[int(model)] for model in group],
                         group_evaluation,
                         **({} if mode_orders is None else {
@@ -1289,7 +1247,7 @@ def fit_models(
         # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work
         # directory never holds more than one group's.
         if group_dir.exists():
-            _remove_group_scratch(group_dir)
+            discard(group_dir)
         for model, fit in zip(group.tolist(), group_fits):
             alpha = np.zeros(adjusted.shape[0])
             alpha[adjusted] = fit.scoring.alpha

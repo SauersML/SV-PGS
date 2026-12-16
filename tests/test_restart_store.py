@@ -7,10 +7,9 @@ never a completed fit. All fixtures are small synthetic CPU problems.
 from __future__ import annotations
 
 import dataclasses
-import inspect
 import json
+import shutil
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -23,10 +22,10 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _MODEL_STATE_ARRAYS, _ModelState, block_grams, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.restart_store import (
-    MODE_INDEX, REQUEST, RestartStore, WarmStart, definition_sources, facts, load_statistics, load_warm_start, module_sources, save_statistics,
-    save_warm_start, state_key, unit_key,
+    MODE_INDEX, REQUEST, RestartStore, WarmStart, facts, load_statistics, load_warm_start, save_statistics, save_warm_start, state_key, unit_key,
 )
 from sv_pgs.scale_mixture_ep import AnnotationGroup, initial_hyperparameters, scale_mixture_prior, without_annotations
+from sv_pgs.step_code import SOURCE_TREE, UNIT_ROOTS, code_digests, unit_digests
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_dosage_store import _write_store
 
@@ -88,12 +87,12 @@ def test_superseded_released_and_unfinished_units_are_removed(tmp_path: Path) ->
     # A newer unit of a group's kind supersedes the group's older one; another group's stays.
     assert not first.exists() and second.exists()
     other = _sealed(store, "band", "c", "model3")
-    checkpoints = store.mutable("checkpoints", "key", group=REQUEST, named={"source": "engine"})
-    assert store.mutable("checkpoints", "key", group=REQUEST, named={"source": "engine"}) == checkpoints
+    checkpoints = store.mutable("checkpoints", "key", group=REQUEST, named={"source": "model"})
+    assert store.mutable("checkpoints", "key", group=REQUEST, named={"source": "model"}) == checkpoints
     (checkpoints / "model0.npz").write_bytes(b"checkpoint")
     # A stop between a unit's making and its predecessor's release leaves both: asking for the unit again releases it.
     stale = store.mutable("checkpoints", "old", group=REQUEST, named={"source": "old engine"})
-    assert store.mutable("checkpoints", "key", group=REQUEST, named={"source": "engine"}, supersede=True) == checkpoints and not stale.exists()
+    assert store.mutable("checkpoints", "key", group=REQUEST, named={"source": "model"}, supersede=True) == checkpoints and not stale.exists()
     store.release("model0")
     assert not second.exists() and other.exists()
     # Work a stopped process left: an unfinished unit and an archive's temporary.
@@ -126,65 +125,42 @@ def test_a_unit_made_again_says_which_named_input_changed(tmp_path: Path, monkey
 # ---------------------------------------------------------------------------
 
 
-def _edited(monkeypatch: pytest.MonkeyPatch, module: str, old: str, new: str) -> None:
-    """``restart_store`` reads ``module``'s source with ``old`` replaced (once) by ``new``."""
-    original = inspect.getsource
-
-    def getsource(target):
-        text = original(target)
-        if getattr(target, "__name__", None) == module:
-            assert text.count(old) == 1, (module, old)
-            return text.replace(old, new)
-        return text
-
-    monkeypatch.setattr(restart_store, "inspect", SimpleNamespace(getsource=getsource))
-
-
-_BAND = [("sv_pgs.gram_space", "summary_band"), ("sv_pgs.gram_space", "BandStore")]
-_CODES = [("sv_pgs.store_block_source", "StoreGenotypeBlockSource")]
-_STAGE0 = ("sv_pgs.genotype_statistics", "sv_pgs.dosage_store")
-
-
 @pytest.mark.parametrize(
-    ("module", "old", "new", "band", "codes", "stage0", "engine"),
+    ("module", "old", "moved"),
     [
-        # The sweeps beside the band builder in its module.
-        ("sv_pgs.gram_space", "def _gram_sweep(", "def _gram_sweep_edited(", False, False, False, True),
-        # The band builder itself, and a definition of another module it reaches.
-        ("sv_pgs.gram_space", "byte for byte.", "byte for byte, edited.", True, False, False, True),
-        ("sv_pgs.marginal_variances", "def extent_from_profile(", "def extent_from_profile( ", True, False, False, True),
+        # The sweeps beside the band builder in its module; the band builder, and a definition of another module it reaches.
+        ("gram_space", "def _gram_sweep(", {"model"}),
+        ("gram_space", "def summary_band(", {"band", "model"}),
+        ("marginal_variances", "def extent_from_profile(", {"band", "model"}),
         # The lag profiles Stage 0 sums as it projects each block (the band's key moves with the Stage 0 build it names).
-        ("sv_pgs.lag_profiles", "def lag_excess_rows(", "def lag_excess_rows( ", False, False, True, True),
+        ("lag_profiles", "def lag_excess_rows(", {"stage0", "model"}),
         # The engine: its mean-field oracle and its outer loop.
-        ("sv_pgs.full_data_fit", "class _FullDataMeanField:", "class _FullDataMeanField:  # edited", False, False, False, True),
-        ("sv_pgs.scale_mixture_ep", "def fit_hyperparameters(", "def fit_hyperparameters( ", False, False, False, True),
+        ("full_data_fit", "class _FullDataMeanField:", {"model"}),
+        ("scale_mixture_ep", "def fit_hyperparameters(", {"model"}),
         # Stage 0 and the store's reads, which every product after it reads.
-        ("sv_pgs.genotype_statistics", "def compute_genotype_statistics(", "def compute_genotype_statistics( ", False, False, True, True),
-        ("sv_pgs.dosage_store", "class DosageStore:", "class DosageStore:  # edited", False, True, True, True),
+        ("genotype_statistics", "def compute_genotype_statistics(", {"stage0", "model"}),
+        ("dosage_store", "class DosageStore:", {"codes", "stage0", "model"}),
         # The steps and the mirror around the fit.
-        ("sv_pgs.run_mirror", "def push(", "def push( ", False, False, False, False),
-        ("sv_pgs.workspace_pipeline", "def _fit_step(", "def _fit_step( ", False, False, False, False),
+        ("run_mirror", "def push(", set()),
+        ("workspace_pipeline", "def _fit_step(", set()),
     ],
 )
-def test_each_product_is_keyed_by_its_producer_and_not_by_its_neighbours(
-    monkeypatch: pytest.MonkeyPatch, module: str, old: str, new: str, band: bool, codes: bool, stage0: bool, engine: bool,
-) -> None:
-    """The band's key holds its builder and the definitions it reaches (``definition_sources``), across modules; the
-    codes' key their class's; Stage 0's its modules and their imports; a completed model's key the engine's whole
-    import closure (``fit_model.fit_identity``), which neither the steps nor the mirror are in. (The band's key also
-    holds the Stage 0 unit's build, and the codes' key their rows, which an edit to Stage 0 can change.)"""
-    import sv_pgs.run_mirror  # noqa: F401  (imported, so its source can be read)
-    import sv_pgs.workspace_pipeline  # noqa: F401
-
-    before = (definition_sources(_BAND), definition_sources(_CODES), module_sources(*_STAGE0), module_sources("sv_pgs.fit_model"))
-    _edited(monkeypatch, module, old, new)
-    after = (definition_sources(_BAND), definition_sources(_CODES), module_sources(*_STAGE0), module_sources("sv_pgs.fit_model"))
-    assert [first != second for first, second in zip(before, after)] == [band, codes, stage0, engine]
+def test_each_product_is_keyed_by_its_producer_and_not_by_its_neighbours(tmp_path: Path, module: str, old: str, moved: set[str]) -> None:
+    """A unit's key holds what its producer reaches (``step_code.UNIT_ROOTS``), across modules and in the store it is
+    handed; a completed model's what the fit reaches, which neither the steps nor the mirror are in. (The band's key
+    also holds the Stage 0 unit's build, and the codes' key their rows, which an edit to Stage 0 can change.)"""
+    shutil.copytree(SOURCE_TREE / "sv_pgs", tmp_path / "sv_pgs", ignore=shutil.ignore_patterns("__pycache__"))
+    path = tmp_path / "sv_pgs" / f"{module}.py"
+    text = path.read_text()
+    assert text.count(old) == 1, (module, old)
+    path.write_text(text.replace(old, old[:-1] + " " + old[-1]))
+    after = code_digests(tmp_path, UNIT_ROOTS)
+    assert {name for name, before in unit_digests().items() if before != after[name]} == moved
 
 
 def test_a_definition_a_key_names_must_exist() -> None:
-    with pytest.raises(ValueError, match="defines no"):
-        definition_sources([("sv_pgs.gram_space", "no_such_definition")])
+    with pytest.raises(LookupError, match="defines no"):
+        code_digests(SOURCE_TREE, {"unit": ("sv_pgs.gram_space:no_such_definition",)})
 
 
 # ---------------------------------------------------------------------------
@@ -602,20 +578,21 @@ def test_a_saved_mode_search_of_another_search_or_damaged_starts_again(tmp_path:
 # ---------------------------------------------------------------------------
 
 
-def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_restart_units(
+def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's third call; its
-    restart store is pushed to a mirror and restored into a fresh run directory, where the fit resumes in a fresh work
-    directory: Stage 0, the far field and the band are read, not made, the outer loop starts at the saved state, and the
-    lattice check and the certificate run as on any fit. A third run finds the completed model checkpointed, and a fit
-    whose engine changed is made again with the change logged."""
+    """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's sixth call; its
+    restart store is pushed to a mirror and restored into a fresh run directory, where the same request runs again in a
+    fresh work directory: Stage 0, the far field and the band are read, not made, and the fit is the undisturbed one to
+    the last bit. (Continued from its best state alone, this fit ended at another optimum, its fitted values 0.42 noise
+    variances away in squared length.) A third run finds the completed model checkpointed, and a fit whose engine
+    changed is made again with the change logged."""
     from sv_pgs import stage2_wiring
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
     from tests.test_full_data_fit import _store
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
     samples = store.n_samples
     training = (np.arange(samples) < samples * 4 // 5)[:, None]
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
@@ -627,7 +604,7 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.column_stack([np.ones(samples), covariate]),
             covariate_columns=np.ones((1, 2), dtype=bool), targets=np.where(training, targets[:, None], 0.0), training=training,
             trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=run / work, seed=5, draw_count=16,
-            checkpoint_key=unit_key(named), restart=RestartStore(run / "restart" / "snv"), identity=named, store_key="store", request_key="request",
+            checkpoint_key=unit_key(named), restart=RestartStore(run / "restart" / "snv"), identity=named, store_key="store",
         )
 
     reference = fit(tmp_path / "reference", "work")
@@ -637,7 +614,7 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
     def preempted(self, hyperparameters):
         points = original_call(self, hyperparameters)
         calls.append(len(calls))
-        if len(calls) == 3:
+        if len(calls) == 6:
             raise RuntimeError("preempted mid-EB")
         return points
 
@@ -646,7 +623,6 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
         fit(tmp_path / "first", "work")
     first = RestartStore(tmp_path / "first" / "restart" / "snv")
     assert [len(first.units(kind)) for kind in ("stage0", "farfield", "band")] == [1, 1, 1]
-    (saved,) = first.directory.glob("eb/*/model0.npz")
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     restore(tmp_path / "second", remote)
@@ -655,38 +631,14 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
     for builder in ("compute_genotype_statistics", "summary_band", "far_field_scale"):
         monkeypatch.setattr(stage2_wiring, builder, lambda *args, builder=builder, **kwargs: pytest.fail(f"made {builder} again"))
-    outer = full_data_fit.fit_hyperparameters
-    started: list[bool] = []
-
-    def resumed_outer(model_prior, starts, oracle, *arguments):
-        if not started:
-            solver = _solver(oracle)
-            hyperparameters, state = load_warm_start(saved, saved.parent.name, model_prior, solver.residual[0].shape[0], None)
-            _equal(hyperparameters, starts[0])
-            np.testing.assert_array_equal(solver.mean[:, 0], state.mean)
-            assert solver.noise[0] == state.noise
-            started.append(True)
-        return outer(model_prior, starts, oracle, *arguments)
-
-    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", resumed_outer)
-    checked = []
-    lattice_check = stage2_wiring.lattice_check
-
-    def counted(*arguments):
-        checked.append(True)
-        return lattice_check(*arguments)
-
-    monkeypatch.setattr(stage2_wiring, "lattice_check", counted)
     resumed = fit(tmp_path / "second", "fresh-work")
     messages = capsys.readouterr().err
-    assert started and checked
-    for message in ("Stage 0 reused from its restart unit", "far field: reused its restart unit", "summary band reused from its restart unit", "eb warm start: loaded"):
+    for message in ("Stage 0 reused from its restart unit", "far field: reused its restart unit", "summary band reused from its restart unit"):
         assert message in messages
-    certificate = resumed.certificate
-    assert np.all(np.isfinite(certificate.remaining_gain) | ~np.asarray(certificate.outer_criterion_met))
-    assert np.all(certificate.noise_gain <= 0.5 / 16)
-    assert np.corrcoef(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)[0, 1] > 0.99
-    # The group is checkpointed: its Stage 0, far field, band and EB starts are released, its checkpoint kept.
+    np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
+    np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
+    assert resumed.certificate.refusals == reference.certificate.refusals
+    # The group is checkpointed: its Stage 0, far field and band are released, its checkpoint kept.
     second = RestartStore(tmp_path / "second" / "restart" / "snv")
     assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 0, 1]
 

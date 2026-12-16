@@ -1,88 +1,31 @@
-"""The one ledger of a fit's and a scorer's memory: the host, page-locked host memory and each device, every
-substantial allocation charged before it is made, and every cache admitted only from what the rest leaves.
+"""One ledger of memory for a fit or a scorer: the host, page-locked host memory and each device. Every substantial
+allocation is charged before it is made, and a cache is admitted only from what the rest leaves.
 
-``compute_budget`` measures what the machine allows (``ComputeBudget``: host bytes after MemAvailable, the memory
-cgroups, the runner's allotment and the address-space limit; each device's free bytes once its libraries exist). The
-broker keeps one account per pool: two consumers that each plan against the whole number can together exceed it, and a
-cache sized from a free-memory snapshot (the resident genotype codes, the panel Grams) can take what a later mandatory
-buffer needs.
+``ComputeBudget`` measures the capacities. Two consumers that each plan against the whole number can together exceed it,
+so they share one ``MemoryBroker``:
 
-Host pools (``host``, ``pinned``) are ledgers of leases:
+- ``reserve``: a mandatory lease. It evicts idle caches, newest first, until it fits; otherwise ``MemoryError`` names
+  the pool, the request and every live lease, before anything is allocated.
+- ``admit``: a cache lease, from what is left, evicting nothing; None where it does not fit. Its ``evict`` callback drops
+  the cache when a mandatory lease needs the bytes, except inside ``Lease.in_use``.
 
-- ``reserve(pool, bytes, purpose)``: a mandatory lease (a buffer the computation cannot run without), granted when the
-  pool's held bytes plus the request fit its capacity, after evicting as many idle caches as that takes (newest
-  first); otherwise ``MemoryError`` naming the pool, the request and every live lease, before anything is allocated.
-- ``admit(pool, bytes, purpose, evict)``: a cache lease (it only saves recomputation or rereading), granted only from
-  what the pool has left, never by evicting anything; None where it does not fit. ``evict`` drops the cache when a
-  later mandatory lease needs its bytes, except while it is in use (``Lease.in_use``), when that lease is refused.
-- ``release``: the bytes return to the pool (a lease is also a context manager).
-A page-locked lease is charged to both the ``pinned`` and the ``host`` pool, since pinned pages are resident host
-pages; the ``pinned`` pool's capacity is the host's (CUDA pins its pages in the driver, not by ``mlock``, so
-RLIMIT_MEMLOCK does not bound them), and it keeps the page-locked bytes' own account.
+Host pools hold H = the sum of their live leases. H rises only in ``reserve`` and ``admit``, each of which checks H + b <=
+capacity under the ledger's lock, so H never exceeds the capacity. That bounds the process's memory where each consumer
+charges its arrays before making them and releases them no earlier than it frees them; per-block temporaries too small to
+charge are outside it. A pinned lease is charged to ``pinned`` and to ``host``, since pinned pages are resident.
 
-Device pools are metered (``_DeviceMeter``): their held bytes are every byte the device has given the process since
-the scope began, CuPy's reserved bytes (its live arrays, the free blocks its pool keeps, and the fragments of a
-partly used block, which it cannot return) plus what the device gave outside the pool (library workspaces, lazily
-loaded modules), measured from the device's free bytes against the scope's start. The pool's live bytes alone
-(``used_bytes``) leave out the fragments and the outside bytes, so a ledger metering them admits allocations the device
-then refuses (on a 40 GB A100, 1.2 GB refused with 40.9 GB reserved, every cache already dropped). The pool's free
-blocks are held until returned: a decision the held bytes
-refuse first returns them (``settles``, the pool's ``free_all_blocks``), then evicts caches. Inside a CUDA scope every
-CuPy allocation goes through the ledger's allocator (``_LedgerAllocator``), which makes room for it (returning the
-free blocks, then evicting idle device caches, newest first) or raises ``MemoryError`` before the allocation is made.
-So on a device "every allocation is charged before it happens" holds for every array CuPy allocates, by construction
-rather than by each consumer's accounting. A device cache (the resident genotype codes, the panel Grams) is a cache
-lease that records what to drop; its arrays are already bytes of the meter, so it adds nothing to the held bytes.
-``reserve`` on a device pool makes room for bytes about to be allocated (the allocations themselves are then metered)
-and holds nothing.
+Device pools are metered (``_DeviceMeter``): H is what CuPy's pool has reserved, its free blocks and fragments included,
+plus what the device gave the process outside the pool (library workspaces). Live bytes alone would admit allocations that
+the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation: it returns the pool's free blocks,
+then evicts device caches. A device cache's arrays are already in the meter, so its lease only records what to drop, and
+``reserve`` on a device makes room and holds nothing.
 
-Invariant. For every pool P with capacity C_P, at every moment, H_P <= C_P, where H_P is the sum of P's live leases
-(host pools) or the device's live CuPy bytes (device pools).
+``memory_scope(budget)`` makes one broker current for the code inside it. Threads started inside see it only through
+``contextvars.copy_context``.
 
-Proof. Host pools: H_P changes only in three ways. (1) A release or an eviction removes a live lease: H_P falls.
-(2) ``reserve`` grants b bytes only after checking H_P' + b <= C_P, H_P' the holding after the evictions it made (each
-an instance of 1), with nothing else between the check and the grant (the ledger's lock). (3) ``admit`` grants b only
-if H_P + b <= C_P. A pinned lease applies (2) or (3) to both pools, checking both before charging either. Device
-pools: H_P rises only by an allocation, which the allocator makes only after checking H_P + b <= C_P (after returning
-the pool's free blocks and evictions, each of which only frees), and which raises the reserved bytes by at most b (the
-pool serves it from a free block or reserves exactly b); it falls when the pool returns blocks. The outside bytes
-move without the ledger (a library's workspace): the bound reads them as last measured, and a device's refusal of an
-allocation the ledger admitted re-measures them and decides again. The device grants memory in whole pages, so a
-reservation can take more than its bytes: that rounding is outside bytes too, counted whenever the meter is read.
-Between reads the invariant holds for the reserved bytes and the outside bytes as last measured. Every transition
-from a state that satisfies the invariant ends in one that does, and the empty ledger does: it holds at every moment.
-Caches enter a host pool only by (3), so from what the mandatory leases then leave; a mandatory request evicts every
-idle cache before it is refused, so caches never make a request fail that the mandatory leases alone would
-admit (unless a cache is in use at that moment, which the refusal names). On a device a cache is never in use in this
-sense: its holder reads it a block at a time and switches to recomputing once it is dropped (``store_block_source``,
-``device_sweep``), so an eviction frees all of it but what the running step still references, which the meter counts
-as live.
-
-What the invariant covers. Host: the bytes the leases stand for, which is the process's memory exactly where every
-substantial allocation is charged before it is made and released no earlier than it is freed; each consumer's
-docstring states which arrays its leases cover. Allocations too small to charge (Python objects, per-block
-temporaries of O(block) bytes) are outside it. Device: every byte the device gives the process inside a scope, the
-pool's (fragments included) and the libraries'; the CUDA context and the handles created before the budget was
-measured are outside the capacity already.
-
-Scope. ``memory_scope(budget)`` makes one broker current for the code under it (a ``ContextVar``; threads started
-inside inherit it only through ``contextvars.copy_context``) and, on CUDA, installs the ledger's allocator for its
-duration; ``broker_for(budget)`` returns the current broker, or, outside every scope, a fresh broker of that budget
-whose ledger is then the caller's alone; ``current_broker()`` returns the current one or None.
-
-Host allocator. glibc's malloc returns every freed block above its mmap threshold (dynamic, capped at 32 MB on
-64-bit) to the kernel, and trims the heap's free top above its trim threshold. A fit forms and frees temporaries far
-above that cap many times over (the curvature correction's response blocks are variants x columns x 8 bytes), so each
-one is unmapped on free and faulted in again, zeroed, on its next allocation: with transparent huge pages that is a
-huge-page zero fault and, in regions numpy madvises, a direct compaction per block (on an A100 node, the main thread
-at ~90% system time and curvature calls of 33-300 s). For the scope of a fit the allocator keeps
-what the fit frees instead (``_retain_freed_host_memory``): the mmap threshold should be at least the largest
-temporary, which exceeds glibc's cap, and the one setting that serves every temporary from the heap is M_MMAP_MAX = 0;
-the trim threshold should be the host budget, the memory the fit is entitled to keep, and since the ledger bounds the
-fit's host bytes by that budget the heap's free top never exceeds it, so any threshold at or above it (the largest,
-(size_t)-1) is the same. The settings are the process's from the first scope on (glibc cannot report the values it
-replaces, so there is nothing exact to restore); when each outermost scope ends ``malloc_trim(0)`` returns what was
-kept. Linux/glibc only: elsewhere it does nothing.
+Inside a scope glibc keeps freed blocks (``_retain_freed_host_memory``). By default it returns every block above 32 MB to
+the kernel, and a fit that forms and frees larger temporaries spends its time in page faults. The ledger bounds what is
+kept.
 """
 
 from __future__ import annotations
@@ -156,9 +99,7 @@ class MemoryBroker:
 
     capacities: dict[str, int]
     meters: dict[str, Callable[[], int]] = field(default_factory=dict)
-    # A metered pool's O(1) bound on its meter (a device's reserved bytes and its outside bytes as last measured):
-    # where the bound already decides a question (a request fits, or no new peak), the meter, which asks the device, is
-    # not read; read on every device allocation, it was 92% of a genome fit's Stage 2.
+    # A metered pool's O(1) upper bound on its meter. Where it already decides a question, the slow meter is not read.
     bounds: dict[str, Callable[[], int]] = field(default_factory=dict)
     # A metered pool's return of what it holds unused (a device pool's free blocks): the first answer to a request its
     # held bytes refuse, before any cache is evicted.
@@ -246,8 +187,6 @@ class MemoryBroker:
         for pool in charged:
             bound = self.bounds.get(pool)
             if bound is not None:
-                # A pool with an O(1) bound records the bound's peak: reading the meter here on every device allocation
-                # was 74% of a genome fit's mean-field sweeps.
                 self.peaks[pool] = max(self.peaks[pool], int(bound()) + pending)
                 continue
             self.peaks[pool] = max(self.peaks[pool], self.held(pool) + (pending if pool in self.meters else 0))
@@ -519,12 +458,9 @@ def memory_scope(budget: ComputeBudget) -> Iterator[MemoryBroker]:
 
 @contextmanager
 def transient_device_arrays(array_module: Any) -> Iterator[None]:
-    """Device arrays made inside are reserved from the device each on its own, outside CuPy's pool, and returned to the
-    device when freed, each charged to the current ledger before it is made (its outside bytes, measured before and
-    after). A transient block freed into the pool lies there until a smaller array made later takes part of it, and the
-    rest cannot be returned for as long as that array lives (bench-sim v7 chr22 001 on a 40 GB device [bench]: 9.6 GB
-    of the pool's 41.1 GB reserved was such remainders of the Gram band's 1 GB promoted rows, split by 0.5 GB solve
-    vectors, and a promotion was refused). Nothing changes on the host or outside a ledger's scope."""
+    """Device arrays made inside bypass CuPy's pool: each is reserved from the device on its own, charged first, and
+    returned when freed. In the pool, a small later array can take part of a large freed block and keep the rest from
+    being returned. Nothing changes on the host or outside a scope."""
     broker = current_broker()
     if broker is None or not hasattr(array_module, "cuda"):
         yield

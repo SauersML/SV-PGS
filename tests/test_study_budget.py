@@ -457,7 +457,8 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
             assert (run / "uv-calls").read_text().startswith("uv sync --project") and (run / "tools/staged").exists()
         else:
             # The second job's environment is the first one's, unpacked: no env.tar, no sync.
-            assert not (run / "uv-calls").exists() and not (run / "tools/staged").exists() and not (run / "uv-cache").exists()
+            assert not (run / "uv-calls").exists(), ran.stderr
+            assert not (run / "tools/staged").exists() and not (run / "uv-cache").exists()
             assert os.readlink(run / "venv/bin/python") == sys.executable
             assert (run / "venv/lib/python3.12/site-packages/module.py").read_text() == "VALUE = 1\n"
 

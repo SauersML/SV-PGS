@@ -232,12 +232,7 @@ def test_a_store_a_later_step_s_replaces_is_linked_to_the_mount_and_the_last_is_
         assert (restored / step / "summary.json").is_file() and not (restored / step / "summary.json").is_symlink()
     assert not (restored / "direct_sv" / "store").is_symlink() and (restored / "direct_sv" / "store" / "loci").is_dir()
     # Read through the links, the restored run holds what the pushed one did.
-    followed = {
-        (Path(directory) / name).relative_to(restored).as_posix(): (Path(directory) / name).read_bytes()
-        for directory, _directories, names in os.walk(restored, followlinks=True) for name in names
-        if (Path(directory) / name).relative_to(restored).as_posix() not in _BOOKKEEPING
-    }
-    assert followed == _tree(run)
+    assert _followed(restored) == _tree(run)
 
 
 def test_the_store_the_next_step_reads_is_downloaded_and_without_a_mount_every_store_is(tmp_path: Path) -> None:
@@ -250,24 +245,6 @@ def test_the_store_the_next_step_reads_is_downloaded_and_without_a_mount_every_s
     restore(tmp_path / "copied", remote)
     assert not any(path.is_symlink() for path in (tmp_path / "copied").rglob("*"))
     assert _tree(tmp_path / "copied") == _tree(run)
-
-
-def test_a_restore_downloads_a_step_s_largest_objects_first(tmp_path: Path) -> None:
-    """In name order chr1's codes go before chr10's and chr2's last; by size, chr2's (the largest here) go first."""
-    run = tmp_path / "run"
-    for chromosome, size in (("chr1", 240), ("chr10", 80), ("chr2", 400)):
-        _write(run / "store" / "store" / "dosage" / "half0" / chromosome / "c" / "0" / "0", bytes(size))
-    _write(run / "store" / COMPLETE_FILE, '{"key": "b"}')
-    push(run, DirectoryRemote(tmp_path / "mirror"))
-    requested = []
-
-    class Recording(DirectoryRemote):
-        def download_many(self, pairs: list[tuple[Path, str]]) -> None:
-            requested.extend(name for _path, name in pairs)
-            super().download_many(pairs)
-
-    restore(tmp_path / "restored", Recording(tmp_path / "mirror"))
-    assert [name.split("/")[4] for name in requested[:3]] == ["chr2", "chr1", "chr10"] and _tree(tmp_path / "restored") == _tree(run)
 
 
 @pytest.mark.parametrize("mounted", [False, True])
@@ -360,6 +337,14 @@ def test_a_restore_rechecks_an_earlier_step_after_downloading_later_steps(tmp_pa
     assert not (restored / "store").exists() and not (restored / "measurement").exists()
 
 
+class _GcsOverDirectory(GcsRemote):
+    """A bucket's remote whose objects a directory holds: what it downloads goes through its spawned processes."""
+
+    def __init__(self, url: str, directory: DirectoryRemote) -> None:
+        self._url = url
+        self.sizes, self.read, self.version = directory.sizes, directory.read, directory.version
+
+
 @pytest.mark.parametrize("regional", [False, True])
 def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, monkeypatch, regional) -> None:
     """Carried steps and this run's steps share one spawned pool, including mirrors under a region prefix; each worker
@@ -375,16 +360,6 @@ def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, 
     push(base_run, run_mirror._Within(carried, prefix))
     pools, queues = [], []
 
-    class Remote(GcsRemote):
-        def __init__(self, url, directory):
-            self._url, self.directory = url, directory
-
-        def sizes(self, prefix):
-            return self.directory.sizes(prefix)
-
-        def read(self, name):
-            return self.directory.read(name)
-
     class Pool(ThreadPoolExecutor):
         def __init__(self, max_workers, mp_context):
             pools.append((max_workers, mp_context.get_start_method()))
@@ -398,7 +373,7 @@ def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, 
     monkeypatch.setitem(run_mirror._PROCESS_REMOTES, own_url, local)
     monkeypatch.setitem(run_mirror._PROCESS_REMOTES, base_url, carried)
     monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
-    own, base = Remote(own_url, local), Remote(base_url, carried)
+    own, base = _GcsOverDirectory(own_url, local), _GcsOverDirectory(base_url, carried)
     restored = tmp_path / "restored"
     restore(restored, run_mirror._Within(own, prefix), bases=[Base(run_mirror._Within(base, prefix), base_url)])
     assert pools == [(len(os.sched_getaffinity(0)), "spawn")]
@@ -523,19 +498,6 @@ def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(
     monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
     contexts, submitted = [], []
 
-    class Remote(GcsRemote):
-        def __init__(self, url, directory):
-            self._url, self.directory = url, directory
-
-        def sizes(self, prefix):
-            return self.directory.sizes(prefix)
-
-        def read(self, name):
-            return self.directory.read(name)
-
-        def version(self, name):
-            return self.directory.version(name)
-
     class Pool(ThreadPoolExecutor):
         def __init__(self, max_workers, mp_context):
             contexts.append(mp_context.get_start_method())
@@ -548,7 +510,7 @@ def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(
     url = "gs://ops/svpgs/run"
     monkeypatch.setitem(run_mirror._PROCESS_REMOTES, url, DirectoryRemote(mirror))
     monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
-    restore(tmp_path / "restored", Remote(url, DirectoryRemote(mirror)))
+    restore(tmp_path / "restored", _GcsOverDirectory(url, DirectoryRemote(mirror)))
     assert _tree(tmp_path / "restored") == _tree(run)
     # The small file's pool and the pieces' pool, both spawned; every piece through its process's own client.
     assert contexts == ["spawn", "spawn"] and submitted.count(run_mirror._download_range_in_process) == 14
@@ -617,28 +579,6 @@ def test_a_restore_keeps_the_digest_of_every_byte_it_wrote_so_the_store_digest_r
     # A store linked to the mount was not downloaded, so no restored digest claims it.
     with pytest.raises(pytest.fail.Exception):
         content_identity.tree_digest(restored / "store" / "store" / "chunk")
-
-
-def test_a_gcs_restore_downloads_each_object_in_a_spawned_process_through_that_process_s_client(tmp_path: Path, monkeypatch) -> None:
-    calls, contexts = [], []
-
-    class Client:
-        def download(self, name: str, path: Path) -> None:
-            calls.append((name, path))
-
-    class Pool(ThreadPoolExecutor):
-        def __init__(self, max_workers: int, mp_context) -> None:
-            contexts.append(mp_context.get_start_method())
-            super().__init__(max_workers)
-
-    monkeypatch.setitem(run_mirror._PROCESS_REMOTES, "gs://ops/svpgs/run", Client())
-    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
-    remote = GcsRemote.__new__(GcsRemote)
-    remote._url = "gs://ops/svpgs/run"
-    pairs = [(tmp_path / f"chunk{index}", f"store/chunk{index}") for index in range(7)]
-    remote.download_many(pairs)
-    assert sorted(calls) == sorted((name, path) for path, name in pairs) and contexts == ["spawn"]
-
 
 
 def test_a_saved_model_marker_does_not_hide_a_missing_companion(tmp_path: Path) -> None:

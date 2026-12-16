@@ -408,6 +408,7 @@ def test_the_fit_recovers_gaussian_data_within_sampling_error():
     assert abs(fit.noise_second_moment - noise) < sampling_bound(within_error)
 
 
+@pytest.mark.slow
 def test_gross_errors_are_downweighted_by_the_learned_density():
     noise = 1.0
     person_index, values, gross_values, design, gross = _simulated(300, 4.0, noise, seed=4, gross_share=0.04)

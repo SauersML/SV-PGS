@@ -2,7 +2,7 @@
 products agree with the host's, and its reads stay within the device ledger's budget.
 
 The sweep's two sides differ only in summation order: each member's field is s_g less a product over the band
-(<= band width terms, float64), and its node sums run over the lattice (``mean_field._sweep``'s own terms), so each
+(<= band width terms, float64), and its node sums run over the lattice (``mean_field.sweep``'s own terms), so each
 coordinate agrees to a small multiple of the band's summation rounding, carried through the sweeps it takes."""
 from __future__ import annotations
 
