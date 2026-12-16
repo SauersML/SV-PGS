@@ -181,8 +181,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 7, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 8, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -200,18 +200,6 @@ FIRST_VERSIONS = {
         "c6a1085f52e67ad25aed6b430d2e6f8f83cd78ab329e6fc16c1a64c12d9002b6",
     ),
     "phenotypes of diseases": ("d5aa40f017b00ec3d7bc836a43417064efe0699675c03aa25117cd222c9aa89e",),
-    "phenotypes of traits": (
-        "ec87850d042ac65c701f27c33e1d4a48956a90658504f4817f5bf8d920accd1d",
-        "f00edf13ea8186fdb8e0af9ed29221c6d291cbb1006b2c56775b1b59a54a3e87",
-        "14eac2048de16d10ddffd3f7bc5009516a319535ea2cd2cb432eedd2d458670e",
-        "dcd4c96258ab2983b1c032d66a0220b06b8c93cd23f8b3051979267bc95842b6",
-        "d4444e91f4e14d80e15cf38a3a2f957e16676ced297444cb716d5fc736b83007",
-        "03f1d18417433bee281b70734b78707dc4a2472c8506a4f5452e5b71886d204c",
-    ),
-    "phenotypes of diseases and phenotypes of traits": (
-        "fe759f982ff4a7a403d3bcedab41d7b51e16fdf967143c48ac2f983157342911",
-        "77f2627c378880ad8be866f98b729d4a945555dd88afc274cf16118ce6713db5",
-    ),
     "cohort": (
         "fc386b451add278c262e9bde9cbfcdfc3da3334e4b6716473886f152ced01ff6",
         "8cc8d00451e4591e6075b87738da28933b86b4dcb92a2840281becdb15d2ec48",
