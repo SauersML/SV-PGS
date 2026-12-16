@@ -13,6 +13,7 @@
         --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
     python -m benchmarks.prior_study.medium_svs exact --cohort <cohort/chr22> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
     python -m benchmarks.prior_study.medium_svs table --cohort <cohort/chr22> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
+        --beside full <folder of the default prior's fits> <commit> --beside full_all_tried <the same, repaired> <commit> \
         --out benchmarks/results/medium_svs
 
 ``table`` writes ``fits.tsv``, a row for each fit, and ``svs.tsv``, a row for each causal SV with the part of it that each score
@@ -55,6 +56,7 @@ PARTS = {
     "the exact posterior, the SVs' own prior given": (f"{UNDER}svs_given", FIT),
     "the exact posterior, learning SVs and others apart": ("exact_by_class", FIT),
     "the exact posterior, learning all together": ("exact_together", FIT),
+    "every weight of the default prior tried before a fit may end": ("full_all_tried", "full"),
 }
 """What is made right, and the two scores whose difference it is."""
 STRENGTHS = {"below 3": (0.0, 3.0), "3 to 10": (3.0, 10.0), "10 to 30": (10.0, 30.0), "3 to 30": (3.0, 30.0), "30 and above": (30.0, np.inf)}
@@ -148,29 +150,30 @@ def exact(args: argparse.Namespace) -> None:
 
 
 def measured(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
-    """The rows of ``fits.tsv`` and ``svs.tsv``, from every fit under ``--fits`` of these traits."""
+    """The rows of ``fits.tsv`` and ``svs.tsv``, from every fit under ``--fits`` and ``--beside``."""
     cohort, tagging = Cohort.open(args.cohort, "truth", args.people), np.load(args.tagging)
     everyone, predicted, fits, svs = np.ones(cohort.test.size, dtype=bool), tagging["predicted"], [], []
-    found = {path.parent: json.loads(path.read_text()) for path in sorted(args.fits.glob(f"*_truth_all_n{args.people}/*/result.json"))}
-    for name in sorted({folder.name for folder in found}, key=lambda name: (name.rsplit("_s", 1)[0], int(name.rsplit("_s", 1)[1]))):
+    found = [(path.parent, json.loads(path.read_text()), None, args.commit) for path in sorted(args.fits.glob(f"*_truth_all_n{args.people}/*/result.json"))]
+    found += [(path.parent, json.loads(path.read_text()), method, commit) for method, place, commit in args.beside for path in sorted(Path(place).glob("*/result.json"))]
+    for name in sorted({folder.name for folder, *_rest in found}, key=lambda name: (name.rsplit("_s", 1)[0], int(name.rsplit("_s", 1)[1]))):
         whole, seed = name.rsplit("_s", 1)
         scenario, heritability = whole.rsplit("_h", 1)
         same = {"scenario": scenario, "heritability": heritability, "seed": int(seed), "trained": "all", "people": args.people}
         trait = Trait(cohort, tagging["row"], predicted, predicted, everyone, whole, int(seed))
         rows = [{**same, "record": row, "people_x_h2": strength, "r2_from_snps": known, "weight": strength * (1.0 - known)}
                 for _scenario, _seed, scored, row, _kind, _frequency, strength, _share, known, _known_all in trait.in_groups if scored == "all"]
-        for folder, record in found.items():
+        for folder, record, method, commit in found:
             if folder.name != name:
                 continue
-            method, chains = record["arm"], record.get("chains_r2")
+            method, chains = method or record["arm"], record.get("chains_r2")
             fit = {**same, "records": record["records"], "variants": "all", "method": method, "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record.get("cores"),
-                   "commit": args.commit, "python": record.get("python"), "processor": record.get("processor"), "chains_differ_by": float(np.ptp(chains)) if chains else None,
-                   "untried": "; ".join(record.get("untried") or [])}
+                   "commit": commit, "python": record.get("python"), "processor": record.get("processor"), "chains_differ_by": float(np.ptp(chains)) if chains else None}
+            untried = "; ".join(record.get("untried") or [])
             if record.get("failed"):
-                fits.append({**fit, "scored": "all", "note": "ended without a score"})
+                fits.append({**fit, "scored": "all", "note": "ended without a score", "untried": untried})
                 continue
             fit["converged"] = "yes" if record["converged"] else "no"
-            fits.append({**fit, "scored": "all", "r2": float(record["r2"]), "slope": float(record["slope"])})
+            fits.append({**fit, "scored": "all", "r2": float(record["r2"]), "slope": float(record["slope"]), "untried": untried})
             fits += [{**fit, "scored": group, "r2": float(part["r2"]), "slope": float(part["slope"])} for group, part in record["ancestry"].items()]
             for row, held in zip(rows, trait.recovered(folder)[: len(rows)]):
                 row[method] = float(held)
@@ -233,7 +236,8 @@ def main() -> None:
     sampling.add_argument("--chains", type=int, default=2)
     sampling.add_argument("--workers", type=int, default=8)
     table.add_argument("--tagging", type=Path, required=True)
-    table.add_argument("--commit", required=True)
+    table.add_argument("--commit", required=True, help="of the fits under --fits")
+    table.add_argument("--beside", nargs=3, action="append", default=[], metavar=("METHOD", "FOLDER", "COMMIT"), help="fits of the same traits from elsewhere, and what to call them")
     table.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     if args.command == "exact":

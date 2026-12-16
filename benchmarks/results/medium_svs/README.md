@@ -28,7 +28,8 @@ records with 176 SVs (the set `wide` of `benchmarks/prior_study`).
 | `exact`, the best | the true one | exact |
 
 At the commit of these fits `one_density` stands for the package's default prior, `full`, too: on these traits both came out the same to five decimals
-in r2. The default prior has a density for each class of variant, but there it can end before it has tried them (`../prior_untried`).
+in r2. The default prior can give each class of variant its own density. In the default fits of these traits that converged, a plan was free to switch
+these on and left them off; the annotations were never tried (`../prior_untried`).
 
 ## How it will be read
 

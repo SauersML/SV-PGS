@@ -332,10 +332,12 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
     others = np.setdiff1d(np.arange(200), svs)
     known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
     np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
-    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out)])
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
+                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
     medium_svs.main()
     rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
-    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in scores for scored in ("all", "first", "second")}
+    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
+    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
     assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
 
 
