@@ -1,9 +1,12 @@
-"""Three small fits from the command line, compared with the predictions kept in ``golden_fits.json``.
+"""Small fits from the command line, compared with the predictions kept in ``golden_fits.json``.
 
 They guard changes of structure: a commit that only moves or rewrites code leaves every prediction where it was. A
 commit that means to change the numbers makes the file again and says why:
 
     uv run python -m tests.test_golden_fits
+
+A fit without a binary trait can run over the samples or over the summary band, and it takes the route it times as the
+faster one. Each case names its route, so that the clock does not choose what is compared.
 """
 
 from __future__ import annotations
@@ -13,10 +16,12 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
 import pytest
 
+from sv_pgs import stage2_wiring
 from sv_pgs.cli import main
 from sv_pgs.config import VariantClass
 from sv_pgs.copy_number import allele_count_decode
@@ -26,6 +31,8 @@ GOLDEN = Path(__file__).with_name("golden_fits.json")
 PREDICTIONS = ("genetic_mean", "genetic_variance", "predictive_mean", "predictive_variance")
 PEOPLE, TRAINING, RECORDS = 260, 200, 60
 CASES = ("quantitative", "binary", "annotated")
+SECONDS_PER_PASS = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}
+FITS = ("quantitative-samples", "quantitative-band", "binary-samples", "annotated-samples", "annotated-band")
 
 
 def _dosages(rng: np.random.Generator) -> np.ndarray:
@@ -93,26 +100,28 @@ def write_inputs(case: str, directory: Path) -> None:
     np.savez(directory / "people.npz", sample_indices=np.flatnonzero(~training), covariates=age[~training, None])
 
 
-def predictions(case: str, directory: Path) -> dict[str, list[float]]:
-    """The held-out people's predictions of one case, from ``sv-pgs fit`` and ``sv-pgs score``."""
+def predictions(fit: str, directory: Path) -> dict[str, list[float]]:
+    """The held-out people's predictions of one case on one route, from ``sv-pgs fit`` and ``sv-pgs score``."""
+    case, route = fit.split("-")
     write_inputs(case, directory)
     store, model, scores = (str(directory / name) for name in ("store", "model", "scores.npz"))
-    assert main(["fit", store, str(directory / "cohort.npz"), model]) == 0
+    with patch.object(stage2_wiring, "pass_costs", return_value=SECONDS_PER_PASS[route]):
+        assert main(["fit", store, str(directory / "cohort.npz"), model]) == 0
     assert main(["score", model, store, str(directory / "people.npz"), scores]) == 0
     with np.load(scores) as arrays:
         return {name: arrays[name][:, 0].tolist() for name in PREDICTIONS}
 
 
-@pytest.mark.parametrize("case", CASES)
-def test_the_fit_predicts_what_it_did(case: str, tmp_path: Path) -> None:
-    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))[case]
-    for name, values in predictions(case, tmp_path).items():
-        np.testing.assert_allclose(values, golden[name], rtol=1e-6, atol=1e-9, err_msg=f"{case}: {name}")
+@pytest.mark.parametrize("fit", FITS)
+def test_the_fit_predicts_what_it_did(fit: str, tmp_path: Path) -> None:
+    golden = json.loads(GOLDEN.read_text(encoding="utf-8"))[fit]
+    for name, values in predictions(fit, tmp_path).items():
+        np.testing.assert_allclose(values, golden[name], rtol=1e-6, atol=1e-9, err_msg=f"{fit}: {name}")
 
 
 if __name__ == "__main__":
     made = {}
-    for name in CASES:
+    for name in FITS:
         started = time.perf_counter()
         # The fit still maps the store's files here, and a network disk keeps a mapped file's folder.
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
