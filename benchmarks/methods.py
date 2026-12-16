@@ -230,7 +230,8 @@ def rivals() -> dict:
 def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> dict[str, np.ndarray]:
     """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
-    (kind, outcome, _), training = compare_commits.trait_of(cohort, trait), people["training"]
+    outcome, training = np.load(cohort / "traits.npz")[trait], people["training"]
+    kind = compare_commits.kind_of(outcome)
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
     outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR, False), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR, False), **rivals()}
@@ -270,9 +271,9 @@ def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root
     """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, and its scores."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="work.", dir=root))
     steps = {"store": commit.run("store", cohort, work, limit=limit), **{step: commit.run(step, cohort, work, trait, limit=limit) for step in ("fit", "score")}}
-    with np.load(work / "scores.npz") as scores:
-        return ({"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "steps": steps},
-                {name: values[:, 0] for name, values in scores.items() if values.ndim == 2})
+    people = int((~np.load(cohort / "people.npz")["training"]).sum())
+    return ({"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "steps": steps},
+            compare_commits.read_scores(work / "scores.npz", people))
 
 
 def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:

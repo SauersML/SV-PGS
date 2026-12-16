@@ -414,14 +414,15 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
     assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], [4], [5]]
 
 
-def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **arguments):
+def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, budget: ComputeBudget | None = None, **arguments):
     from sv_pgs.stage2_wiring import fit_models
 
     work_dir.mkdir(parents=True, exist_ok=True)
+    covariates = np.column_stack([np.ones(store.n_samples), covariate])
     return fit_models(
-        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
-        covariate_columns=np.ones((training.shape[1], 2), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=_budget(), work_dir=work_dir, seed=seed,
+        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates,
+        covariate_columns=np.ones((training.shape[1], covariates.shape[1]), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
+        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or _budget(), work_dir=work_dir, seed=seed,
         draw_count=16, **arguments,
     )
 
@@ -440,6 +441,74 @@ def _three_traits(root: Path):
     held_out = [np.arange(samples) >= samples * 4 // 5, np.arange(samples) < samples // 5]
     training = np.column_stack([~held_out[rows] for _trait in range(3) for rows in range(2)])
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
+
+
+def _founder_segments(root: Path):
+    """600 samples' hard calls at 400 records: haplotypes copied from six founders in segments of 10 to 30 records, one
+    allele in 20 flipped. With them two covariates and three traits on the genetic value of 40 records:
+    (store, covariates, targets [n, 3])."""
+    from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VariantTable, write_dosage_store
+
+    samples, variants, founders = 600, 400, 6
+    generator = np.random.default_rng(4)
+    frequency = generator.uniform(0.05, 0.5, size=variants)
+    founder_alleles = generator.random((founders, variants)) < frequency
+    ends = np.cumsum(generator.integers(10, 31, size=variants // 10 + 1))
+    cuts = [0, *ends[ends < variants].tolist(), variants]
+    founder = generator.integers(0, founders, size=2 * samples)
+    causal, effects = np.sort(generator.choice(variants, size=40, replace=False)), generator.standard_normal(40)
+    dosage = np.empty((samples, variants), dtype=np.uint8)
+    for first, last in zip(cuts, cuts[1:]):
+        switch = generator.random(2 * samples) < 0.5
+        founder = np.where(switch, generator.integers(0, founders, size=2 * samples), founder)
+        alleles = founder_alleles[:, first:last][founder]
+        flips = generator.integers(0, alleles.size, size=generator.binomial(alleles.size, 0.05))
+        alleles.flat[flips] = ~alleles.flat[flips]
+        dosage[:, first:last] = alleles[0::2].astype(np.uint8) + alleles[1::2]
+    genetic = (dosage[:, causal] - dosage[:, causal].mean(axis=0)) @ effects
+    genetic *= np.sqrt(0.5) / np.std(genetic)
+    covariates = generator.standard_normal((samples, 2))
+    first_trait = genetic + 0.2 * covariates[:, 0] + np.sqrt(0.5) * generator.standard_normal(samples)
+    generator = np.random.default_rng(samples)
+    targets = np.column_stack([
+        first_trait, 0.8 * genetic + 0.3 * covariates[:, 1] + 0.6 * generator.standard_normal(samples), -0.5 * genetic + 0.9 * generator.standard_normal(samples),
+    ])
+    codes = (CODES_PER_DOSAGE * dosage).T.copy()
+    wide, ids = codes.astype(np.uint64), [f"v{row}".encode() for row in range(variants)]
+    positions = np.arange(1, variants + 1, dtype=np.int64) * 100
+    table = VariantTable(
+        chromosome=np.ones(variants, dtype=np.int8), position=positions, genetic_position_cm=positions / 1e6, ref_length=np.ones(variants, dtype=np.int32),
+        alt_length=np.ones(variants, dtype=np.int32), variant_class=np.zeros(variants, dtype=np.uint8), codes_per_unit=np.full(variants, CODES_PER_DOSAGE, dtype=np.uint8),
+        value_origin=np.zeros(variants, dtype=np.int64), group_first=np.arange(variants, dtype=np.int64), sum_code=wide.sum(axis=1), sum_code2=(wide * wide).sum(axis=1),
+        annotations={}, annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]).astype(np.int64),
+    )
+    write_dosage_store(root, samples, table, [codes], codec="raw")
+    return DosageStore.open(root), covariates, targets
+
+
+@pytest.mark.slow
+def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An earlier line search went round between two states here in some runs and ended in others; it did so with all of a
+    machine's threads. Fits that end needed up to 9 plans a model, that one was at 42 when it was stopped."""
+    from sv_pgs import scale_mixture_ep, stage2_wiring
+    from sv_pgs.compute_budget import detect_compute_budget
+
+    plans = []
+    engine_log = scale_mixture_ep.log
+
+    def counted(message: str) -> None:
+        engine_log(message)
+        if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
+            plans.append(int(found.group(1)))
+            assert plans[-1] <= 20, "the outer loop does not end"
+
+    monkeypatch.setattr(scale_mixture_ep, "log", counted)
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariates, targets = _founder_segments(tmp_path / "store")
+    training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
+    budget = dataclasses.replace(_budget(), cpu_threads=detect_compute_budget().cpu_threads)
+    fitted = _fitted_group(store, covariates, targets, training, tmp_path / "work", 4, budget)
+    assert plans and all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
 
 
 def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:

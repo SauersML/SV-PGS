@@ -9,11 +9,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from benchmarks.stage0_bench import write_store
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
+from tests.test_dosage_store import _write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
 _SAMPLES = 70
@@ -23,7 +23,8 @@ _SAMPLES = 70
 def store_and_codes(tmp_path: Path):
     generator = np.random.default_rng(29)
     codes = {name: generator.integers(0, 255, size=(count, _SAMPLES), dtype=np.uint8) for name, count in _COUNTS.items()}
-    write_store(tmp_path / "store", {name: (lambda start, stop, name=name: codes[name][start:stop]) for name in codes}, _COUNTS, _SAMPLES)
+    milli = {name: np.rint(values / 127.0 * 1000.0).astype(np.int64) for name, values in codes.items()}
+    _write_store(tmp_path / "store", [{name: values[:, half] for name, values in milli.items()} for half in (slice(35), slice(35, _SAMPLES))], "zstd")
     with DosageStore.open(tmp_path / "store") as store:
         yield store, np.concatenate(list(codes.values()))
 

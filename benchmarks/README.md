@@ -1,0 +1,26 @@
+# Benchmarks
+
+Nothing here is needed to use the package. Run a benchmark from a checkout, as `uv run python -m benchmarks.NAME`; its
+docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
+`uv run --with msprime` for the simulated cohorts.
+
+| Question | Where | Data |
+|---|---|---|
+| Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
+| Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
+| How accurate is SV-PGS beside LDpred2-auto and SBayesRC where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
+| Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
+| How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
+| Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
+| Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
+| Is the fit as accurate as stored earlier fits on small polygenic and sparse traits? | `polygenic_traits.py` | simulated |
+| Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
+
+**In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
+against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
+and says where the plan can be read and which two hashes cannot be checked here.
+
+**In `bench_real/`**, `SV_GAIN_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis plans. Each says when it was
+written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
+`fastpgs_meta.py` carry them out. The `aou_*` files fit the other methods on the same people as a run. Only aggregates leave
+the workspace.

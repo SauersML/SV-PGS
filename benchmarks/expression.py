@@ -32,7 +32,6 @@ import pandas as pd
 from benchmarks.contest import records_of, write_cohort
 from benchmarks.prior_study.cohort import annotate, read_region
 from benchmarks.prior_study.traits import study_table
-from benchmarks.seeds import seed_from_name
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 WINDOW = 1_000_000  # bases on either side of a transcription start: MAGE's and GTEx's own mapping window
@@ -43,6 +42,11 @@ MISLABELLED = {"SRR19762653": "NA11919"}  # MAGE's README, 27 March 2026: this l
 def set_aside(gene: str) -> bool:
     """Whether a gene is left out. The text below is no path: another one would choose other genes."""
     return int(hashlib.sha256(f"bench-real/confirm/{gene}".encode()).hexdigest(), 16) % 4 == 0
+
+
+def seed_from_name(name: str) -> int:
+    """A seed that is a function of the whole name, the same in every process."""
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "little")
 
 
 def fifths(family: np.ndarray, superpopulation: np.ndarray) -> np.ndarray:

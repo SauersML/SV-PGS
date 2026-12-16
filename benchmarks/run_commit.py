@@ -1,8 +1,8 @@
 """One step of SV-PGS on a simulated cohort (``benchmarks/simulate.py``), by the package that is first on the path.
 
-    python run_commit.py store COHORT WORK          write the dosage store
-    python run_commit.py fit   COHORT WORK TRAIT    sv-pgs fit
-    python run_commit.py score COHORT WORK TRAIT    sv-pgs score on the test people
+    python run_commit.py store COHORT WORK                 write the dosage store
+    python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; a quantitative one over the samples or the band
+    python run_commit.py score COHORT WORK TRAIT           sv-pgs score on the test people
 
 ``benchmarks/compare_commits.py`` runs these as separate processes so that each has its own time and peak memory. It
 takes this file from the commit it measures. Whoever changes the store's or the command line's interface changes this
@@ -18,12 +18,7 @@ import numpy as np
 def store(cohort: Path, work: Path) -> None:
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
-    from sv_pgs.dosage_store import (
-        VARIANT_CLASSES,
-        VariantTable,
-        code_sums,
-        write_dosage_store,
-    )
+    from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, write_dosage_store
     from sv_pgs.store_converter import overlap_group_first
 
     codes, records = np.load(cohort / "codes.npy", mmap_mode="r"), dict(np.load(cohort / "records.npz"))
@@ -48,22 +43,33 @@ def store(cohort: Path, work: Path) -> None:
         ref_length=records["ref_length"].astype(np.int32), alt_length=records["alt_length"].astype(np.int32), variant_class=legend[records["kind"]],
         codes_per_unit=codes_per_unit, value_origin=value_origin, group_first=groups,
         sum_code=np.concatenate([part[0] for part in sums]), sum_code2=np.concatenate([part[1] for part in sums]),
-        annotations={"quality": records["quality"], "sv_length": records["sv_length"].astype(float), **{str(name): records[str(name)] for name in records["annotation_names"]}},
+        annotations={"quality": records["quality"], "sv_length": records["sv_length"].astype(float),
+                     **{str(name): records[str(name)] for name in records.get("annotation_names", ("log_tss_distance", "in_gene", "in_exon"))}},
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
     write_dosage_store(work / "store", people, table, (np.asarray(codes[block]) for block in blocks), codec="zstd")
 
 
-def fit(cohort: Path, work: Path, trait: str) -> None:
+PASS_COSTS = {"samples": (0.0, float("inf")), "band": (float("inf"), 0.0)}
+"""A fit takes the route whose pass costs less: these costs, over the samples and over the band, settle it."""
+
+
+def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
+    from sv_pgs import stage2_wiring
     from sv_pgs.cli import main
 
+    if route != "free":
+        costs = PASS_COSTS[route]
+        inspect.signature(stage2_wiring.pass_costs).bind(None, None, None)  # an error where the engine asks otherwise
+        stage2_wiring.pass_costs = lambda band, source, array_module: costs
+
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
-    count, covariates, binary = people["training"].size, people["covariates"], np.isin(traits[trait], (0, 1)).all()
+    count, covariates = people["training"].size, people["covariates"]
     np.savez(
         work / "cohort.npz", research_ids=np.array([f"person{person}" for person in range(count)]), store_columns=np.arange(count),
         covariates=covariates, covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
         targets=np.where(people["training"], traits[trait], 0.0)[:, None], training=people["training"][:, None],
-        model_names=np.array([trait]), trait_types=np.array(["binary" if binary else "quantitative"]),
+        model_names=np.array([trait]), trait_types=np.array(["binary" if np.isin(traits[trait], (0, 1)).all() else "quantitative"]),
     )
     sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
 

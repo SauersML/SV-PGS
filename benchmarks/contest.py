@@ -19,6 +19,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
+import sys
 import tempfile
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +33,6 @@ import numpy as np
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods
-from benchmarks.simulate import SIZES, simulate
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
@@ -93,7 +94,7 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
         try:
             measured, scores = methods.svpgs(commit, trait, cohort, Path(scratch), limit) if commit else methods.run_method(name, trait, cohort, Path(scratch), cores, limit)
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             result["failed"] = str(error)
         else:
             np.savez(target.with_suffix(".npz"), **scores)
@@ -113,7 +114,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
             for name in traits.files:
                 if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns):
                     chosen.append((cohort, name))
-                    kinds.add("binary" if np.isin(traits[name], (0, 1)).all() else "quantitative")
+                    kinds.add(compare_commits.kind_of(traits[name]))
     if not chosen:
         raise SystemExit(f"no trait matches {' '.join(patterns)}")
     if not final and (kept := {name for _, name in chosen if name.rpartition("_s")[2] in FINAL_SEEDS}):
@@ -126,7 +127,8 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
         if "svpgs" in names:  # its first fits compile the kernels; their time is printed and not counted
             ours = compare_commits.Commit(commit, Path(scratch))
             ours.environment["OPENBLAS_NUM_THREADS"] = "1"  # its own threads and BLAS's together make a small fit several times slower
-            simulate(SIZES["tiny"], 0, Path(scratch) / "tiny")
+            # In a process of its own: a fit's measured peak starts from this process's.
+            subprocess.run([sys.executable, "-m", "benchmarks.simulate", "tiny", "0", str(Path(scratch) / "tiny")], check=True, cwd=compare_commits.REPOSITORY)
             for trait in sorted(kinds):
                 seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
                 print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
