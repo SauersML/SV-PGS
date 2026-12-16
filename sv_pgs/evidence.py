@@ -224,7 +224,7 @@ def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, draw_count:
 
     To second order C = 1/4 sum_(i != j) v_i P_i v_j P_j r_ij^2, so leaving out a share s of the r^2 leaves out s C. The evidence's
     curvature in the log prior variance is at least 2 C (1 - vP)^2 and C's slope 2 C (1 - vP): the learned prior then loses at most
-    s^2 C nats.
+    s^2 C nats. Real LD loses less: with .29 of it left out, 5,000 people's C of 18.7 nats lost .024 of itself.
 
     One factorization of all windows of 2 w effects takes 4/3 (2 w)^3 p / w operations, one product of the n p genotypes with r
     columns and back 4 n p r: the same at w = sqrt(3 n r / 8). Parts narrower than that at r = 1 save nothing. None is wider than it

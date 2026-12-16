@@ -5,12 +5,31 @@ from __future__ import annotations
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from sv_pgs.binary_likelihood import BernoulliSites, covariate_evidence
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
+from sv_pgs.full_data_fit import DivisorSearch, _FullDataMeanField, moment_starts
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
+
+
+@pytest.mark.parametrize(("gap", "start", "end"), [
+    # The gap grows from the start to 510, as at a start where ELBO + C is convex in log sigma^2, and then falls to 0.
+    (lambda held: 20.0 * np.sin(np.pi * (held - 480.0) / 60.0), 481.0, 540.0),
+    # The full step lands three times as far on the other side.
+    (lambda held: -4.0 * (held - 540.0), 530.0, 540.0),
+    # The fixed point jumps to another solution at 520: no divisor there is its own, and the search ends at the jump.
+    (lambda held: 6.0 if held < 520.0 else -9.0, 500.0, 520.0),
+])
+def test_the_noises_divisor_is_found_where_its_gap_grows_or_turns(gap, start: float, end: float) -> None:
+    search, held, tolerance = DivisorSearch(), start, 1e-8
+    for _step in range(100):
+        following, gain = search.following(held, held + gap(held))
+        if gain <= tolerance:
+            break
+        held = following
+    assert gain <= tolerance and abs(held - end) < 0.01
 
 
 def test_the_oracle_reports_the_slope_and_the_curvature_of_the_corrected_elbo(tmp_path: Path) -> None:

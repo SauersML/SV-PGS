@@ -690,6 +690,31 @@ class _ModelState:
         return sum(int(getattr(self, name).nbytes) for name in _MODEL_STATE_ARRAYS)
 
 
+@dataclass
+class DivisorSearch:
+    """The search for the noise divisor h at which ELBO + C is stationary in sigma^2: h = g, g = ``wanted`` being n' less twice C's
+    slope in log sigma^2 at h's own fixed point.
+
+    There the slope of ELBO + C in log sigma^2 is (h - g) / 2, and a larger h means a smaller sigma^2, so a step from h to g climbs. The gap
+    g - h may grow on the way, where the sum is convex. Once a step has passed the maximum, a divisor on each side of it is known, and a
+    step that would leave them goes to where the line through their gaps is 0."""
+
+    below: tuple[float, float] | None = None
+    above: tuple[float, float] | None = None
+
+    def following(self, held: float, wanted: float) -> tuple[float, float]:
+        """The next divisor, and what the step there gains in nats where the slope falls evenly to 0 over it."""
+        gap = wanted - held
+        if gap > 0.0:
+            self.below = held, gap
+        else:
+            self.above = held, gap
+        if self.below is not None and self.above is not None and not self.below[0] < wanted < self.above[0]:
+            (low, up), (high, down) = self.below, self.above
+            wanted = low + (high - low) * up / (up - down)
+        return wanted, 0.25 * abs(gap * (wanted - held)) / held
+
+
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual")
 # The oracle's own live arrays per model beyond a model state's: over the members, the sites' precision
 # and the metric's column squares (per member, per group, and the training mask's); over the samples, the metric's
@@ -1723,12 +1748,12 @@ class _FullDataMeanField:
         return [None if model in ended or model in refused else self._held[model][2] for model in range(self.model_count)]
 
     def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> set[int]:
-        """The noise's divisor, or where a binary model's sites are built, and the fixed point solved in turn, until what the
-        last change can gain is within ``_first_order_tolerance``: for the divisor 1/4 n' (dn / n)^2 nats, half the curvature n / 2 of the
-        evidence in log sigma^2 times (dn / n)^2, for the sites their own bound (``BernoulliSites.updated``). A change that does not
-        shrink has no such end. Returns the models refused, for that or because C's slope, a response, has no solution there
-        (``_unanswered``); the others settle without them."""
-        change = np.full(self.model_count, np.inf)
+        """The noise's divisor (``DivisorSearch``), or where a binary model's sites are built, and the fixed point solved in turn, until
+        what the next change can gain is within ``_first_order_tolerance`` (for the sites their own bound, ``BernoulliSites.updated``).
+        The sites have no end where a change gains more than the last one did and the objective has not risen. Returns the models refused,
+        for that or because C's slope, a response, has no solution there (``_unanswered``); the others settle without them."""
+        searches = {model: DivisorSearch() for model in solving}
+        last = {model: (np.inf, -np.inf) for model in solving}
         asked, refused = list(solving), set()
 
         def refuse(model: int, error: BaseException) -> None:
@@ -1745,19 +1770,17 @@ class _FullDataMeanField:
                 following, _correction, gain = replace(model_sites, beyond=self._beyond(model, *moments)).updated(*moments)
                 if gain <= self._first_order_tolerance:
                     return True
-                if not gain < change[model]:
+                if not (gain < last[model][0] or float(self.elbo[model]) > last[model][1]):
                     raise FloatingPointError(f"model {model}: the sites do not settle on the objective with C")
-                change[model] = gain
+                last[model] = gain, float(self.elbo[model])
                 self._reweight(model, following)
                 return False
-            if not wanted > 0.0:
-                raise FloatingPointError(f"model {model}: ELBO + C has no maximum in the noise here")
-            if 0.5 * (0.5 * held) * ((wanted - held) / held) ** 2 <= self._first_order_tolerance:
+            following, gain = searches[model].following(held, wanted)
+            if gain <= self._first_order_tolerance:
                 return True
-            if not abs(wanted - held) < change[model]:
-                raise FloatingPointError(f"model {model}: the noise's divisor does not settle on ELBO + C")
-            change[model] = abs(wanted - held)
-            self.noise_dimension[model] = wanted
+            if not following > 0.0:
+                raise FloatingPointError(f"model {model}: ELBO + C has no maximum in the noise here")
+            self.noise_dimension[model] = following
             return False
 
         while asked:
