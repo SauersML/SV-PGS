@@ -129,18 +129,10 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
 
 
 _FLAT_REASON = (
-    "open engine work (lead, 2026-09-21): at these weights the search ends with a block's weight far down its range "
+    "not solved yet: at these weights the search ends with a block's weight far down its range "
     "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
     "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
     "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
-_FOLD_REASON = (
-    "two-sided stationarity certificate cannot certify a maximum at its basin's fold boundary: the rho-search can "
-    "stop where the base's inner basin ends within 1e-5 in rho and the neighbouring basin lies inside the sides' "
-    "certified errors, and which way rounding falls follows BLAS threads and kernel. Removed by lane/engine-stationarity "
-    "(a boundary-aware certificate with curvature certified over the step)."
 )
 
 
@@ -1046,8 +1038,7 @@ def test_the_moment_start_splits_the_phenotypic_variance_and_tracks_the_heritabi
 
 def test_the_correction_slopes_are_the_corrected_evidences_own():
     # The corrections' slopes must be those of V's corrections as V computes them at every rho (x re-maximized, the
-    # standardized directions re-derived), not of held directions: on this case holding them gave +0.25 where V's own
-    # slope was +0.04 [sim-only]. The central difference of V's correction part, with x re-solved, is the reference.
+    # standardized directions re-derived), not of held directions, whose slope is six times too large here. The central difference of V's correction part, with x re-solved, is the reference.
     prior, cavity = _annotated_problem(101)
     weights, evidence, interior = _ascended(prior, cavity)
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
@@ -1099,11 +1090,9 @@ def _ascended(prior, cavity):
     return weights, evidence, (weights > lower) & (weights < upper)
 
 
-# Seeds 101 and 303 certify since the lambda = infinity start with releases at the range's centre (lead, 2026-09-21).
 @pytest.mark.parametrize("seed", (101, pytest.param(202, marks=pytest.mark.xfail(strict=True, reason=_FLAT_REASON)), 303))
 def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
-    # verify-engine finding 3: the old check's 1/2 (|c| + E)^2 / s used an upper bound on |V''| and so understated the
-    # gain (0.0245 claimed where V rose 0.0645 within one unit of rho, seed 303). At the point hyper_step certifies,
+    # 1/2 (|c| + E)^2 / s with an upper bound on |V''| understates the gain. At the point hyper_step certifies,
     # the best certified V over a neighbourhood of its interior weights must stay within the claimed remaining gain,
     # up to the two sides' certified tolerances. (The claim is a Newton decrement on the local model, so it is tested
     # where it certifies, not along the way.)
@@ -1383,8 +1372,7 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 
 
 def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_progress_budget(monkeypatch):
-    """A walk outside every basin (no state the loop reaches has a certified value: the whole-genome arms' plans at
-    "gain nan, state error inf" [real]) has no ending of its own until x halves to double precision: the no-progress
+    """A walk outside every basin (no state the loop reaches has a certified value) has no ending of its own until x halves to double precision: the no-progress
     budget ends it after ``EB_STALL_TRIALS`` trials, uncertified where it stands, with the reason as its certificate's
     refusal and the oracle at the point it returns."""
     # Normal means, whose exact fixed point is the tilted law itself; no state is certified. Each fixed point's moves
@@ -2487,6 +2475,102 @@ def test_a_walk_that_never_held_a_certified_state_ascends_until_its_budget(monke
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 
 
+@pytest.mark.parametrize("fall", [3.0, 0.6 * _EVIDENCE_TOLERANCE], ids=["one long fall", "many small falls"])
+def test_a_walk_of_inner_steps_does_not_end_below_its_start(monkeypatch, fall):
+    """E - P is sin(2 pi x) - fall x along the first coefficient and every Newton step from a whole x is one period: E
+    rises at both ends of the step, so the trapezoid rule of the two gradients calls it an ascent, and falls by ``fall``
+    between them. The oracle gives E's value, which says so: at once where the fall is above the tolerance, and at the
+    second step where only the walk's sum is. The walk shortens its step then and finds the maximum of the period."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size = start.coefficients.size
+    first = np.eye(size)[0]
+
+    def place(coefficients) -> float:
+        return float(coefficients[0] - start.coefficients[0])
+
+    def evidence(x: float) -> float:
+        return float(np.sin(2.0 * np.pi * x) - fall * x)
+
+    def gradient(coefficients) -> np.ndarray:
+        return (2.0 * np.pi * np.cos(2.0 * np.pi * place(coefficients)) - fall) * first
+
+    def fixed_points(hyperparameters):
+        coefficients = hyperparameters[0].coefficients
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: np.inf, effective_effects=0.0,
+            evidence_offset=evidence(place(coefficients)) - _data_value(prior, coefficients, cavity, _WORKING_BYTES),
+        )]
+
+    def no_hyper_step(*arguments, **keywords):
+        raise FloatingPointError("no certified maximum in the test")
+
+    def newton(view, weights, coefficients, *arguments):
+        slope, curvature = gradient(coefficients), 2.0 * np.pi - fall
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=curvature * np.eye(size),
+            eigenvectors=np.eye(size), eigenvalues=np.full(size, curvature), definite=True, decrement=0.5 * float(slope @ slope) / curvature,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: None)
+    monkeypatch.setattr(engine, "hyper_step", no_hyper_step)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda view, weights, coefficients, *arguments: gradient(coefficients))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.iterations >= 1
+    assert evidence(place(fit.hyperparameters.coefficients)) > evidence(0.0)
+
+
+def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_variants(monkeypatch):
+    """One effect of five standard errors among 150 independent variants, from a start a tenth as wide as the estimates.
+    Judged by the two ends' gradients alone, x took a step of length 165 that lost 4.06 nats, more than the start is
+    below the maximum, and the fit had to climb back."""
+    count = 150
+    rng = np.random.default_rng([count, 1, 50, 6])
+    precision = rng.uniform(100.0, 800.0, count)
+    effect = np.zeros(count)
+    effect[0] = 5.0 * rng.choice([-1.0, 1.0], 1)[0] / np.sqrt(precision[0])
+    cavity = Cavity(precision=precision, shift=precision * effect + np.sqrt(precision) * rng.standard_normal(count))
+    offset = np.zeros(count)
+    nodes, floor, top = derived_lattice(cavity.precision, cavity.shift, offset, _LATTICE_TOLERANCE)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, dtype=np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=floor, top=top,
+    )
+    start = initial_hyperparameters(prior, 0.1 * float(np.mean(np.square(cavity.shift / cavity.precision))))
+    still = GaussianPosterior(cavity_response=lambda mean, second, tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+    ends, rises = [], []
+
+    def fixed_points(hyperparameters):
+        moments = tilted_moments(prior, hyperparameters[0], cavity, _WORKING_BYTES)
+        return [FixedPoint(
+            cavity=cavity, posterior=still, mean=moments.mean,
+            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+            effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
+        )]
+
+    def evidence(hyperparameters) -> float:
+        finite = np.where(np.isfinite(hyperparameters.log_smoothing), hyperparameters.log_smoothing, -np.inf)
+        value = _data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+        return value - _penalty_value(prior, finite, hyperparameters.coefficients)[0]
+
+    def trial(newton, step, plain=engine._trial):
+        ends[:] = plain(newton, np.zeros_like(step)), plain(newton, step)
+        return ends[1]
+
+    def log(line):
+        if "inner step accepted" in line:
+            rises.append(evidence(ends[1]) - evidence(ends[0]))
+
+    monkeypatch.setattr(engine, "_trial", trial)
+    monkeypatch.setattr(engine, "log", log)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified, fit.refusal
+    assert rises and min(rises) >= -_EVIDENCE_TOLERANCE, rises
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integrals(monkeypatch, step):
     from types import SimpleNamespace
@@ -2663,9 +2747,8 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
 
 
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):
-    """aou-m3f-y1 [real]: a release stood at a fixed point with no certified value, and its polish accepted six steps
-    of "decrement inf indefinite, gain nan, state error inf" on the mode objective's own ratio while the radius grew
-    from 0.332 to 130, until a trial's dual solve did not fit. Here a polished state's plan frees block 0, V has no
+    """Without a certified value a polish must not take steps on the mode objective's own ratio: its radius would grow
+    until a trial's dual solve no longer fits. Here a polished state's plan frees block 0, V has no
     certified value anywhere with it free, and B + S is indefinite there: every step of the release's polish is
     refused, its radius shrinks at every refusal, and the fit ends at the state the release left."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
