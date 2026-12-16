@@ -224,6 +224,17 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
+def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
+    start = arms.MixtureHyperparameters(coefficients=np.array([0.5, -0.5]), log_smoothing=np.zeros(1))
+
+    def oracle(hyperparameters):
+        return [object() for _model in hyperparameters]
+
+    oracle.elbo = [-1.0]
+    (fit,) = arms.best_gaussian(None, [start], oracle, 1 << 20, 0.01, [])
+    assert fit.hyperparameters is start and fit.certified
+
+
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     import weakref
     from types import SimpleNamespace
