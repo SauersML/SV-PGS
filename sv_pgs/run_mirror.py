@@ -567,7 +567,7 @@ def _push_partial(remote: Remote, partial: Path, step: str) -> None:
         def with_origin(raw: bytes) -> bytes:
             # A model may be adopted by another run, so its record carries the key of its fit and its files' sizes.
             model = json.loads(raw)
-            if model.get("fit_key", key.decode()) != key.decode():
+            if model.get("fit_key") != key.decode():
                 raise ValueError(f"{partial / record} belongs to a different fit key; it cannot be merged into {partial.name}.")
             root = record.removesuffix(".json")
             model.update(fit_key=key.decode(), model_files={file.removeprefix(f"{root}/"): (partial / file).stat().st_size for file in files})

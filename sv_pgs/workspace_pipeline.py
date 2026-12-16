@@ -1275,7 +1275,7 @@ class _Cohort:
     trait_types: tuple[TraitType, ...]
     ancestry: tuple[str, ...]
     half: tuple[str, ...]
-    calibration: BoolArray | None = None
+    calibration: BoolArray
 
     @property
     def fit_rows(self) -> BoolArray:
@@ -1302,7 +1302,7 @@ def _fit_cohort(run: _Run) -> _Cohort:
     named = {name: arrays[name] for name in arrays.files if name != "research_ids"}
     names = {name: tuple(values) for name, values in json.loads((directory / "cohort.json").read_text(encoding="utf-8")).items()}
     names["trait_types"] = tuple(map(TraitType, names["trait_types"]))
-    return _Cohort(research_ids=tuple(arrays["research_ids"].tolist()), **({"calibration": np.zeros_like(named["training"])} | named), **names)
+    return _Cohort(research_ids=tuple(arrays["research_ids"].tolist()), **named, **names)
 
 
 _read_cohort = _fit_cohort
@@ -3197,8 +3197,8 @@ def _checked_records(run: _Run, directory: Path, cohort: _Cohort, key: str, prob
         if 0 < len(absent) < len(names) and not (directory / "work" / arm).is_dir():
             raise ValueError(f"incomplete {arm} model transfer: missing traits {sorted(absent)}; restore them before finalizing.")
         for name, record in records[arm].items():
-            if record.get("fit_key", key) != key:
-                raise ValueError(f"the record of model {root / name} belongs to a different fit key.")
+            if record.get("fit_key") != key or "offset_digests" not in record:
+                raise ValueError(f"the record of model {root / name} is not of this fit; restore its own, or fit again with --refit.")
             if not (root / name).is_dir():
                 raise ValueError(f"model record {root / name}.json has no model directory; restore it before finalizing.")
             for file, size in record.get("model_files", {}).items():
@@ -3206,20 +3206,14 @@ def _checked_records(run: _Run, directory: Path, cohort: _Cohort, key: str, prob
                 if not path.resolve().is_relative_to((root / name).resolve()) or not path.is_file() or path.stat().st_size != size:
                     raise ValueError(f"incomplete model transfer at {root / name}: missing or truncated {file}.")
     every = [record for by_trait in records.values() for record in by_trait.values()]
-    known = [record["offset_digests"] for record in every if "offset_digests" in record]
-    if any(offsets != known[0] for offsets in known):
+    if any(record["offset_digests"] != every[0]["offset_digests"] for record in every):
         raise ValueError("the fit's model records disagree on the arms' record offsets; the arms were fitted on other stores or filters.")
-    if every and not known:
-        if run.finish:
-            raise ValueError("the fit's model records carry no arm offsets, and a finishing run reads no store to find them.")
-        with DosageStore.open(_final_store(run)) as store:
-            known = [_offset_digests(store, _fitted_reliability(run, store))]
     for arm, by_trait in records.items():
         for name, record in by_trait.items():
             trait, folder = names.index(name), directory / "models" / arm / name
             if sorted(record["models"]) != sorted(cohort.model_names[model] for model in cohort.trait_models(trait)):
                 raise ValueError(f"model record {folder}.json names different models from its trait's.")
-            by_trait[name] = _recorded_model(run, cohort, arm, trait, folder, {**record, "fit_key": key}, problem, known[0])
+            by_trait[name] = _recorded_model(run, cohort, arm, trait, folder, record, problem, record["offset_digests"])
     return records
 
 
@@ -5068,7 +5062,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     cohort = _fit_cohort(run)
     scores = _read_scores(run)
     quarantined = run.summary("score")["quarantined"]
-    uncertified = run.summary("score").get("uncertified", {})
+    uncertified = run.summary("score")["uncertified"]
     readings = [_Reading.of(cohort, scores, trait) for trait in range(len(cohort.trait_names))]
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
     rows = [_trait_rows(run, cohort, trait, readings[trait], "no" if cohort.trait_names[trait] in uncertified else "yes") for trait in reported]

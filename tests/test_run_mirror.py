@@ -76,7 +76,7 @@ def _run(root: Path) -> Path:
     _write(partial / "work" / "with_sv" / "checkpoints" / "k" / ".model1.npz.tmp.npz", b"half")
     _write(partial / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
     _write(partial / "models" / "snv_indel" / "asthma" / "model.pickle", b"model")
-    _write(partial / "models" / "snv_indel" / "asthma.json", "{}")
+    _write(partial / "models" / "snv_indel" / "asthma.json", '{"fit_key": "fitkey"}')
     _write(partial / "models" / "snv_indel" / "gout" / "model.pickle", b"unrecorded")
     _unit(root, "with_sv", "stage0")
     kept = RestartStore(root / "restart" / "with_sv").mutable("checkpoints", "key", group=REQUEST, named=facts({"inputs": "checkpoint"}))

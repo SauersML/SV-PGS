@@ -2409,9 +2409,8 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
         run_pipeline(unfinished, unpredicting, BUDGET, finish=True)
 
 
-def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stops_a_finishing_fit(fitting) -> None:
-    """The arms' expected record offsets travel in their records, read once from the store by each arm's run: records
-    that disagree stop the fit, and a finishing run, which reads no store, stops at a record without them."""
+def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stops_the_fit(fitting) -> None:
+    """The arms' expected record offsets travel in their records, read once from the store by each arm's run."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)
@@ -2432,7 +2431,7 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stop
     for record, content in zip(records, contents):
         content.pop("offset_digests")
         record.write_text(json.dumps(content))
-    with pytest.raises(ValueError, match="no arm offsets"):
+    with pytest.raises(ValueError, match="is not of this fit"):
         run_pipeline(config, bindings, BUDGET, finish=True)
 
 
@@ -2551,14 +2550,13 @@ def test_saved_provenance_rejects_an_arm_or_training_problem_swap(fitting, damag
     assert not resumed.fit_calls
 
 
-def test_unbound_records_are_checked_and_their_verdicts_come_from_the_model(workspace) -> None:
+def test_a_record_s_verdict_comes_from_its_model(workspace) -> None:
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
     root = config.run_directory / "fit.partial" / "models" / ARMS[0]
     for record in root.glob("*.json"):
         content = json.loads(record.read_text())
-        content.pop("fit_key")
         content.pop("acceptance")
         record.write_text(json.dumps(content))
     recorder = _Recorder()
@@ -3279,7 +3277,7 @@ def _baseline_cohort(rows: int = 60) -> workspace_pipeline._Cohort:
         families=np.arange(rows, dtype=np.int64), training=observed & (folds[:, None] != model_folds[None, :]),
         held_out=observed & (folds[:, None] == model_folds[None, :]), model_traits=model_traits, model_folds=model_folds,
         model_names=tuple(f"{trait}/{fold}" for trait in ("t0", "t1") for fold in ("fold0", "fold1", "all")), trait_names=("t0", "t1"),
-        trait_types=(TraitType.QUANTITATIVE,) * 2, ancestry=("eur",) * rows, half=("A",) * rows,
+        trait_types=(TraitType.QUANTITATIVE,) * 2, ancestry=("eur",) * rows, half=("A",) * rows, calibration=np.zeros_like(observed),
     )
 
 
