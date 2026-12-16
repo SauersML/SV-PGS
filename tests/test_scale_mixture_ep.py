@@ -1395,13 +1395,14 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
+def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0)):
     """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place, the
     blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
     moves to and the gain it promises. V is
-    ``value`` of the hyperparameters, None where they have no fixed point, known without error, and x is at its maximum
-    everywhere. ``moves`` are how far the second solve, the third and so on move q's mean, the last of them every later one
-    as well. Returns the start, the fit and the hyperparameters solved in turn."""
+    ``value`` of the hyperparameters, None where they have no fixed point, known to x's decrement. ``climb`` gives that
+    decrement and the curvature of x's objective after so many solves: x is at its maximum everywhere unless it says otherwise.
+    ``moves`` are how far a second solve moves q's mean from the first solve's, the second's and so on, the last of them from
+    every later one's as well. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
     size, solved = start.coefficients.size, []
@@ -1416,9 +1417,10 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
         )]
 
     def outer_state(_prior, hyperparameters, *arguments):
+        decrement, _curvature = climb(len(solved))
         return engine._State(
             value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
-            error=0.0, decrement=0.0, offset=0.0,
+            error=decrement, decrement=decrement, offset=0.0,
         )
 
     def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, one_release, **options):
@@ -1429,15 +1431,17 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
         )
 
     def newton(view, weights, coefficients, *arguments):
+        decrement, curvature = climb(len(solved))
         return engine._NewtonB(
-            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size),
-            total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.full(size, np.sqrt(2.0 * decrement * curvature / size)),
+            total=curvature * np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.full(size, curvature), definite=True, decrement=decrement,
         )
 
     monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
     monkeypatch.setattr(engine, "_outer_state", outer_state)
     monkeypatch.setattr(engine, "hyper_step", planned)
     monkeypatch.setattr(engine, "_newton_b", newton)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     return start, fit, solved
 
@@ -1474,6 +1478,17 @@ def test_a_place_that_was_not_at_its_fixed_point_is_solved_further(monkeypatch, 
     start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), moves)
     assert all(np.array_equal(asked.coefficients, start.coefficients) for asked in solved)
     assert fit.certified == certified and len(solved) == (len(moves) + 1 if certified else 4)
+
+
+def test_a_place_solved_further_is_polished_again(monkeypatch):
+    """x has half a nat left where the fit starts, but its curvature is so steep that no step can be resolved, so the place
+    counts as polished. A second solve moves q and leaves x half a nat short on an ordinary slope: that x was never polished,
+    so an inner step comes next, and the fit certifies where it leads."""
+    climb = lambda solves: (0.5 if solves < 4 else 0.0, 1e20 if solves < 3 else 1.0)
+    start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), (1.0, 0.0), climb)
+    short = [np.allclose(asked.coefficients, start.coefficients, rtol=0.0, atol=1e-8) for asked in solved]
+    assert short[:4] == [True, True, True, False]
+    assert fit.certified and not np.allclose(fit.hyperparameters.coefficients, start.coefficients)
 
 
 def test_a_polished_place_knows_v_within_the_tolerance():

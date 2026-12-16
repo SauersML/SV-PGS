@@ -5022,14 +5022,13 @@ def _freed(weights: F64Array, before: F64Array) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class _Place:
-    """Where a search stands: its hyperparameters (x, rho), the fixed point there, C at it, V's value, None where V has no
-    certified one, and how far its last solve moved q's mean from the one before at the same place, infinite after one."""
+    """Where a search stands: its hyperparameters (x, rho), the fixed point there, C at it, and V's value, None where V has no
+    certified one."""
 
     hyperparameters: MixtureHyperparameters
     point: FixedPoint
     correction: CurvatureCorrection
     state: _State | None
-    move: float = np.inf
 
 
 @dataclass(frozen=True)
@@ -5079,6 +5078,8 @@ class _Search:
         self.radius: float | None = None
         # V's gains over consecutive inner steps at the same weights.
         self.gains: list[float] = []
+        # How far the last second solve of a place moved q's mean, infinite where there was none since V rose.
+        self.moved = np.inf
         # The certified place a release left, with its gains and the gain its step predicted, until the release is judged.
         self.anchor: tuple[_Place, list[float], float] | None = None
         # The certified place an inner step left for one without a certified value.
@@ -5419,17 +5420,16 @@ class _Search:
     def _solved_further(self, again: _Place) -> bool:
         """Whether the search goes on from ``again``, a second solve of its place, which starts from the first. It does where
         that solve still moved q's mean or V by more than a certificate allows, so that the first was not at its fixed point
-        yet, and as long as such moves get shorter. The value is renewed with the point: against the old one, the next plan
-        would take what the solve moved for a gain."""
+        yet, and as long as such moves get shorter until V rises. The value is renewed with the point: against the old one, the
+        next plan would take what the solve moved for a gain. x's maximum has moved too, so its polish starts afresh."""
         state, end, move = self._state(), again.state, self._mean_move(again.point)
-        if end is None or not move < self.place.move:
+        if end is None or not move < self.moved:
             return False
         change, _resolution = _path_gain(self.prior, state, end, again.hyperparameters.coefficients - self.place.hyperparameters.coefficients)
         if move <= 2.0 * self.tolerance and abs(change) <= self.tolerance:
             return False
         log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
-        polish = replace(end, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-        self.place, self.displaced, self.planned_at = replace(again, state=polish, move=move), False, None
+        self.place, self.moved, self.displaced, self.planned_at, self.radius, self.gains = again, move, False, None, None, []
         return True
 
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
@@ -5612,7 +5612,7 @@ class _Search:
     def _rose(self) -> None:
         """The weights have moved and V has risen for certain: what was refused for its place alone may be tried again."""
         self._progressed()
-        self.own_hill = False
+        self.own_hill, self.moved = False, np.inf
         # A promise stays open where later plans hold its blocks; every other move is planned again from here.
         held = self._refused() | self.refused_edges
         self.unjudged = {blocks: gain for blocks, gain in self.unjudged.items() if blocks and blocks <= held}
