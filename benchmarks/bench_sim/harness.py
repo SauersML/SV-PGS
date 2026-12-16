@@ -37,9 +37,6 @@ CODES_PER_DOSAGE = 127
 ARMS = {
     "glimpse2": ("observed.npy", "imputation.npz", "GLIMPSE2-imputed"),
     "beagle": ("observed_beagle.npy", "imputation_beagle.npz", "Beagle-imputed"),
-    # novel-measure's Rao-Blackwellised TR/SV columns built from the Beagle arm's phased simple-site input and
-    # the panel only; SNV/INDEL rows are the Beagle arm's. Assembled by bench-sim after an input audit.
-    "beagle_rb": ("observed_beagle_rb.npy", "imputation_beagle_rb.npz", "Beagle-imputed + RB structural columns (novel-measure)"),
     # Every measured record observed at its true genotype (measurement_truth.py): the arm that isolates the
     # method's recovery of a known genetic architecture from the imputation arms' measurement loss.
     "truth": ("observed_truth.npy", "imputation_truth.npz", "true genotypes"),
