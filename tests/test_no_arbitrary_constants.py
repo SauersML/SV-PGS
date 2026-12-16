@@ -79,7 +79,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('workspace_pipeline.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),
     ('workspace_pipeline.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
     ('host_kernels.py', '_LINE'): ('spec', frozenset({8}), 'bytes in a 64-bit word, and float64 values in a 64-byte cache line'),
-    ('host_kernels.py', '_block_side'): ('unit', frozenset({1024}), 'bytes per KiB, the unit of sysfs cache sizes'),
+    ('host_kernels.py', '_block_side'): ('derived', frozenset({1024, 18}), 'bytes per KiB, the unit of sysfs cache sizes; 2^18 bytes, a small second-level cache, where none is listed: it changes the time alone'),
     ('host_kernels.py', '_count_carriers'): ('definitional', frozenset({127, -127}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_carriers'): ('definitional', frozenset({127, 0x7F7F7F7F7F7F7F7F, 0x8181818181818181}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127; eight of one in a word'),
     ('host_kernels.py', '_combine'): ('definitional', frozenset({4}), 'rows its unrolled loop body names (v0 to v3); it orders the terms of a sum and changes nothing else'),
