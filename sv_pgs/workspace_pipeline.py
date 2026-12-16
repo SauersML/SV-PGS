@@ -3767,7 +3767,7 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
     }
 
 
-def _fit_step(run: _Run, directory: Path) -> dict[str, Any] | None:
+def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     """Each arm's fit of every trait's models as one request (``fit_request``), so the models of different traits that
     share training rows and covariates share their store passes (``stage2_wiring.model_groups``); each trait's models
     are then saved on their own (``artifact.model_subset``), in the layout a fit of that trait alone has, so the score,
@@ -3871,7 +3871,10 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any] | None:
                     )
                 _remove_own(work, directory)
                 RestartStore(run.config.run_directory / RESTART_DIRECTORY / arm).release()
-    return _recorded_fit(run, directory)
+    summary = _recorded_fit(run, directory)
+    if summary is None:
+        raise RuntimeError(f"the fit ended without a record of every arm's models under {directory}.")
+    return summary
 
 
 @dataclass(frozen=True, slots=True)
