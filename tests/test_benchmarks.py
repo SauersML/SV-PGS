@@ -409,16 +409,42 @@ def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
     assert (failed["method"], failed["r2"], failed["note"]) == ("gmrm", "", "failed: no")
     assert (ours["scenario"], ours["heritability"], ours["seed"], ours["records"], ours["r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "6", "0.25", "yes", "7", "")
     assert (without["variants"], without["tool"], without["r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+    _results(tmp_path, {("gene", "expression_s3", "svpgs"): 0.25})
+    assert contest.rows([tmp_path / "gene"], tmp_path, ["svpgs"], ["*"]).splitlines()[1].startswith("gene\t\t3\t")
 
 
 def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
     values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.01 * seed**2 * (method == "ridge") for scenario in ("sparse", "wrong") for seed in range(5) for method in ("svpgs", "ridge")}
     _results(tmp_path, {**values, ("c", "sparse_h0.05_s3", "ridge"): None})
     (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]) + "\n")
-    _, line = contest.tables(tmp_path)["pooled.tsv"].splitlines()
+    tables = contest.tables(tmp_path)
+    _, line = tables["pooled.tsv"].splitlines()
     assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "2", "9", "10"] and line.endswith("ridge has no score in 1 fits")
+    assert [verdict.split("\t")[2:] for verdict in tables["verdicts.tsv"].splitlines()[1:2]] == [["", "", "", "", "level", "ridge"]]  # 3 of 5: seed 0's score is the same for everyone
     mean, low, high = line.split("\t")[6:9]
     assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
+def test_a_row_sets_the_variance_a_fit_expects_beside_the_true_one(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25, ("c", "sparse_h0.05_s0", "ridge"): 0.25})
+    scores = dict(np.load(tmp_path / "c/sparse_h0.05_s0/svpgs.npz"))
+    np.savez(tmp_path / "c/sparse_h0.05_s0/svpgs.npz", **{**scores, "genetic_mean": 0.5 * scores["genetic_mean"], "genetic_variance": np.array([0.1, 0.2, 0.3, 0.4])})
+    header, ridge, ours = (line.split("\t") for line in contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines())
+    ours, ridge = dict(zip(header, ours)), dict(zip(header, ridge))
+    assert float(ours["learned_variance"]) == pytest.approx(0.25 * scores["genetic_mean"].var() + 0.25) and float(ours["true_variance"]) == 1.0
+    assert ridge["learned_variance"] == ridge["true_variance"] == ""
+
+
+def test_a_scenario_is_won_against_every_method_that_ran_properly_and_lost_to_one(tmp_path):
+    ours = {("c", f"{scenario}_h0.05_s{seed}", "svpgs"): 0.5 + 0.01 * seed for scenario in ("sparse", "classes", "wrong", "annotated") for seed in range(5)}
+    gaps = {"sparse": {"ridge": -0.1, "ldpred2": -0.2}, "classes": {"ridge": -0.1, "ldpred2": 0.1}, "wrong": {"ridge": -0.1, "ldpred2": 0.3}, "annotated": {"ridge": -0.1}}
+    others = {("c", f"{scenario}_h0.05_s{seed}", name): 0.5 + 0.01 * seed + gap + 0.001 * seed for scenario, methods_ in gaps.items() for name, gap in methods_.items() for seed in range(5)}
+    failed = {("c", f"wrong_h0.05_s{seed}", "ldpred2"): None for seed in (0, 1)}  # ahead where it ran, but it ran on 3 of 5
+    _results(tmp_path, {**ours, **others, **failed, ("c", "annotated_h0.05_s4", "svpgs"): None})
+    (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge", "ldpred2"], ["*"]) + "\n")
+    verdicts = {line.split("\t")[0]: line.split("\t") for line in contest.tables(tmp_path)["verdicts.tsv"].splitlines()[1:]}
+    assert {scenario: (line[2], line[6], line[7]) for scenario, line in verdicts.items()} == {
+        "sparse": ("ridge", "ahead", ""), "classes": ("ldpred2", "behind", ""), "wrong": ("ridge", "ahead", "ldpred2"), "annotated": ("ridge", "behind", "ldpred2")}
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():
