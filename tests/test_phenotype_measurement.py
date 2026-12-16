@@ -172,14 +172,16 @@ def test_the_tables_give_the_components_sums_of_any_residual(masses, variances):
     assert np.max(np.abs(looked_up(tables.features[..., -1]) - np.sum(shares * np.square(halves - score[:, None]), axis=1)) / scale) <= 1e-9
 
 
-def test_a_speculative_point_without_a_level_variance_is_rejected():
-    """A SQUAREM step can take log tau^2 so low that its exponential is 0."""
+def test_a_speculative_point_with_no_level_variance_or_an_immense_one_is_rejected():
+    """A SQUAREM step can take log tau^2 so low that its exponential is 0, or so high that the tables overflow."""
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     model = _Model(_as_recorded(person_index, values, design), 1.0, WORKING_BYTES)
     start = model.start()
     grid = model.expectation(start, False, None).grid
-    for level_variance in (0.0, np.inf):
-        assert model.trial(dataclasses.replace(start, level_variance=level_variance), grid) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for level_variance in (0.0, 1e155, np.inf):
+            assert model.trial(dataclasses.replace(start, level_variance=level_variance), grid) is None
 
 
 def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers():

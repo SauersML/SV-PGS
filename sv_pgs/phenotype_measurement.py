@@ -888,10 +888,12 @@ class _Model:
 
     def trial(self, state: _State, start: LevelGrid) -> LevelPosterior | None:
         """The E-step, with Louis' information, at a speculative point (an extrapolation or a Newton step), or None
-        where its level integrals are not finite or a person's certified rule needs more nodes than memory allows: the
-        point is then rejected, never approximated."""
+        where its level integrals are not finite, a number in it overflows (SQUAREM can extrapolate log tau^2 by
+        hundreds) or a person's certified rule needs more nodes than memory allows: the point is then rejected, never
+        approximated."""
         try:
-            return self.expectation(state, True, start)
+            with np.errstate(over="raise"):
+                return self.expectation(state, True, start)
         except (PastMemoryBudget, FloatingPointError):
             return None
 
