@@ -4,6 +4,9 @@ Nothing here is needed to use the package. Run a benchmark from a checkout, as `
 docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
 `uv run --with msprime` for the simulated cohorts.
 
+`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from and checks each against the one our
+results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+
 | Question | Where | Data |
 |---|---|---|
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
@@ -15,6 +18,23 @@ docstring says what it measures, which arguments it takes and which packages it 
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
+
+## Results
+
+Each experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it again.
+`results/README.md` explains the files.
+
+<!-- results -->
+| Question | Answer | Folder |
+|---|---|---|
+| How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
+| Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+| Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
+| Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
+<!-- /results -->
+
+## Where things are
 
 **In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
 against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,

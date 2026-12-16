@@ -121,13 +121,16 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
 
 def _check(recorded: dict[str, Any], found: dict[str, dict[str, list[Any]]], versions: dict[str, int]) -> None:
     assert recorded["versions"] == versions, "a version was raised: record what is held again (python -m tests.test_step_outputs)"
-    for made, now in found.items():
-        before = recorded["held"][made]
-        differ = sorted(before.keys() ^ now.keys()) + [
-            name for name in sorted(before.keys() & now.keys())
-            if before[name][0] != now[name][0] or not np.allclose(before[name][1:], now[name][1:], rtol=0.0, atol=1e-6 * sum(before[name][1:2]))
-        ]
-        assert not differ, f"{made} holds other values than its version did: raise the version if that is meant ({differ[:8]})"
+    pairs = {
+        f"{made}: {name}": (recorded["held"][made].get(name), now.get(name))
+        for made, now in found.items() for name in recorded["held"][made].keys() | now.keys()
+    }
+    differ = sorted(
+        name for name, (before, after) in pairs.items()
+        if before is None or after is None or before[0] != after[0]
+        or not np.allclose(before[1:], after[1:], rtol=0.0, atol=1e-6 * sum(before[1:2]))
+    )
+    assert not differ, f"other values than their versions held: raise the version of each step where that is meant ({differ})"
 
 
 def test_a_step_writes_what_its_version_wrote(tmp_path: Path) -> None:
