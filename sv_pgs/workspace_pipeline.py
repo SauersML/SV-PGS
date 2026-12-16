@@ -181,8 +181,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 3, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 4, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
