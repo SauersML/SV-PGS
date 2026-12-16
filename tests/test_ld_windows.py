@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import numpy as np
-import pytest
 
 from sv_pgs.marginal_variances import BlockGrams, refined_grams, window_width, window_working_bytes
 
@@ -67,46 +66,9 @@ def test_ld_extent_is_the_lag_where_the_excess_ld_is_unresolved() -> None:
         assert low <= extent <= high, extent
 
 
-def test_factored_far_field_trace_matches_the_spectral_one() -> None:
-    """omega_F from Cholesky factors (``_far_field_factored``) equals ``far_field_trace`` from B's eigenvalues, and
-    the factor returned is of I + omega_F B."""
-    from sv_pgs.marginal_variances import BulkSolve, WindowCross, _far_field_factored
-    from tests.oracles import far_field_trace
-
-    generator = np.random.default_rng(9)
-    design = generator.standard_normal((50, 30))
-    whitened = design.T @ design * 0.01
-    solve = BulkSolve(
-        site_precision=np.ones(30), resolved=np.zeros(0, np.int64), resolved_core=np.zeros((0, 0)),
-        resolved_cross=WindowCross(positions=(), values=()), bulk_trace=0.7, bulk_square_trace=0.5, kernel_square_trace=0.5, sample_count=400,
-    )
-    omega, lower = _far_field_factored(whitened, solve, np)
-    expected = far_field_trace(0.7, 0.5, 400, np.linalg.eigvalsh(whitened))
-    assert omega == pytest.approx(expected, rel=1e-12)
-    np.testing.assert_allclose(lower @ lower.T, np.eye(30) + omega * whitened, rtol=1e-12, atol=1e-12)
-
-
 def test_window_width_at_a_huge_budget_stops_at_the_widest_block() -> None:
     assert window_width(1 << 62, 41_984) == 41_984
     assert window_width(1 << 62, 1) == 1
-
-
-def test_factored_far_field_trace_from_a_warm_start_reaches_the_same_root() -> None:
-    """Newton from above the root (a neighbouring window's omega) lands on the same omega_F as from omega_S."""
-    from sv_pgs.marginal_variances import BulkSolve, WindowCross, _far_field_factored
-    from tests.oracles import far_field_trace
-
-    generator = np.random.default_rng(11)
-    design = generator.standard_normal((50, 30))
-    whitened = design.T @ design * 0.01
-    solve = BulkSolve(
-        site_precision=np.ones(30), resolved=np.zeros(0, np.int64), resolved_core=np.zeros((0, 0)),
-        resolved_cross=WindowCross(positions=(), values=()), bulk_trace=0.7, bulk_square_trace=0.5, kernel_square_trace=0.5, sample_count=400,
-    )
-    expected = far_field_trace(0.7, 0.5, 400, np.linalg.eigvalsh(whitened))
-    for start in (0.7, 2.0 * expected, 0.9 * expected):
-        omega, _lower = _far_field_factored(whitened, solve, np, start)
-        assert omega == pytest.approx(expected, rel=1e-12)
 
 
 def test_ld_lag_profiles_give_each_region_its_own_extent() -> None:

@@ -131,7 +131,6 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     # sites is m only to its solve's bound, so it is not the reference here).
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
-    assert fit.member_mean is not None
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
@@ -466,6 +465,14 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
     assert window_working_bytes(model) > 0
 
 
+def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
+    outcome = np.array([1.0, 3.0, 2.0, 6.0, np.nan])[:, None]
+    covariates = np.ones((5, 2))
+    covariates[-1] = np.nan
+    actual = covariate_residual_variance(outcome, np.array([1.0, 1.0, 1.0, 1.0, 0.0])[:, None], covariates)
+    np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
+
+
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # A store with exact training ties of both signs: each member keeps its own coordinate, and the fit and its
     # scores are the untied route's in every respect the test above checks.
@@ -498,10 +505,10 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused: all a refusal may name is that the outer loop stalled, which is the expected failure below.
-    assert all("ended uncertified" in reason for reason in certificate.refusals)
+    # refresh is solved, none refused: all a refusal may name is that the outer loop has no certificate, the expected failure below.
+    assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
-    assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
+    assert fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
     scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
@@ -511,8 +518,8 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
     if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
         pytest.xfail(
-            "the outer loop stalls uncertified on the tied store (remaining 0.11 against 0.031): its second joint trial's "
-            "certified gain, 0.060 with resolution 0.054, is refused and the next plan is the same state's"
+            "the outer loop has no certificate on the tied store: V's model predicts a fall of 1.69 and then of 0.13 from the very "
+            "place it is made at, which bounds no gain (it was once taken for a remaining gain of -1.53, and certified)"
         )
 
 

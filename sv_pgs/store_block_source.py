@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import contextlib
 import time
-import weakref
 from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from pathlib import Path
@@ -160,7 +159,7 @@ class StoreGenotypeBlockSource:
         broker = current_broker()
         if self._cupy is None and broker is not None:
             lease = broker.reserve(HOST, 2 * widest_block * self._padded_samples, "the block source's code slots")
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         self._signed = [xp.empty((widest_block, self._padded_samples), dtype=xp.int8) for _ in range(2)]
         if self._cupy is not None:
             self._copy_stream = self._cupy.cuda.Stream(non_blocking=True)

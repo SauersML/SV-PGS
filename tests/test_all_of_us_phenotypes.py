@@ -657,9 +657,9 @@ def test_prepare_all_of_us_disease_requires_workspace_cdr_env(monkeypatch, tmp_p
         )
 
 
-def test_prepare_all_of_us_disease_uses_client_project_without_google_project_env(monkeypatch, tmp_path: Path):
+def test_prepare_all_of_us_disease_uses_the_client_s_project_and_the_workspace_cdr(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
-    monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
+    monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2024Q3R9")
     fake_client = _FakeBigQueryClient(
         rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)],
         project="client-project",
@@ -671,27 +671,10 @@ def test_prepare_all_of_us_disease_uses_client_project_without_google_project_en
         client=fake_client,
     )
 
-    metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata_payload["billing_project"] == "client-project"
-
-
-def test_prepare_all_of_us_disease_uses_workspace_cdr_from_env_in_query_and_metadata(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2024Q3R9")
-    fake_client = _FakeBigQueryClient(
-        rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)]
-    )
-
-    outputs = prepare_all_of_us_disease_sample_table(
-        "atrial_fibrillation",
-        output_path=tmp_path / "atrial_fibrillation.tsv",
-        client=fake_client,
-    )
-
     assert fake_client.sql is not None
     assert "fc-aou-cdr-prod-ct.C2024Q3R9" in fake_client.sql
     metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9"
+    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9" and metadata_payload["billing_project"] == "client-project"
 
 
 # ---------------------------------------------------------------------------

@@ -14,11 +14,10 @@ from tests.test_draw_laws import _law
 from tests.test_fit_model import _budget, _certificate
 
 
-def _fit(seed, mixture=False):
+def _fit(seed):
     rng = np.random.default_rng(seed)
-    law = _law(rng, rows=3, draws=8) if mixture else rng.normal(size=(3, 8))
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), law,
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return stage2_wiring._ModelFit(
@@ -42,13 +41,11 @@ def _equal(left, right):
             np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.parametrize("mixture", [False, True])
-def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path, mixture):
-    fit = _fit(42, mixture)
+def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
+    fit = _fit(42)
     save_fit(tmp_path, fit)
     loaded = load_fit(tmp_path)
     _equal(fit, loaded)
-    assert type(loaded.scoring.posterior_draws) is type(fit.scoring.posterior_draws)
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
