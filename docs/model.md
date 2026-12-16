@@ -74,6 +74,13 @@ $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
 $\lambda=0$ is not in the model (`scale_mixture_ep`).
 
+**The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
+is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
+correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2
+to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
+summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
+enrichment are read from the posterior.
+
 ## Score and its uncertainty
 
 For a new person with covariates $c$ and standardized genotypes $x$: score $x'E\beta$, linear predictor
