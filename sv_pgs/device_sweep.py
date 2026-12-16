@@ -36,6 +36,8 @@ import numpy as np
 from sv_pgs.compute_budget import _cupy_device_context
 from sv_pgs.device_plan import _current_device, moved
 from sv_pgs.gpu_guard import traced
+from sv_pgs.host_kernels import launch
+from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import device_pool
 
 PANEL = 32
@@ -701,9 +703,10 @@ class PanelSweeps:
         PIECE_COLUMNS)), on the host. ``tiles`` yields (start, stop, tile, device) per block in order
         (``device_plan.native_blocks``), each tile a ``code_products.CodeBlockTile`` on its device. Each block's work runs
         on its device's current stream, the residuals handed from one block's device to the next (``moved``). The
-        first sweep checks the kernels' products (``_shift_errors``) in ``every_panel``, or in each block's first, which
-        tells of kernels that are wrong at this number of models and were right at that of the fit's first sweep:
-        RuntimeError where one is off by more than half the digits."""
+        first sweep checks the kernels' products (``_shift_errors``) in ``every_panel``, and there the moments of each
+        block's first (``_moment_errors``), or else the products of each block's first, which tells of kernels that are
+        wrong at this number of models and were right at that of the fit's first sweep: RuntimeError where one is off by
+        more than half the digits."""
         xp, layout = self._xp, self._layout
         most, self._checking = self._checking, 0
         errors: list[Any] = []
@@ -723,13 +726,15 @@ class PanelSweeps:
                 self._sweep_block(block, tile)
                 if count:
                     errors.append(self._shift_errors(block, tile, residuals, means))
-        if errors:
-            worst = np.max([_to_host(values) for values in errors], axis=0)
+        checks = [("products are not those of its codes", np.max([_to_host(values) for values in errors], axis=0))] if errors else []
+        if most is None:
+            checks.append(("moments are not those of its shifts", self._moment_errors()))
+        for wrong, worst in checks:
             for key, error in zip(self._keys, worst):
                 # False where means or residuals are not finite: the sweeps' own refusal.
                 if error > np.sqrt(np.finfo(np.float64).eps):
                     raise RuntimeError(
-                        f"model {key[0]}: the device sweep's products are not those of its codes (off by {error:.3g} of their size). "
+                        f"model {key[0]}: the device sweep's {wrong} (off by {error:.3g} of their size). "
                         "Its kernels or the card are at fault: run tests/test_sweep_models_cuda.py there"
                     )
         totals = np.zeros((noise.shape[0], PIECE_COLUMNS))
@@ -746,8 +751,8 @@ class PanelSweeps:
         of the members before j: here all from dense columns, on the same device and codes, in which no kernel and no Gram
         they read has a part. An error is relative to the norms of its terms' factors, as rounding is, so more passes in
         a variant the covariates nearly span: 1.5 % of its product at ||xp_j|| = 1e-6 ||M x_j||. The device's codes, means and
-        scales are taken as given. The moments as functions of their shifts are not seen, nor is a fault beyond a block's
-        first panel that begins after the model's first sweep in the fit, as in Grams built anew when a binary model's sites
+        scales are taken as given. The moments as functions of their shifts are ``_moment_errors``'. Not seen is a fault beyond a
+        block's first panel that begins after the model's first sweep in the fit, as in Grams built anew when a binary model's sites
         move."""
         xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
         (models, samples), count = residuals.shape, means.shape[0]
@@ -773,6 +778,36 @@ class PanelSweeps:
                 size = norms[: last - first] * reach[model] + xp.abs(own) + np.finfo(np.float64).tiny
                 worst[model] = xp.maximum(worst[model], xp.max(xp.abs(state.shift[members, model] * state.noise[model] - own - products) / size))
                 residuals[model] = before[-1] - moves[-1]
+        return worst
+
+    def _moment_errors(self) -> np.ndarray:
+        """Each model's largest error among the moments and ELBO pieces of every block's first panel after a sweep, against the
+        host's law of each member at the shift the device reports (``mean_field.tilted_laws``). A wrong variance or divergence
+        moves the evidence and no residual. An error is relative to the power of sqrt(m^2 + v) that has the moment's
+        dimension, or to the size of the piece's terms. A value that is not finite where the law is has an infinite one;
+        where the law is not, the shift is not, and the sweeps refuse."""
+        worst = np.zeros(self._residual.shape[0])
+        for position, (device, state) in enumerate(zip(self._layout.devices, self._states)):
+            rows = np.concatenate([np.arange(block.offset, block.offset + block.members[:PANEL].shape[0]) for block in self._layout.blocks if block.device == position])
+            with _cupy_device_context(self._xp, device.device_id):
+                at = self._xp.asarray(rows)
+                of_members = state.mean, state.variance, state.third, state.fourth, state.pieces, state.shift, state.squares, state.log_scale, device.classes
+                *found, shifts, squares, log_scale, classes = (_to_host(values[at]) for values in of_members)
+                log_density, grid, noise = (_to_host(values) for values in (state.log_density, state.grid, state.noise))
+            laws = np.empty((rows.shape[0], 5))
+            for model in range(worst.shape[0]):
+                shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid
+                omega = square / noise[model]
+                with np.errstate(over="ignore"):
+                    node_variance = np.exp(log_variance)
+                launch(tilted_laws, shift, omega, classes, log_density[model], node_variance, log_variance, laws)
+                log_normalizer, mean, variance, third, fourth = laws.T
+                pull, shrink, spread = shift * mean, 0.5 * omega * (mean * mean + variance), mean * mean + variance
+                size = np.abs(pull) + shrink + np.abs(log_normalizer)
+                expected = np.column_stack([mean, variance, third, fourth, pull - shrink - log_normalizer, square * variance, size])
+                scale = np.column_stack([np.sqrt(spread), spread, spread * np.sqrt(spread), spread * spread, size, square * spread, size])
+                off = np.abs(np.column_stack([values[:, model] for values in found]) - expected) / (scale + np.finfo(np.float64).tiny)
+                worst[model] = np.maximum(worst[model], np.max(np.where(np.isfinite(expected), np.nan_to_num(off, nan=np.inf), 0.0)))
         return worst
 
     def _metric(self, position: int, model: int) -> tuple[Any, Any, Any]:

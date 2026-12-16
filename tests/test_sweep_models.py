@@ -306,6 +306,34 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
 
 
+@pytest.mark.parametrize("quantity, factor", [
+    (None, 1.0), ("third", np.nan), *((name, 1.0 + 1e-6) for name in ("variance", "third", "fourth", "divergence", "weighted variance", "sizes")),
+])
+def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quantity: str | None, factor: float) -> None:
+    """One member's moment or ELBO piece off by 1e-6 or not a number, which no residual and no product shows: the fit's first
+    sweep raises, and names the model. A later oracle of the same fit has been checked and does not look again."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle, kernels, requests = oracle_of([0, 1]), HostPanelKernels(2 * PANEL), {0: starts[0], 1: starts[1]}
+    moments_of = kernels.node_moments
+
+    def faulty(**arrays) -> None:
+        moments_of(**arrays)
+        if quantity in MOMENTS:
+            arrays[quantity][arrays["first"] + 1, 1] *= factor
+        elif quantity is not None:
+            arrays["pieces"][arrays["first"] + 1, 1, ("divergence", "weighted variance", "sizes").index(quantity)] *= factor
+
+    if quantity is None:
+        oracle._panel_sweeps(requests, kernels)
+        monkeypatch.setattr(PanelSweeps, "_moment_errors", lambda _self: pytest.fail("a checked fit's moments were checked again"))
+        oracle._fetch_moments()
+        oracle._panel_sweeps(requests, kernels)
+        return
+    monkeypatch.setattr(kernels, "node_moments", faulty)
+    with pytest.raises(RuntimeError, match="model 1: the device sweep's moments are not those of its shifts"):
+        oracle._panel_sweeps(requests, kernels)
+
+
 def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path) -> None:
     """Two covariates within 1e-6 of each other: the sweeps' projection rounds with the covariates' condition number, not
     its square, so thirty sweeps' residual passes the check at a solve's end."""
