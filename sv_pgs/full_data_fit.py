@@ -1707,6 +1707,7 @@ class _FullDataMeanField:
         self.ties = TieGroups.from_tie_map(statistics.tie_map)
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
+        self._ld = statistics.ld
         self.grams = block_grams(statistics)
         self.member_blocks = _members_by_block(self.ties, self._sweep_blocks())
         if order_seed is not None:
@@ -2865,17 +2866,20 @@ class _FullDataMeanField:
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
         """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's); a binary model's in its metric, W = diag(omega) and y its working response z."""
+        ``mean``: the mixture's), with C'X from Stage 0; a binary model's, in its metric (W = diag(omega) and y its
+        working response z), takes a read of the store."""
         xp = self.gaussian.array_module
-        values = np.zeros((self.sample_count, 1))
-        grouped = self._group_values((self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))[:, None])
-        for start, stop, tile in self.gaussian.source.blocks():
-            values += np.asarray(_host(tile.matmat(xp.asarray(grouped[start:stop]))), dtype=np.float64)
-        targets = self.targets[:, model]
-        residual = self.weights[:, model] * (targets - values[:, 0])
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        right = xp.asarray((covariates.T @ residual)[:, None])
-        return np.asarray(_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
+        covariates = self.weights[:, model:model + 1] * np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
+        grouped = self._group_values(self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))
+        right = covariates.T @ self.targets[:, model]
+        if self.sites[model] is None:
+            for index in range(self._ld.block_count):
+                block = self._ld.block(index)
+                right -= block.covariate_cross.T @ grouped[block.reduced_columns]
+        else:
+            for start, stop, tile in self.gaussian.source.blocks():
+                right -= covariates.T @ np.asarray(_host(tile.matmat(xp.asarray(grouped[start:stop, None]))), dtype=np.float64)[:, 0]
+        return np.asarray(_host(self.models.covariate_solve(xp.asarray(right[:, None]), xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
 class _GramMeanField(_FullDataMeanField):
@@ -3096,13 +3100,6 @@ class _GramMeanField(_FullDataMeanField):
         value, rounding = super()._elbo(model, divergence, weighted_variance, residual_square, sizes)
         self._last_residual_square, self._last_rounding = residual_square, rounding
         return value, rounding
-
-    def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
-        """alpha = (C'C)^+ (C'y - C'X mbar) from Stage 0's cross-products X'C and C'y (the training rows'), as the
-        sample-space oracle forms it by a read of the store."""
-        band = self.band
-        grouped = self._grouped(self.mean[:, model] if mean is None else mean)
-        return band.covariate_pseudo_inverse @ (band.covariate_target[:, model] - band.covariate_cross.T @ grouped)
 
     def far_field(self, model: int, mean: F64Array | None = None) -> float:
         """The far field the fit left out: none, since the refinement corrects it from the samples. ``GramBand.far_field_ratio``
