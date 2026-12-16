@@ -855,10 +855,10 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    corrections, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
-    for index in np.argsort(-np.abs(terms))[:3]:
+    for index in np.argsort(-np.abs(corrections))[:3]:
         line = np.array([
             _data_value(prior, evidence.coefficients + step * directions[:, index], cavity, _WORKING_BYTES)
             - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients + step * directions[:, index])[0]
@@ -866,9 +866,19 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
         ])
         reference = np.log(np.trapz(np.exp(line - value), steps)) - 0.5 * np.log(2.0 * np.pi)
         np.testing.assert_allclose(corrections[index], reference, atol=1e-6)
-    # Where the Tierney-Kadane term is tiny, the exact correction is of its size.
-    tiny = np.abs(terms) < 1e-5
-    assert np.all(np.abs(corrections[tiny]) <= 2.0 * np.abs(terms[tiny]) + 1e-7)
+
+
+def test_every_direction_is_integrated_however_coarse_the_accuracy_asked_for():
+    # V is one function of the place: the accuracy sets how well each integral is resolved, never which are taken.
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
+    evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    assert evidence is not None
+    coarse, fine = (
+        _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance)[0] for tolerance in (1.0, 0.0)
+    )
+    assert coarse.shape == fine.shape and np.all(coarse[fine != 0.0] != 0.0)
+    np.testing.assert_allclose(coarse, fine, rtol=0.0, atol=0.5 / fine.shape[0])
 
 
 def test_the_kronrod_rule_is_quadpacks():
@@ -910,10 +920,10 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     posterior = INDEPENDENT_EFFECTS
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    corrections, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
-    for index in np.argsort(-np.abs(terms))[:3]:
+    for index in np.argsort(-np.abs(corrections))[:3]:
         direction = directions[:, index]
         found = _line_log_integral(prior, hyperparameters.log_smoothing, evidence.coefficients, direction, value, cavity, _WORKING_BYTES, share)
 
@@ -1051,7 +1061,7 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     weights, evidence, interior = _ascended(prior, cavity)
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert base is not None and base.replaced_directions is not None and base.replaced_directions.shape[1] > 0
+    assert base is not None
     slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
@@ -1064,11 +1074,11 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
                 _evidence(prior, weights + sign * unit, base.coefficients + sign * step * base.responses[:, position], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                 cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
             )
-            assert moved is not None and moved.replaced_directions.shape[1] == base.replaced_directions.shape[1]
+            assert moved is not None
             sides.append(moved.value - moved.laplace_value)
         reference = (sides[0] - sides[1]) / (2.0 * step)
-        # The reference's own error: each side's quadrature (its share) over 2 h, and its truncation.
-        assert abs(slopes[position] - reference) <= errors[position] + base.replaced_share * base.replaced_directions.shape[1] / step + 1e-3
+        # The reference's own error: each side's quadratures (half the tolerance) over 2 h, and its truncation.
+        assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
 
 
 def _annotated_problem(seed: int):
@@ -2397,16 +2407,16 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     from types import SimpleNamespace
 
     evidence = SimpleNamespace(
-        replaced_directions=np.ones((1, 1)), effective_degrees=np.ones(1), penalty_sizes=np.ones(1), magnitude=1.0,
-        coefficients=np.zeros(1), responses=np.zeros((1, 1)),
+        effective_degrees=np.ones(1), penalty_sizes=np.ones(1), magnitude=1.0, coefficients=np.zeros(1), responses=np.zeros((1, 1)),
     )
+    view = SimpleNamespace(coefficient_size=1, null_basis=np.zeros((1, 0)))
 
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
     monkeypatch.setattr(engine, "_correction_value", no_integral)
     slopes, errors, second = engine._correction_slopes(
-        None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
+        view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
     np.testing.assert_array_equal(slopes, np.zeros(1))
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
