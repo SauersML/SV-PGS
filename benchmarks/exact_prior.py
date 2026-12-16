@@ -18,6 +18,7 @@ import argparse
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 from scipy.optimize import minimize
@@ -25,7 +26,7 @@ from scipy.stats import wishart
 from threadpoolctl import threadpool_limits
 
 from benchmarks.block_fit import BYTES, BlockPoints
-from benchmarks.exact_blocks import TEST_PEOPLE, simulated_blocks
+from benchmarks.exact_blocks import TEST_PEOPLE, mosaic_blocks, simulated_blocks
 from benchmarks.exact_gaussian import fit, negative_evidence, solve
 from benchmarks.gibbs import log_evidence, sample
 from sv_pgs.scale_mixture_ep import (
@@ -553,11 +554,12 @@ def main() -> None:
     parser.add_argument("--sweeps", type=int, default=2_000)
     parser.add_argument("--newton-steps", type=int, default=2)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--mosaic", type=Path, help="a cohort of real haplotypes in mosaic to take the blocks from, instead of the coalescent")
     parser.add_argument("--done", help="for ``learned``: a log whose finished data sets are left out")
     parser.add_argument("--copies", nargs="*", default=[], help="settings with near copies, before all others: seed,people,heritability,truth")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
-    blocks = simulated_blocks(arguments.blocks, arguments.records, 500 * arguments.records, 1, arguments.workers)
+    blocks = mosaic_blocks(arguments.mosaic, arguments.blocks, arguments.records) if arguments.mosaic else simulated_blocks(arguments.blocks, arguments.records, 500 * arguments.records, 1, arguments.workers)
     with threadpool_limits(1), ThreadPoolExecutor(arguments.workers) as pool:
         # Fixed before any result was seen: should time run out, whole seeds and then whole heritabilities are complete.
         settings = [(seed, people, heritability, truth) for seed in arguments.seeds for heritability in arguments.heritability for people in arguments.people for truth in arguments.truth]

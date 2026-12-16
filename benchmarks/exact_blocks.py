@@ -58,6 +58,40 @@ def simulated_blocks(count: int, records: int, length: int, seed: int, workers: 
         return list(pool.map(block, [(seed * 1_000 + index, records, length) for index in range(count)]))
 
 
+def mosaic_blocks(cohort: Path, count: int, records: int) -> list[dict[str, np.ndarray]]:
+    """``count`` runs of ``records`` neighbouring records, evenly spread over a cohort of real haplotypes in mosaic (the
+    folder holds ``observed_truth.npy``, uint8 dosage x 127 by record and person, ``samples.npz`` and ``study_table.npz``):
+    the same Gram matrices as ``block``, with the ancestry group and proportions projected out. Records of 50 bp or more
+    are structural. A run's LD reaches past its ends, so a trait must be drawn from the run's own records."""
+    codes, samples, table = np.load(cohort / "observed_truth.npy", mmap_mode="r"), dict(np.load(cohort / "samples.npz")), dict(np.load(cohort / "study_table.npz"))
+    training, test = np.flatnonzero(~samples["is_test"]), np.flatnonzero(samples["is_test"])
+    print(f"{codes.shape[0]} records, {training.size} people to train and {test.size} to test in {cohort.name}", flush=True)
+    group = samples["group"]
+    ancestry = np.column_stack([np.ones(group.size), *(group == value for value in np.unique(group)[1:]), samples["realized_proportions"]]).astype(np.float64)
+    people = {**{str(size): training[:size] for size in SIZES if size <= training.size}, "test": test}
+    if training.size < max(SIZES):  # the largest size is then everybody there is, under the name it stands for
+        people[str(max(SIZES))] = training
+    spaces = {}
+    for name, rows in people.items():
+        left, values, _right = np.linalg.svd(ancestry[rows], full_matrices=False)
+        spaces[name] = left[:, values > 1e-8 * values[0]]
+    blocks = []
+    for first in np.linspace(0, codes.shape[0] - records, count).astype(int):
+        run = slice(int(first), int(first) + records)
+        dosage = np.asarray(codes[run])
+        out = {"kind": np.where(table["sv_length"][run] >= 50, 3, 0), "frequency": table["frequency"][run], "length": table["sv_length"][run]}
+        for name, rows in people.items():
+            values = dosage[:, rows].astype(np.float64)
+            spread = values.std(axis=1)
+            values -= (values @ spaces[name]) @ spaces[name].T
+            values /= np.where(spread > 0, spread, 1.0)[:, None]
+            out[f"varies_{name}"] = (spread > 0) & (np.einsum("ij,ij->i", values, values) > 1e-6 * rows.size)
+            # On the scale of the size that the name stands for, where fewer people are there.
+            out[f"gram_{name}"] = values @ values.T * ((TEST_PEOPLE if name == "test" else 1.0) / (rows.size if name == "test" else 1.0))
+        blocks.append(out)
+    return blocks
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--blocks", type=int, default=48)
