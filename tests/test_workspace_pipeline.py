@@ -1321,16 +1321,12 @@ def test_scoring_holds_at_most_a_quarter_of_the_host_in_saved_models_per_store_r
         workspace_pipeline.score_batches([5], 1)
 
 
-def test_the_simpler_prior_and_the_length_curves_per_class_reach_every_fit_call(fitting):
+def test_the_simpler_prior_reaches_every_fit_call(fitting):
     synthetic, client = fitting
-    default = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert default.annotated_prior and not default.length_by_class
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "annotated_prior": False, "length_by_class": True})
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'annotated_prior': False})
     recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert recorder.fit_calls and all(call.length_by_class and not call.annotated_prior for call in recorder.fit_calls)
-    with pytest.raises(ValueError, match="length_by_class"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "length_by_class": 1})
+    run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
+    assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):

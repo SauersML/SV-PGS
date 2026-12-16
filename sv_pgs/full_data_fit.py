@@ -274,7 +274,8 @@ class FitCertificate:
       KL_k / (1 - rho)^2 with KL_k the undamped update's (the mean's move in the posterior metric plus half the
       variances' move, dtau'(Sigma o Sigma) dtau, halved) and rho = sqrt(KL_k / KL_(k-1)) the refreshes' measured
       contraction, against ``draw_tolerance`` = 1 / K, i.e. at most 1 / (2K) nats (evidence
-      units, defined as p_eff -> 0); ``noise_gain``: the noise update's evidence gain there;
+      units, defined as p_eff -> 0); ``noise_gain``: the noise update's evidence gain there, or for a binary model an
+      estimate of the gain its site updates have left, which can be several times too low (``SiteAscent``);
     - ``mean_error``: the certified ||mu_hat - mu||_A of the final solve;
     - ``information_bound`` and ``information_tolerance``: the final refresh's largest family-wise upper bound on a
       block's relative error in tr(D - Sigma), and the smallest per-block tolerance it is tested against
@@ -1859,12 +1860,9 @@ class _FullDataMeanField:
             self.version += 1
 
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves, the residual is q's in it, and
-        the panel Grams of the old metric are released."""
-        self.sites[model] = sites
-        self._install_metric()
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+        self._move_sites(model, sites)
         self.residual[model] = self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
-        self._panel_grams.drop(model)
         self.reweights += 1
 
     def _moment_pieces(self, count: int) -> Iterator[tuple[int, int]]:
