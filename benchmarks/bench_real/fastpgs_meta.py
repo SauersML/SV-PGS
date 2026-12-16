@@ -37,8 +37,7 @@ from benchmarks.bench_real.sv_gain_meta import (
     MINIMUM_GROUP_PEOPLE, OPS, PERMUTATIONS, PRELIMINARY, RESAMPLES, UPPER, PairedTrait, analyse, gains, normal, pooled, report, shown,
     union,
 )
-from sv_pgs.held_out_comparison import auc_components, cluster_bootstrap_counts, paired_delta_auc
-from sv_pgs.workspace_pipeline import _residualized
+from sv_pgs.held_out_comparison import auc_components, cluster_bootstrap_counts, paired_delta_auc, residualized
 
 GROUPS = ("all", "eur", "afr")
 ARMS = ("snv_indel", "with_sv")
@@ -105,7 +104,7 @@ def cell(trait: PairedTrait, rows: np.ndarray | None, weights: np.ndarray, clust
     if trait.binary:
         keep = np.arange(trait.people.shape[0]) if rows is None else rows
         target = trait.target[keep]
-        baseline, candidate = (_residualized(score[keep], trait.covariates[keep]) for score in (trait.baseline, trait.candidate))
+        baseline, candidate = (residualized(score[keep], trait.covariates[keep]) for score in (trait.baseline, trait.candidate))
         found["cases"] = int(target.sum())
         found["auc_snv_indel"] = auc_components(target, baseline).auc
         found["auc_with_sv"] = auc_components(target, candidate).auc
