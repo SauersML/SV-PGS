@@ -44,18 +44,55 @@ import math
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numba
 import numpy as np
 from scipy.linalg import solve_triangular
 from threadpoolctl import threadpool_limits
 
-from sv_pgs._typing import F64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.dual_solve import _host
-from sv_pgs.marginal_variances import BlockGrams, refined_grams
 from sv_pgs.progress import log
 from sv_pgs.tie_members import TieGroups
+
+if TYPE_CHECKING:
+    from sv_pgs.genotype_statistics import LdGramStore
+
+
+@dataclass(frozen=True)
+class BlockGrams:
+    """Consecutive LD blocks: each one's columns, its Gram, and its Gram with the next, None where they share no LD. All are in one
+    unit, whatever it is (``_Windows`` scales them to P), and may be views of Stage 0's memory-mapped arrays."""
+
+    blocks: tuple[I64Array, ...]
+    within: tuple[np.ndarray, ...]
+    next_cross: tuple[np.ndarray | None, ...]
+
+    @classmethod
+    def stored(cls, ld: LdGramStore) -> BlockGrams:
+        """Stage 0's projected Grams over its own blocks."""
+        blocks = [ld.block(index) for index in range(ld.block_count)]
+        return cls(
+            blocks=tuple(np.asarray(block.reduced_columns, dtype=np.int64) for block in blocks), within=tuple(block.projected_gram for block in blocks),
+            next_cross=tuple(ld.adjacent_block(index) for index in range(1, ld.block_count)),
+        )
+
+    def cut(self, width: int) -> BlockGrams:
+        """The same columns in near-equal consecutive parts of at most ``width``, no array copied."""
+        spans = []
+        for block, columns in enumerate(self.blocks):
+            cuts = np.linspace(0, columns.shape[0], max(1, -(-columns.shape[0] // width)) + 1).round().astype(np.int64)
+            spans += [(block, slice(int(start), int(stop))) for start, stop in zip(cuts, cuts[1:])]
+
+        def cross(first: tuple[int, slice], second: tuple[int, slice]) -> np.ndarray | None:
+            stored = self.within[first[0]] if first[0] == second[0] else self.next_cross[first[0]]
+            return None if stored is None else stored[first[1], second[1]]
+
+        return BlockGrams(
+            blocks=tuple(self.blocks[block][span] for block, span in spans), within=tuple(self.within[block][span, span] for block, span in spans),
+            next_cross=tuple(map(cross, spans, spans[1:])),
+        )
 
 
 @dataclass(frozen=True)
@@ -142,7 +179,7 @@ class _Windows:
         self.order = np.argsort(ties.group, kind="stable")
         count = len(grams.blocks)
         self._starts = np.searchsorted(ties.group[self.order], [block[0] for block in grams.blocks] + [ties.group_count])
-        pairs = [(block, block + 1) for block, cross in enumerate(grams.next_cross) if np.any(cross)]
+        pairs = [(block, block + 1) for block, cross in enumerate(grams.next_cross) if cross is not None and np.any(cross)]
         linked = np.bincount(np.array(pairs, dtype=np.int64).ravel(), minlength=count)
         self.windows = pairs + [(block,) for block in range(count) if linked[block] != 1]
         self.counted = np.array([1.0] * len(pairs) + [1.0 - linked[block] for block in range(count) if linked[block] != 1])
@@ -153,13 +190,13 @@ class _Windows:
 
     def gram(self, position: int) -> Any:
         window, xp = self.windows[position], self.array_module
-        gram = self.grams.within_block(window[0])
+        gram = self.grams.within[window[0]]
         if len(window) > 1:
-            cross = self.grams.cross_block(window[0])
-            gram = np.block([[gram, cross], [cross.T, self.grams.within_block(window[1])]])
+            cross = self.grams.next_cross[window[0]]
+            gram = np.block([[gram, cross], [cross.T, self.grams.within[window[1]]]])
         members = self.order[self.rows(position)]
         column = xp.asarray(self.ties.group[members] - self.grams.blocks[window[0]][0])
-        square = xp.asarray(gram)
+        square = xp.asarray(gram, dtype=xp.float64)
         stored = square[column, column]
         scale = xp.asarray(self.ties.sign[members]) * xp.sqrt(xp.asarray(self.precision[members]) / xp.where(stored > 0.0, stored, 1.0))
         return square[column[:, None], column] * scale * scale[:, None]
@@ -239,7 +276,7 @@ def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, draw_count:
         f"evidence correction: LD blocks of up to {max(block.shape[0] for block in grams.blocks)} columns in parts of at most {width}, "
         f"which leaves out {share[min(width, share.shape[0] - 1)]:.2g} of their LD"
     )
-    return refined_grams(grams, width)
+    return grams.cut(width)
 
 
 def evidence_correction(

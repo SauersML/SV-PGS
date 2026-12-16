@@ -7,14 +7,13 @@ import numpy as np
 import pytest
 from scipy.optimize import minimize
 
-from sv_pgs.evidence import correction_curvature, correction_slope, evidence_correction, narrowed
-from sv_pgs.marginal_variances import BlockGrams
+from sv_pgs.evidence import BlockGrams, correction_curvature, correction_slope, evidence_correction, narrowed
 from sv_pgs.mean_field import sweep
 from sv_pgs.tie_members import TieGroups
 
 
 def _squares(grams, ties):
-    return np.concatenate([np.diagonal(grams.within_block(block)) for block in range(len(grams.blocks))])[ties.group]
+    return np.concatenate([np.diagonal(gram) for gram in grams.within])[ties.group]
 
 
 def _correction(grams, ties, *arguments, **named):
@@ -27,11 +26,11 @@ def _ties(group, sign=None):
 
 
 def _grams(design, noise, width):
-    """X'X in blocks of ``width`` consecutive columns, with each block's Gram with the next."""
+    """X'X over the noise in blocks of ``width`` consecutive columns, with each block's Gram with the next."""
     blocks = [np.arange(start, min(start + width, design.shape[1])) for start in range(0, design.shape[1], width)]
     return BlockGrams(
-        blocks=tuple(blocks), within=tuple(design[:, b].T @ design[:, b] for b in blocks),
-        next_cross=tuple(design[:, a].T @ design[:, b] for a, b in zip(blocks, blocks[1:])), scale=1.0 / noise,
+        blocks=tuple(blocks), within=tuple(design[:, b].T @ design[:, b] / noise for b in blocks),
+        next_cross=tuple(design[:, a].T @ design[:, b] / noise for a, b in zip(blocks, blocks[1:])),
     )
 
 
@@ -250,7 +249,7 @@ def test_independent_blocks_agree_with_the_spectra_of_their_columns():
     shift = rng.standard_normal(variance.size)
     moments = variance * shift, variance, shift
     blocks = tuple(np.split(np.arange(design.shape[1]), np.cumsum(sizes)[:-1]))
-    grams = BlockGrams(blocks=blocks, within=tuple(x.T @ x for x in columns), next_cross=(), scale=1.0 / noise)
+    grams = BlockGrams(blocks=blocks, within=tuple(x.T @ x / noise for x in columns), next_cross=(None,) * (len(blocks) - 1))
     correction = _correction(grams, _ties(np.arange(design.shape[1])), *moments, float(people), 1e-9)
     np.testing.assert_allclose(correction.value, 0.5 * (np.sum(np.log(prior_variance / variance)) - logs), atol=1e-6)
     zero = [np.zeros((a, b)) for a, b in zip(sizes, sizes[1:])]
