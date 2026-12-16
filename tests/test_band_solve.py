@@ -51,14 +51,18 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
 
 
 @pytest.mark.parametrize(
-    "spectrum", [np.linspace(0.1, 3.0, 200), np.logspace(-3, 0, 200), np.append(np.linspace(-1.0, -0.2, 20), np.linspace(0.1, 1.0, 180))],
-    ids=["even", "wide", "indefinite"],
+    "spectrum", [
+        np.linspace(0.1, 3.0, 200), np.logspace(-3, 0, 200), np.append(np.linspace(-1.0, -0.2, 20), np.linspace(0.1, 1.0, 180)),
+        np.logspace(-5, 0, 200), np.logspace(-6, 0, 200), np.append(-np.logspace(-6, 0, 20), np.logspace(-6, 0, 180)),
+    ],
+    ids=["even", "wide", "indefinite", "five-decades", "six-decades", "six-decades-indefinite"],
 )
 @pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
 @pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
 def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
     """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
-    residual block it made every later step amplify rounding, and the solve never ended."""
+    residual block it made every later step amplify rounding, and the solve never ended. Nor did it over five orders of magnitude and
+    more, where rounding hides the tolerance."""
     generator = np.random.default_rng(2)
     count = spectrum.size
     basis = np.linalg.qr(generator.standard_normal((count, count)))[0]
@@ -75,7 +79,8 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     # T'|R|^-1 T, |R| in the preconditioner's metric; T'R^-1 T itself where R is positive definite.
     size = np.linalg.solve(lower, right).T @ (basis / np.abs(spectrum)) @ basis.T @ np.linalg.solve(lower, right)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
-    assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= tolerance
+    resolved = np.finfo(np.float64).eps * count * np.max(np.abs(spectrum)) / np.min(np.abs(spectrum))
+    assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= max(tolerance, resolved)
     assert products < count
 
 
