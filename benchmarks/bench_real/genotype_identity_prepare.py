@@ -18,7 +18,7 @@ import subprocess
 
 import numpy as np
 
-from benchmarks.bench_real.genotype_identity import shown
+from benchmarks.bench_real.sv_gain_meta import shown
 
 
 def command(args, **kwargs):
@@ -79,7 +79,7 @@ def prepare(work):
     bed = work / 'sites.private.bed'
     bed.write_text(''.join(f'chr22\t{p-1}\t{p}\n' for p, r, a in sites))
     compact = work / 'reference_subset'
-    status('extracting_CDR_reference', candidate_sites=shown(len(sites)))
+    status('extracting_CDR_reference', candidate_sites=len(sites))
     if not compact.with_suffix('.pgen').exists():
         # PLINK output is intentionally captured; it can contain small counts.
         command(['plink2', '--pfile', str(reference), '--extract', 'bed0', str(bed),
@@ -165,7 +165,7 @@ def prepare(work):
     np.savez(work / 'query.private.npz', ids=np.array(query_ids), variants=variants,
              genotypes=np.concatenate([part[:, columns] for part in query_arrays]))
     np.savez(work / 'reference.private.npz', ids=ids, variants=variants, genotypes=genotypes[:, columns])
-    status('fingerprints_ready', query_people=shown(len(query_ids)), reference_people=shown(len(ids)), sites=shown(len(columns)))
+    status('fingerprints_ready', query_people=shown(len(query_ids)), reference_people=shown(len(ids)), sites=len(columns))
 
 
 def main():

@@ -64,8 +64,8 @@ many as each replicate uses. That yields:
 - the permutation p of the observed statistics.
 
 Inputs: the per-person arrays of ``PairedTrait`` (``analyse``). ``main`` reads them inside the All of Us workspace from
-each named pairing run's cohort and score steps; only aggregates are printed, and every count of 1 to 20 is shown as
-<=20.
+each named pairing run's cohort and score steps; only aggregates are printed, and every count of people as ``shown``
+writes it.
 
     python sv_gain_meta.py RUN [RUN ...] [--exclude IDS] [--permutations N] [--resamples N]
 """
@@ -120,9 +120,18 @@ class PairedTrait:
     candidate: np.ndarray
 
 
+MINIMUM_SHOWN = 40
+"""No count below this is printed from All of Us, only that it is below it (stricter than the program's own rule, 1 to
+20)."""
+COUNT_UNIT = 50
+"""Every other count is printed to the nearest multiple of this, which leaves a range wider than 20."""
+
+
 def shown(count: int) -> str:
-    """A count as a table may show it: 1 to 39 as <40 (stricter than All of Us's own rule, 1 to 20)."""
-    return "<40" if 1 <= count < 40 else str(count)
+    """A count of people as it may be printed: <40, or rounded. An exact one would give back a count of 1 to 20 beside
+    another: everybody less the ancestry groups printed, or a run's own tables less the people left after an exclusion.
+    From a rounded one such a difference is known only to a range that holds 0 or a number above 20."""
+    return f"<{MINIMUM_SHOWN}" if count < MINIMUM_SHOWN else f"~{COUNT_UNIT * round(count / COUNT_UNIT)}"
 
 
 def union_clusters(memberships: Sequence[tuple[np.ndarray, np.ndarray]], size: int) -> np.ndarray:
@@ -409,7 +418,8 @@ def pooled_lines(label: str, absolute: dict[str, object], relative: dict[str, ob
 
 
 def report(result: dict[str, object], traits: Sequence[PairedTrait], contrast: str = "arms") -> list[str]:
-    """The printed lines: aggregates only, every count of 1 to 20 shown as <=20; the ablation's under ABLATION_LABEL."""
+    """The printed lines: aggregates only, every count of people as ``shown`` writes it; the ablation's under
+    ABLATION_LABEL."""
     names = result["traits"]
     lines = [ABLATION_LABEL] if contrast == "ablation" else []
     lines += ["per trait: trait n cases snv_indel_r2 gain(x1e-4) CI SE z p_two p_one at_most(x1e-4) relative_gain(%) relative_SE(%) at_most(%)"]

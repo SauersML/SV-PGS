@@ -59,7 +59,8 @@ new people, and a trait tested here is reported whatever its result.
     python -m benchmarks.bench_real.sv_gain_replication SCORES.npz [--resamples N] [--permutations N]
 
 ``SCORES.npz`` is one trait's file from ``extra_test_people score``: ids, target, covariates, families, ancestry,
-baseline (snv_indel) and candidate (with_sv). Only aggregates are printed, and every count below 40 is shown as <40.
+baseline (snv_indel) and candidate (with_sv). Only aggregates are printed, every count of people as sv_gain_meta's
+``shown`` writes it.
 """
 
 from __future__ import annotations
@@ -71,6 +72,7 @@ from dataclasses import dataclass
 import numpy as np
 from scipy import stats
 
+from benchmarks.bench_real.sv_gain_meta import shown
 from sv_pgs.held_out_comparison import cluster_bootstrap_counts, weighted_partial_r2
 
 TRAIT = "hypothyroidism"
@@ -121,16 +123,6 @@ NULL_SD_BOUNDS = (0.8, 1.25)
 """Outside this, the family arm swap's permutation p is primary instead of the bootstrap p."""
 CHUNK = 250
 """Resamples per ``weighted_partial_r2`` call (``sv_gain_meta.CHUNK``)."""
-
-
-MINIMUM_SHOWN = 40
-"""No count below this is printed or read from All of Us: anything smaller is masked at the source (stricter than the
-program's own small-cell rule of 20)."""
-
-
-def shown(count: int) -> str:
-    """A count as it may be printed: below MINIMUM_SHOWN, only that it is below it."""
-    return f"<{MINIMUM_SHOWN}" if count < MINIMUM_SHOWN else str(count)
 
 
 def promising(p_one_sided: float, matched_arms: bool, identical_code: bool) -> bool:

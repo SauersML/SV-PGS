@@ -38,7 +38,7 @@ def test_fast_method_weights_reproduce_the_jobs_own_score_and_drop_unused_rows(t
 def test_counts_below_forty_are_masked():
     assert shown(0) == "<40"
     assert shown(1) == "<40" and shown(39) == "<40"
-    assert shown(40) == "40" and shown(7185) == "7185"
+    assert shown(40) == "~50" and shown(7185) == "~7200"
 
 
 def test_mean_score_matches_standardized_formula_with_missing_record_at_its_mean():
