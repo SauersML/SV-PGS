@@ -558,7 +558,7 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
             return engine(**arguments)
         calls.append((arguments["gaussian"].model_count, on_band))
         if on_band and (refused == "every" or arguments["gaussian"].model_count > 1):
-            raise FloatingPointError("a starting point has no certified EP fixed point (stub)")
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", refusing)
@@ -607,7 +607,7 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
         if arguments["band"] is None and "starts" not in arguments:
             refits.append(arguments["gaussian"].model_count)
             if len(refits) == 1:
-                raise FloatingPointError("a starting point has no certified EP fixed point (stub)")
+                raise FloatingPointError("a starting point has no certified fixed point (stub)")
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", refusing)
