@@ -6,6 +6,7 @@ and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -347,6 +348,35 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
     assert float(oracle.elbo[0]) >= float(oracle.best_elbo[0]) - 0.5 / _DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
+
+
+def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_state_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The oracle refuses such a trial and goes back to the state it held. A fit that returns that state is the fit without
+    the trial, and as certified."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import SweepBudget
+
+    fit = _mean_field_fit(tmp_path)
+    plain = fit()
+    assert plain.certificate.outer_criterion_met[0]
+    search = full_data_fit.fit_hyperparameters
+    refused = []
+
+    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
+        fits = search(prior, starts, oracle, working_bytes, tolerance)
+        with monkeypatch.context() as patch:
+            patch.setattr(oracle, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
+            trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
+            refused.append((oracle([trial]), int(oracle.unresolved[0])))
+        return fits
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", with_a_spent_trial)
+    spoiled = fit()
+    # Its carried solve and its cold solve both ended at the budget.
+    ((points, unresolved),) = refused
+    assert points == [None] and unresolved == 2
+    assert spoiled.certificate.budget_unresolved[0] == 0 and spoiled.certificate.outer_criterion_met[0]
+    np.testing.assert_array_equal(spoiled.certificate.state_digest, plain.certificate.state_digest)
 
 
 def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_the_outer_loop_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
