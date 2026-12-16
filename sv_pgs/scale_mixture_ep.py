@@ -121,6 +121,7 @@ from scipy import sparse
 from scipy.interpolate import make_interp_spline
 from scipy.linalg import solve_triangular
 from scipy.optimize import brentq
+from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
@@ -161,6 +162,12 @@ _GAUSS_WEIGHTS = np.array([
 ])
 _QUADPACK_ERROR_SCALE = 200.0
 _QUADPACK_ERROR_POWER = 1.5
+# The rule's first nodes on a half-line, t = (1 - u) / u falling towards 0, and the log of the unit normal's mass in the
+# cell from each of them to the next, the last cell ending at 0.
+_GAUSSIAN_INTEGRAL = float(np.sqrt(2.0 * np.pi))
+_FIRST_STEPS = np.concatenate([1.0 + _KRONROD_NODES[:-1], 1.0 - _KRONROD_NODES[::-1]]) / np.concatenate([1.0 - _KRONROD_NODES[:-1], 1.0 + _KRONROD_NODES[::-1]])
+_FIRST_LOG_MASSES = log_ndtr(-np.append(_FIRST_STEPS[1:], 0.0))
+_FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSES))
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -3005,6 +3012,13 @@ def _line_log_integrals(
     of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
     and the error it reached.
 
+    Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
+    difference from it is integrated, and the error to settle is the difference's. The first round is judged on both
+    half-lines at once, whose nodes are the same: the integrand's ratio to the Gaussian at t plus that at -t, in which a
+    line's skew cancels, lies between two neighbouring nodes' values over the cell between them, which bounds the integral
+    by the Gaussian's mass in each cell. A cliff in a cell shows in that bound wherever in the cell it is, where the
+    rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at two cliffs [sim-only]).
+
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
     its embedded 7-point Gauss rule and QUADPACK's own error estimate (Piessens et al. 1983). Every round evaluates the
@@ -3038,9 +3052,9 @@ def _line_log_integrals(
     # Per direction: the open intervals' ends in u and the half-line each is on (+1: t >= 0, -1: t <= 0). The two
     # half-lines' u ranges have total width 2, which an interval's share of the target is taken of.
     intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
-    done_value, done_error = np.zeros(count), np.zeros(count)
+    done_value, done_error = np.full(count, _GAUSSIAN_INTEGRAL), np.zeros(count)
     logs, reached = np.full(count, np.nan), np.zeros(count)
-    open_ = list(range(count))
+    open_, first_round = list(range(count)), True
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3055,7 +3069,8 @@ def _line_log_integrals(
             halves = 0.5 * (highs - lows)
             points = points_of[column]
             with np.errstate(over="ignore", invalid="ignore"):
-                folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
+                whole = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
+                folded = whole - np.exp(-0.5 * np.square(steps_of[column])).reshape(points.shape) / np.square(points)
                 kronrod_value = folded @ kronrod
                 gauss_value = folded @ gauss
                 # QUADPACK's error estimate (dqk15i): |K - G| scaled against the integrand's mean absolute deviation.
@@ -3065,7 +3080,7 @@ def _line_log_integrals(
                 ratio = np.where(scale > 0.0, np.minimum(1.0, (_QUADPACK_ERROR_SCALE * error / np.where(scale > 0.0, scale, 1.0)) ** _QUADPACK_ERROR_POWER), 1.0)
                 saturated = (scale > 0.0) & (ratio >= 1.0)
                 error = np.where((scale > 0.0) & (error > 0.0), scale * ratio, error)
-                error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * np.abs(folded) @ kronrod * halves)
+                error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * whole @ kronrod * halves)
                 estimates = kronrod_value * halves
                 total = done_value[column] + float(np.sum(estimates))
                 total_error = done_error[column] + float(np.sum(error))
@@ -3074,6 +3089,12 @@ def _line_log_integrals(
                 # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
                 # freed weight), and subdivision would take a nan error for "unsettled" without end.
                 raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
+            if first_round:
+                with np.errstate(over="ignore", invalid="ignore"):
+                    log_ratios = (evaluated[column] - value).reshape(points.shape) + 0.5 * np.square(_FIRST_STEPS)
+                    far = np.exp(log_ratios + _FIRST_LOG_MASSES).sum(axis=0)
+                    near = np.append(np.exp(log_ratios[:, 1:] + _FIRST_LOG_MASSES[:-1]).sum(axis=0), 2.0 * np.exp(_FIRST_LOG_MASSES[-1]))
+                    total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
             target = tolerance * total
             if total_error <= target:
                 logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
@@ -3114,7 +3135,7 @@ def _line_log_integrals(
                 # whole-genome direction (~1e6 variants) about two intervals per GB of the budget.
                 raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
             still_open.append(column)
-        open_ = still_open
+        open_, first_round = still_open, False
     return logs, reached
 
 
