@@ -1,0 +1,124 @@
+"""How a fit's time, memory and empirical Bayes steps grow with people, on one simulated cohort (``simulate``).
+
+    python -m benchmarks.scale_fit cohort DIR --people 6000 --test 2000 --records 20000 --megabases 6 --causal 300 --heritability 0.05
+    python -m benchmarks.scale_fit fit DIR OUT --people 5000 [--trait binary] [--start 10]
+    python -m benchmarks.scale_fit compare OUT_A OUT_B
+
+``fit`` trains on the cohort's first ``--people`` training people through the command line's own entry and scores the test
+people. ``--start`` multiplies the moment start's prior variance, for a second starting point. ``compare`` says how far
+two fits' scores and hyperparameters are apart. The progress log on stderr holds the times by phase.
+"""
+import argparse
+import json
+import resource
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks import run_commit, simulate
+
+
+def cohort(folder: Path, arguments) -> None:
+    size = simulate.Size(
+        training=arguments.people, test=arguments.test, records=arguments.records, chromosomes=1, megabases=arguments.megabases,
+        causal=arguments.causal, heritability=arguments.heritability,
+    )
+    started = time.time()
+    print(json.dumps(simulate.simulate(size, arguments.seed, folder / "cohort")), f"simulated in {time.time() - started:.0f} s", flush=True)
+    started = time.time()
+    run_commit.store(folder / "cohort", folder)
+    print(f"store written in {time.time() - started:.0f} s", flush=True)
+
+
+def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None) -> None:
+    from sv_pgs import full_data_fit
+    from sv_pgs.artifact import load_model
+    from sv_pgs.cli import main
+
+    out.mkdir(parents=True)
+    people, traits = np.load(folder / "cohort" / "people.npz"), np.load(folder / "cohort" / "traits.npz")
+    training, test = np.flatnonzero(people["training"])[:count], np.flatnonzero(~people["training"])
+    if training.size < count:
+        raise ValueError(f"the cohort has {training.size} training people")
+    covariates = people["covariates"]
+    targets = traits[trait]
+    if heritability is not None:
+        # The cohort's own trait with its genetic part rescaled; its cases keep their share.
+        genetic, simulated = traits["genetic"], json.loads((folder / "cohort" / "summary.json").read_text())["heritability"]
+        liability = genetic * np.sqrt(heritability / simulated) + (traits["quantitative"] - genetic) * np.sqrt((1 - heritability) / (1 - simulated))
+        targets = liability if trait == "quantitative" else (liability > np.quantile(liability, 1 - simulate.PREVALENCE)).astype(float)
+    np.savez(
+        out / "cohort.npz", research_ids=np.array([f"person{person}" for person in training]), store_columns=training, covariates=covariates[training],
+        covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[training][:, None],
+        training=np.ones((count, 1), dtype=bool), model_names=np.array([trait]), trait_types=np.array([trait]),
+    )
+    np.savez(out / "test.npz", sample_indices=test, covariates=covariates[test])
+    moments = full_data_fit.moment_starts
+    full_data_fit.moment_starts = lambda *given: [replace(moment, mean_variance=start * moment.mean_variance) for moment in moments(*given)]
+    started = time.time()
+    failed = main(["fit", str(folder / "store"), str(out / "cohort.npz"), str(out / "model")])
+    seconds = time.time() - started
+    if failed:
+        raise SystemExit(failed)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    model = load_model(out / "model")
+    report = {
+        "people": count, "trait": trait, "start": start, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
+        "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
+        "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
+    }
+    # Before the scores: a model may be refused by the scorer where its fit did not converge.
+    print("FIT", json.dumps(report), flush=True)
+    (out / "report.json").write_text(json.dumps(report))
+    if main(["score", str(out / "model"), str(folder / "store"), str(out / "test.npz"), str(out / "scores.npz")]):
+        raise SystemExit("the model was not scored")
+    scores = np.load(out / "scores.npz")
+    score = scores["genetic_mean"][:, 0]
+    design = np.column_stack([np.ones(test.size), covariates[test]])
+    clean = lambda values: values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
+    correlation = lambda left, right: float(np.corrcoef(clean(left), clean(right))[0, 1])
+    report |= {"r2_trait": correlation(score, targets[test]) ** 2, "r2_genetic": correlation(score, traits["genetic"][test]) ** 2}
+    np.savez(out / "result.npz", score=score, coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
+    (out / "report.json").write_text(json.dumps(report))
+    print("REPORT", json.dumps(report), flush=True)
+
+
+def compare(left: Path, right: Path) -> None:
+    a, b = np.load(left / "result.npz"), np.load(right / "result.npz")
+    same = a["coefficients"].shape == b["coefficients"].shape
+    print("COMPARE", json.dumps({
+        "score_correlation": float(np.corrcoef(a["score"], b["score"])[0, 1]),
+        "score_distance": float(np.linalg.norm(a["score"] - b["score"]) / np.linalg.norm(a["score"] - a["score"].mean())),
+        "log_smoothing": [a["log_smoothing"].tolist(), b["log_smoothing"].tolist()],
+        "largest_coefficient_change": float(np.max(np.abs(a["coefficients"] - b["coefficients"]))) if same else None,
+    }), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    making = commands.add_parser("cohort")
+    making.add_argument("folder", type=Path)
+    for name, kind in (("people", int), ("test", int), ("records", int), ("megabases", float), ("causal", int), ("heritability", float)):
+        making.add_argument(f"--{name}", type=kind, required=True)
+    making.add_argument("--seed", type=int, default=1)
+    fitting = commands.add_parser("fit")
+    fitting.add_argument("folder", type=Path)
+    fitting.add_argument("out", type=Path)
+    fitting.add_argument("--people", type=int, required=True)
+    fitting.add_argument("--trait", choices=["quantitative", "binary"], default="quantitative")
+    fitting.add_argument("--start", type=float, default=1.0)
+    fitting.add_argument("--heritability", type=float)
+    comparing = commands.add_parser("compare")
+    comparing.add_argument("left", type=Path)
+    comparing.add_argument("right", type=Path)
+    given = parser.parse_args()
+    if given.command == "cohort":
+        cohort(given.folder, given)
+    elif given.command == "fit":
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability)
+    else:
+        compare(given.left, given.right)
