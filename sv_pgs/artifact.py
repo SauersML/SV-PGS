@@ -329,6 +329,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     metadata = {
         "acceptance": acceptance(model),
         "format": MODEL_FORMAT,
+        "noise_variance_of": "mixture",
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
