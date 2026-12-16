@@ -16,6 +16,7 @@ checks each against the one our results were made from. `python -m benchmarks.be
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
+| How much genetic variance does the fit of a yes/no trait learn? | `polygenic_binary.py` | simulated |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
@@ -27,6 +28,8 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 <!-- results -->
 | Question | Answer | Folder |
 |---|---|---|
+| Does the fit of a yes/no trait learn how much genetic variance there is, and how good are its risks? | It learns too little: 0.3 to 0.8 where about 1 is true. Its score explains 0.020 ± 0.002 less of the genetic value than ridge regression that is told the true variance when half the people are cases, and 0.012 ± 0.001 less when a tenth are. With the evidence correction, which isn't in main, it learns 0.5 to 1.5 and gains 0.007 ± 0.004 and 0.0005 ± 0.0002, which still leaves it 0.013 ± 0.004 and 0.011 ± 0.001 below ridge. | [`binary`](results/binary) |
+| How good is SV-PGS for yes/no traits with 50, 10 and 2% cases, beside the best other methods? | Not known yet. | [`binary_contest`](results/binary_contest) |
 | How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
 | Where is SV-PGS more accurate than other polygenic score methods, and where less? | SV-PGS loses to ridge regression where every variant has a small effect (.020 in r2, 95% interval .005 to .035), and on yes/no traits LDpred2 and MegaPRS have the higher means, within the error. Over all ten scenarios together it is ahead of every method that ran properly, by .031 (.020 to .042) for the closest, LDAK's elastic net. This is no evidence of a win: its prior was developed on these same traits, and in eight of the ten scenarios five traits are too few to tell it from the best other method. | [`contest`](results/contest) |
 | What do structural variants add for other methods when every variant of the region is there? | Not known yet. | [`contest_all_records`](results/contest_all_records) |
