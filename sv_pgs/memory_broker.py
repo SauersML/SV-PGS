@@ -144,7 +144,8 @@ class MemoryBroker:
             return min(self.capacities[charged] - self.held(charged) for charged in self._charged(pool))
 
     def reclaimable(self, pool: str) -> int:
-        """What a mandatory lease of ``pool`` could take: the remainder plus every idle cache charged to it."""
+        """What a mandatory lease of ``pool`` could take: the remainder plus every idle cache charged to it. A kept array (``Lease.keep``)
+        counts as idle also while it is read, though its bytes come back only when the reader lets it go."""
         with self._lock:
             self._settle(self._charged(pool))
             return min(
