@@ -653,7 +653,7 @@ class PanelSweeps:
     ``layout`` places the members. Per model: ``keys`` its panel Grams' name (model, metric), ``masks`` M (n),
     ``residuals`` r (n, in the projected space), ``log_density`` its classes' log pi (C x K) on the lattice ``grid``,
     ``log_scale`` log u_j, ``squares`` ||xp_j||^2 and ``mean`` per member (members x M), ``covariate_pinvs`` (C'M^2 C)^+
-    (k x k), on the caller's device. ``gram_columns(width)`` columns of a piece are decoded at once to build its panel
+    (k x k), on the caller's device. ``gram_columns()`` members of a piece (whole panels) are decoded at once to build its panel
     Grams, on its block's device and named by that device's pool.
 
     Every sum is a model's own, in an order set by the samples, the members and the devices alone, so a model's sweep is
@@ -662,7 +662,7 @@ class PanelSweeps:
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_pinvs: Sequence[Any],
-        gram_columns: Callable[[int], int],
+        gram_columns: Callable[[], int],
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
         self._covariate_pinvs, self._gram_columns = covariate_pinvs, gram_columns
@@ -758,7 +758,7 @@ class PanelSweeps:
 
         def build(missing: list[tuple]) -> list[tuple[Any, Any]]:
             metrics = [metric(models[key]) for key in missing]
-            return _piece_grams(xp, tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns(last - first))
+            return _piece_grams(xp, tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns())
 
         kept = self._grams.get([(*key, members) for key in self._keys], build, pool=device_pool(device.device_id))
         grams, couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*kept))

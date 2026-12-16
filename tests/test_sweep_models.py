@@ -114,7 +114,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns], grid=problem["grid"], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
-            gram_columns=lambda width: _GRAM_COLUMNS,
+            gram_columns=lambda: _GRAM_COLUMNS,
         )
 
     def tiles():

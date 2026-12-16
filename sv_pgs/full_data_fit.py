@@ -1899,27 +1899,26 @@ class _FullDataMeanField:
         self._panel_grams.drop(model)
         self.reweights += 1
 
-    def _moment_pieces(self, count: int) -> Iterator[tuple[int, int]]:
-        """Column ranges of a block for the predictor-variance read: its three dense (n x width) float64 arrays (the
-        columns, their weighted copy, their projection) fit the host working set, and on a device what the shared ledger
-        can grant there (``memory_broker``: the capacity less every live allocation, with the idle caches, the resident
-        codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them before it refuses);
-        the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB piece against
-        43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's cached
+    def _dense_columns(self) -> int:
+        """How many dense float64 columns of the design a read may form at once, three (n x width) arrays of them alive: the
+        predictor variance's columns, their weighted copy and their projection, or a panel Gram build's members, one
+        model's masked ones and the product's copy of these. They fit the host working set, and on a device what the shared
+        ledger can grant there (``memory_broker``: the capacity less every live allocation, with the idle caches, the
+        resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them before it
+        refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB piece
+        against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's cached
         blocks, read at each call, stand in for the ledger."""
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
-        width = max(1, self.working_bytes // column_bytes)
+        available = self.working_bytes
         xp = self.gaussian.array_module
         if xp is not np:
             pool = self._device_pool()
             if pool is not None:
-                available = self._broker.reclaimable(pool)
+                available = min(available, self._broker.reclaimable(pool))
             else:
                 free, _total = xp.cuda.runtime.memGetInfo()
-                available = int(free) + int(xp.get_default_memory_pool().free_bytes())
-            width = max(1, min(width, available // column_bytes))
-        for start in range(0, count, width):
-            yield start, min(start + width, count)
+                available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
+        return max(1, int(available // column_bytes))
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
         """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
@@ -1936,7 +1935,9 @@ class _FullDataMeanField:
         root = xp.asarray(self.root[:, model])
         explained = xp.zeros(self.sample_count)
         for start, stop, tile in self.gaussian.source.blocks():
-            for first, last in self._moment_pieces(stop - start):
+            width = self._dense_columns()
+            for first in range(0, stop - start, width):
+                last = min(first + width, stop - start)
                 local = xp.arange(first, last, dtype=xp.int64)
                 masked = xp.asarray(tile.columns(local), dtype=xp.float64) * root[:, None]
                 projected = models.complement(masked, xp.full(last - first, model, dtype=xp.int64))
@@ -2175,23 +2176,6 @@ class _FullDataMeanField:
         self.model_passes[model] += 1
         return divergence, weighted_variance, float(residual @ residual), sizes
 
-    def _gram_columns(self, width: int) -> int:
-        """Columns of a piece decoded at once to form its panel Grams (``device_sweep._piece_grams``): their three
-        dense (width x n) float64 arrays (the members', one model's masked ones, the product's copy of these) within the host working set
-        and, on a device, what the ledger can grant on the current one (``_moment_pieces``); whole panels, at least one."""
-        column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
-        columns = max(1, self.working_bytes // column_bytes)
-        xp = self.gaussian.array_module
-        if xp is not np:
-            pool = self._device_pool()
-            if pool is not None:
-                available = self._broker.reclaimable(pool)
-            else:
-                free, _total = xp.cuda.runtime.memGetInfo()
-                available = int(free) + int(xp.get_default_memory_pool().free_bytes())
-            columns = min(columns, available // column_bytes)
-        return max(PANEL, min(int(width), int(columns)) // PANEL * PANEL)
-
     def _panel_sweeps(self, requests: dict[int, MixtureHyperparameters], kernels: Any = None) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
         pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
@@ -2222,7 +2206,7 @@ class _FullDataMeanField:
                 # (C'WC)^+ from each model's whitener, as the host sweep's projector (``dual_solve.covariate_whitener``: F F'
                 # on the numerical column space of W^1/2 C, from its own SVD), not a pseudo-inverse of the Gram, whose squared
                 # condition number and other rank cutoff gave the device another projector on near-collinear covariates.
-                covariate_pinvs=[factor @ factor.T for factor in factors], gram_columns=self._gram_columns,
+                covariate_pinvs=[factor @ factor.T for factor in factors], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
             )
         # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
         swept, self._swept = self._swept, None
