@@ -325,11 +325,13 @@ def tables(folder: Path) -> dict[str, str]:
         places = [place for place in tried if place[0] == scenario]
         proper = [name for name in names if sum(bool(found.get((name, *place))) for place in places) >= PROPERLY * len(places)]
         gaps = {name: pooled([values]) for name in proper if (values := less_ours(name, scenario)).size}
-        best = max(gaps, key=lambda name: gaps[name][0])
         behind = any(place[0] == scenario and ("svpgs", *place) not in found for place in places) or any(mean > half for mean, half in gaps.values())
-        word = "behind" if behind else "ahead" if all(mean < -half for mean, half in gaps.values()) else "level"
-        mean, half = gaps[best]
-        verdicts.append(f"{scenario}\t{len(places)}\t{best}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{word}\t{' '.join(sorted(set(names) - set(proper)))}")
+        word = "behind" if behind else "ahead" if gaps and all(mean < -half for mean, half in gaps.values()) else "level"
+        best = "\t\t\t"  # nobody to compare with
+        if gaps:
+            name, (mean, half) = max(gaps.items(), key=lambda gap: gap[1][0])
+            best = f"{name}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}"
+        verdicts.append(f"{scenario}\t{len(places)}\t{best}\t{word}\t{' '.join(sorted(set(names) - set(proper)))}")
     return {"pooled.tsv": "\n".join(lines) + "\n", "verdicts.tsv": "\n".join(verdicts) + "\n"}
 
 
