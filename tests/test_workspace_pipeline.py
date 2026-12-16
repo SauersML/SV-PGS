@@ -40,7 +40,6 @@ from sv_pgs.fast_scoring import (
     score_linear_predictor,
 )
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.model_acceptance import ENDING_TERMS
 from tests.oracles import fit_at_exponent
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.store_converter import linear_recalibration, refalt_digest, tr_loci, value_matched_background
@@ -497,7 +496,7 @@ class _Recorder:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
-        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), **{term: np.zeros(len(models), dtype=np.int64) for term in ENDING_TERMS}}, covariate_columns=np.asarray(request.covariate_columns))
+        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns))
 
 
 def _save_model(path: Path, model: _Fitted) -> None:
@@ -782,37 +781,10 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
 
     # A changed phenotype set re-runs the steps that read it and keeps the store.
     fewer = WorkspaceConfig.from_mapping({**synthetic.raw, "traits": []})
-    # The finished fit reads them, so the run stops at the first of them, before it moves or makes anything.
-    before = sorted(path.name for path in run.iterdir())
-    with pytest.raises(RuntimeError, match="holds a finished fit.*the phenotypes step.*--refit"):
-        run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
-    assert sorted(path.name for path in run.iterdir()) == before
     run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET, refit=True)
     assert _completed_at(run, "store") == finished["store"] and _completed_at(run, "samples") == finished["samples"]
     assert json.loads((run / "cohort" / "cohort.json").read_text())["trait_names"] == ["atrial_fibrillation"]
     assert any(path.name.startswith("phenotypes.superseded-") for path in run.iterdir())
-
-
-def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_reads_it(tmp_path) -> None:
-    steps = {step.name: step for step in workspace_pipeline._STEPS}
-
-    def stopped(name: str, refit: bool = False) -> str:
-        run = SimpleNamespace(config=SimpleNamespace(run_directory=tmp_path), repeats={"fit"} if refit else set())
-        try:
-            workspace_pipeline._stop_before_repeating(run, steps[name])
-        except RuntimeError as error:
-            return str(error).split(" holds a finished ")[1].split(",")[0]
-        return ""
-
-    assert not any(map(stopped, STEP_NAMES))
-    # A finished store is repeated only by its own step, which reads no other.
-    (tmp_path / "store").mkdir()
-    (tmp_path / "store/_COMPLETE.json").write_text("{}")
-    assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == {"store": "store"} and stopped("store", refit=True) == "store"
-    # A region's fit with one saved model is repeated by every step up to it, unless a person says so.
-    (tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout").mkdir(parents=True)
-    assert [name for name in STEP_NAMES if stopped(name) == "fit"] == ["samples", "phenotypes", "cohort", "measurement", "direct_sv", "fit"]
-    assert not any(stopped(name, refit=True) for name in STEP_NAMES if name != "store")
 
 
 def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
@@ -1363,7 +1335,7 @@ def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matc
     assert seeded.warm_start_models == (pattern,) and steps["fit"].inputs(seeded) != steps["fit"].inputs(config)
     assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
     again = _Recorder()
-    with pytest.raises(RuntimeError, match="holds a finished fit.*the fit step.*--refit"):
+    with pytest.raises(RuntimeError, match="none is repeated unasked"):
         run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
     assert not again.fit_calls and (config.run_directory / "fit/_COMPLETE.json").is_file()
     run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit", refit=True)

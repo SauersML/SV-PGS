@@ -367,21 +367,12 @@ class _Counted(full_data_fit._FullDataMeanField):
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
     """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
-    the data every solve of it made, then those before it searched its modes: empirical Bayes'."""
-    engine, climbed = stage2_wiring.fit_empirical_bayes, []
-
-    def counted(**problem):
-        fit = engine(**problem)
-        climbed.append(sum(oracle.passes for oracle in _Counted.made))
-        return fit
-
-    with monkeypatch.context() as patched:
-        patched.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-        patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
-        patched.setattr(full_data_fit, "_FullDataMeanField", _Counted)
-        _Counted.made = []
-        model = fit_model.fit(request)
-    return model, sum(oracle.passes for oracle in _Counted.made), climbed[-1]
+    the data every solve of it made."""
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Counted)
+    _Counted.made = []
+    model = fit_model.fit(request)
+    return model, sum(oracle.passes for oracle in _Counted.made)
 
 
 @pytest.fixture(scope="module")
@@ -401,12 +392,12 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
-    fits, passes, climbs = {}, {}, {}
+    fits, passes = {}, {}
     with pytest.MonkeyPatch.context() as monkeypatch:
         for arm, offset in offsets.items():
-            fits[arm], passes[arm], climbs[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
+            fits[arm], passes[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
             save_model(root / "models" / arm / "trait", fits[arm])
-    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, passes=passes, climbs=climbs)
+    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, passes=passes)
 
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
@@ -499,7 +490,7 @@ def test_a_refit_from_its_own_saved_model_starts_at_its_fixed_point(arms: Simple
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_warm"), seeds=seeds,
     )
-    warm, passes, _climbed = _fit(request, monkeypatch)
+    warm, passes = _fit(request, monkeypatch)
     cold = arms.fits["with_sv"]
     print(f"warm seeds: with_sv cold {arms.passes['with_sv']} passes, refit from its own saved model {passes} passes")
     assert any("its own hyperparameters" in refusal for refusal in warm.refusals)
@@ -527,17 +518,16 @@ def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNa
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_from_snv"), seeds=seeds,
     )
-    warm, _passes, climbed = _fit(request, monkeypatch)
+    warm, passes = _fit(request, monkeypatch)
     cold = arms.fits["with_sv"]
-    print(f"warm seeds: empirical Bayes of with_sv {arms.climbs['with_sv']} passes cold, {climbed} from snv_indel's saved model")
+    print(f"warm seeds: with_sv cold {arms.passes['with_sv']} passes, from snv_indel's saved model {passes} passes")
     mapped = arms.fits["snv_indel"].scoring[0].store_rows.shape[0]
     assert any(f"{mapped:,} of this fit's {cold.scoring[0].store_rows.shape[0]:,} members mapped; the density of its class 0 alone" in refusal for refusal in warm.refusals)
     assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
     np.testing.assert_array_equal(warm.scoring[0].store_rows, cold.scoring[0].store_rows)
     assert np.corrcoef(_held_out_scores(arms, warm), _held_out_scores(arms, cold))[0, 1] > 0.99
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=0.05)
-    # Both search their modes in as many orders, whose passes the start does not shorten.
-    assert climbed < arms.climbs["with_sv"]
+    assert passes < arms.passes["with_sv"]
 
 
 def test_the_fit_step_starts_each_arm_from_the_best_saved_model_its_patterns_find(arms: SimpleNamespace) -> None:

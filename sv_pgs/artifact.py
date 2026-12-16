@@ -27,7 +27,6 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
-from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
@@ -40,10 +39,11 @@ from sv_pgs.fast_scoring import (
     GeneticScores,
     ScoringModel,
     ScoringPlan,
+    posterior_predictive_probability,
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import ENDING_TERMS, acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -221,9 +221,8 @@ class FittedModel:
                 raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
             if np.any(model.alpha[1:][~adjusted] != 0.0):
                 raise ValueError("a model's alpha must be 0 on the covariates it did not adjust for.")
-        for name in (CERTIFICATE_STATUS, *ENDING_TERMS):
-            if name not in self.certificate:
-                raise ValueError(f"the certificate must carry {name!r}; a model that says nothing about its fit is not one.")
+        if CERTIFICATE_STATUS not in self.certificate:
+            raise ValueError(f"the certificate must carry {CERTIFICATE_STATUS!r}; a model that says nothing about its fit is not one.")
         for name, values in self.certificate.items():
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
@@ -238,23 +237,18 @@ class FittedModel:
 
     @property
     def converged(self) -> BoolArray:
-        """Per model, whether every stage of its fit met its own stopping criterion. Where False, a stage stopped at a limit,
-        and the model is the best state the fit reached from there."""
+        """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
+        model is the best state it reached."""
         return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
 
-    def warn_endings(self) -> None:
-        """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
-        left to say (``ending_notes``)."""
-        for index, converged in enumerate(self.converged):
-            own, notes = f"model {index}: ", ending_notes(self.certificate, index)
-            if not converged:
-                notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
-            elif not notes:
-                continue
-            LOGGER.warning("%s %s", self.model_names[index], "; ".join((
-                "converged at the place it reached" if converged
-                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
-            )))
+    def warn_unconverged(self) -> None:
+        """One warning for each model that did not converge, with the fit's own reasons."""
+        for index in np.flatnonzero(~self.converged):
+            own = f"model {index}: "
+            LOGGER.warning(
+                "%s DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution%s",
+                self.model_names[index], "".join(f"; {reason.removeprefix(own)}" for reason in self.refusals if reason.startswith(own)),
+            )
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
@@ -528,8 +522,7 @@ def predict_models(
 
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
-    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
-    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution."""
+    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store."""
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -557,7 +550,6 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    genetic.variances[:, ~model.converged] = predictive_variance[:, ~model.converged] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
@@ -568,14 +560,13 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
-    ``never_released``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
-    existing output is never overwritten."""
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's
+    arrays [n, models], the people in the order given. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
-    model.warn_endings()
+    model.warn_unconverged()
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -595,8 +586,6 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
                 handle,
                 model_names=np.array(model.model_names),
                 converged=model.converged,
-                penalty_weights=model.certificate["penalty_weights"],
-                never_released=model.certificate["never_released"],
                 sample_indices=people["sample_indices"],
                 genetic_mean=prediction.genetic.means,
                 genetic_variance=prediction.genetic.variances,

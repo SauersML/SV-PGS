@@ -79,16 +79,16 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
     """A seed moves where the fit starts, never whether it is fitted: where the seeded start has no certified fixed
     point the group is fitted from the prior, as without its seed, and the certificate says so."""
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    fit_empirical_bayes = stage2_wiring.fit_empirical_bayes
+    fit_full_data = stage2_wiring.fit_full_data
     calls: list[set[str]] = []
 
     def refused_once(**keywords):
         calls.append(set(keywords))
         if len(calls) == 1:
             raise FloatingPointError("no certified fixed point from this start (the test's)")
-        return fit_empirical_bayes(**keywords)
+        return fit_full_data(**keywords)
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refused_once)
+    monkeypatch.setattr(stage2_wiring, "fit_full_data", refused_once)
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_refused"), seeds=seeds,
     )
@@ -104,23 +104,23 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
 def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_scored_uncertified(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """Where neither the seeded start's empirical Bayes nor the fit from the prior makes certified progress (each outer
     loop raises ``NoCertifiedProgress``), the model is still fitted, scored and flagged: the fit from the prior returns
-    its best-ELBO state, uncertified, and its certificate names both endings (``full_data_fit.fit_empirical_bayes``)."""
+    its best-ELBO state, uncertified, and its certificate names both endings (``full_data_fit.fit_full_data``)."""
     from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    fit_empirical_bayes = stage2_wiring.fit_empirical_bayes
+    fit_full_data = stage2_wiring.fit_full_data
     continued: list[bool] = []
 
     def recorded(**keywords):
         continued.append("starts" in keywords)
-        return fit_empirical_bayes(**keywords)
+        return fit_full_data(**keywords)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
+    def walking(prior, starts, oracle, working_bytes, tolerance):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
 
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", recorded)
+    monkeypatch.setattr(stage2_wiring, "fit_full_data", recorded)
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_walking"), seeds=seeds,

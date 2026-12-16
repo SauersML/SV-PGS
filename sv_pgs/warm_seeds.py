@@ -222,12 +222,12 @@ def seeds_from_model(
 ) -> dict[str, Seed]:
     """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
     (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
-    natural parameters) with at least one member. A binary model (its start is its sites, which no artifact
+    natural parameters) with at least one member. A binary model (its start is its Polya-Gamma sites, which no artifact
     holds), an EP or tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended unresolved, its mode search included (``FitCertificate.budget_unresolved``), and
+    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
     # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
     # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
     counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
@@ -268,7 +268,7 @@ def read_seeds(directory: str | Path, working_bytes: int, host_bytes: int = 0, c
 
 @dataclass(frozen=True)
 class WarmStart:
-    """A model's start from a seed (``warm_start``): ``fit_empirical_bayes``'s continuation (``hyperparameters`` on the fit's
+    """A model's start from a seed (``warm_start``): ``fit_full_data``'s continuation (``hyperparameters`` on the fit's
     prior, the ``noise`` variance and the members' ``mean``) and the ``note`` its certificate carries."""
 
     hyperparameters: MixtureHyperparameters

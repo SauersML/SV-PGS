@@ -8,7 +8,7 @@ reads, the keys of the steps it depends on, and the step's version (``STEP_VERSI
 - skips every step whose key is unchanged;
 - resumes a partial step from its sub-checkpoints (the store's decoded batches and finished
   chromosomes);
-- moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished store or fit.
+- moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops at a finished store whose key changed.
 
 Nothing is deleted except the store step's own decoded batch files and the direct_sv step's blocks
 of rows, once their chromosome is written.
@@ -181,8 +181,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 8, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 3, "score": 2, "report": 2, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -917,8 +917,8 @@ class _Run:
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
-    repeats: frozenset[str] = frozenset()
-    """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
+    refit: bool = False
+    """Whether saved fits under another key are set aside and fitted again (``run_pipeline``'s ``refit``)."""
     parts: set[str] = dataclasses.field(default_factory=set)
     """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
@@ -945,8 +945,6 @@ class _Step:
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
     """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
-    if_finished: str | None = None
-    """Set for a step no run makes again unasked once it is finished: what a person can do (``_stop_before_repeating``)."""
 
 
 def _definition_entries(config: WorkspaceConfig) -> list[str]:
@@ -992,25 +990,11 @@ def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
     return sorted((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns) for path in root.rglob("*") if path.is_file() for status in [path.stat()])
 
 
-def _steps_read(name: str) -> set[str]:
-    """Every step that ``name`` reads, directly or through another."""
-    (step,) = [step for step in _STEPS if step.name == name]
-    return set(step.upstream).union(*map(_steps_read, step.upstream))
-
-
-def _stop_before_repeating(run: _Run, step: _Step) -> None:
-    """Called before what is here of ``step`` under another key is set aside: stops the run where a finished step with
-    ``_Step.if_finished``, in the run or in one of its regions, is ``step`` or reads it, so that it would be made again.
-    A fit is finished from its first saved model."""
-    for kept in _STEPS:
-        if kept.if_finished is None or kept.name in run.repeats or step.name not in {kept.name, *_steps_read(kept.name)}:
-            continue
-        for finished in (f"{kept.name}/{COMPLETE_FILE}", f"{kept.name}.partial/models/*/*"):
-            for found in (*run.config.run_directory.glob(finished), *run.config.run_directory.glob(f"{REGIONS_DIRECTORY}/*/{finished}")):
-                raise RuntimeError(
-                    f"{found.parent} holds a finished {kept.name}, which this run would make again: the {step.name} step's input files, its config or its "
-                    f"version (STEP_VERSIONS) are not those it was made from. {kept.if_finished}"
-                )
+def _finished_fit(directory: Path, key: str) -> RuntimeError:
+    return RuntimeError(
+        f"{directory} holds fitted models under another key, {key[:16]}: their input files, their config or the fit's version (STEP_VERSIONS) are not this run's. A fit "
+        "takes hours on a GPU, so none is repeated unasked: give --refit (launcher/workspace/submit.sh: REFIT=1) to set these aside and fit again."
+    )
 
 
 def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
@@ -1039,7 +1023,13 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
             return dict(record["summary"])
         if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
             raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
-        _stop_before_repeating(run, step)
+        if step.name == "fit" and not run.refit:
+            raise _finished_fit(final, record["key"])
+        if step.name == "store":
+            raise RuntimeError(
+                f"{final} is complete under another key, {record['key'][:16]}: its input files, its config or its version (STEP_VERSIONS) are "
+                "not what it was made from. A store takes days to convert, so none is made over a finished one: move it away first if that is meant."
+            )
         _set_aside(final, record["key"])
     elif final.exists():
         raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
@@ -1057,7 +1047,8 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
                 "or config than this finishing run, which makes none of them."
             )
         if written_key != key:
-            _stop_before_repeating(run, step)
+            if step.name == "fit" and not run.refit and any((partial / "models").glob("*/*")):
+                raise _finished_fit(partial, written_key)
             _set_aside(partial, written_key)
     partial.mkdir(parents=True, exist_ok=True)
     (partial / KEY_FILE).write_text(key, encoding="utf-8")
@@ -3543,17 +3534,13 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
             record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
-            record.update(_endings(fitted), fit_key=key)
+            record[CERTIFICATE_STATUS] = [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])]
+            record["fit_key"] = key
             if expected_offsets is not None:
                 record["offset_digests"] = expected_offsets
             if record != json.loads(record_path.read_text(encoding="utf-8")):
                 _write_json(record_path, record)
             del fitted
-
-
-def _endings(fitted: Any) -> dict[str, list[Any]]:
-    """Per model of a trait's fit, whether it converged and, beside that, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "penalty_weights", "never_released")}
 
 
 def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
@@ -3806,7 +3793,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                             # Each checkpointed model's share of its group's time, by its index among the cohort's models.
                             "completed_fold_timings": [timing for timing in timings if timing["model_index"] in models],
                             "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
-                            **_endings(fitted),
+                            CERTIFICATE_STATUS: [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])],
                             "refusals": [str(refusal) for refusal in fitted.refusals],
                             # model_acceptance's verdict, recorded when the fit ends so the summary names an uncertified
                             # trait at once and the score step leaves out an unscorable one before reading the store.
@@ -5248,8 +5235,8 @@ def _paired(
 def _primary_influence(
     metric: str, targets: F64Array, linear: F64Array, genetic: F64Array, frozen: F64Array, covariates: F64Array
 ) -> F64Array:
-    """The per-person influence of ``_paired``'s ``metric`` on one fold's rows, which its standard error is made from
-    (``held_out_comparison.clustered_standard_error``)."""
+    """The per-person influence of ``_paired``'s ``metric`` on one fold's rows, whose family-summed squares are its
+    variance (``held_out_comparison.cluster_totals``)."""
     baseline, candidate = ARMS.index("snv_indel"), ARMS.index("with_sv")
     if metric == "log_likelihood_gain":
         return probability_calibration.frozen_gain_influence(targets, frozen[baseline], frozen[candidate], metric="log_loss")[1]
@@ -6064,10 +6051,7 @@ _STEPS = (
     _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, _store_step, if_finished=(
-        "A store takes days to convert. To convert it again, move it away. To keep it, if the source that finished it writes the same store as version 1, "
-        "add that source's digest to FIRST_VERSIONS: its own sv_pgs/step_code.py gives it."
-    )),
+    _Step("store", (), _store_inputs, _store_step),
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
@@ -6084,7 +6068,7 @@ _STEPS = (
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
-    ), _fit_step, if_finished="A fit takes hours on a GPU. To set it aside and fit again, give --refit (launcher/workspace/submit.sh: REFIT=1)."),
+    ), _fit_step),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     _Step("report", ("cohort", "score"), _report_inputs, _report_step),
@@ -6153,8 +6137,7 @@ def run_pipeline(
     cohort steps' files and the others' records (FINISH_INPUTS, ``run_mirror.restore``'s ``finishing``), and runs on any
     machine.
 
-    A run stops before it would repeat a finished store or fit (``_stop_before_repeating``); ``refit`` lets it set the fit
-    aside and fit again.
+    Saved fits under another key stop the run, unless ``refit`` says to set them aside and fit again.
 
     With ``fit_regions`` the steps before the fit are made once, in the run directory, and each region's fit and the
     steps after it in the region's own, in the config's order (``_region_steps``); a region's summaries are named
@@ -6170,7 +6153,7 @@ def run_pipeline(
         raise ValueError("a finishing run neither converts a store shard nor fits an arm.")
     run = _Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],), None if fit_arms is None else tuple(fit_arms),
-        finish=finish, repeats=frozenset({"fit"} if refit else ()),
+        finish=finish, refit=refit,
     )
     if config.fit_regions is None:
         return _steps(run, _STEPS, through, "")
@@ -6197,7 +6180,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, repeats=shared.repeats)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, refit=shared.refit)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 
