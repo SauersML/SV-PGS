@@ -82,7 +82,6 @@ from sv_pgs.restart_store import (
 )
 from sv_pgs.krylov_recycle import local_response
 from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, member_weights, tied_groups, tied_weights
-from sv_pgs.tie_map import _compact_identity_tie_map
 from sv_pgs.marginal_variances import (
     BlockCertificate,
     ControlVariate,
@@ -128,7 +127,6 @@ from sv_pgs.scale_mixture_ep import (
     moment_start,
     noise_gain,
     noise_variance,
-    prior_second_moment,
     site_targets,
     tilted_cumulants,
     tilted_moments,
@@ -3892,7 +3890,6 @@ def scoring_models(
     perturb-and-solve draws, joint over every column, which exist only whole (the dual solver's p x K)."""
     gaussian = fit.gaussian
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    identity = _compact_identity_tie_map(ties.member_count)
     if fit.inference == "mean_field":
         assert fit.member_mean is not None and fit.member_shift is not None and fit.member_omega is not None and fit.covariate_coefficients is not None
         mean, alpha = fit.member_mean, fit.covariate_coefficients
@@ -3953,20 +3950,16 @@ def scoring_models(
                 ties, fit.site_precision[:, model], fit.site_shift[:, model], group_draws[:, model, :], np.random.default_rng([seed, model])
             )
             covariate_draws = alpha[:, model, None] - conditional_loading @ (group_draws[:, model, :] - group_mean[:, model, None])
-        models.append(ScoringModel.from_reduced_fit(
-            active_rows=np.asarray(statistics.active_rows, dtype=np.int64),
+        models.append(ScoringModel(
+            store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
             signed_means=np.asarray(statistics.means, dtype=np.float64),
             signed_scales=np.asarray(statistics.scales, dtype=np.float64),
-            tie_map=identity,
-            member_prior_variances=prior_second_moment(prior, fit.hyperparameters[model]),
-            beta_reduced=mean[:, model],
-            posterior_draws_reduced=law,
+            coefficients=mean[:, model].copy(),
+            posterior_draws=law,
             alpha=model_alpha,
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
             covariate_draws=covariate_draws,
             covariate_covariance=covariate_covariance,
-            # The EP route's draws are its Gaussian's; the mean-field route's are the product's scale mixtures.
-            gaussian_posterior=fit.inference != "mean_field",
         ))
     return models

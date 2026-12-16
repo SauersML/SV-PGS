@@ -1,28 +1,14 @@
-"""Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of aou_fastpgs.py's two
-arms on every trait's held-out people, method by method.
+"""Whether imputed SVs raise the held-out accuracy of standard PGS methods: the paired tests of aou_fastpgs.py's two arms, each method
+fitted on the snv_indel records and on every kept record. Aggregates only: every count of 1 to 39 is shown as <40.
 
-Each trait's scores come from an aou_fastpgs.py job on its run (<run>/fastpgs/<trait>.npz in the ops bucket): every
-method fitted on the snv_indel records and on every kept record, for the same training people with the same tuning
-rule, and scored on the run's held-out people. Per method this prints:
-- per trait and ancestry group (all, EUR, AFR): both arms' partial r^2 given the trait's covariates, the paired
-  difference (with_sv less snv_indel) with its family bootstrap 95% interval, one-sided p (gain > 0) and one-sided upper 95% bound
-  ("SVs add at most"), absolute and relative to the snv_indel arm; for a disease, both arms' AUC and their DeLong
-  difference with family-clustered variance, each score residualized on the trait's covariates first (a raw score's AUC
-  moves with the ancestry and age it carries, which the covariates hold);
-- the combined test across traits, sv_gain_meta's pre-specified analysis (``analyse`` and ``report``), over the traits
-  whose two arms differ. Where tuning chose the same model in both arms (one holding no SV), the scores are equal, the
-  gain is exactly 0 with no variance, and the trait is listed as such: it has no z to combine.
-Every method reads the same bootstrap resamples. A group enters with at least MINIMUM_GROUP_PEOPLE people and, for a
-disease, more than 20 cases and controls. Aggregates only: every count of 1 to 39 is shown as <40.
-
-``--screen`` is the wide screen's one pre-specified analysis (FASTPGS_SCREEN_PRESPEC.txt) in place of the above: per
-trait the one-sided test of a with_sv gain for one method, and the Benjamini-Hochberg q over the traits that pass the
-power threshold (``screen_report``). ``--exclude`` drops the long-read panel's members first, as sv_gain_meta does. It
-is required: without it only the per-method report is printed, with --preliminary, and every line is marked PRELIMINARY.
+Per method, trait and ancestry group (``group_rows``): both arms' partial r^2, their paired difference with its family bootstrap interval,
+one-sided p and one-sided upper 95% bound, and for a disease the AUCs of the scores residualized on the covariates. Then sv_gain_meta's
+pre-specified test across the traits: where tuning chose a model without SVs in both arms, the gain is exactly 0 and has no z. ``--screen``
+is the wide screen's analysis instead (FASTPGS_SCREEN_PRESPEC.txt, ``screen_report``). ``--exclude`` drops the long-read panel's members;
+without it only the per-method report is given, with --preliminary.
 
     python -m benchmarks.bench_real.fastpgs_meta RUN [RUN ...] --exclude MANIFEST [--methods M ...] [--resamples N] [--permutations N]
-    python -m benchmarks.bench_real.fastpgs_meta RUN [RUN ...] --screen ldpred2_auto --exclude MANIFEST
-"""
+    python -m benchmarks.bench_real.fastpgs_meta RUN [RUN ...] --screen ldpred2_auto --exclude MANIFEST"""
 from __future__ import annotations
 
 import argparse

@@ -58,7 +58,7 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    BY_CLASS_ANNOTATIONS, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, ld_score_annotation, smooth_shift_record,
+    BY_CLASS_ANNOTATIONS, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
@@ -290,7 +290,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         # least squares' own, sigma^2 (C'C)^+.
         covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),
         covariate_covariance=covariate_fit.noise * covariate_fit.gram_pseudo_inverse if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size,) * 2),
-        gaussian_posterior=True,
     )
     certificate = FitCertificate(
         remaining_gain=np.zeros(1),
@@ -588,7 +587,6 @@ def _fit_group(
     inference: str = "mean_field",
     annotated_prior: bool = True,
     length_by_class: bool = False,
-    ld_score_prior: bool = False,
     restart: RestartStore | None = None,
     group: str = "group",
     store_key: str | None = None,
@@ -615,9 +613,7 @@ def _fit_group(
 
     With ``length_by_class`` (the hierarchical length-by-type prior) each variant class whose lengths vary bends the
     shared length smooth by its own learned deviation (``annotation_design``'s ``by_class``, ``BY_CLASS_ANNOTATIONS``);
-    without it every class shares one length curve, the prior of the runs so far. With ``ld_score_prior`` the level of
-    LD around each member, its Stage 0 LD score, is a learned smooth of the prior variance beside the frequency function
-    (``annotation_design.ld_score_annotation``), in either prior form; without it the prior has none, as so far.
+    without it every class shares one length curve, the prior of the runs so far.
 
     ``seeds`` (one per model, in group order, None for a model without one) are earlier fits these models start from
     (``warm_seeds``): a fit whose every model has a start begins at them, as a lattice continuation does (their
@@ -738,11 +734,6 @@ def _fit_group(
     # store's annotations.
     member_annotations = {name: np.asarray(values)[member_rows] for name, values in table.annotations.items()} if annotated_prior else {}
     member_annotations.update(frequency_annotation(log_genotype_variance))
-    if ld_score_prior:
-        # Each member's reduced column's LD score, which an exact tie shares (the prior is over every member).
-        member_annotations.update(ld_score_annotation(
-            np.asarray(statistics.ld.ld_scores())[np.asarray(statistics.tie_map.original_to_reduced, dtype=np.int64)]
-        ))
     annotations = annotation_design(
         member_annotations,
         table.annotation_legends,
@@ -1132,7 +1123,6 @@ def fit_models(
     evaluation: EvaluationRows | None = None,
     model_names: Sequence[str] | None = None,
     length_by_class: bool = False,
-    ld_score_prior: bool = False,
     restart: RestartStore | None = None,
     identity: Mapping[str, str] | None = None,
     store_key: str | None = None,
@@ -1219,7 +1209,6 @@ def fit_models(
                         inference,
                         annotated_prior,
                         length_by_class,
-                        ld_score_prior,
                         restart,
                         group_dir.name,
                         store_key,

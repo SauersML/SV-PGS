@@ -1,23 +1,13 @@
-"""List and size the runs kept in the workspace's ops bucket, so the user can decide which to delete. It deletes and
-writes nothing: it reads one object listing, from gcloud or from a file.
+"""List and size the runs kept in the workspace's ops bucket, so that a person can decide which to delete. It reads one object
+listing, and deletes and writes nothing.
 
-Each run keeps under gs://<OPS_BUCKET>/svpgs/<RUN_ID>/ its staged environment (source/, env.tar, run_config.json), its
-launcher logs and markers, and its mirror run/ (sv_pgs/run_mirror.py): each completed step <step>/ with
-its COMPLETE_FILE, each step's durable partial work <step>.partial/, and each step's directory list. At the whole-genome
-workload a mirror holds 0.5-1.5 TB, most of it copies of the genotype codes (<step>/store/): the store, measurement and
-direct_sv steps may each hold one, and a restore downloads only the last; the others it links on the bucket mount, and
-they are read only to make a later step again.
-
-For each run it prints the bytes by part, the days since the run last wrote an object, and the monthly cost at the price
-given; then each store payload that several runs hold byte for byte (every object's size and CRC32C alike), which one
-shared copy could replace; then each base mirror that carries other runs' completed steps (their run/.bases/ names it),
-which must be kept while they are, and any such base that holds nothing. Cloud Storage bills stored bytes by the
-GiB-month at the bucket's location and class.
+Per run: the bytes by part (PARTS), the days since it last wrote an object, and the monthly cost at the price given. Then each store
+payload that several runs hold byte for byte (every object's size and CRC32C), which one shared copy could replace. Then each base
+mirror that carries other runs' completed steps (their run/.bases/ names it), to be kept while they are, and any that holds nothing.
 
   python3 launcher/workspace/mirror_sizes.py --bucket "$OPS_BUCKET" --usd-per-gib-month 0.020
   gcloud storage objects list "gs://$OPS_BUCKET/svpgs/**" --format=json > objects.json
-  python3 launcher/workspace/mirror_sizes.py --listing objects.json --usd-per-gib-month 0.020
-"""
+  python3 launcher/workspace/mirror_sizes.py --listing objects.json --usd-per-gib-month 0.020"""
 from __future__ import annotations
 
 import argparse
@@ -39,9 +29,8 @@ CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
 ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
-"""A run's parts: the completed steps a restore downloads; the store payloads a later completed step's store replaces,
-which a restore links on the bucket mount instead; the steps' durable partial work; the staged environment; and the
-launcher's logs and markers."""
+"""A run's parts: the completed steps a restore downloads; the stores it only links, because a later completed step's replaces them;
+the steps' partial work; the staged environment; and the launcher's logs and markers."""
 
 
 def listed(bucket: str) -> list[dict]:
