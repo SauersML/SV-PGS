@@ -1,13 +1,14 @@
 name: cpu-tests
 
-# Supplemental checks after main is updated; the Linux MSI suite is the landing gate.
+# Supplemental checks after main is updated, and on pull requests; the Linux MSI suite is the landing gate.
 on:
   push:
     branches: [main]
+  pull_request:
 
-# Cancel superseded runs so they do not delay the current tip.
+# Cancel superseded runs of the same branch or pull request so they do not delay its current tip.
 concurrency:
-  group: cpu-tests
+  group: cpu-tests-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
