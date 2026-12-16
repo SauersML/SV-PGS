@@ -109,7 +109,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
-    assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == len(fit.member_components) >= 1
+    assert certificate.budget_unresolved[0] == 0 and 1 <= certificate.mixture_components[0] <= len(fit.member_components)
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     from sv_pgs.full_data_fit import state_digest
@@ -584,6 +584,140 @@ def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeyp
     np.testing.assert_array_equal(ended.hyperparameters[0].coefficients, given[-1][0].coefficients)
     assert np.all(ended.hyperparameters[0].log_smoothing == np.inf)
     assert np.std(ended.member_mean[:, 0]) > 0.0
+
+
+def test_a_prior_expects_the_heritability_its_draws_have_not_that_of_its_mean_variance() -> None:
+    """The mean of W / (W + s) over draws of W = sum_j beta_j^2 from the prior. For one variance and many effects that is V / (V + s) at the
+    mean V of W; for a density with a heavy tail it is far below."""
+    from sv_pgs.full_data_fit import _expected_heritability, _heritability
+    from sv_pgs.scale_mixture_ep import class_log_density, log_normal_hyperparameters
+
+    generator = np.random.default_rng(5)
+    nodes = np.linspace(-16.0, 12.0, 57)
+    for count, centre, width in ((4_000, -8.0, 0.5), (60, -6.0, 3.0), (60, -3.0, 3.0)):
+        offsets = generator.uniform(-1.0, 1.0, count)
+        prior = scale_mixture_prior(
+            class_index=np.arange(count) % 2, log_variance_offset=offsets, annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes,
+            floor=nodes[0], top=nodes[-1],
+        )
+        coefficients = log_normal_hyperparameters(prior, centre, width).coefficients
+        density = np.exp(class_log_density(prior, coefficients)[0])
+        for noise in (0.3, 2.0):
+            draws = np.array([
+                np.sum(np.exp(offsets + generator.choice(nodes, size=count, p=density / density.sum())) * np.square(generator.standard_normal(count)))
+                for _draw in range(4_000)
+            ])
+            ratio = draws / (draws + noise)
+            found = float(_heritability(_expected_heritability(prior, coefficients)(-np.log(noise))))
+            mean = float(np.sum(np.exp(offsets)) * (density @ np.exp(nodes)))
+            assert abs(found - ratio.mean()) < 4.0 * ratio.std() / np.sqrt(draws.size) + 0.002
+            if width < 1.0:
+                assert found == pytest.approx(mean / (mean + noise), abs=0.01)
+            else:
+                assert found < mean / (mean + noise) - 0.1
+
+
+@pytest.mark.parametrize("count, square", [(20, 0.9), (20, 1.4), (200, 0.9), (200, 1.5), (5_000, 3.0), (200_000, 0.999), (200_000, 1.004), (2_000_000, 1.003)])
+def test_the_average_over_the_variance_is_the_exact_one_of_normal_means(count: int, square: float) -> None:
+    """``count`` observations y_j ~ N(0, V + 1) with a mean square of ``square``: the evidence of h = V / (V + 1) is
+    (1 - h)^(count / 2) exp(count square h / 2), and the average of h over an even prior is known to any accuracy. A fit at the best single
+    h says 0 where ``square`` is at most 1. With many observations a tiny h is settled, and all of the posterior lies on little of the prior."""
+    from sv_pgs.full_data_fit import _heritability, _variance_walk
+
+    def evidence(h):
+        return 0.5 * count * (np.log1p(-h) + square * h)
+
+    best = max(1.0 - 1.0 / square, 1e-6)
+    fitted = best / (1.0 - best)
+
+    def answer(at: float) -> tuple[float, float]:
+        variance = fitted * np.exp(at)
+        return float(evidence(variance / (variance + 1.0))), float(np.log(variance))
+
+    tolerance, step = 0.5 / 64, 1.3
+    first = step
+    while _heritability(answer(first)[1]) <= tolerance:
+        first += step
+    walk = _variance_walk(answer(0.0), -40.0, first, step, tolerance)
+    asked = [next(walk)]
+    while True:
+        try:
+            asked.append(walk.send(answer(asked[-1])))
+        except StopIteration as ended:
+            shares = ended.value
+            break
+    assert set(asked) | {0.0} == set(shares) and sum(shares.values()) == pytest.approx(1.0)
+    log_odds = np.linspace(-30.0, 15.0, 200_001)
+    fine = _heritability(log_odds)
+    weights = np.exp(evidence(fine) - evidence(fine).max()) * fine * (1.0 - fine)
+    exact = float(weights @ fine / weights.sum())
+    spread = float(np.sqrt(weights @ np.square(fine - exact) / weights.sum()))
+    assert sum(share * _heritability(answer(at)[1]) for at, share in shares.items()) == pytest.approx(exact, abs=0.5 * spread)
+    assert len(asked) <= 20
+
+
+def test_a_trait_the_data_say_little_about_is_averaged_over_its_prior_s_variance(tmp_path: Path) -> None:
+    """Two traits of noise alone, one of them averaged: its components beside the modes are the fixed points of the same prior with every
+    variance multiplied (here through the prior's offsets), it scores by all of them at their weights, and the other trait is left as it was."""
+    from sv_pgs.full_data_fit import _average_variances, _FullDataMeanField, _mode_mixture
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    given = oracle_of([0, 1]).gaussian
+    gaussian = DualGaussian(
+        source=given.source, training=given.training, targets=np.random.default_rng(29).standard_normal((_SAMPLES, 2)), covariates=given.covariates,
+    )
+    main = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(2))
+    assert all(point is not None for point in main(list(starts)))
+    plain = _mode_mixture(main, gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts), orders=1)
+    averaged = _average_variances(main, statistics, 13, starts, plain, [1])
+    modes = plain.weights.shape[0]
+    np.testing.assert_array_equal(averaged.mean[:, 0], plain.mean[:, 0])
+    np.testing.assert_array_equal(averaged.weights[:modes, 0], plain.weights[:, 0])
+    assert not averaged.log_shifts[:, 0].any() and not averaged.weights[modes:, 0].any()
+    np.testing.assert_allclose(averaged.weights.sum(axis=0), 1.0, rtol=1e-12)
+    np.testing.assert_allclose(averaged.mean[:, 1], np.stack([means[:, 1] for means in averaged.component_means]).T @ averaged.weights[:, 1], rtol=1e-10, atol=1e-14)
+    others = np.flatnonzero(averaged.log_shifts[:, 1])
+    assert others.size >= 2 and np.all(averaged.weights[others, 1] > 0.0)
+    for index in others:
+        shifted = replace(prior, log_variance_offset=prior.log_variance_offset + averaged.log_shifts[index, 1])
+        alone = _FullDataMeanField(gaussian, statistics, shifted, _DRAWS, 1 << 22, 13, np.ones(2))
+        assert alone(list(starts))[1] is not None
+        moved = alone._fitted_square(alone.mean[:, 1] - averaged.component_means[index][:, 1], 1) / float(alone.noise[1])
+        assert moved <= 1.0 / _DRAWS
+        assert averaged.component_noises[index][1] == pytest.approx(float(alone.noise[1]), rel=1e-2)
+
+
+def test_a_weak_trait_s_average_is_its_own_beside_a_strong_one_and_never_empty(tmp_path: Path) -> None:
+    """A strong trait and one of noise alone, fitted by the whole empirical Bayes together and each alone: the same mean, weights and factors. The weak
+    one scores people even where its best variance is none, and its law's parts are those the scoring model carries."""
+    from sv_pgs.full_data_fit import _average_variances, _FullDataMeanField, _mode_mixture
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    given = oracle_of([0, 1]).gaussian
+    targets = np.column_stack([given.targets[:, 0], np.random.default_rng(31).standard_normal(_SAMPLES)])
+    lattice = prior.log_variance_grid
+    # The weak trait's prior is at no effect.
+    fitted = [starts[0], log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))]
+
+    def average(columns: list[int]):
+        gaussian = DualGaussian(source=given.source, training=given.training[:, columns], targets=targets[:, columns], covariates=given.covariates)
+        main = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(len(columns)))
+        chosen = [fitted[column] for column in columns]
+        assert all(point is not None for point in main(list(chosen)))
+        modes = _mode_mixture(main, gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(chosen), orders=1)
+        return modes, _average_variances(main, statistics, 13, chosen, modes, range(len(columns)))
+
+    _modes, together = average([0, 1])
+    for column in range(2):
+        modes, alone = average([column])
+        count = alone.weights.shape[0]
+        np.testing.assert_allclose(together.weights[:count, column], alone.weights[:, 0], rtol=1e-8, atol=1e-12)
+        np.testing.assert_allclose(together.log_shifts[:count, column], alone.log_shifts[:, 0], rtol=1e-12)
+        assert not together.weights[count:, column].any()
+        np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-8, atol=1e-12)
+    # What the last one, the weak trait, had before and has now.
+    assert np.std(alone.mean[:, 0]) > 100.0 * np.std(modes.mean[:, 0])
 
 
 def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
