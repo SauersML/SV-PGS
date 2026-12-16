@@ -732,9 +732,10 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
     spike = (1.0 - point) / point
 
     def log_integrand(steps: np.ndarray) -> np.ndarray:
-        base = np.where(steps < 0.0, np.exp(-0.5 * (steps / 0.02) ** 2), np.exp(-0.5 * steps**2))
-        with np.errstate(divide="ignore"):
-            return np.log(base + 1e5 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
+        # In logs, so that the right half-line is the subtracted Gaussian to the last bit: a rounding error left of it would
+        # choose where the first round cuts that half-line, and another cut passes the spike by.
+        base = -0.5 * np.square(np.where(steps < 0.0, steps / 0.02, steps))
+        return np.logaddexp(base, np.log(1e5) - 0.5 * np.square((steps - spike) / 1e-9))
 
     def integral() -> float:
         return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
@@ -951,7 +952,7 @@ def test_a_place_has_one_value_whatever_accuracy_is_asked_for():
     -.341, though the leading terms of its expansion nearly cancel: judged by those, a coarse V would leave it out."""
     from types import SimpleNamespace
 
-    prior, cavity = _annotated_problem(41)
+    prior, cavity = annotated_problem(41)
     weights = np.full(len(prior.smoothing_blocks), -4.0)
     top = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-6)
     place = MixtureHyperparameters(coefficients=top.coefficients, log_smoothing=weights)
