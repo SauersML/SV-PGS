@@ -39,13 +39,9 @@ from html import escape
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TEMPLATE = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / "Downloads" / "ASHG draft.PH.pptx"
-OUTPUT = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / "Downloads" / "ASHG SV-PGS poster.pptx"
 FIGURES = Path(sys.argv[3]) if len(sys.argv) > 3 else HERE / "figures"
 GALLERY = FIGURES / "gallery"
 IMPUTATION = FIGURES / "imputation"
-CLEAN = Path(sys.argv[4]) if len(sys.argv) > 4 else None
-"""The script that takes an unpacked deck's folder and deletes the parts no slide refers to."""
 EMU = 914400
 
 # ------------------------------------------------------------------ the grid, type and colours (inches, points)
@@ -675,15 +671,16 @@ def aou_blocks() -> list[Block]:
 
 
 def build() -> None:
-    if CLEAN is None:
+    if len(sys.argv) != 5:
         raise SystemExit("usage: build_pptx.py TEMPLATE OUTPUT FIGURES CLEAN")
+    template, output, clean = (Path(sys.argv[place]) for place in (1, 2, 4))
     numbers_path = GALLERY / "numbers.json"
     if not numbers_path.is_file():
         raise SystemExit(f"{numbers_path} is missing: run sim_gallery.py first")
     words = copy(json.loads(numbers_path.read_text()))
 
     work = Path(tempfile.mkdtemp(prefix="svpgs_pptx_"))
-    with zipfile.ZipFile(TEMPLATE) as archive:
+    with zipfile.ZipFile(template) as archive:
         archive.extractall(work)
     slide_path = work / "ppt/slides/slide1.xml"
     rels_path = work / "ppt/slides/_rels/slide1.xml.rels"
@@ -757,11 +754,11 @@ def build() -> None:
     rels = re.sub(r"<Relationship [^>]*/>", "", rels).replace("</Relationships>", "".join(kept) + "</Relationships>")
     slide_path.write_text(xml)
     rels_path.write_text(rels)
-    subprocess.run([sys.executable, str(CLEAN), str(work)], check=True, capture_output=True)
-    OUTPUT.unlink(missing_ok=True)
-    subprocess.run(["zip", "-Xqr", str(OUTPUT), "."], cwd=work, check=True)
+    subprocess.run([sys.executable, str(clean), str(work)], check=True, capture_output=True)
+    output.unlink(missing_ok=True)
+    subprocess.run(["zip", "-Xqr", str(output.resolve()), "."], cwd=work, check=True)
     shutil.rmtree(work)
-    print(f"wrote {OUTPUT}")
+    print(f"wrote {output}")
 
 
 if __name__ == "__main__":
