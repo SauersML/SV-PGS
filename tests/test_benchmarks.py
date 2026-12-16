@@ -274,7 +274,7 @@ def _results(folder, values, commit="a", **more):
     for (cohort, trait, method), value in values.items():
         path = folder / cohort / trait / f"{method}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"commit": commit, **more, **({"failed": "no"} if value is None else {})}))
+        path.write_text(json.dumps({"commit": commit, "converged": True, **more, **({"failed": "no"} if value is None else {})}))
         if value is not None:
             np.savez(path.with_suffix(".npz"), genetic_mean=np.sqrt(value) * genetic + np.sqrt(1 - value) * other if value else np.zeros(4))
     for cohort in {folder / cohort for cohort, _, _ in values}:
@@ -294,6 +294,13 @@ def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_pat
 def test_the_table_takes_every_measure_from_the_scores(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25}, genetic_r2=0.9, seconds=7.0)
     assert "| sparse_h0.05 | all | svpgs | 1 | 0.2500 |" in (text := contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])) and "7.0000" in text
+
+
+def test_the_table_counts_the_fits_of_svpgs_that_did_not_converge(tmp_path):
+    for seed, converged in enumerate((True, False, None, False)):
+        _results(tmp_path, {("c", f"sparse_h0.05_s{seed}", method): 0.1 for method in ("svpgs", "ridge")}, converged=converged)
+    text = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
+    assert "| svpgs | 4 (2 did not converge) (1 without a record of convergence) |" in text and "| ridge | 4 |" in text
 
 
 def test_the_table_shows_the_median_and_every_seeds_difference(tmp_path):
@@ -376,6 +383,6 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
     contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, 900.0, "HEAD", tmp_path / "out")
     for method in ("svpgs", "ridge"):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
-        assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored
+        assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
