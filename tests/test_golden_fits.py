@@ -114,7 +114,8 @@ if __name__ == "__main__":
     made = {}
     for name in CASES:
         started = time.perf_counter()
-        with tempfile.TemporaryDirectory() as scratch:
+        # The fit still maps the store's files here, and a network disk keeps a mapped file's folder.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
             made[name] = predictions(name, Path(scratch))
         print(f"golden {name}: {time.perf_counter() - started:.1f} s", file=sys.stderr)
     GOLDEN.write_text(json.dumps(made, indent=1) + "\n", encoding="utf-8")
