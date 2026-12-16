@@ -44,7 +44,7 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     named |= {"eb", "eb_iteration"}  # TimedOracle's default phase and its rounds
     named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # workspace_pipeline._run_step
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
-    assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "file_digest", "genotype_file_fingerprint"} <= named
+    assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named
     assert named <= round_timeline.KNOWN_PHASES, sorted(named - round_timeline.KNOWN_PHASES)
 
 
@@ -119,7 +119,7 @@ def _run_log(skip: tuple[str, ...] = (), extra: tuple[str, ...] = (), reused: bo
         if name == "score" and not reused and "score_batch" not in skip:
             lines.append(_line(at, "timing: score_batch 0.1 s models=1"))
         # Every step keys itself, a reused one too (the store's inputs with their identities).
-        lines += [_line(at, f"timing: {identity} 0.1 s files=2") for identity in ("file_digest", "genotype_file_fingerprint") if name == "store"]
+        lines += [_line(at, f"timing: {identity} 0.1 s files=2") for identity in ("bytes_digest", "genotype_file_fingerprint") if name == "store"]
         lines.append(_line(at, f"timing: {name}_key 0.1 s"))
         if f"step_{name}" not in skip:
             lines.append(_line(at, f"timing: step_{name} {3.0 if name == 'fit' else 0.1} s state={'reused' if reused else 'computed'}"))
@@ -165,7 +165,7 @@ def test_a_region_s_run_begins_at_its_fit() -> None:
     # It neither keys nor runs a step before its fit.
     before = STEP_NAMES[:STEP_NAMES.index("fit")]
     region = [line for line in _run_log() if not any(f"step_{name} " in line or f" {name}_key " in line for name in before)
-              and not any(identity in line for identity in ("file_digest", "genotype_file_fingerprint"))]
+              and not any(identity in line for identity in ("bytes_digest", "genotype_file_fingerprint"))]
     timeline = round_timeline.read(_run_log() + region)
     assert round_timeline.problems(timeline) == [] and [run[0].name for run in timeline.drivers()] == ["samples", "fit"]
 

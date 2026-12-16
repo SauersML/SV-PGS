@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from typing import Any
 
 from sv_pgs.phase_timer import GB, timing
 
@@ -91,21 +92,46 @@ def _content(path: Path, stamp: tuple[int, ...], restored: dict[tuple[int, ...],
 
 
 def file_digest(path: str | Path) -> str:
-    """A file's content identity: its object's generation and checksum on a mounted bucket (GCS_MOUNTS), else the SHA-256
+    """A file's content identity: its object's generation, size and CRC32C on a mounted bucket (GCS_MOUNTS), else the SHA-256
     of its bytes (``_content``). Size and modification time certify nothing."""
     path = Path(path).resolve()
     located = _mounted_object(path)
     if located is not None:
-        return _generation_identity(*located)
+        address, blob = located
+        return f"{address}#{blob.generation}:{blob.size}:{blob.crc32c}"
     return _content(path, _stamp(path), _restored_digests())
 
 
-def _mounted_object(path: Path) -> tuple[str, str] | None:
-    """The (bucket, object name) of a file under one of GCS_MOUNTS, or None."""
-    for mount, url in json.loads(os.environ.get(GCS_MOUNTS) or "{}").items():
-        if path.is_relative_to(Path(mount)):
-            bucket, _, prefix = url.removeprefix("gs://").partition("/")
-            return bucket, "/".join(part for part in (prefix.strip("/"), path.relative_to(mount).as_posix()) if part)
+def bytes_digest(path: str | Path) -> str:
+    """The SHA-256 of every byte of ``path``. A file on a mounted bucket is read from its object through the storage API; one with a
+    content encoding, which the API would decode, through the mount."""
+    located = _mounted_object(Path(path).resolve())
+    if located is not None and not located[1].content_encoding:
+        address, blob = located
+        content = blob.download_as_bytes(if_generation_match=blob.generation)
+        if len(content) != blob.size:
+            raise RuntimeError(f"{address} gave {len(content)} bytes of its {blob.size}.")
+        return hashlib.sha256(content).hexdigest()
+    with Path(path).open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _bucket_and_name(url: str) -> tuple[str, str]:
+    bucket, _, name = url.removeprefix("gs://").partition("/")
+    return bucket, name.strip("/")
+
+
+def _mounts() -> list[tuple[Path, str, str]]:
+    """Each of GCS_MOUNTS: its path, the bucket and the prefix it shows."""
+    return [(Path(mount), *_bucket_and_name(url)) for mount, url in json.loads(os.environ.get(GCS_MOUNTS) or "{}").items()]
+
+
+def mounted(url: str) -> Path | None:
+    """Where ``url`` (gs://bucket/prefix) shows on this machine's bucket mounts (GCS_MOUNTS), or None."""
+    bucket, name = _bucket_and_name(url)
+    for mount, shown, prefix in _mounts():
+        if shown == bucket and Path(name).is_relative_to(prefix):
+            return mount / Path(name).relative_to(prefix)
     return None
 
 
@@ -116,13 +142,17 @@ def _storage_client():
     return storage.Client(project=os.environ.get("GOOGLE_PROJECT"))
 
 
-def _generation_identity(bucket: str, name: str) -> str:
-    """The object's generation, size and CRC32C, read from its metadata (billed to GOOGLE_PROJECT, as a requester-pays
-    bucket such as the CDR's requires)."""
-    blob = _storage_client().bucket(bucket, user_project=os.environ.get("GOOGLE_PROJECT")).get_blob(name)
-    if blob is None:
-        raise FileNotFoundError(f"gs://{bucket}/{name} does not exist")
-    return f"gs://{bucket}/{name}#{blob.generation}:{blob.size}:{blob.crc32c}"
+def _mounted_object(path: Path) -> tuple[str, Any] | None:
+    """The address of a file under one of GCS_MOUNTS and its object, with the metadata it has now, or None for any other file. The
+    request is billed to GOOGLE_PROJECT, as a requester-pays bucket such as the CDR's requires."""
+    for mount, bucket, prefix in _mounts():
+        if path.is_relative_to(mount):
+            name = (Path(prefix) / path.relative_to(mount)).as_posix()
+            blob = _storage_client().bucket(bucket, user_project=os.environ.get("GOOGLE_PROJECT")).get_blob(name)
+            if blob is None:
+                raise FileNotFoundError(f"gs://{bucket}/{name} does not exist")
+            return f"gs://{bucket}/{name}", blob
+    return None
 
 
 def tree_digest(root: str | Path) -> str:

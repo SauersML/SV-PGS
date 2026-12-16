@@ -15,9 +15,8 @@ import numpy as np
 import pytest
 
 from sv_pgs import run_mirror
-from sv_pgs.content_identity import GCS_MOUNTS
 from sv_pgs.restart_store import MANIFEST, REQUEST, RestartStore, facts, unit_key
-from sv_pgs.run_mirror import Base, GcsRemote, bases_of, mounted, push, restore
+from sv_pgs.run_mirror import Base, GcsRemote, bases_of, push, restore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE
 from tests.directory_remote import DirectoryRemote
 
@@ -644,13 +643,6 @@ def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) 
     with pytest.raises(ConnectionError, match="preempted"):
         restore(tmp_path / "restored", Failing(mirror))
     assert len(read) < 12 and not (tmp_path / "restored" / "store").exists()
-
-
-def test_the_mirror_is_found_on_the_bucket_mount_that_shows_it(monkeypatch) -> None:
-    monkeypatch.setenv(GCS_MOUNTS, '{"/mnt/disks/ops": "gs://ops", "/mnt/disks/cdr": "gs://cdr/v8"}')
-    assert mounted("gs://ops/svpgs/run1/run") == Path("/mnt/disks/ops/svpgs/run1/run")
-    assert mounted("gs://cdr/v8/svpgs") == Path("/mnt/disks/cdr/svpgs")
-    assert mounted("gs://cdr/v7/svpgs") is None and mounted("gs://other/run") is None
 
 
 def test_a_gcs_download_retries_a_broken_read_without_a_deadline_and_hashes_the_bytes_it_writes(tmp_path: Path) -> None:

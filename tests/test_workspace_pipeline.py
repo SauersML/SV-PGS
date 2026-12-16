@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sv_pgs import all_of_us, artifact, fit_model, held_out_comparison, output_tables
+from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.compute_budget import ComputeBudget
@@ -1648,22 +1648,20 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
     # Each batch of identities has its timing line: which identity, its files and its slowest file's seconds.
     timed = [line.split("timing: ", 1)[1].split() for line in capsys.readouterr().err.splitlines() if "timing: " in line]
     assert timed and all(fields[2] == "s" and fields[3].startswith("files=") and fields[4].startswith("slowest=") for fields in timed)
-    assert timed[0][:1] + timed[0][3:4] == ["file_digest", "files=4"]
-    assert {fields[0] for fields in timed} == {"file_digest", "genotype_file_fingerprint"}
+    assert timed[0][:1] + timed[0][3:4] == ["bytes_digest", "files=4"]
+    assert {fields[0] for fields in timed} == {"bytes_digest", "genotype_file_fingerprint"}
     # Whole 256 KiB pieces, a part piece and no piece at all.
     generator = np.random.default_rng(5)
     for size in (0, 1, 2**18, 3 * 2**18 + 5):
         path = tmp_path / f"bytes_{size}"
         path.write_bytes(generator.integers(0, 256, size, dtype=np.uint8).tobytes())
-        assert workspace_pipeline._file_digest(path) == whole(path)
+        assert content_identity.bytes_digest(path) == whole(path)
 
 
 def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mount(tmp_path: Path, monkeypatch) -> None:
     """A step key's whole-file digest of a file on a bucket mount is the SHA-256 of the object's bytes at the generation
     its metadata names, the bytes the mount shows, read through the storage API; a gzip-encoded object, which the API
     would decompress, is read through the mount as before."""
-    from sv_pgs import content_identity
-
     generator = np.random.default_rng(11)
     stored = generator.integers(0, 256, 3 * 2**18 + 5, dtype=np.uint8).tobytes()
     compressed = gzip.compress(b"chr1\t10\t20\tTR\n")
@@ -1697,19 +1695,19 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         return opened(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", recorded)
-    assert workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
+    assert content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv") == hashlib.sha256(stored).hexdigest()
     assert downloads == [("ops-bucket", "copies/cdr/ancestry.tsv", "workspace-project", {"if_generation_match": 5})] and mounted == []
-    assert workspace_pipeline._file_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
+    assert content_identity.bytes_digest(mount / "cdr" / "repeats.bed.gz") == hashlib.sha256(compressed).hexdigest()
     assert len(downloads) == 1 and mounted == ["repeats.bed.gz"]
     # Files off the mounts are read from the disk, as before.
     (tmp_path / "local.tsv").write_bytes(b"local bytes")
-    assert workspace_pipeline._file_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
+    assert content_identity.bytes_digest(tmp_path / "local.tsv") == hashlib.sha256(b"local bytes").hexdigest() and len(downloads) == 1
     with pytest.raises(FileNotFoundError, match="gs://ops-bucket/copies/cdr/absent.tsv"):
-        workspace_pipeline._file_digest(mount / "cdr" / "absent.tsv")
+        content_identity.bytes_digest(mount / "cdr" / "absent.tsv")
     # A download short of the size the metadata gives is refused.
     objects[("ops-bucket", "copies/cdr/ancestry.tsv")] = (stored[:-1], None)
     with pytest.raises(RuntimeError, match="bytes of its"):
-        workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv")
+        content_identity.bytes_digest(mount / "cdr" / "ancestry.tsv")
 
 
 def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:

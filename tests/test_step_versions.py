@@ -17,7 +17,7 @@ TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
 
 def _config(monkeypatch: pytest.MonkeyPatch, lists: str, **changes) -> WorkspaceConfig:
     """A whole-genome run's config for the trait ``lists`` it names, its input files' digests replaced by their names."""
-    for name in ("_file_digest", "genotype_file_fingerprint"):
+    for name in ("bytes_digest", "genotype_file_fingerprint"):
         monkeypatch.setattr(workspace_pipeline, name, lambda path: Path(path).name)
     monkeypatch.setattr(workspace_pipeline, "_store_sample_layout", lambda config: "layout")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")

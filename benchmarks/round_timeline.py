@@ -76,7 +76,7 @@ ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
-KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "file_digest", "genotype_file_fingerprint")
+KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "bytes_digest", "genotype_file_fingerprint")
 """A step's key (``timing: <step>_key``, ``workspace_pipeline._run_step``) and its inputs' identities (``_each``): every
 step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")

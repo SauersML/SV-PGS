@@ -174,7 +174,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "run-mirror":
-        from sv_pgs.run_mirror import Base, GcsRemote, adopt, bases_of, mounted, push, restore
+        from sv_pgs.content_identity import mounted
+        from sv_pgs.run_mirror import Base, GcsRemote, adopt, bases_of, push, restore
 
         run_directory, remote = WorkspaceConfig.read(args.config).run_directory, GcsRemote(args.mirror)
         if args.action == "adopt":

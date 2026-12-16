@@ -31,7 +31,7 @@ from typing import Protocol
 
 import google_crc32c
 
-from sv_pgs.content_identity import GCS_MOUNTS, record_restored
+from sv_pgs.content_identity import record_restored
 from sv_pgs.postfit_checkpoint import BATCHES, RECORD, intact
 from sv_pgs.restart_store import FORMAT, KINDS, MANIFEST, RestartStore
 from sv_pgs.workspace_pipeline import (
@@ -475,17 +475,6 @@ def bases_of(url: str, remote: Remote, urls: Sequence[str], opened: Callable[[st
             base = found[named] = opened(named)
             pending.extend("gs://" + name.removeprefix(f"{BASES}/") for name in sorted(base.remote.sizes(f"{BASES}/")))
     return [base for base in found.values() if base is not None]
-
-
-def mounted(url: str) -> Path | None:
-    """Where the mirror ``url`` (gs://bucket/prefix) shows on this machine's bucket mounts (GCS_MOUNTS), or None."""
-    bucket, _, prefix = url.removeprefix("gs://").partition("/")
-    for mount, shown in json.loads(os.environ.get(GCS_MOUNTS) or "{}").items():
-        shown_bucket, _, shown_prefix = shown.removeprefix("gs://").partition("/")
-        inside = Path(prefix.strip("/"))
-        if shown_bucket == bucket and inside.is_relative_to(shown_prefix.strip("/")):
-            return Path(mount) / inside.relative_to(shown_prefix.strip("/"))
-    return None
 
 
 def _of_chromosome(name: str, chromosome: str) -> bool:

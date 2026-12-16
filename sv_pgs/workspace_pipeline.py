@@ -69,6 +69,7 @@ from sv_pgs.cohort import (
 from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.content_identity import bytes_digest, file_digest, require_whole_vcf
 from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
@@ -602,30 +603,8 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _file_digest(path: Path) -> str:
-    """The SHA-256 of every byte of ``path``. A file on a bucket mount (``content_identity.GCS_MOUNTS``) is read from its object
-    through the storage API; one with a content encoding, which the API would decode, through the mount."""
-    from sv_pgs.content_identity import _mounted_object, _storage_client
-
-    located = _mounted_object(Path(path).resolve())
-    if located is not None:
-        bucket, name = located
-        blob = _storage_client().bucket(bucket, user_project=os.environ.get("GOOGLE_PROJECT")).get_blob(name)
-        if blob is None:
-            raise FileNotFoundError(f"gs://{bucket}/{name} does not exist")
-        if not blob.content_encoding:
-            content = blob.download_as_bytes(if_generation_match=blob.generation)
-            if len(content) != blob.size:
-                raise RuntimeError(f"gs://{bucket}/{name} gave {len(content)} bytes of its {blob.size}.")
-            return hashlib.sha256(content).hexdigest()
-    with Path(path).open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
     """Size and complete content hash of a file that is whole. Nothing later would notice the records that a cut file has lost."""
-    from sv_pgs.content_identity import file_digest, require_whole_vcf
-
     require_whole_vcf(path)
     return path.stat().st_size, file_digest(path)
 
@@ -998,7 +977,7 @@ def calibrating_pairs(
 
 def _samples_inputs(config: WorkspaceConfig) -> Any:
     crosswalk, ancestry, relatedness, *reference = _each(
-        _file_digest, [config.crosswalk, config.ancestry, config.relatedness, *([] if config.imputation_reference_ids is None else [config.imputation_reference_ids])],
+        bytes_digest, [config.crosswalk, config.ancestry, config.relatedness, *([] if config.imputation_reference_ids is None else [config.imputation_reference_ids])],
     )
     return {
         "chromosomes": config.chromosomes,
@@ -2100,7 +2079,7 @@ def _convert_chromosome(
 
 def _store_inputs(config: WorkspaceConfig) -> Any:
     popped = config.popped
-    tandem_repeats, gene_annotation = _each(_file_digest, [config.tandem_repeats, config.gene_annotation])
+    tandem_repeats, gene_annotation = _each(bytes_digest, [config.tandem_repeats, config.gene_annotation])
     return {
         "input": "plain" if popped is None else "popped",
         "genome_build": config.genome_build,
@@ -2110,9 +2089,9 @@ def _store_inputs(config: WorkspaceConfig) -> Any:
             for half in config.imputed_halves
         ],
         "truth": None if config.truth_calls is None else _each(genotype_file_fingerprint, [config.truth_path(chromosome) for chromosome in config.chromosomes]),
-        "strata": None if popped is None else _each(_file_digest, [strata_manifest(popped.strata_directory, chromosome) for chromosome in config.chromosomes]),
+        "strata": None if popped is None else _each(bytes_digest, [strata_manifest(popped.strata_directory, chromosome) for chromosome in config.chromosomes]),
         "bubble_split": None if popped is None else _each(genotype_file_fingerprint, [popped.bubble_split_path(chromosome) for chromosome in config.chromosomes]),
-        "genetic_map": None if config.genetic_map is None else _each(_file_digest, [config.genetic_map_path(chromosome) for chromosome in config.chromosomes]),
+        "genetic_map": None if config.genetic_map is None else _each(bytes_digest, [config.genetic_map_path(chromosome) for chromosome in config.chromosomes]),
         "tandem_repeats": tandem_repeats,
         "gene_annotation": gene_annotation,
         "codec": config.codec,
@@ -2130,7 +2109,7 @@ def _store_sample_layout(config: WorkspaceConfig) -> str:
         "halves": record["halves"],
         "groups": record["groups"],
         "calibration_pairs": record["calibration_pairs"],
-        "group_files": [_file_digest(directory / f"groups_half{index}.npy") for index in range(len(record["halves"]))],
+        "group_files": [bytes_digest(directory / f"groups_half{index}.npy") for index in range(len(record["halves"]))],
     })
 
 
@@ -4951,7 +4930,7 @@ def _report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
     directory = config.baselines()
     return {
         "panel": None if config.panel is None else [config.panel.primary_fold, [list(weight) for weight in config.panel.weights]],
-        "baselines": {path.stem: _file_digest(path) for path in sorted(directory.glob("*.npz"))} if directory.is_dir() else {},
+        "baselines": {path.stem: bytes_digest(path) for path in sorted(directory.glob("*.npz"))} if directory.is_dir() else {},
     }
 
 
@@ -5152,7 +5131,7 @@ _STEPS = (
     # What a config leaves unset adds nothing to the fit's key, so a new option moves no finished fit's.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
-        None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
+         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
@@ -5163,7 +5142,7 @@ _STEPS = (
     _Step(
         "effects", ("cohort", "fit", "score"), lambda config: {
             "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
-            "locus_panel": None if config.locus_panel is None else _file_digest(Path(config.locus_panel)),
+            "locus_panel": None if config.locus_panel is None else bytes_digest(Path(config.locus_panel)),
         },
         _effects_step,
     ),
