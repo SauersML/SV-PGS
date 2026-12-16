@@ -2789,8 +2789,8 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     generator = np.random.default_rng(12)
     values = generator.gamma(2.0, size=103)
     member, reference = generator.random(103) < 0.3, generator.random(103) < 0.5
-    estimate, standard_error, blocks = workspace_pipeline.jackknife_ratio(values, member, reference, 10)
-    assert blocks == 10 and estimate == pytest.approx(values[member].mean() / values[reference].mean(), rel=1e-12)
+    estimate, standard_error = workspace_pipeline.jackknife_ratio(values, member, reference, 10)
+    assert estimate == pytest.approx(values[member].mean() / values[reference].mean(), rel=1e-12)
     edges = np.linspace(0, 103, 11).astype(np.int64)
     deleted = []
     for block in range(10):
@@ -2799,7 +2799,8 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
         deleted.append(values[member & kept].mean() / values[reference & kept].mean())
     assert standard_error == pytest.approx(np.sqrt(9 / 10 * np.sum((np.array(deleted) - np.mean(deleted)) ** 2)), rel=1e-10)
     # More blocks than rows: a block a row.
-    assert workspace_pipeline.jackknife_ratio(values[:5], np.ones(5, dtype=bool), np.ones(5, dtype=bool), 10)[2] == 5
+    few = (values[:5], np.arange(5) < 3, np.ones(5, dtype=bool))
+    assert workspace_pipeline.jackknife_ratio(*few, 10) == workspace_pipeline.jackknife_ratio(*few, 5)
     # A set within one block empties when it is deleted: no error is given.
     alone = np.zeros(103, dtype=bool)
     alone[:3] = True
@@ -2879,7 +2880,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert float(row["prior_enrichment"]) == pytest.approx(prior.variance[deletion].mean() / prior.variance[snv].mean(), rel=1e-5)
     assert float(row["prior_share"]) == pytest.approx(prior.variance[deletion].sum() / prior.variance.sum(), rel=1e-5)
     assert float(row["posterior_enrichment"]) == pytest.approx(second[deletion].mean() / second[snv].mean(), rel=1e-5)
-    assert float(row["posterior_enrichment_standard_error"]) > 0.0 and row["jackknife_blocks"] == workspace_pipeline.JACKKNIFE_BLOCKS
+    assert float(row["posterior_enrichment_standard_error"]) > 0.0
     assert float(row["posterior_enrichment_ci_low"]) < float(row["posterior_enrichment"]) < float(row["posterior_enrichment_ci_high"])
     # The heritability enrichment: the class's share of the posterior genetic variance over its share of the records.
     assert float(row["posterior_share"]) == pytest.approx(second[deletion].sum() / second.sum(), rel=1e-5)
@@ -2896,10 +2897,9 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     # A bin's posterior enrichment carries the class table's jackknife interval, from the same blocks.
     deletions = by_length["deletion", "<50"]
     assert float(deletions["posterior_enrichment"]) == pytest.approx(second[short].mean() / second[snv].mean(), rel=1e-5)
-    estimate, standard_error, blocks = workspace_pipeline.jackknife_ratio(second, short, snv, workspace_pipeline.JACKKNIFE_BLOCKS)
+    estimate, standard_error = workspace_pipeline.jackknife_ratio(second, short, snv, workspace_pipeline.JACKKNIFE_BLOCKS)
     assert float(deletions["posterior_enrichment_standard_error"]) == pytest.approx(standard_error, rel=1e-5) and standard_error > 0.0
     assert float(deletions["posterior_enrichment_ci_low"]) < estimate < float(deletions["posterior_enrichment_ci_high"])
-    assert deletions["jackknife_blocks"] == blocks == workspace_pipeline.JACKKNIFE_BLOCKS
     assert by_length["deletion", "50-499"]["variants"] == "suppressed" and by_length["deletion", "50-499"]["prior_variance"] == ""
 
     # Every table passes the export check; without a prior there are no prior lines.
@@ -3294,9 +3294,23 @@ def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_
     assert by_length["deletion", "50-499"]["prior_variance"] != "" and by_length["deletion", "50-499"]["prior_enrichment"] == ""
 
     # 10 SNVs: hidden alone (no other short record), so every short record is 1 to 20 and nothing relative to every
-    # fitted record (shares of records, heritability enrichment, every structural record together) is shown.
+    # fitted record (shares of records and of variance, heritability enrichment, every structural record together) is shown.
     lines = _summaries(["snv"] * 10 + ["deletion"] * 100 + ["insertion"] * 40, np.r_[np.ones(10), np.full(100, 200.0), np.full(40, 300.0)])
     enrichment = {line[2]: dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line)) for line in lines["prior_enrichment.tsv"]}
     assert enrichment["snv"]["variants"] == "1-20 (suppressed)" and enrichment["all_structural"]["variants"] == "suppressed"
     assert enrichment["deletion"]["variants"] == 100 and enrichment["deletion"]["variant_share"] == enrichment["deletion"]["heritability_enrichment"] == ""
-    assert enrichment["deletion"]["prior_enrichment"] == "" and float(enrichment["deletion"]["posterior_share"]) > 0.0
+    assert enrichment["deletion"]["prior_enrichment"] == enrichment["deletion"]["posterior_share"] == ""
+
+
+@pytest.mark.parametrize("short,structural", [(300, 9), (9, 300), (100, 9), (9, 100)])
+def test_no_table_gives_back_a_side_of_1_to_20_records(short: int, structural: int) -> None:
+    """Every effect is alike, so a side's share of the posterior variance is its share of the records."""
+    lines = _summaries(["snv"] * short + ["deletion"] * structural, np.r_[np.ones(short), np.linspace(60.0, 400.0, structural)])
+    many, total = max(short, structural), short + structural
+    cells = [(table, column, str(cell)) for table, rows in lines.items() for row in rows for column, cell in enumerate(row)]
+    assert any(cell == str(many) for _table, _column, cell in cells)
+    assert [entry for entry in cells if entry[2] in {"9", str(total), f"{9 / total:.6g}", f"{many / total:.6g}"}] == []
+    relative = ("prior_share", "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment")
+    for line in lines["prior_enrichment.tsv"]:
+        row = dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line, strict=True))
+        assert {row[column] for column in relative} == {""}

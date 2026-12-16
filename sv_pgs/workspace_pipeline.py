@@ -4361,7 +4361,7 @@ PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
 PRIOR_BY_LENGTH_COLUMNS = (
     "trait", "arm", "variant_class", "length_bin", "variants", "prior_variance", "prior_variance_geometric", "prior_expected_absolute_effect",
     "prior_enrichment", "posterior_second_moment", "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low",
-    "posterior_enrichment_ci_high", "jackknife_blocks",
+    "posterior_enrichment_ci_high",
 )
 """``prior_by_length.tsv``: the learned prior by (trait, arm, class, length bin), read from the fitted model
 (``prior_moments``), as means over the bin's fitted records: the prior variance of a record's effect on its standardized
@@ -4376,7 +4376,7 @@ PRIOR_ENRICHMENT_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "prior_variance", "prior_enrichment", "prior_share", "posterior_second_moment",
     "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low", "posterior_enrichment_ci_high",
     "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment",
-    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high", "jackknife_blocks",
+    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high",
 )
 """``prior_enrichment.tsv``: per (trait, arm, class, and every structural record together), the mean prior variance of
 the standardized effect and its enrichment over SNVs, the class's share of the summed prior variance, the same three of
@@ -4413,8 +4413,7 @@ Commun 10:790, alpha about -0.38 across UK Biobank traits, negative selection ma
 FREQUENCY_ALPHA_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "frequency_bins", "prior_alpha", "posterior_alpha",
     "posterior_alpha_standard_error", "posterior_alpha_ci_low", "posterior_alpha_ci_high", "alpha_minus_snv",
-    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "jackknife_blocks",
-    "interpretation",
+    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "interpretation",
 )
 """``frequency_alpha.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, and every structural record
 together) alpha, the slope of log mean per-allele effect variance on log mean 2p(1 - p) across the row's shown
@@ -4462,11 +4461,10 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     )
 
 
-def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float, int]:
+def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
     """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the rows
-    (fewer where there are fewer rows), and the block count. The error is NaN where deleting a block leaves either set
-    empty."""
+    relative to their sum), and its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the
+    rows (fewer where there are fewer rows). The error is NaN where deleting a block leaves either set empty."""
     count = values.shape[0]
     blocks = min(blocks, count)
     block = jackknife_blocks(count, blocks)
@@ -4484,8 +4482,8 @@ def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, b
             (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
         )
     if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float(estimate), float("nan"), blocks
-    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2))), blocks
+        return float(estimate), float("nan")
+    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
 
 def _hidden_records(count: int) -> str:
@@ -4530,9 +4528,9 @@ def effect_summaries(
     until the hidden ones hold 0 or more than 20 (``suppressed_levels``); a hidden structural part hides its bins. So no
     mean over 1 to 20 records follows from the shown means and counts. Where every structural record together, or every
     shorter one, is 1 to 20 records, nothing relative to every fitted record is shown (the heritability enrichment and the
-    variant share would give back their count), and where the SNVs' part is hidden nothing is shown relative to them. A
-    bin's positive and negative counts are parts of its records with the zero means beside them, suppressed the same
-    way."""
+    variant share would give back their count, and the other side's share of a variance theirs). Where the SNVs' part is
+    hidden nothing is shown relative to them. A bin's positive and negative counts are parts of its records with the zero
+    means beside them, suppressed the same way."""
     structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
     structural_classes = sorted(set(classes[structural].tolist()))
     short_counts = Counter(classes[~structural].tolist())
@@ -4603,11 +4601,11 @@ def effect_summaries(
             lines["prior_by_length.tsv"].append((trait, arm, name, level, _hidden_records(int(member.sum())), *length_blanks))
             continue
         variance = prior.variance[member]
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
         lines["prior_by_length.tsv"].append((
             trait, arm, name, level, int(member.sum()), _number(variance.mean()), _number(np.exp(np.mean(np.log(variance)))),
             _number(prior.absolute_effect[member].mean()), _number(variance.mean() / prior_reference), _number(second[member].mean()),
-            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error), blocks,
+            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error),
         ))
     class_blanks = ("",) * (len(PRIOR_ENRICHMENT_COLUMNS) - PRIOR_ENRICHMENT_COLUMNS.index("prior_variance"))
     for name, member, hidden in summary_class_rows(classes, lengths):
@@ -4615,14 +4613,14 @@ def effect_summaries(
         if hidden:
             lines["prior_enrichment.tsv"].append((trait, arm, name, _hidden_records(members), *class_blanks))
             continue
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
-        share, share_error, _blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False)
-        heritability, heritability_error, blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan, blocks)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
+        share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
+        heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
         lines["prior_enrichment.tsv"].append((
             trait, arm, name, members, _number(prior.variance[member].mean()), _number(prior.variance[member].mean() / prior_reference),
-            _number(prior.variance[member].sum() / prior.variance.sum()), _number(second[member].mean()), _number(enrichment),
+            _number(prior.variance[member].sum() / prior.variance.sum()) if totals_shown else "", _number(second[member].mean()), _number(enrichment),
             _number(standard_error), *interval(enrichment, standard_error), _number(share), *interval(share, share_error),
-            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error), blocks,
+            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error),
         ))
     return lines
 
@@ -4738,7 +4736,7 @@ def frequency_dependence(
         lines["frequency_alpha.tsv"].append((
             trait, arm, name, members, len({level for level in bins[read].tolist()}), _number(learned), _number(whole), _number(error),
             _number(whole - quantile * error), _number(whole + quantile * error), _number(difference), _number(difference_error),
-            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), blocks, interpretation,
+            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), interpretation,
         ))
     return lines
 
