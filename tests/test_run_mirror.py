@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -12,7 +14,7 @@ import pytest
 
 from sv_pgs import run_mirror
 from sv_pgs.content_identity import GCS_MOUNTS
-from sv_pgs.restart_store import MANIFEST, RestartStore, facts, unit_key
+from sv_pgs.restart_store import MANIFEST, REQUEST, RestartStore, facts, unit_key
 from sv_pgs.run_mirror import Base, GcsRemote, bases_of, mounted, push, restore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE
 from tests.directory_remote import DirectoryRemote
@@ -76,8 +78,8 @@ def _run(root: Path) -> Path:
     _write(partial / "models" / "snv_indel" / "asthma.json", "{}")
     _write(partial / "models" / "snv_indel" / "gout" / "model.pickle", b"unrecorded")
     _unit(root, "with_sv", "stage0")
-    start = RestartStore(root / "restart" / "with_sv").mutable("eb", "start", group="model0", named=facts({"inputs": "eb"}))
-    _write(start / "model0.npz", b"warm start")
+    kept = RestartStore(root / "restart" / "with_sv").mutable("checkpoints", "key", group=REQUEST, named=facts({"inputs": "checkpoint"}))
+    _write(kept / "model0.npz", b"completed model")
     _write(root / "restart" / "with_sv" / "band" / ".unfinished" / "within.f32", b"half")
     return root
 
@@ -91,11 +93,11 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
     expected = {
         name: content for name, content in _tree(run).items()
         if not name.startswith("store.superseded")
-        and "scratch" not in name and "/." not in name and "/gout/" not in name and "/checkpoints/" not in name
+        and "scratch" not in name and "/." not in name and "/gout/" not in name and "/work/" not in name
     }
     assert {name for name in expected if name.startswith("restart/")} == {
         f"restart/with_sv/stage0/{_unit(tmp_path / 'other', 'with_sv', 'stage0').name}/{name}" for name in (MANIFEST, "ld/gram.f32", "statistics.npz")
-    } | {f"restart/with_sv/eb/start/{name}" for name in (MANIFEST, "model0.npz")}
+    } | {f"restart/with_sv/checkpoints/key/{name}" for name in (MANIFEST, "model0.npz")}
     record = "fit.partial/models/snv_indel/asthma.json"
     expected[record] = (json.dumps({"fit_key": "fitkey", "model_files": {"model.pickle": len(b"model")}}, indent=2, sort_keys=True) + "\n").encode()
     assert _tree(restored) == expected
@@ -185,6 +187,99 @@ def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk
     assert not (restored / "store").exists()
     assert (restored / "samples" / COMPLETE_FILE).read_text() == "local"
     assert not list(restored.glob("*.restoring"))
+
+
+class _Stalling(DirectoryRemote):
+    """A mirror that takes ``count`` files and then hangs."""
+
+    def __init__(self, root: Path, count: int, stalled) -> None:
+        super().__init__(root)
+        self._places, self._stalled = iter(range(count)), stalled
+        self._lock = threading.Lock()
+
+    def upload(self, path: Path, name: str) -> None:
+        with self._lock:
+            taken = next(self._places, None) is not None
+            if taken:
+                super().upload(path, name)
+        if not taken:
+            self._stalled.set()
+            threading.Event().wait()
+
+
+class _Recording(DirectoryRemote):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.sent: list[str] = []
+
+    def upload(self, path: Path, name: str) -> None:
+        self.sent.append(name)
+        super().upload(path, name)
+
+
+def _push_until_it_hangs(run: Path, mirror: Path, count: int, stalled) -> None:
+    push(run, _Stalling(mirror, count, stalled))
+
+
+@pytest.mark.parametrize("unit", ["step", "chromosome", "restart"])
+def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, unit: str) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    shards = {f"store/dosage/half0/chr21/{shard}": bytes([shard]) * 100 for shard in range(9)}
+    if unit == "step":
+        prefix = "store"
+        for name, content in shards.items():
+            _write(run / prefix / name, content)
+        _write(run / prefix / COMPLETE_FILE, '{"key": "b"}')
+    elif unit == "chromosome":
+        prefix = "store.partial"
+        for name, content in {**shards, KEY_FILE: b"b", "chromosomes/chr21.json": b"{}"}.items():
+            _write(run / prefix / name, content)
+    else:
+        store = RestartStore(run / "restart" / "with_sv")
+        named = facts({"inputs": "stage0"})
+        with store.build("stage0", unit_key(named), group="model0", named=named) as directory:
+            for name, content in shards.items():
+                _write(directory / name, content)
+        prefix = f"restart/with_sv/stage0/{unit_key(named)}"
+    spawning = multiprocessing.get_context("spawn")
+    stalled = spawning.Event()
+    pushing = spawning.Process(target=_push_until_it_hangs, args=(run, mirror, 4, stalled))
+    pushing.start()
+    assert stalled.wait(300)
+    pushing.kill()
+    pushing.join()
+    arrived = {name for name in shards if (mirror / prefix / name).is_file()}
+    assert 0 < len(arrived) < len(shards)
+    restore(tmp_path / "between", DirectoryRemote(mirror))
+    assert not list((tmp_path / "between").rglob("dosage"))
+    # One of the four is another build's, as long as this one's.
+    foreign = min(arrived)
+    (mirror / prefix / foreign).write_bytes(b"x" * 100)
+    _write(mirror / prefix / "store" / "dropped", b"of another build")
+    remote = _Recording(mirror)
+    push(run, remote)
+    assert sorted(name for name in remote.sent if "/dosage/" in name) == sorted(f"{prefix}/{name}" for name in set(shards) - arrived | {foreign})
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
+    assert _tree(tmp_path / "restored" / prefix) == _tree(run / prefix)
+    again = _Recording(mirror)
+    push(run, again)
+    assert again.sent == []
+
+
+def test_a_step_made_again_under_another_key_sends_only_the_files_that_differ(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    for shard in range(3):
+        _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
+    _write(run / "store" / COMPLETE_FILE, '{"key": "b"}')
+    push(run, DirectoryRemote(mirror))
+    _write(run / "store" / "store" / "1", b"y" * 100)
+    (run / "store" / "store" / "2").unlink()
+    _write(run / "store" / COMPLETE_FILE, '{"key": "c"}')
+    remote = _Recording(mirror)
+    push(run, remote)
+    assert remote.sent == ["store/store/1"]
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
+    assert _tree(tmp_path / "restored" / "store") == _tree(run / "store")
 
 
 class _FailingRemote(DirectoryRemote):
@@ -782,9 +877,8 @@ def test_an_interrupted_or_damaged_mirrored_unit_is_never_restored_and_the_next_
     assert RestartStore(tmp_path / "third" / "restart" / "snv_indel").unit("stage0", unit.name) is not None
 
 
-def test_a_unit_whose_upload_is_refused_holds_back_neither_the_warm_starts_nor_the_steps(tmp_path: Path) -> None:
-    # Rounds m1 and m2: every sealed unit's upload was refused (403), and each push stopped there, so no EB start and no
-    # saved model reached the mirror either.
+def test_a_unit_whose_upload_is_refused_holds_back_neither_the_checkpoints_nor_the_steps(tmp_path: Path) -> None:
+    # Every sealed unit's upload is refused (403): the completed models still reach the mirror.
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     sent: list[str] = []
 
@@ -801,8 +895,8 @@ def test_a_unit_whose_upload_is_refused_holds_back_neither_the_warm_starts_nor_t
         push(run, Refusing(mirror))
     assert refused.value.names == [f"restart/with_sv/stage0/{unit_key(facts({'inputs': 'stage0'}))}/"]
     # The mutable unit went first, before the sealed one was tried, and the steps and the fit's saved model after it.
-    assert sent.index("restart/with_sv/eb/start/model0.npz") < next(index for index, name in enumerate(sent) if "/stage0/" in name)
-    assert (mirror / "restart" / "with_sv" / "eb" / "start" / "model0.npz").read_bytes() == b"warm start"
+    assert sent.index("restart/with_sv/checkpoints/key/model0.npz") < next(index for index, name in enumerate(sent) if "/stage0/" in name)
+    assert (mirror / "restart" / "with_sv" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"completed model"
     assert (mirror / "store" / COMPLETE_FILE).is_file()
     assert (mirror / "fit.partial" / "models" / "snv_indel" / "asthma.json").is_file()
     assert not list(mirror.glob(f"restart/with_sv/stage0/*/{MANIFEST}"))
@@ -810,7 +904,7 @@ def test_a_unit_whose_upload_is_refused_holds_back_neither_the_warm_starts_nor_t
     push(run, DirectoryRemote(mirror))
     restore(tmp_path / "restored", DirectoryRemote(mirror))
     assert RestartStore(tmp_path / "restored" / "restart" / "with_sv").unit("stage0", unit_key(facts({"inputs": "stage0"}))) is not None
-    assert (tmp_path / "restored" / "restart" / "with_sv" / "eb" / "start" / "model0.npz").read_bytes() == b"warm start"
+    assert (tmp_path / "restored" / "restart" / "with_sv" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"completed model"
 
 
 def test_a_released_unit_leaves_the_mirror_only_from_a_disk_that_held_it_whole_there(tmp_path: Path) -> None:
@@ -916,25 +1010,25 @@ def test_a_region_s_restart_units_mirror_in_its_directory_and_leave_it_only_from
     assert mirrored not in remote.sizes("regions/apoe/restart/")
 
 
-def test_a_changed_warm_start_is_sent_again_and_an_unchanged_one_is_not(tmp_path: Path) -> None:
+def test_a_changed_checkpoint_is_sent_again_and_an_unchanged_one_is_not(tmp_path: Path) -> None:
     run, mirror = tmp_path / "run", tmp_path / "mirror"
-    start = RestartStore(run / "restart" / "snv_indel").mutable("eb", "start", group="model0", named=facts({"inputs": "eb"}))
-    _write(start / "model0.npz", b"first start")
+    kept = RestartStore(run / "restart" / "snv_indel").mutable("checkpoints", "key", group=REQUEST, named=facts({"inputs": "checkpoint"}))
+    _write(kept / "model0.npz", b"first model")
     remote = DirectoryRemote(mirror)
     push(run, remote)
-    copy = mirror / "restart" / "snv_indel" / "eb" / "start" / "model0.npz"
+    copy = mirror / "restart" / "snv_indel" / "checkpoints" / "key" / "model0.npz"
     sent = copy.stat().st_mtime_ns
     push(run, remote)
     assert copy.stat().st_mtime_ns == sent
-    # A better start of the same size, written later (``fit_checkpoint.save_archive`` replaces the file whole).
-    _write(start / "model0.npz", b"later start")
-    stat = (start / "model0.npz").stat()
-    os.utime(start / "model0.npz", ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    # One of the same size, written later (``fit_checkpoint.save_checkpoint`` replaces the file whole).
+    _write(kept / "model0.npz", b"later model")
+    stat = (kept / "model0.npz").stat()
+    os.utime(kept / "model0.npz", ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
     push(run, remote)
-    assert copy.read_bytes() == b"later start"
+    assert copy.read_bytes() == b"later model"
     restore(tmp_path / "restored", remote)
-    assert (tmp_path / "restored" / "restart" / "snv_indel" / "eb" / "start" / "model0.npz").read_bytes() == b"later start"
-    # The restored disk's receipt knows the start it holds: nothing is sent again.
+    assert (tmp_path / "restored" / "restart" / "snv_indel" / "checkpoints" / "key" / "model0.npz").read_bytes() == b"later model"
+    # The restored disk's receipt knows the one it holds: nothing is sent again.
     sent = copy.stat().st_mtime_ns
     push(tmp_path / "restored", remote)
     assert copy.stat().st_mtime_ns == sent
@@ -1084,54 +1178,15 @@ def test_a_restore_reads_a_sealed_unit_s_files_in_parts_largest_first_and_a_muta
     restore(tmp_path / "job", Recording(mirror))
     sizes = DirectoryRemote(mirror).sizes("restart/")
     assert parts and all("/stage0/" in name for name in parts) and [sizes[name] for name in parts] == sorted((sizes[name] for name in parts), reverse=True)
-    assert many and all("/eb/" in name for name in many)
-
-
-def test_a_mode_search_index_is_read_before_its_sources_are_listed_and_sent_after_them(tmp_path: Path) -> None:
-    """The fit writes a source and then the index naming it while a push is sending the unit: the push sends the index
-    it read first, which names only the sources it then listed and sent, and the next push sends the newer pair."""
-    from sv_pgs.restart_store import MODE_INDEX
-
-    run, mirror = tmp_path / "run", tmp_path / "mirror"
-    unit = RestartStore(run / "restart" / "with_sv").mutable("eb", "start", group="model0", named=facts({"inputs": "eb"}))
-    _write(unit / "mode.0.main.npz", b"main")
-    _write(unit / MODE_INDEX, b"index naming main")
-    sent: list[str] = []
-
-    class Writing(DirectoryRemote):
-        def upload(self, path: Path, name: str) -> None:
-            super().upload(path, name)
-            sent.append(name.rsplit("/", 1)[1])
-            if name.endswith("mode.0.main.npz") and not (unit / "mode.0.order1.npz").exists():
-                _write(unit / "mode.0.order1.npz", b"order 1")
-                _write(unit / MODE_INDEX, b"index naming main and order1")
-
-        def write(self, name: str, content: bytes) -> None:
-            super().write(name, content)
-            sent.append(name.rsplit("/", 1)[1])
-
-    push(run, Writing(mirror))
-    prefix = mirror / "restart" / "with_sv" / "eb" / "start"
-    assert sent.index(MODE_INDEX) > sent.index("mode.0.main.npz")
-    assert (prefix / MODE_INDEX).read_bytes() == b"index naming main"
-    assert not (prefix / "mode.0.order1.npz").exists()
-    sent.clear()
-    push(run, Writing(mirror))
-    assert sent == ["mode.0.order1.npz", MODE_INDEX]
-    assert (prefix / MODE_INDEX).read_bytes() == b"index naming main and order1"
-    sent.clear()
-    push(run, Writing(mirror))
-    assert sent == []
+    assert many and all("/checkpoints/" in name for name in many)
 
 
 def test_a_released_unit_stays_on_the_mirror_while_another_unit_is_not_pushed(tmp_path: Path) -> None:
-    """A group's EB start is released once its model's checkpoint is saved; while the checkpoint's upload is refused,
-    the mirror keeps the EB start, and the push after the refusals end sends the checkpoint and removes the start."""
-    from sv_pgs.restart_store import REQUEST
-
+    """A group's Stage 0 is released once its model's checkpoint is saved; while the checkpoint's upload is refused, the
+    mirror keeps Stage 0, and the push after the refusals end sends the checkpoint and removes Stage 0."""
     run, mirror = tmp_path / "run", tmp_path / "mirror"
     store = RestartStore(run / "restart" / "with_sv")
-    _write(store.mutable("eb", "start", group="model0", named=facts({"inputs": "eb"})) / "model0.npz", b"warm start")
+    stage0 = mirror / "restart" / "with_sv" / "stage0" / _unit(run, "with_sv", "stage0").name
     push(run, DirectoryRemote(mirror))
     _write(store.mutable("checkpoints", "k", group=REQUEST, named=facts({"inputs": "checkpoint"})) / "model0.npz", b"checkpoint")
     store.release("model0")
@@ -1144,8 +1199,7 @@ def test_a_released_unit_stays_on_the_mirror_while_another_unit_is_not_pushed(tm
 
     with pytest.raises(run_mirror.PushIncomplete, match="checkpoints"):
         push(run, Refusing(mirror))
-    start = mirror / "restart" / "with_sv" / "eb" / "start"
-    assert (start / "model0.npz").read_bytes() == b"warm start" and (start / MANIFEST).is_file()
+    assert (stage0 / "ld" / "gram.f32").read_bytes() == b"gram" and (stage0 / MANIFEST).is_file()
     push(run, DirectoryRemote(mirror))
-    assert not (start / "model0.npz").exists() and not (start / MANIFEST).exists()
+    assert not (stage0 / "ld" / "gram.f32").exists() and not (stage0 / MANIFEST).exists()
     assert (mirror / "restart" / "with_sv" / "checkpoints" / "k" / "model0.npz").read_bytes() == b"checkpoint"

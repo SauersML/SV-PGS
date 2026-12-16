@@ -1,4 +1,4 @@
-"""bench-sim measurement, option C: Beagle 5 imputation of TR and SV records from called genotypes at simple sites.
+"""The measurement arm "beagle": Beagle 5 imputation of TR and SV records from called genotypes at simple sites.
 
 The same read model as measurement.py (30x gamma-Poisson depth, gVCF hom-ref block rule) turns each
 cohort member's true genotype at SNV and non-TR indel records into a call (the minimum-PL genotype). The
@@ -11,7 +11,7 @@ at 5,000 targets costs about 7 minutes per iteration and window. The arm therefo
 error, making its imputation slightly optimistic (PREREG amendment 4).
 
 Writes <dir>/observed_beagle.npy and <dir>/imputation_beagle.npz (per-record DR2 for TR/SV records,
-the call error rate for simple sites, and realized r2 of the observed value to truth).
+NaN for simple sites, and realized r2 of the observed value to truth).
 """
 
 from __future__ import annotations

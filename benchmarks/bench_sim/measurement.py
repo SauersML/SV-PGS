@@ -1,6 +1,5 @@
-"""bench-sim step 2 (amendment 1): GLIMPSE2 re-imputation mirroring aou2's measurement process.
+"""The measurement arm "glimpse2": the cohort imputed again by GLIMPSE2, as a biobank's callset is.
 
-The facts, relayed from imputation-4c (process only):
   - Target input is PLs from 30x short-read gVCFs, present only at "simple sites" (SNV and simple indel
     records). Hom-ref blocks carry PL = (0, trunc(GQ/5), capped), at most (0, 19, 30).
   - Every panel record is imputed, SNVs included; SVs and complex records come from the panel alone.

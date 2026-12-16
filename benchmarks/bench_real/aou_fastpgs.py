@@ -1,42 +1,14 @@
-"""Fast standard polygenic scores beside an All of Us run's fit, each fitted twice on the same people: once on the
-snv_indel arm's records and once on the with_sv arm's, so the two fits differ only in the SVs.
+"""Fast standard polygenic scores beside an All of Us run's fit, each fitted twice on the same people: with and without SVs.
 
-The records are the run's: ``fit_filtered`` at its config's floors and site list on the direct_sv step's store. The
-with_sv arm fits every kept record and the snv_indel arm the kept records under 50 bp (``arm_log_reliability``), so
-the snv_indel records are a subset of the with_sv records and the arms share every SNV and indel. The people are the
-run's too: each trait's evaluated model's training rows, and its held-out rows, where SV-PGS is scored. Three methods:
+People, records and split are the run's. The with_sv arm fits every kept record, the snv_indel arm those under 50 bp. The
+methods (``--methods``) are LDpred2-auto, as aou_ldpred2.py fits it; lassosum2 at bigsnpr's default grid; and clumping
+with thresholding. The last two take their GWAS outside a slice of the training families and choose their parameters by
+the partial r^2 in it, by one rule in both arms (``tuning_slice``). No held-out person enters a fit or a choice.
 
-- LDpred2-auto, as aou_ldpred2.py fits it (ldpred2_auto_allvar.py's GWAS, band and settings), on every training row.
-- lassosum2 (bigsnpr's snp_lassosum2 at its default grid: in 1.12.21, deltas 0.001, 0.01, 0.1 and 1 by 30 lambdas) on
-  the GWAS of the training rows outside the tuning slice, with the band of every training row.
-- Clumping and thresholding (``ct``): greedy clumping by p at r^2 above CLUMP_R2 within the band's 3 cM window, then
-  each p-value threshold in THRESHOLDS, on the same GWAS as lassosum2.
-
-The tuning slice is TUNING_FRACTION of the training families (``tuning_slice``), drawn once per trait and shared by
-both arms. lassosum2's and C+T's parameters are each chosen by the largest partial r^2 on it, by the same rule in both
-arms. Held-out rows never enter a fit or a choice.
-
-One pass over the with_sv records computes both GWAS (all training rows, and the rows outside the tuning slice) and
-both arms' bands (``gwas_and_bands``). The snv_indel arm's band is the with_sv band's correlations among its own
-records. The projected dosages are the same, and its window is the same 3 cM in the same genetic positions, so the
-restriction is exactly the band a pass over its records alone would write. The two arms' R sessions then run side by
-side, each with half the cores, while the next trait's GWAS and bands are computed (``start_trait``): a trait spends
-about 10 minutes in that pass and 7 in R. The codes of every record the arms read, over the trait's training and
-held-out columns, are read from the store once (``read_codes``) and kept in memory: about 1.06 million records by
-50,000 people is 53 GB.
-
-Outputs, per trait:
-- ``--out``: one JSON line per arm and method, aggregates only (the chosen parameter, the tuning and held-out partial
-  r^2, a disease's held-out AUC, the variant counts, the held-out row count, never 1 to 20, and ``_cases_text``).
-- ``--scores``: <trait>.npz, each held-out person's score by every method and arm, with the research ids, families,
-  ancestry, target and covariates that fastpgs_meta.py's paired tests read. Participant-level: it stays in the
-  workspace bucket beside the run's mirror.
-- ``--units``: each trait's fitted effects, kept as they are made, so a preempted Spot task that starts again only
-  reads the codes and scores (``Units``).
-
-``--methods`` fits a subset of the three: the wide screen (FASTPGS_SCREEN_PRESPEC.txt) fits LDpred2-auto alone, and
-the R script then skips lassosum2 and no clumping runs. A run's traits share one read of the codes, over every person
-any of them trains or is scored on (``read_codes``), so a run of many traits reads the store once.
+``--out`` gets one line per arm and method, aggregates only, nothing shown for few people (``_shown``). ``--scores`` gets
+each held-out person's scores and what fastpgs_meta.py's paired tests read beside them; it stays in the workspace.
+``--units`` keeps each trait's fitted effects, so a task that was preempted only scores. A run's traits share one read of
+the codes, which are held in memory at a byte per record and person.
 """
 from __future__ import annotations
 
@@ -64,9 +36,9 @@ from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.held_out_comparison import auc_components
+from sv_pgs.held_out_comparison import auc_components, residualized
 from sv_pgs.workspace_pipeline import (
-    WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, arm_log_reliability, fit_filtered,
+    WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, _shown, arm_log_reliability, fit_filtered,
     workspace_bindings,
 )
 
@@ -150,11 +122,10 @@ def windows(cm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 
 def gwas_and_bands(train, part, cm: np.ndarray, short: np.ndarray, folders: Mapping[str, pathlib.Path]) -> dict[str, dict[str, np.ndarray]]:
     """Both GWAS and both arms' bands in one pass over the with_sv records (rising in ``cm``): ``train`` is the view of
-    every training row and ``part`` of those outside the tuning slice; ``short`` marks the snv_indel arm's records.
-
-    Each arm's band goes to its folder's ld_values.bin as ``write_band`` writes it (column j holds rows lo[j] .. hi[j] - 1,
-    float32, diagonal exactly 1). Returns per arm, in its own record order: the training means, the all-training GWAS
-    (beta, se), the tuning-free GWAS (beta_part, se_part), lo, hi and the LD scores."""
+    every training row, ``part`` of those outside the tuning slice, and ``short`` marks the snv_indel arm's records, whose
+    band is the with_sv band among them. Each goes to its folder's ld_values.bin as ``write_band`` writes it. Returns per
+    arm, in its own record order: the training means, the GWAS of all training rows (beta, se) and of ``part`` (beta_part,
+    se_part), lo, hi and the LD scores."""
     total = cm.shape[0]
     short = np.asarray(short, dtype=bool)
     lo, hi = windows(cm)
@@ -398,18 +369,19 @@ def candidate_scores(codes: np.ndarray, columns: np.ndarray, means: np.ndarray, 
 
 def choose(labels: np.ndarray, tuning: np.ndarray, target: np.ndarray, covariates: np.ndarray,
            methods: tuple[str, ...] = METHODS) -> tuple[dict[tuple[str, str], int], np.ndarray]:
-    """Per (arm, method), the candidate with the largest partial r^2 on the tuning rows (``tuning`` [rows, candidates]),
-    and every candidate's tuning partial r^2 (NaN for a constant or non-finite score). LDpred2-auto has one candidate
-    and no choice: it is kept wherever its score is finite."""
+    """Per (arm, method), the candidate with the largest partial r^2 on the tuning rows (``tuning`` [rows, candidates]), its
+    sign that of the correlation, so one that runs against the target comes last; and every candidate's tuning partial r^2
+    (NaN for a constant or non-finite score). LDpred2-auto has one candidate, kept wherever its score is finite."""
     r2 = np.array([_partial_r2(target, tuning[:, index], covariates) for index in range(tuning.shape[1])])
     finite = np.all(np.isfinite(tuning), axis=0)
+    signed = np.sign(residualized(target, covariates) @ tuning) * r2
     chosen = {}
     for arm in ARMS:
         for method in methods:
             members = np.flatnonzero([label.startswith(f"{arm}|{method}|") for label in labels.tolist()])
             usable = members[finite[members]] if method == "ldpred2_auto" else members[np.isfinite(r2[members])]
             if usable.size:
-                chosen[(arm, method)] = int(usable[0]) if method == "ldpred2_auto" else int(usable[np.argmax(r2[usable])])
+                chosen[(arm, method)] = int(usable[0]) if method == "ldpred2_auto" else int(usable[np.argmax(signed[usable])])
     return chosen, r2
 
 
@@ -441,7 +413,7 @@ def start_trait(store: DosageStore, records: np.ndarray, cm: np.ndarray, short: 
                 units: Units | None, cores: int, methods: tuple[str, ...] = METHODS,
                 shared: tuple[np.ndarray, np.ndarray] | None = None) -> Callable[[], tuple[list[dict[str, object]], dict[str, np.ndarray]]]:
     """Both arms' ``methods`` for one trait up to their R sessions, which are left running (``start_effects``). Returns
-    the call that waits for them and gives the aggregate lines and the held-out people's arrays (module docstring).
+    the call that waits for them and gives the aggregate lines and the held-out people's arrays.
     ``shared`` is codes already read with their ascending store columns, which hold every column the trait reads."""
     name = cohort.trait_names[trait]
     binary = cohort.trait_types[trait] == TraitType.BINARY
@@ -492,6 +464,8 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
     target, covariates = np.asarray(cohort.targets[held, trait], dtype=np.float64), np.asarray(cohort.covariates[np.ix_(held, own)], dtype=np.float64)
     scores = np.full((len(methods), len(ARMS), held.shape[0]), np.nan)
     cases = int(target.sum()) if binary else None
+    shown = _shown(held.shape[0], cases)
+    tuning_shown = _shown(tuning_rows.shape[0], int(cohort.targets[tuning_rows, trait].sum()) if binary else None)
     lines = []
     for (arm, method), index in sorted(chosen.items()):
         scores[methods.index(method), ARMS.index(arm)] = held_scores[:, index]
@@ -505,15 +479,14 @@ def _finish_trait(fitted: dict[str, np.ndarray], codes: np.ndarray, cohort, trai
                 "nonzero_effects": None if index is None else int(np.count_nonzero(fitted["effects"][:, index])),
                 # LDpred2-auto is fitted on the tuning rows too, so its tuning partial r^2 is in-sample and not shown
                 "tuning_rows": _count(tuning_rows.shape[0]),
-                "tuning_partial_r2": None if index is None or method == "ldpred2_auto" else float(tuning_r2[index]),
-                "held_out_partial_r2": None if index is None else _partial_r2(target, held_scores[:, index], covariates),
+                "tuning_partial_r2": None if index is None or method == "ldpred2_auto" or not tuning_shown else float(tuning_r2[index]),
+                "held_out_partial_r2": None if index is None or not shown else _partial_r2(target, held_scores[:, index], covariates),
                 # every held-out person, long-read panel members too: reports come from fastpgs_meta --exclude
                 "long_read_panel": "not excluded, preliminary",
             }
             if binary:
                 line["cases"] = _cases_text(held.shape[0], cases)
-                both = cases is not None and 0 < cases < held.shape[0]
-                line["held_out_auc"] = auc_components(target, held_scores[:, index]).auc if index is not None and both else None
+                line["held_out_auc"] = None if index is None or not shown else auc_components(target, held_scores[:, index]).auc
             lines.append(line)
     arrays = {
         "trait": np.array(name), "binary": np.array(binary), "methods": np.array(methods), "arms": np.array(ARMS),

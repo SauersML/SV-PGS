@@ -11,6 +11,7 @@ from sklearn.metrics import roc_auc_score
 
 from sv_pgs._typing import NDArray
 from sv_pgs.held_out_comparison import (
+    RecalibrationSeparationError,
     cluster_bootstrap_counts,
     cross_fitted_stack,
     logistic_recalibration_coefficients,
@@ -140,6 +141,13 @@ def test_a_negated_candidate_loses_log_likelihood_under_frozen_calibration():
     flipped = np.where(reserved, baseline, -baseline)
     in_evaluation = paired_frozen_gain(labels[~reserved], baseline_logits, _frozen(labels, flipped, reserved))
     assert in_evaluation.estimate < 0.0 and in_evaluation.z_score < -5.0
+
+
+@pytest.mark.parametrize("labels", [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.0, 0.0, 1.0]])
+def test_a_calibration_without_a_finite_maximum_is_refused_as_one(labels):
+    """No case, no control, and a score that separates the two."""
+    with pytest.raises(RecalibrationSeparationError):
+        FrozenCalibration.fit(np.array([0.1, 0.2, 0.3]), np.array(labels))
 
 
 def _within_the_stopping_rule(score, labels, intercept, slope):

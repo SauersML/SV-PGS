@@ -13,16 +13,14 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks.stage0_bench import copied_band_store, moment_starts_read_all
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig
 from sv_pgs.full_data_fit import block_grams, moment_starts
 from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
 from sv_pgs.marginal_variances import ld_lag_profiles
 from sv_pgs.scale_mixture_ep import device_scope
-from tests.stage0_support import InMemoryTileSource, mosaic_codes
+from tests.stage0_support import InMemoryTileSource, copied_band_store, moment_starts_read_all, mosaic_codes
 
 _SAMPLES = 160
 _BLOCK_CAP = 1024
@@ -39,7 +37,7 @@ def _statistics(directory: Path):
     covariates = np.column_stack([np.ones(_SAMPLES), rng.normal(size=(_SAMPLES, 2))])
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
                            host_bytes=1 << 31, cpu_threads=3)
-    statistics = compute_genotype_statistics(source, np.arange(_SAMPLES), covariates, rng.normal(size=(_SAMPLES, 2)), ModelConfig(),
+    statistics = compute_genotype_statistics(source, np.arange(_SAMPLES), covariates, rng.normal(size=(_SAMPLES, 2)),
                                              budget, _BLOCK_CAP, directory)
     return statistics, rng
 
@@ -109,17 +107,10 @@ def test_the_summary_band_is_written_when_needed_and_whole_is_the_copied_band(tm
             np.testing.assert_array_equal(reopened.read_adjacent(part), copied.read_adjacent(part))
 
 
-def test_the_stage0_benchmark_passes_its_checks_on_the_host(tmp_path: Path) -> None:
-    from benchmarks.stage0_bench import main
-
-    report = main(["--tiny", "--device", "cpu", "--out", str(tmp_path)])
-    assert report["checks"] and all(report["checks"].values()), report["checks"]
-
-
 def test_the_cuda_buffer_hands_a_host_array_back_from_to_host() -> None:
     # Stage 0's lag profile is summed on the host (lag_profiles.lag_profile), and _project_block sends every array it
-    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, which failed both arms of
-    # round m1 at Stage 0 ("Argument 'a' has incorrect type"); the fake cupy here refuses one the same way.
+    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, and so
+    # does the fake cupy here.
     from sv_pgs.genotype_buffers import CudaGenotypeBuffer
 
     def refuse(array):

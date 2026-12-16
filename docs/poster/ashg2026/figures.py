@@ -2,7 +2,7 @@
 
 Every value is the repository's recorded measurement:
 - the simulation study: simulation_summary.json, collected by simulation.py from the power grid's finished tasks
-  (benchmarks/power/grid.py on bench-sim's 1000 Genomes chr22 cohort, MSI). Until a figure's grid points have results,
+  (benchmarks/power/grid.py on bench-sim's 1000 Genomes chr22 cohort). Until a figure's grid points have results,
   its dashed placeholder is drawn instead.
 
     python3 figures.py [simulation_summary.json] [output directory]

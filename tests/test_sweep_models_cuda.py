@@ -1,15 +1,11 @@
 """The batched mean-field sweep (``device_sweep.sweep_models``) on CUDA devices: its kernels against the host sweep
 (``mean_field.sweep``) and their numpy reference (``HostPanelKernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
-sweep's, the oracle's batched sweeps and calls on a store's held codes against the host oracle's, and the timing script
-on a small problem."""
+sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
 
 from dataclasses import replace
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -134,7 +130,6 @@ def _cuda_budget(device_count: int):
 def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two)."""
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, covariate_residual_variance, moment_starts, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -149,7 +144,7 @@ def _store_oracles(tmp_path: Path, budget):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        traits[training], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     members = statistics.active_rows.shape[0]
     covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -209,17 +204,3 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
         assert all(point is not None for point in host(list(starts))) and all(point is not None for point in device(list(starts)))
         np.testing.assert_allclose(device.mean, host.mean, rtol=1e-4, atol=1e-6)
         np.testing.assert_allclose(device.noise, host.noise, rtol=1e-4)
-
-
-@pytest.mark.parametrize("devices", [1, 2])
-def test_the_sweep_benchmark_passes_on_a_small_problem(tmp_path: Path, devices: int) -> None:
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
-    environment = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2", PYTHONUNBUFFERED="1")
-    script = "import sys; sys.modules['pytest'] = None; from benchmarks.sweep_bench import main; raise SystemExit(main(sys.argv[1:]))"
-    completed = subprocess.run(
-        [sys.executable, "-c", script, "--samples", "4000", "--members", str(64 * PANEL), "--blocks", "3", "--devices", str(devices)], env=environment,
-        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=300,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "FAIL " not in completed.stdout and "PASS sweep_bench " in completed.stdout

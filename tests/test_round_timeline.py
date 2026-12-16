@@ -17,6 +17,7 @@ import pytest
 from benchmarks import profile_log, round_timeline
 from sv_pgs import workspace_pipeline
 from sv_pgs.workspace_pipeline import STEP_NAMES, WorkspaceConfig, run_pipeline
+from tests.sources import SOURCES
 from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
     _bindings,
@@ -24,7 +25,6 @@ from tests.test_workspace_pipeline import (  # noqa: F401
     workspace,
 )
 
-PACKAGE = Path(__file__).resolve().parents[1] / "sv_pgs"
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 
 
@@ -33,7 +33,7 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     assert round_timeline.STEP_NAMES == STEP_NAMES
     assert round_timeline.ARM_PARTS == workspace_pipeline.ARM_PARTS
     named = set()
-    for path in PACKAGE.rglob("*.py"):
+    for path in SOURCES:
         text = path.read_text(encoding="utf-8")
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}
@@ -159,13 +159,6 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     # The job's restore precedes the driver and belongs to no step.
     restored = round_timeline.read([_line(0, "timing: store_restore 60 s")] + _run_log(reused=True))
     assert round_timeline.problems(restored) == [] and [phase.name for phase in restored.job] == ["store_restore"]
-    # So are the canary's input generation and each of its processes' whole (benchmarks/wg_canary.py), and its timers
-    # around the engine's functions belong inside the fit.
-    canary = round_timeline.read(
-        [_line(0, "timing: canary_generate 5 s")] + _run_log(extra=("timing: moment_starts 0.1 s", "timing: mode_mixture 0.2 s"))
-        + [_line(59, "timing: canary_prepare 60 s gb=1.0")]
-    )
-    assert round_timeline.problems(canary) == [] and [phase.name for phase in canary.job] == ["canary_generate", "canary_prepare"]
 
 
 def test_a_region_s_run_begins_at_its_fit() -> None:
