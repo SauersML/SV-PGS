@@ -13,7 +13,7 @@ large BLAS calls, the band's factor and its solves: the fit's many small ones ar
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
 the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
 genotypes. ``--rounds`` keeps each search's place at every round, prints V, what is left and the memory there, and goes on from the places it
-finds in that folder, so that a time limit costs one round (``keep_rounds``). The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
+finds in that folder, so that a time limit costs one round (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
 """
 import argparse
 import functools
@@ -116,8 +116,79 @@ def keep_rounds(folder: Path) -> None:
     full_data_fit._timed_hyperparameters = resumed
 
 
+def watch_saddles() -> None:
+    """Where the curvature's solves meet a direction u with u'R u < 0, the fixed point is a saddle of the ELBO in the means. Its
+    line then has the least Ritz value, the variants that carry u with their variance times omega, and the ELBO after
+    solves a thousand times as tight from the means m, m + c u and m - c u, c u at most half a posterior standard deviation. The
+    fit goes on from the state it was in."""
+    from sv_pgs import full_data_fit
+
+    solver, form = full_data_fit.inverse_form, full_data_fit._FullDataMeanField._inverse_form
+    kept: list[tuple[np.ndarray, np.ndarray]] = []
+    asked = {"points": 0, "indefinite": 0}
+
+    def recording(product, solve, right, tolerance):
+        kept.clear()
+
+        def recorded(values):
+            image = product(values)
+            kept.append((values, image))
+            return image
+
+        return solver(recorded, solve, right, tolerance)
+
+    def restarted(oracle, right, split, omega, noise, model, metric, tolerance):
+        answer = form(oracle, right, split, omega, noise, model, metric, tolerance)
+        directions, images = (np.hstack(part) for part in zip(*kept))
+        kept.clear()
+        products = directions.T @ images
+        values, vectors = np.linalg.eigh(0.5 * (products + products.T))
+        asked["points"] += 1
+        if values[0] >= 0.0:
+            return answer
+        asked["indefinite"] += 1
+        line = {"asked": dict(asked), "least_ritz": float(values[0]), "columns": right.shape[1]}
+        held, at = oracle._held[model], oracle._at[model]
+        if held is None or not np.array_equal(oracle._sites(model)[0], omega):
+            print("SADDLE", json.dumps(line | {"restarts": "none: the oracle stands elsewhere"}), flush=True)
+            return answer
+        entry = oracle._state(model)
+        deviation = np.sqrt(entry.variance)
+        unit = split.weight * (directions @ vectors[:, 0])[oracle.ties.group]
+        relative = np.where(deviation > 0.0, np.abs(unit) / np.where(deviation > 0.0, deviation, 1.0), 0.0)
+        unit = unit / np.max(relative)
+        image = oracle._image(unit[:, None], model)
+        curvature = float(np.sum(np.where(entry.variance > 0.0, 1.0 / np.where(entry.variance > 0.0, entry.variance, 1.0) - omega, 0.0) * unit * unit) + np.sum(image * image) / noise)
+        carriers = np.argsort(relative)[::-1][:6]
+        reached, passes, draws = {}, oracle.model_passes.copy(), oracle.draw_count
+        oracle.draw_count = 1000 * draws
+        try:
+            for name, length in (("m", 0.0), ("m + c u", 0.5), ("m - c u", -0.5)):
+                oracle.mean[:, model] = entry.mean + length * unit
+                oracle.residual[model] = oracle._residual_of(model)
+                try:
+                    oracle._solve_model(model, held[0])
+                    moved = (oracle.mean[:, model] - entry.mean) / np.where(deviation > 0.0, deviation, 1.0)
+                    reached[name] = {"elbo_gain": float(oracle.elbo[model] - entry.elbo), "largest_move_in_sd": float(np.max(np.abs(moved)))}
+                except (FloatingPointError, ZeroDivisionError) as error:
+                    reached[name] = {"refused": str(error)[:120]}
+                oracle._restore_state(entry, model)
+        finally:
+            oracle.draw_count = draws
+            oracle.model_passes[:] = passes
+            oracle._at[model] = at
+        print("SADDLE", json.dumps(line | {
+            "curvature_along_u": curvature, "elbo": entry.elbo, "variance_times_omega": (entry.variance * omega)[carriers].round(4).tolist(),
+            "share_in_sd": (unit / np.where(deviation > 0.0, deviation, 1.0))[carriers].round(3).tolist(), "variants": carriers.tolist(), "reached": reached,
+        }), flush=True)
+        return answer
+
+    full_data_fit.inverse_form = recording
+    full_data_fit._FullDataMeanField._inverse_form = restarted
+
+
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
@@ -199,6 +270,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         scale_mixture_ep.hyper_step = kept
     if rounds is not None:
         keep_rounds(rounds)
+    if saddles:
+        watch_saddles()
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -286,6 +359,7 @@ if __name__ == "__main__":
     fitting.add_argument("--dual", action="store_true")
     fitting.add_argument("--save-plans", type=Path)
     fitting.add_argument("--rounds", type=Path)
+    fitting.add_argument("--saddles", action="store_true")
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -293,6 +367,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles)
     else:
         compare(given.left, given.right)
