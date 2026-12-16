@@ -58,7 +58,7 @@ The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is 
 ## Do it again
 
 The sweeps were never on the main branch. Column `scripts_commit` names the commit that holds the scripts, and each has a tag. The traits in strong LD ran on
-a version of the package that was never on the main branch either. `bd156797` holds that version's package files and the scripts, without its history.
+a version of the package that was never on the main branch either. `930eabbb` holds that version's package files and the scripts, without its history.
 
 The people, from the main branch:
 
@@ -75,7 +75,7 @@ The people, from the main branch:
 
 And those in strong LD, which need no files:
 
-    git fetch origin tag experiment/prior_sweeps/bd156797 && git checkout experiment/prior_sweeps/bd156797
+    git fetch origin tag experiment/prior_sweeps/930eabbb && git checkout experiment/prior_sweeps/930eabbb
     uv run --with msprime python benchmarks/sweeps_after_fit/dense_fit.py 0.1 0.2 9,10,11,13,14,15 OUT 3
 
 The last number is how many traits run at once. Each command took up to two hours on 16 processors with 64 to 80 GB of memory; `null` takes longer than that.

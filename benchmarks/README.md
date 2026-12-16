@@ -4,8 +4,8 @@ Nothing here is needed to use the package. Run a benchmark from a checkout, as `
 docstring says what it measures, which arguments it takes and which packages it needs beyond the locked ones, such as
 `uv run --with msprime` for the simulated cohorts.
 
-`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from and checks each against the one our
-results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+`python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and Beagle with its genetic map, and
+checks each against the one our results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
 
 | Question | Where | Data |
 |---|---|---|
@@ -36,8 +36,10 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |
 | Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
 | Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| Does a fit need a class of its own for structural variants? | Not known yet. | [`prior_sv_class`](results/prior_sv_class) |
 | Does the score get better when Gibbs sweeps follow the fit? | Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases. | [`prior_sweeps`](results/prior_sweeps) |
 | Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
+| What do structural variants add to a score? | Yes, once a single SV is strong enough to be found: with 10,000 people and 10% of the SVs causal, which puts 57% of the genetic variance into SVs, r2 with the true genetic value rises from 0.43 to 0.60, by 0.177 (standard error 0.021, 17 traits). Of what only an SV carries the score recovers nearly all from 30 people x explained variance on, but 0.55 (0.09) from 10 to 30 and 0.20 (0.05) from 3 to 10, where the best possible score gets 0.75 and 0.54 on the eight traits for which it is known. Trained on Europeans, the gain per share of the genetic variance in SVs is smaller in admixed Africans than in Europeans, 0.18 against 0.32 (difference 0.14, standard error 0.06, 14 traits). | [`sv_gain`](results/sv_gain) |
 | What do structural variants add when every variant is there and the signal is as weak as in a real trait? | Not known yet. | [`sv_gain_all_records`](results/sv_gain_all_records) |
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 <!-- /results -->
