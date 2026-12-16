@@ -738,7 +738,7 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
 @pytest.mark.parametrize("seen_in", [1, 2])
 def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones_the_handled_error(monkeypatch, seen_in):
     # A spike on a node inflates that round's total, and the next round misses it. The first round settles no interval, so
-    # nothing is held to its total and the integral comes out right (the spike is 2.5e-5 of it). In the second round the rough
+    # nothing is held to its total and the integral comes out right (the spike is 2e-4 of it). In the second round the rough
     # left half-line settles against the inflated total, which then falls below what the settled errors allow while every open
     # interval is within its share: an error the callers handle, where it was numpy's empty-concatenate ValueError.
     from types import SimpleNamespace
@@ -750,7 +750,7 @@ def test_a_spike_on_one_rounds_node_costs_the_first_round_nothing_and_later_ones
     def log_integrand(steps: np.ndarray) -> np.ndarray:
         base = np.where(steps < 0.0, np.exp(-0.5 * (steps / 0.02) ** 2), np.exp(-0.5 * steps**2))
         with np.errstate(divide="ignore"):
-            return np.log(base + 1e4 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
+            return np.log(base + 1e5 * np.exp(-0.5 * ((steps - spike) / 1e-9) ** 2))
 
     def integral() -> float:
         return engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)[0][0]
