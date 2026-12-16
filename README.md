@@ -132,6 +132,8 @@ Points to know:
   error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution;
   `fit` and `score` both print a warning with the reason. A fit with annotations runs in two stages, and solves that
   its first stage left unfinished do not count towards `converged`.
+- **Models saved before `model.json` had `noise_variance_of`.** Their `predictive_variance` is wrong for a quantitative
+  trait whose fit found several modes. `uv run python tools/correct_noise.py MODEL CORRECTED` writes a corrected copy.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline
