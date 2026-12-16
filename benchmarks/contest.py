@@ -167,6 +167,10 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
             list(pool.map(lambda task: fit_one(task[0][0], task[1], task[0][1], limit, ours if task[1] == "svpgs" else None, out), product(chosen, names)))
 
 
+PROPERLY = 0.8
+"""The share of the traits on which a method needs a score that differs between people (CONTEST.md)."""
+
+
 def pooled(differences: list[np.ndarray]) -> tuple[float, float]:
     """The mean over scenarios of the mean over seeds, and half its 95% interval (Welch and Satterthwaite's degrees of
     freedom), which is not a number where a scenario has one seed."""
@@ -293,23 +297,36 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """From the folder's ``fits.tsv``: each method's ``r2`` less SV-PGS's over the ten scenarios together, seeds 0 to 4."""
+    """From the folder's ``fits.tsv``: each method's ``r2`` less SV-PGS's over the ten scenarios together, and in each one
+    the best other method and whether SV-PGS is ahead of all that ran properly (CONTEST.md, "Fresh traits")."""
     with (folder / "fits.tsv").open(newline="") as handle:
-        fits = [row for row in csv.DictReader(handle, delimiter="\t") if row["scenario"] in CONTEST and row["variants"] == RECORDS[""][0] and int(row["seed"]) < 5]
+        fits = [row for row in csv.DictReader(handle, delimiter="\t") if row["scenario"] in CONTEST and row["variants"] == RECORDS[""][0]]
     found = {(row["method"], row["scenario"], row["seed"]): float(row["r2"]) for row in fits if row["r2"]}
     tried = sorted({(row["scenario"], row["seed"]) for row in fits})
+    names = sorted({row["method"] for row in fits} - {"svpgs"})
+
+    def less_ours(name: str, scenario: str) -> np.ndarray:
+        return np.array([found[name, *place] - found["svpgs", *place] for place in tried if place[0] == scenario and (name, *place) in found and ("svpgs", *place) in found])
+
     lost = [" ".join(place) for place in tried if ("svpgs", *place) not in found]
     lines = ["method\tless\tmeasure\tscenarios\tpairs\tof\tdifference\tlow\thigh\tnote"]
-    for name in sorted({row["method"] for row in fits} - {"svpgs"}):
-        by_scenario: dict[str, list[float]] = {}
-        for place in tried:
-            if (name, *place) in found and ("svpgs", *place) in found:
-                by_scenario.setdefault(place[0], []).append(found[name, *place] - found["svpgs", *place])
-        mean, half = pooled([np.array(values) for values in by_scenario.values()])
+    for name in names:
+        differences = [values for scenario in CONTEST if (values := less_ours(name, scenario)).size]
+        mean, half = pooled(differences)
         without = sum((name, *place) not in found for place in tried)
         note = "; ".join([*([f"svpgs has no score for {', '.join(lost)}"] if lost else []), *([f"{name} has no score in {without} fits"] if without else [])])
-        lines.append(f"{name}\tsvpgs\tr2\t{len(by_scenario)}\t{sum(map(len, by_scenario.values()))}\t{len(tried)}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{note}")
-    return {"pooled.tsv": "\n".join(lines) + "\n"}
+        lines.append(f"{name}\tsvpgs\tr2\t{len(differences)}\t{sum(map(len, differences))}\t{len(tried)}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{note}")
+    verdicts = ["scenario\ttraits\tbest_other\tdifference\tlow\thigh\tsvpgs_is\tdid_not_run_properly"]
+    for scenario in (name for name in CONTEST if any(place[0] == name for place in tried)):
+        places = [place for place in tried if place[0] == scenario]
+        proper = [name for name in names if sum(bool(found.get((name, *place))) for place in places) >= PROPERLY * len(places)]
+        gaps = {name: pooled([values]) for name in proper if (values := less_ours(name, scenario)).size}
+        best = max(gaps, key=lambda name: gaps[name][0])
+        behind = any(place[0] == scenario and ("svpgs", *place) not in found for place in places) or any(mean > half for mean, half in gaps.values())
+        word = "behind" if behind else "ahead" if all(mean < -half for mean, half in gaps.values()) else "level"
+        mean, half = gaps[best]
+        verdicts.append(f"{scenario}\t{len(places)}\t{best}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}\t{word}\t{' '.join(sorted(set(names) - set(proper)))}")
+    return {"pooled.tsv": "\n".join(lines) + "\n", "verdicts.tsv": "\n".join(verdicts) + "\n"}
 
 
 def main() -> None:
