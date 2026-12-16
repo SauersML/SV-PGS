@@ -4,9 +4,10 @@ import os
 
 import numpy as np
 
+from all_of_us.effects import variant_effects
+from all_of_us.run import genotype_file_fingerprint
 from sv_pgs.content_identity import file_digest
 from sv_pgs.draw_laws import DenseDraws
-from sv_pgs.workspace_pipeline import genotype_file_fingerprint, variant_effects
 
 ENDED = dict.fromkeys(("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell"), np.zeros(1))
 

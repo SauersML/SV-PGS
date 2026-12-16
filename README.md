@@ -44,17 +44,16 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 ## The biobank pipeline
 
-`sv-pgs workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
+`all-of-us workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, calibrates the
 imputed dosages where long-read calls exist to calibrate them on, can add directly called structural variants, fits
 every trait with and without structural variants, and compares the two on held-out people. Each step is checkpointed,
 so a rerun resumes where the last one stopped.
 
-- The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
-- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json).
-  It leaves `direct_sv` null: a directly called variant that few people have a call for is still read as measured exactly.
-- The other commands: `uv run sv-pgs --help`
+- The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
+- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
+- The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
 
 ## Where things are
 

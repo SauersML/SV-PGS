@@ -74,7 +74,7 @@ SHARED_RUNTIME="${SHARED_RUNTIME:-}"
 [[ "$SHARED_RUNTIME" =~ ^1?$ ]] || { echo "SHARED_RUNTIME is 1 or empty" >&2; exit 2; }
 # BASE_RUN (optional): another run of this ops bucket whose mirror carries this run's completed steps before the fit
 # (samples, store, phenotypes, cohort, measurement, direct_sv) where this run's mirror holds none of a step, in place of
-# a copy of its 0.5-1.5 TB store chain: run-mirror --base (sv_pgs/run_mirror.py), which the staged source must have.
+# a copy of its 0.5-1.5 TB store chain: run-mirror --base (all_of_us/mirror.py), which the staged source must have.
 # The base is only read, and must be kept while this run is: this run's mirror names it under run/.bases/ from its first
 # push on, and the run's later jobs read it from there, as they do the bases the base names.
 BASE_RUN="${BASE_RUN:-}"
@@ -89,7 +89,7 @@ if [ -n "$STAGED_SOURCE" ] && [[ ! "$STAGED_SOURCE" =~ ^[a-z_][a-z0-9_-]*(/[a-z0
 fi
 # PARTNER_RUN (optional for a fit job given FIT_ARMS, required for a merge job): the run of this ops bucket that fits
 # the other arm, with the same run config but its run directory. The job that holds both arms' parts finishes the run
-# (sv-pgs run-mirror adopt, workspace-run --finish), a few minutes after its own fit: no merge VM, store restore or digest.
+# (all-of-us run-mirror adopt, workspace-run --finish), a few minutes after its own fit: no merge VM, store restore or digest.
 PARTNER_RUN="${PARTNER_RUN:-}"
 if [ -n "$PARTNER_RUN" ] && { [[ ! "$PARTNER_RUN" =~ ^[a-z][a-z0-9-]{0,25}$ ]] || [ "$PARTNER_RUN" = "${RUN_ID:?}" ] || { [ "$job" = fit ] && [ -z "$FIT_ARMS" ]; } || [ "$job" = store ]; }; then
   echo "PARTNER_RUN is the RUN_ID of the run that fits the other arm, for a fit job given FIT_ARMS or a merge job" >&2; exit 2

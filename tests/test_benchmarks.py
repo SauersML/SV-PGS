@@ -75,6 +75,8 @@ def test_a_constant_score_explains_nothing_and_one_that_points_the_wrong_way_is_
 def test_scores_that_miss_a_person_are_refused(tmp_path, values):
     np.savez(tmp_path / "good.npz", genetic_mean=np.arange(4.0)[:, None], names=np.array(["trait"]))
     np.testing.assert_array_equal(compare_commits.read_scores(tmp_path / "good.npz", 4)["genetic_mean"], np.arange(4.0))
+    np.savez(tmp_path / "unconverged.npz", genetic_mean=np.arange(4.0)[:, None], genetic_variance=np.full((4, 1), np.nan))
+    assert list(compare_commits.read_scores(tmp_path / "unconverged.npz", 4)) == ["genetic_mean"]
     np.savez(tmp_path / "bad.npz", genetic_mean=np.arange(4.0)[:, None], genetic_variance=values)
     with pytest.raises(ValueError, match="genetic_variance has shape"):
         compare_commits.read_scores(tmp_path / "bad.npz", 4)
@@ -294,6 +296,15 @@ def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_pat
 def test_the_table_takes_every_measure_from_the_scores(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25}, genetic_r2=0.9, seconds=7.0)
     assert "| sparse_h0.05 | all | svpgs | 1 | 0.2500 |" in (text := contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])) and "7.0000" in text
+
+
+def test_the_table_shows_the_median_and_every_seeds_difference(tmp_path):
+    ours, others = (0.1, 0.2, 0.6), (0.2, 0.1, 0.1)
+    _results(tmp_path, {("c", f"sparse_h0.05_s{seed}", method): values[k] for method, values in (("svpgs", ours), ("ridge", others)) for k, seed in enumerate((2, 9, 10))})
+    lines = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines()
+    first, second = ([cell.strip() for cell in line.split("|")] for line in lines if line.startswith("| sparse_h0.05 | all |"))
+    assert first[5] == "0.3000" and first[-4] == "0.2000" and first[-2] == "-"
+    assert second[-4] == "0.1000" and second[-2] == "2: +0.1000, 9: -0.1000, 10: -0.5000"
 
 
 def test_the_table_pairs_each_cohort_with_itself(tmp_path):
