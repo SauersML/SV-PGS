@@ -763,9 +763,11 @@ def _file_digest(path: Path) -> str:
 
 
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
-    """Size and complete content hash, including same-size interior edits."""
-    from sv_pgs.content_identity import file_digest
+    """Size and complete content hash, including same-size interior edits, of a file that is whole: the records a cut one lost
+    are missed nowhere else where the site list comes from files cut alike, or, as for a call set, there is none."""
+    from sv_pgs.content_identity import file_digest, require_whole_bgzf
 
+    require_whole_bgzf(path)
     return path.stat().st_size, file_digest(path)
 
 
