@@ -1,6 +1,6 @@
 """The pre-specified replications of a trait's SV gain in held-out people of a later imputed callset.
 
-Fixed before any replication value was computed (~/svpgs-watch/JOURNAL.txt, 2026-10-22). Nothing below is chosen
+Fixed on 2026-10-22, before any replication value was computed. Nothing below is chosen
 after seeing a replication number. ``REPLICATIONS`` holds one entry per pre-registered trait, each with the discovery
 result it replicates. Every entry shares the statistic, the one-sided level, the calibration and the batch-drift
 limitation below.
@@ -124,8 +124,8 @@ CHUNK = 250
 
 
 MINIMUM_SHOWN = 40
-"""No count below this is printed or read from All of Us: anything smaller is masked at the source (the user's rule of
-2026-10-22, which tightens the program's own small-cell rule of 20)."""
+"""No count below this is printed or read from All of Us: anything smaller is masked at the source (stricter than the
+program's own small-cell rule of 20)."""
 
 
 def shown(count: int) -> str:

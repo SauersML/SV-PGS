@@ -1,4 +1,4 @@
-"""Timestamped progress lines on stderr, with wall time since import and resident memory."""
+"""Timestamped progress lines on stderr, with wall time since import and the process's memory."""
 
 from __future__ import annotations
 
@@ -17,12 +17,15 @@ _last_line: float = _start_time
 
 
 def mem() -> str:
-    """Current resident set size, from /proc/self/status."""
+    """The most memory this process has held so far, and what it holds now (/proc/self/status).
+
+    What it holds now is its anonymous and shared pages: the kernel can drop a mapped file's pages, so they are left
+    out. The highest resident size counts them too, and shows a peak between two lines, which a figure read when a line
+    is printed misses."""
     with open("/proc/self/status", encoding="ascii") as status:
-        for line in status:
-            if line.startswith("VmRSS:"):
-                return f"{int(line.split()[1]) // 1024} MB"
-    raise RuntimeError("/proc/self/status has no VmRSS line")
+        sizes = dict(line.split(":", 1) for line in status)
+    peak, anonymous, shared = (int(sizes[name].split()[0]) for name in ("VmHWM", "RssAnon", "RssShmem"))
+    return f"peak {peak // 1024} MB | {(anonymous + shared) // 1024} MB"
 
 
 def elapsed() -> str:
