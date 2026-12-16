@@ -6,16 +6,14 @@ on a small problem."""
 from __future__ import annotations
 
 from dataclasses import replace
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels, HostPanelKernels, PanelGrams
+from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels, PanelGrams
+from tests.panel_kernels import HostPanelKernels
 from tests.test_sweep_models import _NODES, _layout, batched_sweep, host_reference, sweep_problem
 
 cupy = _try_import_cupy()
@@ -79,14 +77,9 @@ def test_a_model_s_cuda_sweep_is_the_same_whichever_models_share_it() -> None:
                     np.testing.assert_array_equal(state[name][:, model], alone_state[name][:, 0])
 
 
-def test_a_cuda_sweep_with_several_warps_a_block_is_its_numpy_reference_and_passes_its_check(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_cuda_sweep_with_several_warps_a_block_is_its_numpy_reference() -> None:
     """At 20,000 samples each ``panel_step`` block holds several warps (a share of the samples per multiprocessor), as
-    on a whole genome's 44,000; the small problems above run one warp a block. The batched sweep's first-sweep check
-    (``device_sweep._SweepCheck``) runs on the device and passes."""
-    from sv_pgs import device_sweep
-
-    messages: list[str] = []
-    monkeypatch.setattr(device_sweep, "log", messages.append)
+    at the fits' sizes."""
     samples = 20_000
     with cupy.cuda.Device(0):
         problem = sweep_problem(cupy, 11, devices=(0, 0, 0), samples=samples)
@@ -94,8 +87,6 @@ def test_a_cuda_sweep_with_several_warps_a_block_is_its_numpy_reference_and_pass
         assert kernels.threads(samples) > PANEL
         device = _sweeps(cupy, kernels, problem, (0, 1, 2), 2)
         reference = _sweeps(np, HostPanelKernels(kernels.threads(samples)), sweep_problem(np, 11, devices=(0, 0, 0), samples=samples), (0, 1, 2), 2)
-    # one check each, the CUDA kernels' first
-    assert len(messages) == 2 and all(message.startswith("batched sweep check passed") for message in messages), messages
     for (residuals, totals, squares, state), (reference_residuals, reference_totals, reference_squares, reference_state) in zip(device, reference):
         for name in MOMENTS:
             scale = 1.0 + np.max(np.abs(reference_state[name]))
@@ -195,7 +186,6 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
     for _sweep in range(3):
         expected = {model: host._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
         swept = device._panel_sweeps(requests)
-        assert swept is not None, "the store's codes did not take the batched route"
         for model in requests:
             np.testing.assert_allclose(swept[model][1:], expected[model][1:], rtol=1e-9)
             assert swept[model][0] == pytest.approx(expected[model][0], rel=1e-9, abs=1e-9 * expected[model][3])
@@ -212,14 +202,11 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
 
 
 @pytest.mark.parametrize("devices", [1, 2])
-def test_the_sweep_benchmark_passes_on_a_small_problem(tmp_path: Path, devices: int) -> None:
+def test_the_sweep_benchmark_passes_on_a_small_problem(devices: int, capsys: pytest.CaptureFixture) -> None:
+    from benchmarks.sweep_bench import main
+
     if DEVICE_COUNT < devices:
         pytest.skip("needs two CUDA devices")
-    environment = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2", PYTHONUNBUFFERED="1")
-    script = "import sys; sys.modules['pytest'] = None; from benchmarks.sweep_bench import main; raise SystemExit(main(sys.argv[1:]))"
-    completed = subprocess.run(
-        [sys.executable, "-c", script, "--samples", "4000", "--members", str(64 * PANEL), "--blocks", "3", "--devices", str(devices)], env=environment,
-        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=300,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "FAIL " not in completed.stdout and "PASS sweep_bench " in completed.stdout
+    assert main(["--samples", "4000", "--members", str(64 * PANEL), "--blocks", "3", "--devices", str(devices)]) == 0
+    out = capsys.readouterr().out
+    assert "FAIL " not in out and "RESULT seconds per sweep" in out

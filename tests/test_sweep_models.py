@@ -15,8 +15,9 @@ import numpy as np
 import pytest
 
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.device_sweep import MOMENTS, PANEL, HostPanelKernels, PanelGrams, SweepLayout, sweep_models
+from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, SweepLayout, sweep_models
 from sv_pgs.mean_field import _sweep as host_sweep
+from tests.panel_kernels import HostPanelKernels
 
 # Three blocks of 70, 45 and 90 columns, every fifth column of each also a second (signed) tie member; pieces of 100
 # members and Grams decoded 64 columns at a time, so pieces end in partial panels and Gram chunks end mid-piece.
@@ -98,7 +99,7 @@ def _pieces(count: int):
 
 
 def _layout(xp, problem) -> SweepLayout:
-    return SweepLayout(xp, problem["devices"], problem["member_blocks"], problem["bounds"], problem["group"], problem["sign"], problem["classes"], _pieces)
+    return SweepLayout(xp, problem["devices"], problem["member_blocks"], problem["bounds"], problem["group"], problem["sign"], problem["classes"], _pieces, problem["covariates"])
 
 
 def batched_sweep(xp, kernels, problem, layout, models, state, residuals, grams):
@@ -110,7 +111,7 @@ def batched_sweep(xp, kernels, problem, layout, models, state, residuals, grams)
         xp, kernels, layout, tiles, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
         noise=problem["noise"][columns], log_density=problem["log_density"][columns], grid=problem["grid"],
         log_scale=np.ascontiguousarray(problem["log_scale"][:, columns]), squares=np.ascontiguousarray(problem["squares"][:, columns]),
-        state=state, covariates=xp.asarray(problem["covariates"]), covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
+        state=state, covariate_pinvs=[xp.asarray(problem["pinvs"][model]) for model in columns],
         gram_columns=lambda width: _GRAM_COLUMNS,
     )
 
@@ -131,7 +132,7 @@ def test_each_model_s_batched_sweep_is_its_host_sweep() -> None:
     layout = _layout(np, problem)
     order = np.concatenate(problem["member_blocks"])
     members, models = order.shape[0], problem["masks"].shape[0]
-    assert layout.panel_count > len(_BLOCKS) and any((last - first) % PANEL for block in layout.blocks for first, last in block.pieces)
+    assert any((last - first) % PANEL for block in layout.blocks for first, last in block.pieces)
     state = {name: np.zeros((members, models)) for name in MOMENTS}
     residuals = problem["residuals"].copy()
     host = [{name: np.zeros(members) for name in MOMENTS} for _model in range(models)]
@@ -183,19 +184,6 @@ def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
                 np.testing.assert_array_equal(state[name][:, model], alone_state[name][:, 0])
 
 
-def test_a_block_whose_tile_holds_no_codes_is_refused_before_any_state_moves() -> None:
-    from sv_pgs.device_sweep import NoCodes
-
-    problem = sweep_problem(np, 7)
-    layout = _layout(np, problem)
-    members = sum(block.members.shape[0] for block in layout.blocks)
-    state = {name: np.zeros((members, 3)) for name in MOMENTS}
-    problem["tiles"][1] = types.SimpleNamespace(columns=problem["tiles"][1].columns)
-    with pytest.raises(NoCodes):
-        batched_sweep(np, HostPanelKernels(2 * PANEL), problem, layout, range(3), state, problem["residuals"].copy(), PanelGrams())
-    assert all(not np.any(values) for values in state.values())
-
-
 def _oracle(tmp_path: Path):
     from tests.test_full_data_fit import _two_trait_oracle
 
@@ -212,7 +200,6 @@ def test_the_oracle_s_batched_sweeps_are_its_host_sweeps(tmp_path: Path) -> None
     for _sweep in range(3):
         expected = {model: host._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
         swept = batched._panel_sweeps(requests, kernels)
-        assert swept is not None
         for model in requests:
             divergence, weighted_variance, residual_square, sizes = swept[model]
             assert divergence == pytest.approx(expected[model][0], rel=1e-9, abs=1e-9 * expected[model][3])
