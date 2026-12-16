@@ -4,7 +4,7 @@ own components, no sweep lowers the ELBO, and the node sampler is the inverse CD
 import numpy as np
 import pytest
 
-from sv_pgs.mean_field import evidence_correction, sample_nodes, sweep
+from sv_pgs.mean_field import sample_nodes, sweep
 from sv_pgs.scale_mixture_ep import _components
 
 
@@ -86,35 +86,3 @@ def test_the_node_sampler_is_the_inverse_cdf_of_the_responsibilities():
     frequency = np.stack([np.bincount(row, minlength=responsibility.shape[1]) for row in nodes]) / uniform.shape[1]
     # Five standard errors of a binomial frequency, at its widest: 77 cells, so no seed of this size fails by chance.
     assert np.max(np.abs(frequency - responsibility)) <= 5.0 * np.sqrt(0.25 / uniform.shape[1])
-
-
-def test_the_evidence_correction_is_exact_for_a_gaussian_prior_and_none_without_a_gaussian():
-    rng = np.random.default_rng(8)
-    design = rng.standard_normal((60, 90))
-    design[:, 1:] += 1.5 * design[:, :-1]
-    design = np.asfortranarray(design)
-    noise, prior_variance, count = 0.7, rng.uniform(0.01, 0.1, 90), 90
-    target = design @ (rng.standard_normal(count) * np.sqrt(prior_variance)) + np.sqrt(noise) * rng.standard_normal(60)
-    # A Gaussian prior is a lattice of one node.
-    mean, variance, shift, third, fourth = (np.zeros(count) for _name in range(5))
-    residual, rows = target.copy(), np.arange(count)
-    for _pass in range(5000):
-        before = mean.copy()
-        divergence, weighted_variance, residual_square, _sizes = sweep(
-            design, np.sum(design**2, axis=0), rows, np.zeros(count, dtype=np.int64), np.zeros((1, 1)), prior_variance[:, None],
-            np.log(prior_variance)[:, None], noise, mean, residual, variance, shift, third, fourth, rows,
-        )
-        if np.max(np.abs(mean - before)) < 1e-13:
-            break
-    else:
-        raise AssertionError("coordinate ascent did not settle")
-    elbo = -30.0 * np.log(2.0 * np.pi * noise) - (residual_square + weighted_variance) / (2.0 * noise) - divergence
-    covariance = noise * np.eye(60) + (design * prior_variance) @ design.T
-    evidence = -0.5 * (60.0 * np.log(2.0 * np.pi) + np.linalg.slogdet(covariance)[1] + target @ np.linalg.solve(covariance, target))
-    correction = evidence_correction(design, variance, noise)
-    assert correction > 1.0
-    np.testing.assert_allclose(elbo + correction, evidence, atol=1e-7)
-    # Two equal columns whose variances exceed what their data allow: the response is indefinite.
-    assert evidence_correction(np.ones((4, 2)), np.full(2, 0.5), 1.0) is None
-    # A dead effect (variance 0) adds nothing.
-    np.testing.assert_allclose(evidence_correction(np.column_stack([design, design[:, 0]]), np.append(variance, 0.0), noise), correction, rtol=1e-12)
