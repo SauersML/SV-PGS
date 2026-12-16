@@ -136,9 +136,10 @@ def drawn(seed: int, ratio: float, structural: np.ndarray, variance: np.ndarray,
     return {"effects": effects, "causal": np.full(scale.size, CAUSAL), "variance": prior}
 
 
-def read_trait(folder: Path, classes: np.ndarray) -> dict[str, np.ndarray]:
+def read_trait(folder: Path) -> dict[str, np.ndarray]:
     truth = np.load(folder / "truth.npz")
-    weights, effects = truth["weights"], np.zeros(classes.size)
+    weights, classes = truth["weights"], truth["class_index"]
+    effects = np.zeros(classes.size)
     if np.any(weights[:, 1:-1]):
         raise SystemExit(f"{folder}: its effects are not zero or normal")
     effects[truth["causal"]] = truth["per_allele"]
@@ -176,7 +177,7 @@ def main() -> None:
         traits = {(ratio, seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
                   for ratio in args.ratios for seed in range(args.first_seed, args.first_seed + args.draw)}
     else:
-        traits = {(folder.name, 0): read_trait(folder, cohort.table["class_index"]) for folder in args.traits}
+        traits = {(folder.name.rsplit("_", 2)[0], int(folder.name.rsplit("_s", 1)[1])): read_trait(folder) for folder in args.traits}
     keys = list(traits)
     genetic = np.column_stack([trait["effects"] for trait in traits.values()]).astype(np.float32).T @ genotypes
     rest = np.array([trait.get("rest", None) if "rest" in trait else np.sqrt(1.0 - args.traits_heritability)
