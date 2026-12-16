@@ -56,7 +56,7 @@ never submit for the same failure. launcher/workspace/follow.sh runs it detached
 again when the app restarts.
 
 What a stopped fit loses: the mirror holds its Stage 0 and each finished model, nothing of an empirical Bayes under way.
-The next attempt starts that again from the beginning (1 to 5 hours on a whole genome, round_cost.py), so a model whose
+The next attempt starts that again from the beginning (1 to 5 hours on a whole genome), so a model whose
 empirical Bayes needs longer than one attempt's cap (max_run_hours) cannot finish by resubmission and ends as stuck.
 
 ROUND.json:

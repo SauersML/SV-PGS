@@ -3567,8 +3567,7 @@ def _mode_mixture(
 
     def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
-        component's panel Grams are released: its order's panels are no other component's. ``name`` is the solve's
-        source (per model where a dict), which a new mode keeps."""
+        component's panel Grams are released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
         for model in models:
             for index, kept in enumerate(means[model]):
