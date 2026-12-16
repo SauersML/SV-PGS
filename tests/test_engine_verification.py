@@ -642,7 +642,7 @@ def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_di
     assert corrected is not None
     # For the failure message: the engine's per-direction corrections (straight lines along the first-order moved
     # directions) and the profiled one-dimensional corrections along the same standardized axes, from the grid.
-    engine_corrections, terms = _laplace_corrections(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)[:2]
+    engine_corrections, _reached = _laplace_corrections(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     profiled_lines = [
         float(logsumexp([values[(index, 0) if axis == 0 else (0, index)] for index in range(-int(extent[axis, 0]), int(extent[axis, 1]) + 1)]))
         + np.log(spacing) - 0.5 * np.log(2.0 * np.pi)
@@ -651,7 +651,7 @@ def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_di
     # Certified to the tolerance, the corrected V may not fall below a lower bound on the exact one by more than it.
     assert corrected.value >= exact - _EVIDENCE_TOLERANCE, (
         f"corrected V {corrected.value:.6f} vs exact >= {exact:.6f} (Laplace {laplace.laplace_value:.6f}); engine corrections "
-        f"{engine_corrections} (TK terms {terms}); profiled line corrections {profiled_lines}; 2-D correction "
+        f"{engine_corrections}; profiled line corrections {profiled_lines}; 2-D correction "
         f"{log_integral - np.log(2.0 * np.pi):.6f}"
     )
 

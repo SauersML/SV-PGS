@@ -659,13 +659,13 @@ class LdGramStore:
 
     def lag_excess(self, block_index: int) -> NDArray[np.float64]:
         """Block ``block_index``'s LD by lag, one entry per lag up to its width: its ordered pairs' summed r^2 less their
-        null expectation 1/n each, by how far apart they are (lag 0 zero), as ``marginal_variances.ld_lag_profiles``
-        sums it from the stored Gram, summed by Stage 0 from that Gram before it was written."""
+        null expectation 1/n each, by how far apart they are (lag 0 zero), summed by
+        Stage 0 from the Gram it stores (``lag_profiles``)."""
         return self._vector("lag_excess", block_index, self.block_width(block_index))
 
     def lag_profiles(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Every block's lag profile, (excess, pairs), as ``marginal_variances.ld_lag_profiles`` gives them from the
-        stored Grams (blocks narrower than two columns zero), read from what Stage 0 kept: no Gram is read."""
+        """Every block's lag profile, (excess, pairs) (blocks narrower than two columns zero), read from what Stage 0
+        kept: no Gram is read."""
         widths = [self.block_width(block) for block in range(self.block_count)]
         widest = max(widths)
         excess = np.zeros((self.block_count, widest))
@@ -909,9 +909,8 @@ def _project_block(
     exact; the ``width^2`` work runs as row panels through ``buffer.parallel_rows``.
 
     The fit's sums over the stored Grams (``_LD_ARRAYS``) are taken here, from the float32 Grams
-    as they are written and by the same steps as their readers' (``marginal_variances.ld_lag_profiles``,
-    ``full_data_fit.moment_starts``) on the same array module, so each is the reader's own to the bit
-    (on a device, to its reductions' rounding); they cost a few passes over a block the device
+    as they are written and for their readers (``gram_space.summary_band``,
+    ``full_data_fit.moment_starts``); they cost a few passes over a block the device
     already holds, where each reader would read every Gram from disk again: 150-169 GB of LD
     store a whole-genome arm writes [real], about 4 minutes a read on its 700 MiB/s disk.
     """
@@ -983,8 +982,7 @@ def _project_block(
     buffer.parallel_rows(mirror_lower, kept.shape[0])
     kept_count = int(kept.shape[0])
     stored_diagonal = xp.diagonal(gram).astype(xp.float64)
-    # The block's lag profile from the Gram as stored, in the row chunks ``ld_lag_profiles`` takes
-    # (``lag_profiles.LAG_PROFILE_ROWS``), one after another as it sums them.
+    # The block's lag profile from the Gram as stored, in chunks of ``lag_profiles.LAG_PROFILE_ROWS`` rows.
     lag_excess = lag_profile(
         (lag_excess_rows(gram, stored_diagonal, first, min(first + LAG_PROFILE_ROWS, kept_count), count, xp)
          for first in range(0, kept_count, LAG_PROFILE_ROWS)), kept_count, xp,
