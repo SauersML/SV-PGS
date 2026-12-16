@@ -175,7 +175,6 @@ def fit(root: Path, work: Path, seed: int, trait_type: TraitType) -> dict:
         "stage2_seconds": total - timings.get("stage0_seconds", 0.0),
         "route": "gram" if any(banded) else "samples",
         "noise_variance": float(fitted.noise_variance[0]),
-        "far_field": np.asarray(certificate.far_field).tolist(),
         "budget_unresolved": np.asarray(certificate.budget_unresolved).tolist(),
         "outer_iterations": np.asarray(certificate.outer_iterations).tolist(),
         "outer_criterion_met": np.asarray(certificate.outer_criterion_met).tolist(),
