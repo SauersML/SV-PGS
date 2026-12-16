@@ -1339,8 +1339,9 @@ def test_the_prior_switches_reach_every_fit_call(fitting):
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
     """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
-    completed fits again (a start elsewhere can end at another mode), and a request is seeded only where a pattern finds
-    a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit key as it was."""
+    completed stops, and fits again only where told to (a start elsewhere can end at another mode). A request is seeded
+    only where a pattern finds a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit
+    key as it was."""
     synthetic, client = fitting
     for wrong in ("fit/models/{arm}/{trait}", [""], [7]):
         with pytest.raises(ValueError, match="warm_start_models"):
@@ -1357,7 +1358,10 @@ def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matc
     assert seeded.warm_start_models == (pattern,) and steps["fit"].inputs(seeded) != steps["fit"].inputs(config)
     assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
     again = _Recorder()
-    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    with pytest.raises(RuntimeError, match="none is repeated unasked"):
+        run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    assert not again.fit_calls and (config.run_directory / "fit/_COMPLETE.json").is_file()
+    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit", refit=True)
     assert again.fit_calls and all(getattr(call, "seeds", None) is None for call in again.fit_calls)
     assert any(path.name.startswith("fit.superseded-") for path in config.run_directory.iterdir())
 

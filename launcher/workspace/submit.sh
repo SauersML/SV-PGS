@@ -56,6 +56,16 @@ FIT_ARMS="${FIT_ARMS:-}"
 if [ -n "$FIT_ARMS" ] && { [ "$spec" != fit ] || [[ ! "$FIT_ARMS" =~ ^(snv_indel|with_sv)( (snv_indel|with_sv))?$ ]]; }; then
   echo "FIT_ARMS lists a fit job's arms, snv_indel and/or with_sv" >&2; exit 2
 fi
+# REFIT=1 (optional): the job may set aside a finished fit that its inputs, config or source would not give, and fit
+# again; without it the job stops there. A person says yes to that here.
+REFIT="${REFIT:-}"
+if [ -n "$REFIT" ]; then
+  if [ "$REFIT" != 1 ] || [ "$spec" != fit ] || [ ! -t 0 ]; then
+    echo "REFIT is 1, for a fit job, from a terminal where a person confirms it" >&2; exit 2
+  fi
+  read -r -p "Type yes to let this job run ${RUN_ID}'s finished fit again: " answer
+  [ "$answer" = yes ] || { echo "nothing is submitted" >&2; exit 1; }
+fi
 # AFTER_SCRIPT (optional): a script of the staged source tree the task runs once the driver has finished, such as
 # benchmarks/bench_real/aou_ldpred2.sh (the LDpred2 baseline on the run's own cohort, store and split).
 AFTER_SCRIPT="${AFTER_SCRIPT:-}"
@@ -91,7 +101,7 @@ fi
 if [ "$job" = merge ] && { [ -z "$PARTNER_RUN" ] || [ "$TASK_COUNT" != 1 ] || [ -n "$STORE_SHARDS" ]; }; then
   echo "a merge job finishes one run from its arms' parts: it needs PARTNER_RUN and has one task" >&2; exit 2
 fi
-export TASK_COUNT STORE_SHARDS FIT_ARMS AFTER_SCRIPT SHARED_RUNTIME BASE_RUN STAGED_SOURCE PARTNER_RUN MERGE
+export TASK_COUNT STORE_SHARDS FIT_ARMS AFTER_SCRIPT SHARED_RUNTIME BASE_RUN STAGED_SOURCE PARTNER_RUN MERGE REFIT
 if [[ ! "${RUN_DISK_GB:?}" =~ ^[1-9][0-9]*$ ]]; then
   echo "RUN_DISK_GB is the size in GB of the new disk each job works on (the run's stores, with room to write the next)" >&2; exit 2
 fi
@@ -138,7 +148,7 @@ export IMPUTED_BUCKET PANEL_BUCKET
 # The slot's task script, run_step.sh in the slot's launcher directory.
 python3 "$here/budget_guard.py" render --template "$here/run_step.sh.template" --output "$stage/run_step.sh" \
   --variables RUN_ID THROUGH WORKSPACE_CDR GOOGLE_PROJECT UV_EXTRAS OPS_BUCKET CDR_BUCKET IMPUTED_BUCKET PANEL_BUCKET TASK_COUNT STORE_SHARDS FIT_ARMS AFTER_SCRIPT SHARED_RUNTIME BASE_RUN \
-  STAGED_SOURCE PARTNER_RUN MERGE
+  STAGED_SOURCE PARTNER_RUN MERGE REFIT
 variables=(OPS_BUCKET RUN_ID MAX_RETRIES MAX_RUN_SECONDS MACHINE_TYPE PROVISIONING_MODEL PROJECT_ID RUN_DISK_GB RUN_DISK_TYPE REGION NETWORK SUBNETWORK SERVICE_ACCOUNT)
 if [ "$spec" = fit ]; then variables+=(GPU_TYPE GPU_COUNT); else variables+=(TASK_COUNT); fi
 variables+=(CDR_BUCKET IMPUTED_BUCKET PANEL_BUCKET GOOGLE_PROJECT)

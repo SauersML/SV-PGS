@@ -35,6 +35,8 @@ fi
 # the mirror carries each job's models to the job that finds every arm fitted.
 fit_arm=()
 for arm in ${FIT_ARMS}; do fit_arm+=(--fit-arm "$arm"); done
+refit=()
+[ "${REFIT}" != 1 ] || refit=(--refit)
 mark() { mkdir -p "$OPS/markers" && : > "$OPS/markers/$(date -u +%Y%m%dT%H%M%SZ)_task_${tag}$1"; }
 trap 'mark "terminated"; exit 75' TERM
 mark started
@@ -243,7 +245,7 @@ progressor=$!
 # not started.
 drive() {
   [ -z "$stuck" ] || return 3
-  "$RUN/venv/bin/sv-pgs" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} "$@" \
+  "$RUN/venv/bin/sv-pgs" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${refit[@]+"${refit[@]}"} ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} "$@" \
     2> >(tee -a "$RUN/driver.log" >&2) &
   driver=$!
   # The pusher gave up between the check above and here: the trap saw no driver to stop.

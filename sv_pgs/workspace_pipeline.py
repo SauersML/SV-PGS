@@ -886,6 +886,8 @@ class _Run:
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
+    refit: bool = False
+    """Whether saved fits under another key are set aside and fitted again (``run_pipeline``'s ``refit``)."""
     parts: set[str] = dataclasses.field(default_factory=set)
     """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
@@ -1038,6 +1040,13 @@ def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
     return sorted((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns) for path in root.rglob("*") if path.is_file() for status in [path.stat()])
 
 
+def _finished_fit(directory: Path, key: str) -> RuntimeError:
+    return RuntimeError(
+        f"{directory} holds fitted models under another key, {key[:16]}: their input files, their config or the code of the fit are not this run's. A fit "
+        "takes hours on a GPU, so none is repeated unasked: give --refit (launcher/workspace/submit.sh: REFIT=1) to set these aside and fit again."
+    )
+
+
 def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     """Run ``step`` unless its key's output is complete. Whichever way it ends, one line ``timing: step_<name> <seconds> s
     state=<reused|computed|part|failed>`` (``phase_timer``) says so, its seconds from before its key: a step reused costs
@@ -1073,6 +1082,8 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
             return dict(record["summary"])
         if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
             raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
+        if step.name == "fit" and not run.refit:
+            raise _finished_fit(final, record["key"])
         _set_aside(final, record["key"])
     elif final.exists():
         raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
@@ -1090,6 +1101,8 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
                 "or config than this finishing run, which makes none of them."
             )
         if written_key != key:
+            if step.name == "fit" and not run.refit and any((partial / "models").glob("*/*")):
+                raise _finished_fit(partial, written_key)
             _set_aside(partial, written_key)
     partial.mkdir(parents=True, exist_ok=True)
     (partial / KEY_FILE).write_text(key, encoding="utf-8")
@@ -6230,7 +6243,7 @@ def _steps(run: _Run, steps: Sequence[_Step], through: str | None, label: str) -
 
 def run_pipeline(
     config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget, *, through: str | None = None, store_shard: int | None = None,
-    fit_arms: Sequence[str] | None = None, finish: bool = False,
+    fit_arms: Sequence[str] | None = None, finish: bool = False, refit: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Run every step in order, through ``through`` when given, resuming from the run directory's checkpoints.
 
@@ -6247,6 +6260,8 @@ def run_pipeline(
     cohort steps' files and the others' records (FINISH_INPUTS, ``run_mirror.restore``'s ``finishing``), and runs on any
     machine.
 
+    Saved fits under another key stop the run, unless ``refit`` says to set them aside and fit again.
+
     With ``fit_regions`` the steps before the fit are made once, in the run directory, and each region's fit and the
     steps after it in the region's own, in the config's order (``_region_steps``); a region's summaries are named
     REGIONS_DIRECTORY/<name>/<step>."""
@@ -6261,7 +6276,7 @@ def run_pipeline(
         raise ValueError("a finishing run neither converts a store shard nor fits an arm.")
     run = _Run(
         config, bindings, budget, {}, None if store_shard is None else (config.chromosomes[store_shard],), None if fit_arms is None else tuple(fit_arms),
-        finish=finish,
+        finish=finish, refit=refit,
     )
     if config.fit_regions is None:
         return _steps(run, _STEPS, through, "")
@@ -6288,7 +6303,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, refit=shared.refit)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

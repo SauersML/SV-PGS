@@ -110,13 +110,8 @@ def _ledger(root: Path) -> dict:
     return json.loads(json.loads((root / "objects.json").read_text())[LEDGER])
 
 
-def _submit(environment: dict, **changes: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["bash", str(LAUNCHER / "submit.sh"), "fit"], env={**environment, **changes}, capture_output=True, text=True)
-
-
-def _guard(environment: dict, *arguments: str, answers=None) -> subprocess.CompletedProcess:
-    """budget_guard.py, with ``answers`` typed at a terminal where given."""
-    command = [sys.executable, str(LAUNCHER / "budget_guard.py"), *arguments]
+def _run(command: list, environment: dict, answers=None) -> subprocess.CompletedProcess:
+    """``command``, with ``answers`` typed at a terminal where given."""
     if answers is None:
         return subprocess.run(command, env=environment, stdin=subprocess.DEVNULL, capture_output=True, text=True)
     person, terminal = pty.openpty()
@@ -126,6 +121,14 @@ def _guard(environment: dict, *arguments: str, answers=None) -> subprocess.Compl
     finally:
         os.close(person)
         os.close(terminal)
+
+
+def _submit(environment: dict, answers=None, **changes: str) -> subprocess.CompletedProcess:
+    return _run(["bash", str(LAUNCHER / "submit.sh"), "fit"], {**environment, **changes}, answers)
+
+
+def _guard(environment: dict, *arguments: str, answers=None) -> subprocess.CompletedProcess:
+    return _run([sys.executable, str(LAUNCHER / "budget_guard.py"), *arguments], environment, answers)
 
 
 def _end(root: Path, name: str, state: str, *attempts: tuple) -> None:
@@ -278,6 +281,16 @@ def test_only_a_person_at_a_terminal_opens_the_ledger_or_raises_the_cap(tmp_path
     raised = _guard(environment, "cap", answers=["3000"])
     assert raised.returncode == 0 and _ledger(tmp_path)["before_usd"] == 1200.5 and _ledger(tmp_path)["cap_usd"] == 3000
     assert _submit(environment, MAX_RETRIES="3").returncode == 0
+
+
+def test_only_a_person_at_a_terminal_lets_a_job_repeat_a_finished_fit(tmp_path):
+    _launcher, environment = _fake_cloud(tmp_path)
+    for answers in (None, [""], ["y"], ["no"]):
+        assert _submit(environment, answers, REFIT="1").returncode != 0 and _ledger(tmp_path)["jobs"] == {}
+    assert _submit(environment, ["yes"], REFIT="1").returncode == 0 and _submit(environment, BUDGET_SLOT="train-1").returncode == 0
+    objects = json.loads((tmp_path / "objects.json").read_text())
+    scripts = [objects[f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh"] for slot in ("pilot", "train-1")]
+    assert ['[ "1" != 1 ] || refit=(--refit)' in script for script in scripts] == [True, False]
 
 
 def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):

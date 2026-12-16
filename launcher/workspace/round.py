@@ -1037,7 +1037,7 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
 JOB_ENVIRONMENT = (
     "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "PARTNER_RUN", "MACHINE_TYPE", "GPU_TYPE",
     "GPU_COUNT", "PROVISIONING_MODEL", "MAX_RETRIES", "MAX_RUN_HOURS", "MAX_RUN_SECONDS", "RUN_DISK_TYPE", "RUN_DISK_GB", "SHARED_RUNTIME",
-    "UV_EXTRAS", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT",
+    "UV_EXTRAS", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT", "REFIT",
 )
 """submit.sh's settings that are each job's: a job gets the plan's, or submit.sh's default, never the shell's."""
 SUBMIT_SECONDS = 1800
