@@ -43,6 +43,7 @@ class Size:
 
 SIZES = {
     "tiny": Size(training=400, test=200, records=600, chromosomes=2, megabases=0.5, causal=10, heritability=0.5),
+    "cis": Size(training=600, test=1_000, records=5_000, chromosomes=1, megabases=2.0, causal=5, heritability=0.2),  # one gene's window
     "small": Size(training=2_000, test=2_000, records=10_000, chromosomes=2, megabases=5.0, causal=60, heritability=0.5),
     "medium": Size(training=10_000, test=4_000, records=100_000, chromosomes=5, megabases=15.0, causal=500, heritability=0.5),
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),

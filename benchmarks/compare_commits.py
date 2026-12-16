@@ -3,10 +3,11 @@
     uv run --with msprime python -m benchmarks.compare_commits --size small
     uv run --with msprime python -m benchmarks.compare_commits --size medium --trait binary --repeats 1 COMMIT BASELINE
 
-The commits default to HEAD and 58517c3. ``benchmarks/simulate.py`` makes the cohort: ``tiny``, ``small``, ``medium`` or
-``large``. Each commit's package fits it through ``sv-pgs fit`` and scores held-out people through ``sv-pgs score``, each
-in a process of its own. The commits take turns in the order A B B A, so a machine that slows down does not favour
-either. A first run on the tiny cohort compiles the kernels and is not counted.
+The commits default to HEAD and 58517c3. A commit that is not in the clone is fetched; give its full name.
+``benchmarks/simulate.py`` makes the cohort: ``tiny``, ``cis``, ``small``, ``medium`` or ``large``. Each commit's
+package fits it through ``sv-pgs fit`` and scores held-out people through ``sv-pgs score``, each in a process of its
+own. The commits take turns in the order A B B A, so a machine that slows down does not favour either. A first run on
+the tiny cohort compiles the kernels and is not counted.
 
 The table gives, for each commit and their difference:
 
@@ -66,7 +67,11 @@ class Commit:
     """One commit's package, runner and Python environment, unpacked under ``root``."""
 
     def __init__(self, name: str, root: Path) -> None:
-        self.sha = git("rev-parse", f"{name}^{{commit}}")
+        try:
+            self.sha = git("rev-parse", "--verify", f"{name}^{{commit}}")
+        except subprocess.CalledProcessError:
+            git("fetch", "-q", "origin", name)
+            self.sha = git("rev-parse", "FETCH_HEAD")
         self.name = self.sha[:8]
         self.tree = root / self.name
         self.tree.mkdir(parents=True)
