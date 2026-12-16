@@ -415,7 +415,7 @@ def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, 
     (tmp_path / "round.json").write_text(json.dumps(_spec(commit, count=2)))
     assert planner.main([str(tmp_path / "round.json"), "--repository", str(repository)]) == 0
     shown = capsys.readouterr().out
-    assert "[FAIL]" not in shown and "--execute stages, writes, copies and submits" in shown
+    assert "[FAIL]" not in shown and "--execute stages, writes and submits" in shown
     assert shown.count("kept: samples store phenotypes cohort measurement direct_sv; remade: -") == 4 and "BASE_RUN=aou-wl5" in shown
     assert shown.count("a record of the earlier key formula kept where /mnt/disks/ops/svpgs/aou-wl5/source made it") == 2
     calls = _calls(fake)
