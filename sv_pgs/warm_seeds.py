@@ -205,9 +205,15 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
 
 def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     """The noise variance sigma_c^2 of each of the law's components, the main fixed point's first, from the mixture's
-    (``noise`` = sum_c w_c sigma_c^2, which a fit returns): with r_c = sigma_c^2 / sigma_0^2 (``noise_ratios``),
-    sigma_0^2 = noise / sum_c w_c r_c."""
-    ratios = law.noise_ratios()
+    (``noise`` = sum_c w_c sigma_c^2, which a fit returns). A component's omega is its members' squared projected columns
+    over its own noise (``full_data_fit._mode_mixture``), so r_c = sigma_c^2 / sigma_0^2 is omega_0 / omega_c at every
+    member (the median over the members where both are positive; one where none is), and sigma_0^2 = noise / sum_c w_c r_c."""
+    omega = np.asarray(law.omega, dtype=np.float64)
+    ratios = np.ones(omega.shape[0])
+    for component in range(1, omega.shape[0]):
+        usable = (omega[0] > 0.0) & (omega[component] > 0.0)
+        if usable.any():
+            ratios[component] = np.median(omega[0][usable] / omega[component][usable])
     return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
 
 
@@ -221,7 +227,7 @@ def seeds_from_model(
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
+    # nothing of its fit ended unresolved, its mode search included (``FitCertificate.budget_unresolved``), and
     # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
     # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
     counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
@@ -262,7 +268,7 @@ def read_seeds(directory: str | Path, working_bytes: int, host_bytes: int = 0, c
 
 @dataclass(frozen=True)
 class WarmStart:
-    """A model's start from a seed (``warm_start``): ``fit_full_data``'s continuation (``hyperparameters`` on the fit's
+    """A model's start from a seed (``warm_start``): ``fit_empirical_bayes``'s continuation (``hyperparameters`` on the fit's
     prior, the ``noise`` variance and the members' ``mean``) and the ``note`` its certificate carries."""
 
     hyperparameters: MixtureHyperparameters

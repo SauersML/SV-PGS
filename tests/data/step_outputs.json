@@ -352,7 +352,7 @@
 "store/variants/chr22/tr_locus": ["054597f13694"],
 "store/variants/chr22/value_origin": ["592491f6f038"],
 "store/variants/chr22/variant_class": ["0d286caa9204"]}},
-"versions": {"cohort": 1, "direct_sv": 1, "effects": 2, "export": 2, "fit": 3, "measurement": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "report": 3, "samples": 1, "score": 2, "store": 1}},
+"versions": {"cohort": 1, "direct_sv": 1, "effects": 2, "export": 2, "fit": 5, "measurement": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "report": 3, "samples": 1, "score": 2, "store": 1}},
 "units": {"held": {"band": {"band.json": ["61cc32e724c0"],
 "band_cross.f32": ["8c0322520ea9", 457659.846, -3910.02595],
 "band_within.f32": ["a4e3cdcc25bb", 1793278.89, 135.70531]},
