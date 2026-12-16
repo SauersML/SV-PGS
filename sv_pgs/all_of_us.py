@@ -2238,7 +2238,7 @@ def prepare_all_of_us_measurement_sample_table(
                 "loinc_codes": list(definition.loinc_codes),
                 "physical_measurement_concept_ids": list(definition.physical_measurement_concept_ids),
                 "canonical_unit": definition.canonical_unit,
-                "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned",
+                "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
                 "value_formula": definition.value_formula,
                 "treatment": None if treatment is None else {
                     "medication": treatment.medication.name,

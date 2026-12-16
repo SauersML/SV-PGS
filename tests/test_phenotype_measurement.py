@@ -102,15 +102,23 @@ def _moment_errors(tolerance: float, mean, second):
     return first_error, second_error, second_error + (2.0 * abs(mean) + first_error) * first_error
 
 
-def test_box_cox_is_increasing_with_an_exact_log_jacobian():
-    values = np.geomspace(0.01, 1000.0, 200)
+def test_box_cox_touches_the_reading_at_the_geometric_mean_whatever_the_exponent():
+    values = np.geomspace(0.01, 1000.0, 201)
+    centre = 100  # the geometric mean is the middle reading
+    rounding = 2.0 * rounding_gamma(8)
     for exponent in (-0.5, 0.0, 0.5, 1.0, 2.0):
         transformed, log_jacobian = box_cox(values, exponent)
         assert np.all(np.diff(transformed) > 0.0)
-        # h'(y) = y^(lambda - 1): one log, one product and the power's own two roundings.
-        np.testing.assert_allclose(log_jacobian, np.log(np.power(values, exponent - 1.0)), rtol=0.0,
-                                   atol=2.0 * rounding_gamma(4) * np.max(np.abs(log_jacobian)))
-    np.testing.assert_array_equal(box_cox(values, 0.0)[0], np.log(values))
+        np.testing.assert_allclose(log_jacobian, (exponent - 1.0) * np.log(values / values[centre]), rtol=0.0, atol=rounding * np.log(1e5))
+        assert transformed[centre] == pytest.approx(values[centre], rel=rounding * np.log(1e5))
+        # Its slope there is 1, by a central difference in log y (the two neighbours leave the geometric mean in place).
+        step = 1e-4
+        above, below = box_cox(np.append(values, values[centre] * np.exp([step, -step])), exponent)[0][-2:]
+        assert (above - below) / (2.0 * step * values[centre]) == pytest.approx(1.0, abs=step)
+    np.testing.assert_allclose(box_cox(values, 1.0)[0], values, rtol=rounding * np.log(1e5))
+    # Readings within 2 % of 90 leave the exponent free over tens: their powers of 90 squared would overflow.
+    assert np.ptp(box_cox(np.linspace(88.0, 92.0, 9), 90.0)[0]) < 1e3
+
 
 
 @pytest.mark.parametrize(
@@ -258,13 +266,13 @@ def test_a_one_point_noise_density_gives_the_dense_henderson_solution_and_eviden
     design = np.ones((values.shape[0], 1))
     occasions = _as_recorded(person_index, values, design)
     level_variance = 4.0
-    fixed_effects = np.array([np.mean(values) - 1.0])
+    fixed_effects = np.array([np.mean(values)])
     prior = _lattice(0.1**2 / 12.0, 100.0, 50, values.shape[0])
     node = _node(prior, 1.0)
     noise = float(np.exp(prior.log_variance_grid[node]))
     fit = level_posterior_at(occasions, 1.0, fixed_effects, level_variance, prior, _density(prior, {node: 1.0}), WORKING_BYTES)
 
-    residuals = values - 1.0 - fixed_effects[0]
+    residuals = values - fixed_effects[0]
     precision = 1.0 / level_variance + counts / noise
     mean = np.bincount(person_index, weights=residuals) / noise / precision
     first_error, _second_error, variance_error = _moment_errors(person_tolerance(40), mean, np.square(mean) + 1.0 / precision)

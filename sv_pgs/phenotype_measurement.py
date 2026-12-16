@@ -4,8 +4,10 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
 
     z_ij = h(y_ij) = d_ij' gamma + T_i + e_ij,   T_i ~ N(0, tau^2),   e_ij ~ sum_k pi_k N(0, s_k).
 
-- h is the Box-Cox transform (y^lambda - 1) / lambda (log y at lambda = 0), whose log Jacobian
-  (lambda - 1) log y is part of the likelihood; lambda maximizes the profile evidence.
+- h is the Box-Cox transform m + m ((y / m)^lambda - 1) / lambda (m + m log(y / m) at lambda = 0), m the readings'
+  geometric mean. It touches the reading at m, h(m) = m and h'(m) = 1, so at every lambda the level and the noise are
+  in the trait's unit, and its log Jacobian (lambda - 1) log(y / m) sums to 0 over the readings. lambda maximizes the
+  profile evidence.
 - T_i is the person's long-run level. The target is E[T_i | occasions], with reliability
   1 - Var(T_i | occasions) / tau^2 (the Tweedie identities).
 - pi is the lattice form of the noise's continuous mixing density g over t = log s: log g is
@@ -15,7 +17,7 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
 
 The lattice starts at the recording resolution's variance. Recorded values are rounded to a resolution delta (the
 smallest gap between distinct recorded values), so the rounded-data likelihood convolves the noise with the
-rounding error, of variance (y^(lambda - 1) c delta)^2 / 12 on the transformed scale, c the reading's derivative in its
+rounding error, of variance ((y / m)^(lambda - 1) c delta)^2 / 12 on the transformed scale, c the reading's derivative in its
 recorded value (1 for a reading that is one; an eGFR is computed from recorded creatinine): no smaller noise variance
 is resolvable. The lattice reaches the largest squared within-person deviation, past it by its own width,
 and its spacing is halved until its quadrature in t meets the evidence tolerance. The extent past the largest
@@ -94,11 +96,12 @@ def _logsumexp(values: F64Array, axis: int) -> F64Array:
 
 
 def box_cox(values: F64Array, exponent: float) -> tuple[F64Array, F64Array]:
-    """(h(y), log h'(y)) for positive y."""
-    log_values = np.log(values)
-    if exponent == 0.0:
-        return log_values, -log_values
-    return np.expm1(exponent * log_values) / exponent, (exponent - 1.0) * log_values
+    """(h(y), log h'(y)) for positive readings y (module docstring)."""
+    log_ratios = np.log(values)
+    centre = np.mean(log_ratios)
+    log_ratios -= centre
+    powers = log_ratios if exponent == 0.0 else np.expm1(exponent * log_ratios) / exponent
+    return np.exp(centre) * (1.0 + powers), (exponent - 1.0) * log_ratios
 
 
 READING_ROUNDINGS = 8
@@ -831,7 +834,6 @@ class _Model:
         self.exponent = exponent
         self.working_bytes = working_bytes
         self.transformed, log_jacobian = box_cox(occasions.values, exponent)
-        self.log_jacobian = float(log_jacobian.sum())
         self.resolution_variance = float(np.min(np.square(np.exp(log_jacobian) * occasions.slopes * occasions.resolution))) / 12.0
         self.first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
         self.relative_tolerance = person_tolerance(occasions.person_count)
@@ -894,7 +896,7 @@ class _Model:
             return None
 
     def log_likelihood(self, expectation: LevelPosterior) -> float:
-        return self.log_jacobian + float(expectation.log_likelihood.sum())
+        return float(expectation.log_likelihood.sum())
 
     def level_step(self, state: _State, expectation: LevelPosterior) -> _State:
         """The PX-EM step (Liu, Rubin and Wu 1998) of gamma and tau^2 at a fixed density.
@@ -1206,18 +1208,12 @@ def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence:
     )
 
 
-def _carried(start: _State, model: _Model, previous: _Model) -> _State:
-    """The previous exponent's fit carried to this one by the tangent of the map between their two transforms at the
-    median reading, z' = a + b z: the fixed effects by b (and a in the design's constant), the variances by b^2, the
-    noise density re-latticed onto this exponent's lattice."""
-    middle = float(np.median(model.occasions.values))
-    slope = middle ** (model.exponent - previous.exponent)
-    offset = box_cox(middle, model.exponent)[0] - slope * box_cox(middle, previous.exponent)[0]
-    fresh, shift = model.start().prior, 2.0 * float(np.log(slope))
-    moved = _density_prior(start.prior.log_variance_grid + shift, start.prior.kernel_top + shift, model.occasions.values.shape[0])
-    prior, hyperparameters = relattice(moved, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
-    fixed_effects = slope * start.fixed_effects + (0.0 if model.constant is None else offset * model.constant)
-    return _State(fixed_effects, slope * slope * start.level_variance, prior, hyperparameters)
+def _carried(start: _State, model: _Model) -> _State:
+    """Another exponent's fit as this one's start. Both transforms touch the reading at the readings' geometric mean, so
+    the fixed effects, the level variance and the noise density carry over; only the lattice is this exponent's."""
+    fresh = model.start().prior
+    prior, hyperparameters = relattice(start.prior, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
+    return _State(start.fixed_effects, start.level_variance, prior, hyperparameters)
 
 
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:
@@ -1231,9 +1227,7 @@ def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionMode
             fitted = [known for known in fits if fits[known][1] is not None]
             try:
                 if fitted:
-                    nearest = min(fitted, key=lambda known: abs(known - exponent))
-                    previous_model, (previous_state, _expectation, _evidence) = fits[nearest]
-                    start = _carried(previous_state, model, previous_model)
+                    start = _carried(fits[min(fitted, key=lambda known: abs(known - exponent))][1][0], model)
                 else:
                     start = model.start()
                 fits[exponent] = (model, model.fit(start))
@@ -1264,15 +1258,13 @@ def marginal_transform(values: F64Array, design: F64Array) -> tuple[float, F64Ar
     it belongs when it cannot be separated.
 
     The exponent maximizes the Gaussian marginal profile log-likelihood of the readings given the design,
-    -(n / 2) log(RSS / n) + (lambda - 1) sum log y (Box and Cox 1964), by ``bracketed_maximum`` from the identity.
+    -(n / 2) log(RSS / n) (Box and Cox 1964), by ``bracketed_maximum`` from the identity.
     """
-    log_values = np.log(values)
-
     def profile(exponent: float) -> float:
         transformed, _log_jacobian = box_cox(values, exponent)
         coefficients = np.linalg.lstsq(design, transformed, rcond=None)[0]
         residual_sum = float(np.sum(np.square(transformed - design @ coefficients)))
-        return -0.5 * values.shape[0] * np.log(residual_sum / values.shape[0]) + (exponent - 1.0) * float(log_values.sum())
+        return -0.5 * values.shape[0] * np.log(residual_sum / values.shape[0])
 
     exponent = bracketed_maximum(profile, 1.0, -np.inf, np.inf)
     return exponent, box_cox(values, exponent)[0]
