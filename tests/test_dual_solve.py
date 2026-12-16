@@ -6,12 +6,14 @@ kappa in float64 carries relative error <= dimension * kappa * eps.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import numpy as np
 import pytest
 
 from sv_pgs import dual_solve
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from tests.oracles import DenseDualSource, covariance_products, mean_from_dual, rounded_operand
 from tests.memory_budget import run_within_budget
 
@@ -302,6 +304,42 @@ def test_a_bound_below_float64_resolution_is_met_at_its_floor() -> None:
     assert np.all(result.residual_bound >= floor)
     assert np.all(result.residual_bound > 0.0)
     assert np.all(result.residual_norm <= result.residual_bound)
+
+
+def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
+    # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual does not meet
+    # it, and a cycle without an end went on for good.
+    class LimitedReads(dual_solve.PassCount):
+        def note(self, columns: int, relative_error: float, label: str) -> None:
+            super().note(columns, relative_error, label)
+            assert self.passes < 100 * source.sample_count
+
+    genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
+    models.variances[7] *= 1e13
+    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
+    bound = _solve_bound(right)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, LimitedReads())
+    assert np.all(result.residual_norm <= result.residual_bound) and np.all(result.residual_bound >= bound)
+
+
+def test_a_cycle_goes_on_past_n_iterations_while_it_makes_progress() -> None:
+    # Site variances over eight decades, none eliminated: float64 needs several times the n iterations of exact arithmetic,
+    # and the residual rises for all of the first n. A cycle cut there leaves a residual above the one it began with, which
+    # would read as float64's floor.
+    rng = np.random.default_rng(3)
+    sample_count, variant_count = 120, 240
+    genotypes = rng.standard_normal((sample_count, variant_count))
+    variances = 10.0 ** rng.uniform(0.0, 8.0, (variant_count, 1)) / sample_count
+    source = DenseDualSource(genotypes, [(0, variant_count)])
+    models = dual_solve.DualModels(np.ones((sample_count, 1)), variances, np.zeros((sample_count, 1)))
+    right = rng.standard_normal((sample_count, 1))
+    bound = 1e-5 * np.linalg.norm(right, axis=0)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.zeros(1, dtype=np.int64), bound, dual_solve.PassCount())
+    assert result.iterations > sample_count
+    np.testing.assert_array_equal(result.residual_bound, bound)
+    exact = right - result.solution - genotypes @ (variances * (genotypes.T @ result.solution))
+    rounding = 2 * EPS * (sample_count + variant_count) * np.linalg.norm(genotypes * np.sqrt(variances.T)) ** 2 * np.linalg.norm(result.solution)
+    assert np.linalg.norm(exact) <= bound[0] + rounding
 
 
 def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() -> None:
@@ -793,8 +831,72 @@ def test_the_draws_certificate_covers_the_resolved_sites_after_a_loose_refresh()
     assert _draw_map_deviation(draws - gaussian.mean[:, [model]], posterior_precision) <= 2.0 * spread + spread * spread + rounding
 
 
+def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
+    """With more people than variants, equal sites stay however strong a ridge makes them, and one, two or three sites far above
+    the rest go, though two equal ones hide each other from any comparison with the others' spectrum. Each solve is the dense one."""
+    rng = np.random.default_rng(67)
+    sample_count, variant_count = 400, 100
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    spike = 5.0
+    bounds = [(0, 40), (40, variant_count)]
+    training, noise = np.ones((sample_count, 1)), np.ones(1)
+    for outliers, strength in (([], 1.0), ([3, 50, 98], 100.0), ([50], 1e8), ([3, 50], 1e8)):
+        precision = np.full((variant_count, 1), sample_count / spike)
+        precision[outliers] /= strength
+        gaussian = dual_solve.DualGaussian(
+            source=DenseDualSource(genotypes, bounds), training=training, targets=np.zeros((sample_count, 1)), offsets=np.zeros((sample_count, 1)),
+            covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,
+        )
+        gaussian.iterate(site_precision=precision, site_shift=np.zeros((variant_count, 1)), error_bound=np.full(1, 1e-6), noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
+        assert gaussian.resolved_count == len(outliers)
+        right = rng.standard_normal((variant_count, 2))
+        posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+        solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-9))
+        error = solution - np.linalg.solve(posterior_precision, right)
+        rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+        assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
+def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
+    """Three sites far above 37 strong ones and memory for the mean and three more columns: the three strongest go and the solve is still the dense one.
+    A solve as wide as the equal sites are many eliminates them all, unless the ledger is full."""
+    assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, room, 400, np).size for columns, room in ((1, 100), (129, 100), (129, 0))] == [0, 100, 0]
+    rng = np.random.default_rng(68)
+    sample_count, variant_count = 300, 90
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    precision = np.full((variant_count, 1), float(sample_count))
+    precision[:40, 0] /= np.concatenate([np.geomspace(1e3, 1e4, 37), [1e8, 2e8, 3e8]])
+    ledger: list[MemoryBroker] = []
+
+    class ReservingSource(DenseDualSource):
+        def blocks(self):
+            with ledger[-1].reserve(HOST, 2 * 50 * sample_count, "a pass's codes") if ledger else contextlib.nullcontext():
+                yield from super().blocks()
+
+    source = ReservingSource(genotypes, [(0, 50), (50, variant_count)])
+    gaussian = dual_solve.DualGaussian(
+        source=source, training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
+    )
+    gaussian.iterate(site_precision=precision, site_shift=np.zeros((variant_count, 1)), error_bound=np.full(1, 1e-6), noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    assert gaussian.resolved_count > 3
+    pass_bytes, column_bytes = dual_solve.solve_bytes(source)
+    ledger.append(MemoryBroker({HOST: pass_bytes + (1 + 3) * column_bytes}))
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
+    gaussian.iterate(site_precision=precision, site_shift=np.zeros((variant_count, 1)), error_bound=np.full(1, 1e-6), noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
+    right = rng.standard_normal((variant_count, 2))
+    posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-6))
+    error = solution - np.linalg.solve(posterior_precision, right)
+    rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+    assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
 def _all_resolved_problem(seed: int):
-    """p < n with every spike D ||xt||^2 far above 1: resolved_spikes takes every site, so S_S = I exactly."""
+    """p < n with every site flat: each is resolved, so S_S = I exactly, and the data alone make the posterior proper."""
     rng = np.random.default_rng(seed)
     sample_count, variant_count, block = 40, 12, 6
     raw = rng.standard_normal((sample_count, variant_count))
@@ -803,7 +905,7 @@ def _all_resolved_problem(seed: int):
     covariates = np.column_stack([np.ones(sample_count), rng.standard_normal((sample_count, 2))])
     training = np.ones((sample_count, 1))
     noise = np.ones(1)
-    precision = np.ones((variant_count, 1))
+    precision = np.zeros((variant_count, 1))
     shift = rng.standard_normal((variant_count, 1))
     response = rng.standard_normal((sample_count, 1))
     offsets = np.zeros((sample_count, 1))
