@@ -244,7 +244,7 @@ def test_the_likelihood_is_a_density_over_the_reading_at_the_log_transform():
     hyperparameters = _density(prior, {_node(prior, 0.04): 0.8, _node(prior, 1.0): 0.2})
     masses = np.exp(class_log_density(prior, hyperparameters.coefficients)[0])
     variances = np.exp(prior.log_variance_grid)
-    level_variance, centre, tolerance = 0.25, float(np.log(80.0)), person_tolerance(1)
+    level_variance, centre, tolerance = 0.25, float(np.log(80.0)), 1e-9  # smooth enough for the outer quadrature
 
     def density(log_reading: float) -> float:
         posterior = _posterior(np.array([[log_reading - centre]]), level_variance, np.log(masses), variances, tolerance, None, False)

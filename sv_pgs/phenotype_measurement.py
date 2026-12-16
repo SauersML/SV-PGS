@@ -338,8 +338,9 @@ def _hermite(place):
 
 @numba.njit(cache=True, error_model="numpy", inline="always")
 def _interpolated(table, cell, weights):
-    near, far = table[cell], table[cell + 1]
-    return weights[0] * near[0] + weights[1] * near[1] + weights[2] * near[2] + weights[3] * far[0] + weights[4] * far[1] + weights[5] * far[2]
+    # By index: a row's view would count a reference to the shared table, in every worker at once.
+    near = weights[0] * table[cell, 0] + weights[1] * table[cell, 1] + weights[2] * table[cell, 2]
+    return near + weights[3] * table[cell + 1, 0] + weights[4] * table[cell + 1, 1] + weights[5] * table[cell + 1, 2]
 
 
 @numba.njit(parallel=True, cache=True, error_model="numpy")
@@ -534,9 +535,8 @@ def _person_posterior(own, person, level_variance, tolerance, node_limit, search
             for part in range(3):
                 mass[cell, part] += weight * parts[part]
                 mass[cell + 1, part] += weight * parts[3 + part]
-                near, far = tables.features[cell, part], tables.features[cell + 1, part]
                 for feature in range(node_sums.shape[1]):
-                    node_sums[node, feature] += parts[part] * near[feature] + parts[3 + part] * far[feature]
+                    node_sums[node, feature] += parts[part] * tables.features[cell, part, feature] + parts[3 + part] * tables.features[cell + 1, part, feature]
     if node_sums.shape[1]:
         _louis_sums(weights, node_sums, first_level, step, own.shape[0], level_variance, scatter, split)
     summary[0, person], summary[1, person], summary[2, person], summary[3, person], summary[4, person] = log_totals[0], mean, second, certified, count
@@ -1091,9 +1091,9 @@ class _Model:
         return laplace_evidence(state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, self.log_likelihood(expectation), observed)
 
     def smoothing_range(self, state: _State, expectation: LevelPosterior) -> tuple[float, float]:
-        """The log weights double precision resolves (``scale_mixture_ep._smoothing_bounds``): below
-        lambda s = sqrt(eps) ||D|| the weakest penalized direction is lost in D's rounding, and above
-        lambda s = ||D|| / sqrt(eps) every penalized coefficient is frozen to half of double precision."""
+        """The log weights double precision resolves: below lambda s = K eps ||D|| the weakest penalized direction is
+        lost in the K x K matrix D's rounding, and above lambda s = ||D|| / sqrt(eps) every penalized coefficient is
+        frozen to half of double precision."""
         masses = np.exp(class_log_density(state.prior, state.hyperparameters.coefficients)[0])
         total = float(expectation.counts.sum())
         mapping = state.prior.coefficient_map[: state.prior.grid_size]
@@ -1102,7 +1102,7 @@ class _Model:
         data_norm = max(float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (data + data.T))))), np.finfo(np.float64).tiny)
         penalty_eigenvalues = np.linalg.eigvalsh(block.matrix)
         smallest = float(np.min(penalty_eigenvalues[penalty_eigenvalues > _EPSILON * block.matrix.shape[0] * float(penalty_eigenvalues[-1])]))
-        return float(np.log(_HALF_PRECISION * data_norm / smallest)), float(np.log(data_norm / (_HALF_PRECISION * smallest)))
+        return float(np.log(data.shape[0] * _EPSILON * data_norm / smallest)), float(np.log(data_norm / (_HALF_PRECISION * smallest)))
 
     def fit(self, start: _State) -> tuple[_State, LevelPosterior, float]:
         """The penalty weight maximizing the evidence (``bracketed_maximum`` over its resolvable range, each EM
