@@ -2847,6 +2847,9 @@ def test_export_refuses_a_table_that_shows_a_level_another_hides_for_a_small_one
     check_exportable(panel)
     with pytest.raises(ValueError, match="all cell less the fold levels"):
         check_exportable(panel, [accuracy])
+    # 5 people fewer than a fold shown: the panel's fold is that one, so the 5 follow.
+    with pytest.raises(ValueError, match="two counts shown for one cell"):
+        check_exportable(_counts_table(tmp_path / "panel.tsv", [(495, 150)]), [accuracy])
 
 
 def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path: Path) -> None:

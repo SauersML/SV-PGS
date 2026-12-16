@@ -6027,13 +6027,18 @@ def check_exportable(path: Path, beside: Sequence[Path] = ()) -> None:
                 if leaves(int(row[total]) - shown):
                     raise ValueError(f"{path}: the parts of {total} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     for cells in _shown_by_cell((path, *beside)).values() if "n" in rule.sizes else ():
-        if any(leaves(abs(one - other)) for counts in cells.values() for one, other in itertools.combinations(counts, 2)):
-            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+        pairs = [pair for counts in cells.values() for pair in itertools.combinations(counts, 2)]
+        levels: dict[str, int] = {}
         for grouping in {cell for cell, _level in cells} - {"all"}:
-            levels = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
+            named = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
             # A table that names no level counts one of the levels shown, or one the others hide.
-            levels += [count for count in cells.get((grouping, ""), ()) if count not in levels]
-            if any(leaves(total - sum(levels)) for total in cells.get(("all", "all"), ())):
+            unnamed = [count for count in cells.get((grouping, ""), ()) if count not in named]
+            pairs += itertools.product(unnamed, named)
+            levels[grouping] = sum(named) + sum(unnamed)
+        if any(leaves(abs(one - other)) for one, other in pairs):
+            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+        for grouping, shown in levels.items():
+            if any(leaves(total - shown) for total in cells.get(("all", "all"), ())):
                 raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     if not rows or not {"cell", "level", "n"} <= set(rows[0]):
         return
