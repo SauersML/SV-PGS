@@ -1149,7 +1149,7 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     np.testing.assert_allclose(lazy.on(view.coefficient_map), allowed.T @ whole @ allowed, rtol=1e-8, atol=1e-8 * scale)
     # One direction per independent column of the view's map (M is not injective: eta_bar and the class deviations
     # overlap in z), and only the new ones when every edge is released.
-    solved = lambda correction: [directions.shape[1] for directions, _total, _reached in correction._solved]
+    solved = lambda correction: [solve.directions.shape[1] for solve in correction._solved]
     assert sum(solved(lazy)) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
     assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)

@@ -308,8 +308,11 @@ class SiteAscent:
     as under a wide prior on nearly separated labels, many updates of that size are still to come. c is measured along the
     last step, and L can bend less in other directions, so ``pending`` can be below what is left.
 
-    **Rounding.** Where neither P nor D is above the value's ``rounding``, the value can't tell the two sites apart: the step
-    stands, c stays what it was, and the ascent ends once the new sites' bound no longer falls, that bound its ``pending``."""
+    **Rounding.** Where neither P nor D is above the value's ``rounding``, the value can't tell the two sites apart. The step
+    stands and the length stays, but c was measured along another step, and what is left can lie where L bends far less. The
+    new sites' bound g still tells: a step of length t leaves (1 - c t)^2 of it, so its fall from g_0 over m such steps gives
+    c = (1 - (g / g_0)^(1 / 2m)) / t, and the smaller c counts. Once g no longer falls, the solves' errors hide the rate: the
+    ascent ends, and ``pending`` is infinite."""
 
     tolerance: float
     bound: float = -np.inf
@@ -317,7 +320,7 @@ class SiteAscent:
     _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
     _length: float = 1.0
     _curvature: float = 1.0
-    _gain: float = np.inf
+    _gains: tuple[float, ...] = ()
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
@@ -334,11 +337,17 @@ class SiteAscent:
         level = max(predicted, abs(rise)) <= rounding
         if self._taken is not None and not level:
             self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
-        self.pending = min(gain, max(predicted, rounding) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
-        if (rise >= -rounding and remaining + self.pending <= self.tolerance) or (level and gain >= self._gain):
+        curvature, stalled = self._curvature, False
+        self._gains = (*self._gains, gain) if level else ()
+        if len(self._gains) > 1:
+            stalled = gain >= self._gains[-2]
+            fall = (gain / self._gains[0]) ** (0.5 / (len(self._gains) - 1))
+            curvature = 0.0 if stalled else min(curvature, (1.0 - fall) / self._length)
+        self.pending = min(gain, max(predicted, rounding) / self._length**2) / min(1.0, curvature) if curvature > 0.0 else np.inf
+        if stalled or (rise >= -rounding and remaining + self.pending <= self.tolerance):
             self.bound = bound
             return None
-        self._length, self._gain = 1.0 / max(1.0, self._curvature), gain
+        self._length = 1.0 / max(1.0, self._curvature)
         if rise > 0.0 or level:
             self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
         elif self._taken is None or not self._length > _EPSILON:

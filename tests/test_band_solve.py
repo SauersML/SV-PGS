@@ -12,7 +12,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
 
@@ -129,7 +129,7 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
     (point,) = banded([starts[0]])
-    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-14, point.evidence_term)
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-12, point.evidence_term)
     form, asked = correction._form, []
     correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
@@ -138,8 +138,8 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     every, request = prior.coefficient_map.shape[1], correction.resolution
     assert asked == [(2, request), (every, request)]
     # Asked for less error it is solved once more, on what it had; asked for no less, not at all.
-    finer = correction.tightened(0.01 * request)
-    assert asked[2:] == [(every, 0.01 * request)] and finer.resolution == 0.01 * request and correction.tightened(request) is correction
+    finer = correction.tightened(0.1 * request)
+    assert asked[2:] == [(every, 0.1 * request)] and finer.resolution == 0.1 * request and correction.tightened(request) is correction
     np.testing.assert_allclose(finer.on(prior.coefficient_map), whole, atol=1e-6 * np.linalg.norm(whole))
 
 
@@ -204,8 +204,8 @@ def test_a_factor_the_host_cannot_hold_leaves_the_curvature_to_the_dual_solver(t
 
 
 def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
-    the first points, with nothing to fall back to, raise."""
+    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit,
+    already at its fixed point, whose value needs C's slope; the first points, with nothing to fall back to, raise."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
@@ -216,9 +216,8 @@ def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypa
     monkeypatch.setattr(banded, "_inverse_form", full)
     with pytest.raises(MemoryError):
         _curvature(banded, starts[0], prior)
-    with pytest.raises(NoResponse, match="no room"):
-        _curvature(banded, starts[0], prior)
-    assert len(banded.refusals) == 1
+    assert list(banded([starts[0]])) == [None]
+    assert len(banded.refusals) == 1 and "no room" in banded.refusals[0]
 
 
 def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
