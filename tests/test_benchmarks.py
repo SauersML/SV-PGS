@@ -388,3 +388,14 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
+
+
+def test_a_result_file_is_put_in_place_whole(tmp_path):
+    def broken_off(path):
+        path.write_text("{")
+        raise RuntimeError
+
+    contest.put(tmp_path / "method.json", lambda path: path.write_text("{}"))
+    with pytest.raises(RuntimeError):
+        contest.put(tmp_path / "method.json", broken_off)
+    assert [(path.name, path.read_text()) for path in tmp_path.iterdir()] == [("method.json", "{}")]
