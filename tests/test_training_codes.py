@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import json
 import threading
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sv_pgs import training_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.config import ModelConfig, TraitType
 from sv_pgs.dosage_store import DosageStore
@@ -252,7 +252,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A fit with the codes kept (CODE_CACHE_SWITCH unset) is bit for bit the fit without them (at 0): every oracle
+    """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
     call's ELBO, noise and hyperparameters, its checkpoint (key, path and content) and its saved model. And with them
     kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the far field's columns),
     where without them both read it."""
@@ -303,11 +303,11 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
 
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", traced)
 
-    def fitted(name: str, switch: str | None):
-        if switch is None:
-            monkeypatch.delenv(training_codes.CODE_CACHE_SWITCH, raising=False)
-        else:
-            monkeypatch.setenv(training_codes.CODE_CACHE_SWITCH, switch)
+    def no_room(*_arguments: object) -> TrainingCodes:
+        raise MemoryError("no room")
+
+    def fitted(name: str, codes: Callable[..., TrainingCodes]):
+        monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
         work_dir = tmp_path / name
         work_dir.mkdir()
         trajectory.clear()
@@ -321,9 +321,9 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
         save_model(tmp_path / f"{name}_model", model)
         return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
-    plain = fitted("plain", "0")
+    plain = fitted("plain", no_room)
     assert plain[3]
-    kept = fitted("kept", None)
+    kept = fitted("kept", TrainingCodes)
     assert not kept[3]
     assert len(kept[0]) == len(plain[0]) >= 2
     for kept_call, plain_call in zip(kept[0], plain[0]):

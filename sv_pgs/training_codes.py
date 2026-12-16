@@ -28,13 +28,10 @@ The restart store (``restart_store``). On a device the fill keeps each block's c
 (``StoreGenotypeBlockSource._iter_prepared``), whichever source it read them from, and a read whose every block has its
 unit takes them from the units first: a restarted fit's Stage 0 is its unit's, which reads no tile and so keeps no
 codes, and its devices fill from the units on the local disk. Codes are made only where Stage 0 runs (``_stage0``'s
-``tiles``), so a restart admits none.
-
-CODE_CACHE_SWITCH set to 0 keeps no codes: every read of Stage 2 is the store's, as before."""
+``tiles``), so a restart admits none."""
 from __future__ import annotations
 
 import contextlib
-import os
 import weakref
 from typing import Any
 
@@ -46,15 +43,6 @@ from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
-
-CODE_CACHE_SWITCH = "SVPGS_CODE_CACHE"
-"""The environment variable that, set to 0, keeps no codes (``code_cache_on``); unset or anything else, they are kept.
-The fit is the same bit for bit either way, so no step's key reads it."""
-
-
-def code_cache_on() -> bool:
-    """Whether Stage 0's pass keeps the training codes (``CODE_CACHE_SWITCH``)."""
-    return os.environ.get(CODE_CACHE_SWITCH, "").strip() != "0"
 
 
 @numba.njit(cache=True, nogil=True)
