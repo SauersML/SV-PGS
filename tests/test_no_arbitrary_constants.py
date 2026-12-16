@@ -196,6 +196,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_DIRECTIONAL_ROW_ARRAYS'): ('derived', frozenset({10}), "byte accounting of a block of _scale_direction_moments: three centred derivatives, six weighted arrays and one temporary, then the six with the pieces' four"),
     ('scale_mixture_ep.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
     ('scale_mixture_ep.py', '_standardized'): ('math', frozenset({8.0, 5.0, 24.0}), 'Tierney and Kadane (1986): the O(1) Laplace term E[u^4]/24 k4 + E[u^6]/72 k3^2 = k4/8 + 5 k3^2/24'),
+    ('full_data_fit.py', '_mode_mixture.admit'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
     ('gram_space.py', 'far_field_scale'): ('derived', frozenset({4}), "m = 4K columns: kappa's chance standard error 2 / m within the fit's resolution 1 / (2K)"),
