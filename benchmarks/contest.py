@@ -1,6 +1,6 @@
-"""The contest: SV-PGS and other methods on the traits of ``benchmarks/bench_sim/prior_truth.py``, over seeds.
+"""The contest: SV-PGS and other methods on the people and traits of ``benchmarks/prior_study``, over seeds.
 
-    python -m benchmarks.contest prepare --source <bench_sim cohort/chr22> --training 10000 --out COHORT
+    python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits sparse_h0.05_s0
     python -m benchmarks.contest table --cohort COHORT --out RESULTS
 
@@ -25,31 +25,32 @@ import numpy as np
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods
-from benchmarks.simulate import CODES_PER_ALLELE
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
-STRUCTURAL = 2  # bench_sim's classes from here on are repeats and structural variants
+STRUCTURAL = 2  # the study's classes from here on are repeats and structural variants
+NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on which accuracy has no meaning
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 
 
-def prepare(source: Path, training: int, seed: int, out: Path) -> None:
-    """The people are those of ``bench_sim``'s harness for the same number and seed, in an order that carries no ancestry."""
+def prepare(source: Path, measurement: str, training: int, seed: int, out: Path) -> None:
+    """The people are those the study trains on for the same number and seed, in an order that carries no ancestry."""
     samples, variants, table = np.load(source / "samples.npz"), np.load(source / "variants.npz"), np.load(source / "study_table.npz")
     held_out = np.flatnonzero(samples["is_test"])
     people = np.concatenate([np.random.default_rng(seed).choice(np.flatnonzero(~samples["is_test"]), size=training, replace=False), held_out])
-    genotypes = np.load(source / "truth_G.npy", mmap_mode="r")
+    observed = np.load(source / f"observed_{measurement}.npy", mmap_mode="r")
+    quality = np.ones(observed.shape[0]) if measurement == "truth" else np.load(source / f"imputation_{measurement}.npz")["info"]
     large = variants["cls"] == 3
     names = np.where(large, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
     class_names, kind = np.unique(names, return_inverse=True)
     records = {
         "chromosome": np.full(large.size, 22), "position": variants["pos"], "centimorgans": variants["cm"], "kind": kind, "ref_length": variants["ref_len"], "alt_length": variants["alt_len"],
-        "sv_length": table["sv_length"], "quality": np.ones(large.size), **{name: table[name] for name in ANNOTATIONS},
+        "sv_length": table["sv_length"], "quality": quality, **{name: table[name] for name in ANNOTATIONS},
     }
     age = samples["age"]
-    covariates = np.column_stack([samples["sex"], (age - age.mean()) / age.std(), np.load(source / "pcs_truth.npz")["pcs"]])
+    covariates = np.column_stack([samples["sex"], (age - age.mean()) / age.std(), samples["batch"], np.load(source / "pcs_truth.npz")["pcs"]])
     traits = {}
-    for folder in sorted((source / "study").iterdir()):
+    for folder in sorted(folder for folder in (source / "study").iterdir() if not folder.name.startswith(NOTHING_TO_FIND)):
         with np.load(folder / "truth.npz") as truth:
             traits |= {folder.name: truth["phenotype"][people], f"genetic_{folder.name}": truth["genetic_value"][people]}
     for folder, rows in ((out, np.arange(large.size)), (out.with_name(f"{out.name}.small"), np.flatnonzero(variants["cls"] < STRUCTURAL))):
@@ -57,10 +58,10 @@ def prepare(source: Path, training: int, seed: int, out: Path) -> None:
         codes = np.lib.format.open_memmap(folder / "codes.npy", mode="w+", dtype=np.uint8, shape=(rows.size, people.size))
         for start in range(0, rows.size, methods.CHUNK):
             part = rows[start : start + methods.CHUNK]
-            codes[start : start + part.size] = CODES_PER_ALLELE * np.asarray(genotypes[part])[:, people]
+            codes[start : start + part.size] = np.asarray(observed[part])[:, people]
         codes.flush()
         np.savez(folder / "records.npz", class_names=class_names, annotation_names=np.array(ANNOTATIONS), **{name: values[rows] for name, values in records.items()})
-        np.savez(folder / "people.npz", covariates=covariates[people], covariate_names=np.array(["sex", "age", *[f"pc{k + 1}" for k in range(covariates.shape[1] - 2)]]), training=np.arange(people.size) < training)
+        np.savez(folder / "people.npz", covariates=covariates[people], covariate_names=np.array(["sex", "age", "batch", *[f"pc{k + 1}" for k in range(covariates.shape[1] - 3)]]), training=np.arange(people.size) < training)
         np.savez(folder / "traits.npz", **traits)
         print(f"{folder}: {rows.size} records, {training} training and {held_out.size} test people, {len(traits) // 2} traits", flush=True)
 
@@ -122,6 +123,7 @@ def main() -> None:
     steps = parser.add_subparsers(dest="step", required=True)
     step = steps.add_parser("prepare")
     step.add_argument("--source", type=Path, required=True)
+    step.add_argument("--measurement", choices=("truth", "measured"), default="truth", help="true genotypes, or repeats and structural variants measured with error")
     step.add_argument("--training", type=int, required=True)
     step.add_argument("--seed", type=int, default=0)
     step.add_argument("--out", type=Path, required=True)
@@ -134,7 +136,7 @@ def main() -> None:
             step.add_argument("--traits", nargs="+", required=True)
     arguments = parser.parse_args()
     if arguments.step == "prepare":
-        prepare(arguments.source, arguments.training, arguments.seed, arguments.out)
+        prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
         fit(arguments.cohort, arguments.methods, arguments.traits, arguments.out)
     else:

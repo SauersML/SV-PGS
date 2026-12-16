@@ -26,9 +26,9 @@ Settings are the authors' recommendations and are listed at the top of `methods.
 
 ## Data
 
-- People are mosaics of the public 1000 Genomes high-coverage haplotypes on chromosome 22 (`bench_sim/cohort.py`), with five ancestry groups.
-- Genotypes are true, so methods that read hard calls lose nothing.
-- Traits are the ten scenarios of `bench_sim/prior_truth.py` with seeds 0 to 4. Every scenario stays in the table, whoever wins it.
+- People are mosaics of the public 1000 Genomes high-coverage haplotypes on chromosome 22 (`prior_study/cohort.py`), with five ancestry groups.
+- Genotypes are true, so methods that read hard calls lose nothing. A second table has repeats and structural variants measured with error, where they do lose something.
+- Traits are the ten scenarios of `prior_study/traits.py` that have a genetic value, with seeds 0 to 4. Every scenario stays in the table, whoever wins it.
 - `all` has every record. `small` has no structural variant and no tandem repeat, while the trait still depends on them.
 - Methods that take annotations get the class, length, gene and exon membership, distance to the nearest gene start and four columns of noise. None gets the prior the effects came from.
 
