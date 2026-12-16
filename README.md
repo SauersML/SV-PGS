@@ -126,6 +126,8 @@ Points to know:
 - **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
   `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
   `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
+  `genetic_variance` is an estimate from 64 random draws of the effects, which alone leaves it uncertain by about 18%,
+  and by more where a few large effects make up the score.
   `converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical
   error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution;
   `fit` and `score` both print a warning with the reason. A fit with annotations runs in two stages, and solves that

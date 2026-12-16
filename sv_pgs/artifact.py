@@ -447,7 +447,7 @@ class Prediction:
     predictive_variance: F64Array
 
 
-class NonFinitePredictions(ValueError):
+class NonFinitePredictions(InputError):
     """A model's coefficients and a person's covariates overflowed a float64: the model has no usable score."""
 
 
@@ -497,7 +497,7 @@ def _scores(
     genetic = score_genetic(store, ScoringPlan.from_models(scorings), budget, samples, variances=reduce is not None, reduce=reduce)
     linear_predictor = score_linear_predictor(genetic.means, covariates, scorings)
     if not np.all(np.isfinite(linear_predictor)):
-        raise NonFinitePredictions("the linear predictor is not finite.")
+        raise NonFinitePredictions("a prediction is not finite: a person's covariates or the model's effects are too large.")
     return genetic, linear_predictor
 
 
@@ -541,6 +541,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         variances[:, index] += np.einsum("ij,jk,ik->i", design, scoring.covariate_covariance, design)
 
     genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
+    if not np.all(np.isfinite(variances)):
+        raise NonFinitePredictions("a variance is not finite: a person's covariates or the model's effects are too large.")
     predictive_mean, predictive_variance = linear_predictor.copy(), variances + model.noise_variance
     for index, scoring in enumerate(model.scoring):
         if scoring.trait_type == TraitType.BINARY:
