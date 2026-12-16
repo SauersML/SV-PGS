@@ -1,19 +1,12 @@
-"""bench-sim harness: runs a submitted method on one scenario and scores it.
+"""Runs a method on one simulated scenario and scores it.
 
-Submission contract (a Python file passed with --method):
+    python -m benchmarks.bench_sim.harness run --method m.py --cohort <cohort/chr22> --scenario <dev/scenario_003> --arm beagle --out <results>
+    python -m benchmarks.bench_sim.harness score --cohort ... --scenario ... --arm beagle --prediction <results/prediction.npz>
 
-    def fit(train: TrainData) -> model
-    model.score(test: ScoreData) -> np.ndarray [n_test]  or  {"total": [n_test], "structural": [n_test]}
-
-"structural" (optional) is the part of the prediction carried by TR+SV columns; the harness uses it for
-SV credit. Methods only ever see observed codes, the public variant table, covariates, PCs and the
-training phenotype. Truth lives outside their reach.
-
-    python harness.py run --method m.py --cohort <cohort/chr22> --scenario <dev/scenario_003> --out <results/...>
-    python harness.py score --cohort ... --scenario ... --prediction <results/.../prediction.npz>
-
---drop-classes TR,SV runs the method on the same measured records less those classes (the SV ablation: the method's
-all-variant fit against its fit on the identical record set without the structural records).
+First run ``cohort``, ``annotations``, the arm's ``measurement*``, ``truth`` and ``gpu_kernels``, in this order. A method is a
+file with ``fit(train: TrainData) -> model``, whose ``model.score(test: ScoreData)`` gives each person's prediction, or
+{"total", "structural"} with the part that TR and SV records carry. It sees observed codes, the variant table, covariates,
+PCs and the training phenotype, never the truth. --drop-classes TR,SV fits the same records without those classes.
 """
 
 from __future__ import annotations
