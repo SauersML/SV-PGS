@@ -378,7 +378,7 @@ def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
 
 def test_the_split_is_identified_where_its_information_is_positive_definite():
     base = dict(exponent=1.0, fixed_effects=np.zeros(1), level_variance=1.0, prior=None, hyperparameters=None, level_mean=np.zeros(1),
-                level_posterior_variance=np.zeros(1), log_likelihood=0.0, log_evidence=0.0)
+                level_posterior_variance=np.zeros(1), noise_second_moment=1.0, log_likelihood=0.0, log_evidence=0.0)
     assert OccasionModelFit(**base, split_information=np.array([[2.0, 1.0], [1.0, 2.0]])).split_identified
     # Only tau^2 + E[s] is known, and two negative eigenvalues, whose determinant is positive.
     for information in ([[1.0, 1.0], [1.0, 1.0]], [[-2.0, 0.0], [0.0, -1.0]]):
@@ -513,8 +513,11 @@ def test_gross_errors_are_downweighted_by_the_learned_density():
     without_mean[remaining], without_sd[remaining] = without.level_mean, np.sqrt(without.level_posterior_variance)
     # ... is within one posterior standard deviation of their level with them: the learned density downweights them.
     np.testing.assert_array_less(np.abs(fit.level_mean[affected] - without_mean[affected]), without_sd[affected])
-    # Gaussian noise of the simulated variance (the dense Henderson solution) moves every one of them by more.
     residuals = gross_values - design @ fit.fixed_effects
+    # The noise reported is that of the errors made, gross ones included, whatever the density's tail holds past them.
+    errors = np.square(residuals - fit.level_mean[person_index])
+    assert errors.mean() < fit.noise_second_moment < errors.mean() + fit.level_posterior_variance.max()
+    # Gaussian noise of the simulated variance (the dense Henderson solution) moves every one of them by more.
     counts = np.bincount(person_index, minlength=persons)
     gaussian_mean = np.bincount(person_index, weights=residuals, minlength=persons) / noise / (1.0 / fit.level_variance + counts / noise)
     np.testing.assert_array_less(without_sd[affected], np.abs(gaussian_mean[affected] - without_mean[affected]))

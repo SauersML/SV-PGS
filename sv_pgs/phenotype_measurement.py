@@ -165,6 +165,9 @@ class OccasionModelFit:
     hyperparameters: MixtureHyperparameters
     level_mean: F64Array
     level_posterior_variance: F64Array
+    # The readings' errors' posterior mean square. The fitted density's own second moment is no measure of it: past the
+    # largest error only the roughness penalty decides the density, and a mass of 1e-6 there can outweigh the rest.
+    noise_second_moment: float
     log_likelihood: float
     log_evidence: float
     # Louis' observed information for (log tau^2, a), a scaling every noise variance by e^a.
@@ -179,12 +182,6 @@ class OccasionModelFit:
         """Whether the data separate the level variance from the noise, which traits with few within-person
         replicates can fail: the observed information for (log tau^2, a) is positive definite."""
         return _log_determinant(self.split_information) is not None
-
-    @property
-    def noise_second_moment(self) -> float:
-        """E[e^2] under the fitted noise density."""
-        masses = np.exp(class_log_density(self.prior, self.hyperparameters.coefficients)[0])
-        return float(masses @ np.exp(self.prior.log_variance_grid))
 
 
 # ------------------------------------------------------------------ the noise density's tables
@@ -1192,6 +1189,8 @@ def bracketed_maximum(function: Callable[[float], float], start: float, lower: f
 
 
 def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence: float) -> OccasionModelFit:
+    level_posterior_variance = expectation.level_second_moment - np.square(expectation.level_mean)
+    person = model.occasions.person_index
     return OccasionModelFit(
         exponent=model.exponent,
         fixed_effects=state.fixed_effects,
@@ -1199,7 +1198,8 @@ def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence:
         prior=state.prior,
         hyperparameters=state.hyperparameters,
         level_mean=expectation.level_mean,
-        level_posterior_variance=expectation.level_second_moment - np.square(expectation.level_mean),
+        level_posterior_variance=level_posterior_variance,
+        noise_second_moment=float(np.mean(np.square(model.residuals(state) - expectation.level_mean[person]) + level_posterior_variance[person])),
         log_likelihood=model.log_likelihood(expectation),
         log_evidence=evidence,
         split_information=expectation.split_information,
