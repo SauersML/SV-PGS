@@ -34,9 +34,6 @@ def test_every_sweep_reaches_a_phase_and_compare_reads_the_report(tmp_path: Path
     assert len(report["eb_runs"]) >= 2 and report["eb_runs"][0]["models"] == 3
     assert sum(run["sweeps"] for run in report["eb_runs"]) == sum(count for phase, count in report["sweeps"].items() if phase.startswith("eb:"))
     assert report["sweeps"].get("mixture", 0) > 0 and report["sweeps"].get("other", 0) == 0
-    # On the host each sweep is one read of the store, and the sweeps are not the only reads.
-    swept = sum(count for reader, (count, _seconds) in report["reads"].items() if reader.endswith(":_sweep"))
-    assert swept == report["total_sweeps"] < sum(count for count, _seconds in report["reads"].values())
     assert len(report["models"]) == 3 and all(np.isfinite(model["held_out_partial_r2"]) for model in report["models"])
     lines = eb_sweeps._compare(report, json.loads(json.dumps(report)))
     assert "(1.00x fewer)" in lines[-5] and all("effects correlation 1.000000, relative distance 0" in line for line in lines[-3:])

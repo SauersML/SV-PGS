@@ -126,16 +126,16 @@ def fixed_points(oracle, hyperparameters: list[MixtureHyperparameters]) -> np.nd
     return np.array(oracle.elbo, dtype=np.float64)
 
 
-def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> list[OuterFit]:
+def given_prior(prior, starts, oracle, _working_bytes, tolerance) -> list[OuterFit]:
     fixed_points(oracle, list(starts))
     return [settled(start, tolerance) for start in starts]
 
 
-def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
+def best_gaussian(prior, starts, oracle, working_bytes, tolerance) -> list[OuterFit]:
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     A start that is a density already (the band fit's, continued on the samples) is kept."""
     if any(np.any(start.coefficients) for start in starts):
-        return given_prior(prior, starts, oracle, working_bytes, tolerance, _courses)
+        return given_prior(prior, starts, oracle, working_bytes, tolerance)
     nodes = np.asarray(prior.log_variance_grid)
 
     def at(level: np.ndarray) -> list[MixtureHyperparameters]:
@@ -188,7 +188,7 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
             yield
         return
     members: dict[str, np.ndarray] = {}
-    production_fit = stage2_wiring.fit_empirical_bayes
+    production_fit = stage2_wiring.fit_full_data
 
     def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
         members["log_variance"] = log_genotype_variance
@@ -223,7 +223,7 @@ def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, mo
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
     ):
@@ -329,7 +329,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages are kept."""
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
-    learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
+    learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_full_data
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -354,7 +354,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun),
+        replaced(stage2_wiring, required=False, fit_full_data=begun),
     ):
         yield stages
 
