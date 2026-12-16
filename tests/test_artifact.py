@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -39,6 +40,7 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
@@ -93,7 +95,8 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "negative_sites": np.array([0, 3]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
+            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
+            "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
         refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
@@ -187,6 +190,29 @@ def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_re
     assert certificate_parts(certificate, 2).terms[CERTIFICATE_STATUS].shape == (2,)
     with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
         certificate_parts(replace(certificate, **{CERTIFICATE_STATUS: None}), 2)
+
+
+def test_a_model_saved_before_its_fit_recorded_how_it_ended_is_loaded_and_says_so(
+    tmp_path: Path, store_root: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    model, directory = _model(np.random.default_rng(1), store_root), tmp_path / "model"
+    save_model(directory, model)
+    with np.load(directory / "arrays.npz") as archive:
+        arrays = {name: archive[name] for name in archive.files if name.removeprefix("certificate/") not in ENDING_TERMS}
+    np.savez(directory / "arrays.npz", **arrays)
+    metadata = json.loads((directory / "model.json").read_text())
+    metadata |= {
+        "arrays": sorted(arrays), "certificate_terms": [name for name in metadata["certificate_terms"] if name not in ENDING_TERMS],
+        "arrays_sha256": hashlib.sha256((directory / "arrays.npz").read_bytes()).hexdigest(),
+    }
+    (directory / "model.json").write_text(json.dumps(metadata))
+    loaded = load_model(directory)
+    np.testing.assert_array_equal(loaded.scoring[0].coefficients, model.scoring[0].coefficients)
+    assert all(np.isnan(loaded.certificate[name]).all() for name in ENDING_TERMS)
+    loaded.warn_endings()
+    assert caplog.messages == [
+        f"{name} converged at the place it reached; its fit did not record which penalty weights it never tried" for name in model.model_names
+    ]
 
 
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
@@ -454,10 +480,15 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
         np.testing.assert_array_equal(scores["converged"], [True, False])
+        assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2, 0]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        for name in ("genetic_variance", "predictive_variance"):
+            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
+    # "Converged" never stands alone where the fit left something untried.
+    assert f"{model.model_names[0]} converged at the place it reached; 2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back" in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 
