@@ -48,6 +48,13 @@ def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
     assert np.array_equal(often[~svs], causal[~svs]) and np.all(often[causal]) and 0.08 < often[svs].mean() < 0.12
 
 
+def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them():
+    table = _table(5_000, np.random.default_rng(8))
+    variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    for name, (behind, _share) in traits.FEW_CASES.items():
+        np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
+
+
 def test_tail_nodes_give_a_t_distribution():
     from scipy import stats
 
