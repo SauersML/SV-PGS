@@ -147,20 +147,16 @@ def condense(log_scale: F64Array, precision: F64Array, shift: F64Array, toleranc
     scales[positive] = log_scale[positive] + np.log(precision[positive])
     signals[positive] = np.square(shift[positive]) / precision[positive]
     kept = [np.flatnonzero(~(precision > 0.0))]
-    columns: list[tuple[F64Array, F64Array, F64Array]] = []
-    if positive.shape[0]:
-        for box in _cover(scales, signals, positive, tolerance):
-            if box.orders is None:
-                kept.append(box.records)
-                continue
-            points, in_scale = _lagrange(scales[box.records], *box.scale_range, box.orders[0])
-            levels, in_signal = _lagrange(signals[box.records], *box.signal_range, box.orders[1])
-            columns.append((np.repeat(points, levels.shape[0]), np.tile(levels, points.shape[0]), (in_scale.T @ in_signal).ravel()))
+    grids = []
+    for box in _cover(scales, signals, positive, tolerance) if positive.shape[0] else ():
+        if box.orders is None:
+            kept.append(box.records)
+            continue
+        points, in_scale = _lagrange(scales[box.records], *box.scale_range, box.orders[0])
+        levels, in_signal = _lagrange(signals[box.records], *box.signal_range, box.orders[1])
+        # a Chebyshev point next to a = 0 may round to below it
+        roots = np.sqrt(np.maximum(levels, 0.0))
+        grids.append((np.repeat(points, levels.shape[0]), np.ones(box.size), np.tile(roots, points.shape[0]), (in_scale.T @ in_signal).ravel()))
     rows = np.sort(np.concatenate(kept))
-    nodes = [np.concatenate([column[part] for column in columns]) if columns else np.zeros(0) for part in range(3)]
-    return CondensedRecords(
-        log_scale=np.concatenate([log_scale[rows], nodes[0]]),
-        precision=np.concatenate([precision[rows], np.ones(nodes[0].shape[0])]),
-        shift=np.concatenate([shift[rows], np.sqrt(np.maximum(nodes[1], 0.0))]),
-        weight=np.concatenate([np.ones(rows.shape[0]), nodes[2]]),
-    )
+    themselves = log_scale[rows], precision[rows], shift[rows], np.ones(rows.shape[0])
+    return CondensedRecords(*(np.concatenate(values) for values in zip(themselves, *grids)))
