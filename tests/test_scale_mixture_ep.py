@@ -2913,6 +2913,40 @@ def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, judge
         assert not fit.certified and fit.remaining_gain >= 33.0 and "another hill" in fit.refusal
 
 
+@pytest.mark.parametrize(("change", "taken"), [(1.0, True), (0.0, True), (-0.5 * _EVIDENCE_TOLERANCE, True), (-1.0, False), (np.nan, True)])
+def test_the_first_step_from_a_place_without_a_value_is_taken_unless_the_penalized_evidence_falls(monkeypatch, change, taken):
+    # The step moves x and frees every weight, and the fixed point there has lost or won evidence that the step's own
+    # model, at the start's cavities, knows nothing of. ``change`` is what E - P gains in all, at the step's weights.
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size = start.coefficients.size
+    trial = MixtureHyperparameters(coefficients=start.coefficients + 0.1, log_smoothing=np.full(len(prior.smoothing_blocks), 1.0))
+
+    def penalized(coefficients):
+        return _data_value(prior, coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, trial.log_smoothing, coefficients)[0]
+
+    def point(offset):
+        return FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=offset,
+        )
+
+    reached = engine._State(
+        value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=1e-4, decrement=0.0, offset=0.0,
+    )
+    polished = []
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda prior, here, *arguments: reached if here is trial else None)
+    monkeypatch.setattr(engine._Search, "_polish", lambda search, *arguments, **options: polished.append(search.place.hyperparameters) or iter(()))
+    search = engine._Search(0, prior, start, point(0.0), _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    step = search._enter(trial)
+    assert next(step) is trial
+    with pytest.raises(StopIteration):
+        step.send(point(change + penalized(start.coefficients) - penalized(trial.coefficients)))
+    assert search.place.hyperparameters is (trial if taken else start)
+    assert len(polished) == (not taken)
+
+
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):
     """aou-m3f-y1 [real]: a release stood at a fixed point with no certified value, and its polish accepted six steps
     of "decrement inf indefinite, gain nan, state error inf" on the mode objective's own ratio while the radius grew

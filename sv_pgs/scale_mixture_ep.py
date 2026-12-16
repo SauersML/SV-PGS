@@ -5036,12 +5036,24 @@ class _Search:
         return self._solved_further(self._placed(self.place.hyperparameters, point))
 
     def _enter(self, trial: MixtureHyperparameters) -> _Trials[None]:
-        """From a place without a certified value: the hyper step is taken where it leads to one, whatever it gains."""
+        """From a place without a certified value: the hyper step is taken where it leads to one, unless E - P falls on the way.
+        The step maximizes that at the place's cavities, so where it falls the fixed point has moved too far for the step's
+        model, and x takes inner steps first."""
         point = yield from self._solve(trial)
-        if point is not None and self._takes(self._placed(trial, point)):
+        if point is not None and not self._evidence_change(trial, point) < -self.tolerance and self._takes(self._placed(trial, point)):
             return
         self.halvings += 1
         yield from self._polish(np.inf, to_maximum=False)
+
+    def _evidence_change(self, trial: MixtureHyperparameters, point: FixedPoint) -> float:
+        """What E - P gains from the place to ``trial``, with the trial's weights in P at both ends: V's part that needs no
+        determinant. Its infinite weights are left out, since x has no roughness there. NaN where a fixed point does not know E."""
+        weights = np.where(trial.log_smoothing == np.inf, -np.inf, trial.log_smoothing)
+
+        def penalized(coefficients: F64Array, at: FixedPoint) -> float:
+            return _data_value(self.prior, coefficients, at.cavity, self.working_bytes) + at.evidence_offset - _penalty_value(self.prior, weights, coefficients)[0]
+
+        return penalized(trial.coefficients, point) - penalized(self.place.hyperparameters.coefficients, self.place.point)
 
     def _release(self, plan: _Plan) -> _Trials[None]:
         """A step that frees infinite weights. Its x-part is the whole way from one density to another, too long for a path
