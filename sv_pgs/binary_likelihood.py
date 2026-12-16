@@ -33,7 +33,7 @@ effects, whose slopes in b_i and -omega_i / 2 are that Gaussian's E eta_i and E 
 
 C's slopes taken along q's fixed points, and the ascent is the one above at M and S: L = value + sum_i [l_i - site_i](M_i, S_i). Along a
 change D of the sites (b, -omega / 2) towards those at M and S its slope is D'H D, H the value's second derivative in them: not negative
-where the value is convex, as a log evidence is. At its end the value is stationary in every site.
+where the value is convex, as a log evidence is. At its end L is stationary in every site.
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the

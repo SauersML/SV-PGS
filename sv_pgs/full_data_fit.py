@@ -1526,6 +1526,7 @@ class _FullDataMeanField:
                 previous_gain = max(float(gain), 0.0)
             self.mean_move[model] = 2.0 * remaining
             if remaining + float(self.noise_gain[model]) <= tolerance:
+                self._fetch_moments()
                 model_sites = self.sites[model]
                 if model_sites is None or self.sites_held:
                     self._correct(model)
@@ -1533,7 +1534,6 @@ class _FullDataMeanField:
                     return
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
-                self._fetch_moments()
                 following = ascent.advance(
                     model_sites, value, rounding, self._predictor_moments(model), remaining,
                     lambda: self._state(model), lambda state: self._rewind(state, model),
