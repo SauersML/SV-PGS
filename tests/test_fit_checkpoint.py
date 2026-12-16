@@ -55,17 +55,18 @@ def test_checkpoint_preserves_certificates_and_draw_laws(tmp_path, mixture):
         load_checkpoint(path, "other")
 
 
-def test_preemption_resumes_completed_folds_with_original_seeds(tmp_path, monkeypatch):
+def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
     calls = []
     def engine(*args):
-        seed = args[7]
-        calls.append(seed)
+        assert args[7] == 91
+        model = int(args[9][0])
+        calls.append(model)
         if len(calls) == 2:
             (args[6] / "partial-scratch").write_text("incomplete")
             raise RuntimeError("preempted")
         # Each binary model is a group of its own (``stage2_wiring.model_groups``), fitted alone.
-        return [_fit(seed)]
+        return [_fit(model)]
     monkeypatch.setattr(stage2_wiring, "_fit_group", engine)
     arguments = dict(
         store=SimpleNamespace(), store_columns=np.arange(6), covariates=np.ones((6, 1)),
@@ -77,11 +78,10 @@ def test_preemption_resumes_completed_folds_with_original_seeds(tmp_path, monkey
     with pytest.raises(RuntimeError, match="preempted"):
         stage2_wiring.fit_models(**arguments)
     resumed = stage2_wiring.fit_models(**arguments)
-    seeds = [stage2_wiring._seed(91, index) for index in range(3)]
-    assert calls == [seeds[0], seeds[1], seeds[1], seeds[2]]
+    assert calls == [0, 1, 1, 2]
     assert not (tmp_path / "model1").exists()
     for index, scoring in enumerate(resumed.scoring):
-        np.testing.assert_array_equal(scoring.coefficients, _fit(seeds[index]).scoring.coefficients)
+        np.testing.assert_array_equal(scoring.coefficients, _fit(index).scoring.coefficients)
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("recomputed a completed fold"))
     repeated = stage2_wiring.fit_models(**arguments)
     for a, b in zip(resumed.scoring, repeated.scoring):
@@ -105,10 +105,9 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     # fixed point; its model comes back as its covariates alone with the failure among its refusals and its outer
     # criterion unmet (model_acceptance quarantines it), and the request still returns every model.
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
-    failing = stage2_wiring._seed(91, 1)
 
     def engine(*args):
-        if args[7] == failing:
+        if int(args[9][0]) == 1:
             raise FloatingPointError("a starting point has no certified fixed point")
         fit = _fit(args[7])
         # A fit's state digest is its 32 bytes per model, as the null model's (the stub certificate's is per model).
