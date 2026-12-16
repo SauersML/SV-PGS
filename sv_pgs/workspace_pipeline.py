@@ -1768,21 +1768,29 @@ def read_gene_annotation(path: Path) -> dict[str, GeneIntervals]:
     return genes
 
 
+_SPANS_REFERENCE = frozenset({VariantClass.DELETION, VariantClass.DUPLICATION, VariantClass.INVERSION, VariantClass.COPY_NUMBER})
+
+
 def store_core_spans(positions: NDArray, sites: RecordSites) -> tuple[I64Array, I64Array]:
     """Each record's core, the reference bases it changes (``core_spans``, 0-based half-open).
 
     A symbolic or breakend ALT (a plain record's; a popped record is sequence-resolved) carries no
     bases to trim: its core is the bases after its padding base through INFO/END, [POS, END), where
-    END passes POS, and otherwise, as an insertion's, the two bases around its padding base.
+    END passes POS. VCF 4.5 lets a record leave END out: a deletion, duplication, inversion or copy
+    number then spans its |SVLEN|. Any other, and one that states neither, has the two bases around
+    its padding base, as an insertion. In a record that states both differently, END counts here and
+    SVLEN for the length (``variant_class_and_length``).
     """
     positions = np.asarray(positions, dtype=np.int64)
     starts, ends = core_spans(positions, sites.refs, sites.alts)
-    symbolic = np.array([alt_is_symbolic_or_breakend(alt) for alt in sites.alts], dtype=bool)
-    info_ends = np.array([-1 if end is None else end for end in sites.ends], dtype=np.int64)
-    spanning = symbolic & (info_ends > positions)
-    point = symbolic & ~spanning
-    starts[spanning], ends[spanning] = positions[spanning], info_ends[spanning]
-    starts[point], ends[point] = positions[point] - 1, positions[point] + 1
+    for row, alt in enumerate(sites.alts):
+        if not alt_is_symbolic_or_breakend(alt):
+            continue
+        position, end, sv_length = int(positions[row]), sites.ends[row], float(sites.sv_lengths[row])
+        if end is None or end <= position:
+            variant_class, _length = variant_class_and_length(pos=position, ref=sites.refs[row], alt=alt, svtype=sites.sv_types[row], svlen=None, info_end=None)
+            end = position + int(sv_length) if variant_class in _SPANS_REFERENCE and sv_length > 1 else None
+        starts[row], ends[row] = (position - 1, position + 1) if end is None else (position, end)
     return starts, ends
 
 

@@ -19,7 +19,16 @@ import pytest
 from sv_pgs import workspace_pipeline
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, encode_dosage_milli
 from sv_pgs.store_converter import plain_batch_fields
-from sv_pgs.workspace_pipeline import ARMS, COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, read_plain_sites, run_pipeline
+from sv_pgs.workspace_pipeline import (
+    ARMS,
+    COMPLETE_FILE,
+    STEP_NAMES,
+    RecordSites,
+    WorkspaceConfig,
+    read_plain_sites,
+    run_pipeline,
+    store_core_spans,
+)
 from tests.test_workspace_pipeline import (
     BUDGET,
     CHROMOSOMES,
@@ -253,6 +262,25 @@ def test_a_plain_store_types_untrimmed_snvs_and_svs_without_a_stated_length(work
         typed = {row: (VARIANT_CLASS_LEGEND[table.variant_class[row]], float(table.annotations["sv_length"][row])) for row in UNTRIMMED_AND_UNSTATED}
     assert typed[0] == ("snv", 1.0) and typed[3] == ("deletion", 500.0)
     assert typed[8][0] == "insertion" and np.isnan(typed[8][1])
+
+
+def test_a_symbolic_sv_without_an_end_spans_its_stated_length() -> None:
+    unstated = float("nan")
+    records = [  # ALT, SVTYPE, |SVLEN|, END, core; every POS is 1000
+        ("<DEL>", "DEL", 50_000, None, (1000, 51_000)),
+        ("<DUP:TANDEM>", None, 300, None, (1000, 1300)),
+        ("<INV>", "INV", 300, 1000, (1000, 1300)),
+        ("<CNV>", "CNV", 300, None, (1000, 1300)),
+        ("<DEL>", "DEL", 300, 1200, (1000, 1200)),
+        ("<DEL>", "DEL", unstated, None, (999, 1001)),
+        ("<INS>", "INS", 300, None, (999, 1001)),
+        ("<INS:ME:ALU>", "INS", 300, None, (999, 1001)),
+        ("N[chr2:500[", "BND", 300, None, (999, 1001)),
+    ]
+    alts, sv_types, lengths, ends, cores = zip(*records)
+    sites = RecordSites(("N",) * len(records), alts, sv_types, np.array(lengths, dtype=np.float64), ends, np.zeros(len(records)))
+    starts, stops = store_core_spans(np.full(len(records), 1000), sites)
+    assert list(zip(starts.tolist(), stops.tolist())) == list(cores)
 
 
 MINIMAC4 = _Tool(
