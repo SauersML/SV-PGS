@@ -151,19 +151,21 @@ def _gram_sweep(
 
 @numba.njit(cache=True, parallel=True)
 def order_sweeps(
-    gram, fields, orders, laws, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, shift, moved, totals,
+    gram, fields, orders, laws, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, shift, moved,
+    divergence, weighted_variance, sizes,
 ):
     """``_gram_sweep`` of one block for several columns side by side: column c in the member order ``orders[c]``, with the squares and
-    the prior of its model ``laws[c]``. ``totals[c]`` gains the three sums that the sweep returns."""
+    the prior of its model ``laws[c]``. The last three gain, at c, the sums that the sweep returns."""
     for column in numba.prange(orders.shape[0]):
         model = laws[column]
         variance, third, fourth = np.empty(groups.shape[0]), np.empty(groups.shape[0]), np.empty(groups.shape[0])
-        parts = _gram_sweep(
+        block_divergence, block_variance, block_sizes = _gram_sweep(
             gram, fields[column], groups, signs, squares[model], class_index, log_density[model], node_variance[model], log_node_variance[model],
             noise[column], mean[column], variance, shift[column], third, fourth, moved[column], orders[column], 0.0, moved[column],
         )
-        for index in range(3):
-            totals[column, index] += parts[index]
+        divergence[column] += block_divergence
+        weighted_variance[column] += block_variance
+        sizes[column] += block_sizes
 
 
 @dataclass
