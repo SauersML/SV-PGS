@@ -304,13 +304,15 @@ def test_a_bound_below_float64_resolution_is_met_at_its_floor() -> None:
 
 
 def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
-    # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual never meets it.
+    # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual does not meet
+    # it, and a cycle without an end went on for thousands of iterations.
     genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
     models.variances[7] *= 1e13
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     bound = _solve_bound(right)
     result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, dual_solve.PassCount(), relaxed=True)
     assert np.all(result.residual_norm <= result.residual_bound) and np.all(result.residual_bound >= bound)
+    assert result.iterations <= result.restarts * source.sample_count
 
 
 def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() -> None:
@@ -914,7 +916,7 @@ def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
 
 
 def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
-    """Forty unequal strong sites and memory for three more columns: the three strongest go and the solve is still the dense one.
+    """Three sites far above 37 strong ones and memory for three more columns: the three strongest go and the solve is still the dense one.
     A solve as wide as the equal sites are many eliminates them all, unless the ledger is full."""
     assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, room, 400, np).size for columns, room in ((1, 100), (129, 100), (129, 0))] == [0, 100, 0]
     rng = np.random.default_rng(68)
@@ -922,7 +924,7 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     raw = rng.standard_normal((sample_count, variant_count))
     genotypes = (raw - raw.mean(0)) / raw.std(0)
     precision = np.full((variant_count, 1), float(sample_count))
-    precision[:40, 0] /= np.geomspace(1e2, 1e8, 40)
+    precision[:40, 0] /= np.concatenate([np.geomspace(1e3, 1e4, 37), [1e8, 2e8, 3e8]])
     gaussian = dual_solve.DualGaussian(
         source=DenseDualSource(genotypes, [(0, 50), (50, variant_count)]), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
         offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
