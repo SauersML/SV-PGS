@@ -471,9 +471,10 @@ def certified_block_cg(
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
     lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
     residual did not fall across a restart stops at that residual. That progress bounds the restarts, and a cycle ends after
-    n iterations in a row without a new lowest residual: exact arithmetic needs n in all, and float64 several times n on a
-    widely spread spectrum, but with progress all the way. A residual that is
-    not finite raises: NaN is below no bound and above none, so it would pass as certified.
+    n iterations in a row that raise no column's b'z + z'r, which is b'z - (z'Sz - b'z) and grows with every exact CG step:
+    exact arithmetic needs n in all, float64 several times n on a widely spread spectrum, and there the residual itself can
+    rise for longer than n. A residual that is not finite raises: NaN is below no bound and above none, so it would pass as
+    certified.
 
     ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
     moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and orthonormal directions give
@@ -538,8 +539,9 @@ def certified_block_cg(
             block = _orthonormal_block(array_module, residual[:, columns])
             if block.shape[1]:
                 directions[model] = (columns, block)
-        cycle_iterations, lowest, lowest_at = 0, cycle_start_worst, 0
-        while directions and cycle_iterations - lowest_at < source.sample_count:
+        cycle_iterations, gained_at = 0, 0
+        energy = array_module.einsum("ij,ij->j", solution, right_hand_side + residual)
+        while directions and cycle_iterations - gained_at < source.sample_count:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
             stacked = array_module.concatenate([directions[model][1] for model in order], axis=1)
@@ -590,8 +592,10 @@ def certified_block_cg(
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
             worst = float(array_module.max(array_module.linalg.norm(residual[:, open_columns], axis=0) / bound[open_columns]))
-            if worst < lowest:
-                lowest, lowest_at = worst, cycle_iterations
+            reached = array_module.einsum("ij,ij->j", solution, right_hand_side + residual)
+            if bool(array_module.any(reached > energy)):
+                gained_at = cycle_iterations
+            energy = array_module.maximum(energy, reached)
             if 0.0 < worst < cycle_start_worst:
                 # The measured average contraction replaces the worst-case one once the cycle has made progress.
                 # A cycle that solved every open column exactly (an identity bulk operator) has none to measure.

@@ -322,7 +322,8 @@ def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
 
 def test_a_cycle_goes_on_past_n_iterations_while_it_makes_progress() -> None:
     # Site variances over eight decades, none eliminated: float64 needs several times the n iterations of exact arithmetic,
-    # and a cycle cut at n leaves a residual above the one it began with, which would read as float64's floor.
+    # and the residual rises for all of the first n. A cycle cut there leaves a residual above the one it began with, which
+    # would read as float64's floor.
     rng = np.random.default_rng(3)
     sample_count, variant_count = 120, 240
     genotypes = rng.standard_normal((sample_count, variant_count))
