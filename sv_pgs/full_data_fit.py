@@ -931,11 +931,9 @@ class _FullDataFixedPoints:
         skewness at each site's cavity. The estimate is the control-variate one (the window approximation's own
         (D - Sigma_hat) z subtracted), from Rademacher probes of the removed information (D - Sigma) z formed by the
         dual solve itself, at the relative residual ``information_solve_tolerance`` derives. Stages with fresh probes
-        re-test the undecided blocks at ``stage_level``, with the probe count ``probes_to_decide`` asks for, and a
-        block still undecided once the probes reach p (where probing costs as much as the exact diagonal) is counted,
-        not refused. At every fixed point the probes find a block within its tolerance violated with probability up to
-        the level, so its exact trace decides (``_information_error``): only that refuses the fixed point
-        (``NoFixedPoint``).
+        re-test the undecided blocks at ``stage_level``, with the probe count ``probes_to_decide`` asks for: a
+        violated block refuses the fixed point (``NoFixedPoint``), and a block still undecided once the probes reach
+        p (where probing costs as much as the exact diagonal) is counted, not refused.
 
         The tolerance is the members' (their tilted laws, over each block's members); the certificate is on the
         groups' information, which the solver forms. A group's error dI_g moves its members' by
@@ -972,7 +970,15 @@ class _FullDataFixedPoints:
                     level=stage_level(level, stage), certified=np.ones(undecided.shape[0], dtype=bool), violated=np.zeros(undecided.shape[0], dtype=bool),
                 )
             probes = self.generator.choice(np.array([-1.0, 1.0]), size=(variant_count, probe_count))
-            removed = self._removed_products(model, probes, residual)
+            back_products, _coupling, residual_norm = gaussian.information_solve(probes, model, residual)
+            reached = float(np.max(np.asarray(_host(residual_norm), dtype=np.float64)))
+            if not reached <= residual:
+                # float64 stopped the solve above the residual the certificate's products need (it returns the residual
+                # reached rather than raise): nothing certifies the block.
+                raise NoFixedPoint(
+                    f"model {model}: the information solve stops at relative residual {reached:.3e}, above the {residual:.3e} its certificate needs"
+                )
+            removed = information_products(solve, np.asarray(_host(back_products), dtype=np.float64))
             control = control_variate(solve, grams, probes, gaussian.array_module)
             control = ControlVariate(
                 removed_products=control.removed_products, window_information=control.window_information[undecided],
@@ -981,51 +987,17 @@ class _FullDataFixedPoints:
             certificate = block_information_certificate(
                 solve, variances, subset, probes, removed, tolerance[undecided], stage_level(level, stage), control
             )
-            violated = certificate.violated
-            if np.any(violated):
-                error = self._information_error(model, variances, [blocks[index] for index in undecided[violated]], residual)
-                failed = int(np.count_nonzero(np.abs(error) > tolerance[undecided[violated]]))
-                if failed:
-                    raise NoFixedPoint(
-                        f"model {model}: the marginal variances fail the cavity information certificate in "
-                        f"{failed} of {len(blocks)} blocks (stage {stage}, {probe_count} probes)"
-                    )
-                certificate.lower_bound[violated] = certificate.upper_bound[violated] = error
-            undecided = undecided[~(certificate.certified | violated)]
+            if np.any(certificate.violated):
+                raise NoFixedPoint(
+                    f"model {model}: the marginal variances fail the cavity information certificate in "
+                    f"{int(np.count_nonzero(certificate.violated))} of {len(blocks)} blocks (stage {stage}, {probe_count} probes)"
+                )
+            undecided = undecided[~certificate.certified]
             if not undecided.shape[0] or probe_count >= variant_count:
                 self.undecided_blocks += int(undecided.shape[0])
                 return certificate
             probe_count = min(max(probes_to_decide(certificate, probe_count), probe_count + 1), variant_count)
             stage += 1
-
-    def _removed_products(self, model: int, columns: F64Array, residual: float) -> F64Array:
-        """(D - Sigma) columns on the bulk sites, from the dual solve at relative residual ``residual``."""
-        back_products, _coupling, residual_norm = self.gaussian.information_solve(columns, model, residual)
-        reached = float(np.max(np.asarray(_host(residual_norm), dtype=np.float64)))
-        if not reached <= residual:
-            # float64 stopped the solve above the residual the certificate's products need (it returns the residual
-            # reached rather than raise): nothing certifies the block.
-            raise NoFixedPoint(
-                f"model {model}: the information solve stops at relative residual {reached:.3e}, above the {residual:.3e} its certificate needs"
-            )
-        return information_products(self.gaussian.bulk_solves[model], np.asarray(_host(back_products), dtype=np.float64))
-
-    def _information_error(self, model: int, variances: F64Array, blocks: list[I64Array], residual: float) -> F64Array:
-        """Each block's relative error in tr(D - Sigma) without probes: one solve per bulk site, as many at once as there
-        are probes. The residual the probes need suffices: a site's error is at most ``residual`` |D_j xt_j|^2, and their
-        sum over the block is below ``information_solve_tolerance``'s sqrt(M_b M)."""
-        solve = self.gaussian.bulk_solves[model]
-        bulk = np.setdiff1d(np.concatenate(blocks), solve.resolved)
-        used, exact = np.zeros(variances.shape[0]), np.zeros(variances.shape[0])
-        used[bulk] = 1.0 / solve.site_precision[bulk] - variances[bulk]
-        for start in range(0, bulk.shape[0], self.gaussian.probe_count):
-            sites = bulk[start : start + self.gaussian.probe_count]
-            columns = np.arange(sites.shape[0])
-            unit = np.zeros((variances.shape[0], sites.shape[0]))
-            unit[sites, columns] = 1.0
-            exact[sites] = self._removed_products(model, unit, residual)[sites, columns]
-        with np.errstate(divide="ignore", invalid="ignore"):
-            return np.array([np.sum(exact[block] - used[block]) / abs(np.sum(used[block])) for block in blocks])
 
     def _noise(self, variances: F64Array) -> F64Array:
         gaussian = self.gaussian
