@@ -14,9 +14,8 @@ whole-genome fits' 30-36 annotation columns do, which the repository's CPU fixtu
 
 Every sweep (one pass of coordinate ascent over a model's members: ``_FullDataMeanField._sweep``, a model's share of a
 device's batched pass ``_FullDataMeanField._panel_sweeps``, or the band's ``_GramMeanField._sweep``) is attributed to
-its phase: an EB stage's oracle calls (the stage named by
-``full_data_fit.fit_full_data``: prior, base, annotated or continued), split into the first call's solve, carried
-solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
+its phase: the oracle calls of a fit's first, second, ... empirical Bayes search (with annotations: 1 without them, 2 with
+them), split into the first call's solve, carried solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
 phase's sweeps and seconds, each EB run's calls, and each model's fitted state (hyperparameters, noise, certificate
 terms, the scoring model's effects and its held-out partial r^2 on the last fifth), so ``compare`` can say how much work
 a change saved and whether it reached the same fixed point: the effects' correlation and relative distance and the
@@ -163,14 +162,7 @@ class _Ledger:
 
         def eb_of(original):
             def fit_hyperparameters(prior, starts, oracle, working_bytes, tolerance):
-                # The stage is ``fit_full_data``'s own name for the oracle it built (its local ``solve``'s argument),
-                # a frame or more up (``_timed_hyperparameters`` wraps the call); EP's warm start has none.
-                frame, stage = sys._getframe(1), "ep"
-                while frame is not None:
-                    if frame.f_code.co_name == "solve" and isinstance(frame.f_locals.get("stage"), str):
-                        stage = frame.f_locals["stage"]
-                        break
-                    frame = frame.f_back
+                stage = len(ledger.runs) + 1
                 outer, ledger.run = ledger.run, {"stage": stage, "oracle": id(getattr(oracle, "_oracle", oracle)), "models": len(starts), "calls": 0, "sweeps": 0}
                 ledger.phase.append(f"eb:{stage}")
                 started = time.perf_counter()
@@ -238,8 +230,8 @@ def _worker(arguments) -> dict:
     from sv_pgs import stage2_wiring
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.eb_monitor import partial_r2
     from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+    from sv_pgs.held_out_comparison import residualized
     from sv_pgs.scale_mixture_ep import device_scope
 
     root = Path(arguments.root)
@@ -284,7 +276,9 @@ def _worker(arguments) -> dict:
             "mixture_components": int(np.asarray(certificate.mixture_components)[model]),
             "store_rows": np.asarray(scoring.store_rows, dtype=np.int64).tolist(),
             "effects": np.asarray(scoring.coefficients, dtype=float).tolist(),
-            "held_out_partial_r2": partial_r2(targets[held_out, model], scores[held_out, model], covariates[held_out]),
+            "held_out_partial_r2": float(np.corrcoef(
+                residualized(targets[held_out, model], covariates[held_out]), residualized(scores[held_out, model], covariates[held_out]),
+            )[0, 1] ** 2),
         })
     return {
         "label": arguments.label, "device": budget.device_kind, "device_names": list(budget.device_names), "draw_count": arguments.draw_count,

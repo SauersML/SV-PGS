@@ -44,10 +44,8 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
-from sv_pgs.config import ModelConfig
 from sv_pgs.data import TieMap
 from sv_pgs.genotype_buffers import (
-    SIGNED_CODE_OFFSET,
     CudaGenotypeBuffer,
     HostGenotypeBuffer,
     SampleLayout,
@@ -801,8 +799,6 @@ class _Projection:
     column_sums: NDArray[np.float64]
     covariate_gram_pseudo_inverse: NDArray[np.float64]
     covariate_target: NDArray[np.float64]
-    minimum_minor_allele_frequency: float
-    minimum_scale: float
 
 
 @dataclass(frozen=True, slots=True)
@@ -894,9 +890,7 @@ def _project_block(
     variance_numerator = count * diagonal - sums * sums
     means = sums / count
     scales = xp.sqrt(variance_numerator) / count
-    frequency = (means + SIGNED_CODE_OFFSET) / (2 * SIGNED_CODE_OFFSET)
-    active = (variance_numerator > 0) & (xp.minimum(frequency, 1.0 - frequency) >= projection.minimum_minor_allele_frequency)
-    active &= scales / SIGNED_CODE_OFFSET >= projection.minimum_scale
+    active = variance_numerator > 0
     active_host = buffer.to_host(active)
     active_index = np.flatnonzero(active_host)
     inverse_root = xp.where(active, 1.0 / xp.sqrt(xp.where(active, variance_numerator, 1.0)), 0.0)
@@ -1080,7 +1074,6 @@ def compute_genotype_statistics(
     sample_indices: NDArray[np.int64],
     covariates: NDArray[np.float64],
     targets: NDArray[np.float64],
-    config: ModelConfig,
     budget: ComputeBudget,
     block_cap: int,
     out_dir: Path,
@@ -1088,10 +1081,9 @@ def compute_genotype_statistics(
     """Stage 0 for one training set: one genotype pass, LD blocks, projected LD on disk.
 
     ``covariates`` ``[n, k]`` (intercept included) and ``targets`` ``[n, T]`` follow
-    ``sample_indices`` (sorted store columns). Variants whose training MAF is below
-    ``config.minimum_minor_allele_frequency`` or whose dosage SD is below
-    ``config.minimum_scale`` are inactive; exact duplicate or negated standardized columns
-    within a block collapse into tie groups.
+    ``sample_indices`` (sorted store columns). A variant with one code in every training sample is
+    inactive, an exact test on integer sums; exact duplicate or negated standardized columns within
+    a block collapse into tie groups.
     """
     started = time.perf_counter()
     indices = np.asarray(sample_indices, dtype=np.int64)
@@ -1118,8 +1110,6 @@ def compute_genotype_statistics(
         column_sums=sample_side.sum(axis=0),
         covariate_gram_pseudo_inverse=_covariate_gram_pseudo_inverse(covariate_matrix),
         covariate_target=covariate_target,
-        minimum_minor_allele_frequency=config.minimum_minor_allele_frequency,
-        minimum_scale=config.minimum_scale,
     )
     writer = _LdGramWriter(out_dir, indices.shape[0], target_matrix.shape[1], covariate_matrix.shape[1])
     summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}

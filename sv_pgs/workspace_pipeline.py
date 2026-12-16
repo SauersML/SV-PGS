@@ -70,6 +70,7 @@ import gzip
 import hashlib
 import importlib
 import inspect
+import itertools
 import json
 import logging
 import multiprocessing
@@ -124,7 +125,6 @@ from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, require_scorable, unscorable_codes
 from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2, residualized
@@ -202,7 +202,7 @@ genetic score the score step writes beside the model's own for the effects step'
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
 """The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: an edit that sets
-the fit step aside keeps its Stage 0, band, codes, EB starts and completed models (``_fit_step``)."""
+the fit step aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
@@ -764,9 +764,11 @@ def _file_digest(path: Path) -> str:
 
 
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
-    """Size and complete content hash, including same-size interior edits."""
-    from sv_pgs.content_identity import file_digest
+    """Size and complete content hash, including same-size interior edits, of a file that is whole: the records a cut one lost
+    are missed nowhere else where the site list comes from files cut alike, or, as for a call set, there is none."""
+    from sv_pgs.content_identity import file_digest, require_whole_vcf
 
+    require_whole_vcf(path)
     return path.stat().st_size, file_digest(path)
 
 
@@ -3439,9 +3441,7 @@ def fit_request(
 
     Every model adjusts for its own trait's covariates and the structure columns, never another trait's; the
     covariate names are the cohort's whole union, so every trait's fitted model scores with the same covariates
-    (``artifact.predict_models``). A row's target is read only where its model trains on it; each model's held-out
-    rows (its evaluation fold) go to the fit's EB monitor alone (``eb_monitor``), which logs each empirical-Bayes call's
-    held-out partial r^2 (and a disease's AUC) and nothing else, so a fit's signal shows before it ends.
+    (``artifact.predict_models``). A row's target is read only where its model trains on it.
 
     The configured disease likelihood is explicit; quantitative traits always use Gaussian regression. Both arms' requests
     hold the same models in the same order with the run's ``seed``, so each group's probes and draws are common random
@@ -3449,16 +3449,6 @@ def fit_request(
     """
     rows = cohort.fit_rows
     traits = np.asarray(cohort.model_traits)
-    # The EB monitor's rows: each model's held-out fold where its target and the covariates are finite (a monitor's
-    # input never refuses a fit).
-    held = np.asarray(cohort.held_out) & np.isfinite(cohort.targets[:, traits]) & np.all(np.isfinite(cohort.covariates), axis=1)[:, None]
-    evaluated = held.any(axis=1)
-    evaluation = EvaluationRows(
-        store_columns=cohort.store_columns[evaluated],
-        covariates=cohort.covariates[evaluated][:, 1:],
-        targets=np.where(held, cohort.targets[:, traits], np.nan)[evaluated],
-        disease=np.array([cohort.trait_types[trait] == TraitType.BINARY for trait in traits.tolist()], dtype=bool),
-    ) if evaluated.any() else None
     return FitRequest(
         store=store,
         store_columns=cohort.store_columns[rows],
@@ -3478,7 +3468,6 @@ def fit_request(
         work_dir=work_dir,
         seed=seed,
         annotated_prior=annotated_prior,
-        evaluation=evaluation,
         length_by_class=length_by_class,
     )
 
@@ -3773,7 +3762,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     on disk (the run mirror carries each run's models to it), so the arms can be fitted at once on their own machines.
 
     Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
-    step's directory: a preempted fit resumes from its Stage 0, band, codes and EB starts there (the run mirror carries
+    step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
     them), and a completed model's checkpoint, keyed by the engine's own source and its inputs (``fit_model.fit_identity``),
     survives an edit that sets this step aside without changing the engine. Once an arm's models are saved, its units
     but the completed checkpoints are released.
@@ -3805,7 +3794,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
             if unrecorded:
                 work = directory / "work" / arm
                 # A Spot restart resumes from the arm's restart store (restart/<arm>: the completed models' checkpoints,
-                # each verified against its key, and the interrupted group's Stage 0, band, codes and EB starts); this
+                # each verified against its key, and the interrupted group's Stage 0, band and codes); this
                 # directory is the interrupted group's scratch alone.
                 work.mkdir(parents=True, exist_ok=True)
                 unsaved = [trait for trait in unrecorded if not targets[trait].is_dir()]
@@ -4351,7 +4340,8 @@ records' share from the scores themselves."""
 GENETIC_VARIANCE_COLUMNS = ("trait", "n", "quantity", "value")
 """Per trait, the variance of its all-rows ``with_sv`` model's genetic score over the trait's observed cohort rows (n of
 them), split between the score's structural part and the rest (``genetic_variance_decomposition``), one quantity a
-row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows shows neither its count nor a value."""
+row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows, of the cohort or of one fold, shows
+neither its count nor a value (``genetic_variance_lines``)."""
 LENGTH_CORRELATION_COLUMNS = ("trait", "arm", "variant_class", "variants", "quantity", "spearman_rho", "interpretation")
 """Per (trait, arm, structural class, and every structural record together), Spearman's rho between log length and
 the absolute fitted mean and uncertainty separately. Descriptive only: LD and prior features invalidate an independent-record significance claim."""
@@ -4360,7 +4350,7 @@ PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
 PRIOR_BY_LENGTH_COLUMNS = (
     "trait", "arm", "variant_class", "length_bin", "variants", "prior_variance", "prior_variance_geometric", "prior_expected_absolute_effect",
     "prior_enrichment", "posterior_second_moment", "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low",
-    "posterior_enrichment_ci_high", "jackknife_blocks",
+    "posterior_enrichment_ci_high",
 )
 """``prior_by_length.tsv``: the learned prior by (trait, arm, class, length bin), read from the fitted model
 (``prior_moments``), as means over the bin's fitted records: the prior variance of a record's effect on its standardized
@@ -4375,7 +4365,7 @@ PRIOR_ENRICHMENT_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "prior_variance", "prior_enrichment", "prior_share", "posterior_second_moment",
     "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low", "posterior_enrichment_ci_high",
     "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment",
-    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high", "jackknife_blocks",
+    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high",
 )
 """``prior_enrichment.tsv``: per (trait, arm, class, and every structural record together), the mean prior variance of
 the standardized effect and its enrichment over SNVs, the class's share of the summed prior variance, the same three of
@@ -4412,8 +4402,7 @@ Commun 10:790, alpha about -0.38 across UK Biobank traits, negative selection ma
 FREQUENCY_ALPHA_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "frequency_bins", "prior_alpha", "posterior_alpha",
     "posterior_alpha_standard_error", "posterior_alpha_ci_low", "posterior_alpha_ci_high", "alpha_minus_snv",
-    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "jackknife_blocks",
-    "interpretation",
+    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "interpretation",
 )
 """``frequency_alpha.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, and every structural record
 together) alpha, the slope of log mean per-allele effect variance on log mean 2p(1 - p) across the row's shown
@@ -4461,11 +4450,10 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     )
 
 
-def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float, int]:
+def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
     """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the rows
-    (fewer where there are fewer rows), and the block count. The error is NaN where deleting a block leaves either set
-    empty."""
+    relative to their sum), and its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the
+    rows (fewer where there are fewer rows). The error is NaN where deleting a block leaves either set empty."""
     count = values.shape[0]
     blocks = min(blocks, count)
     block = jackknife_blocks(count, blocks)
@@ -4483,8 +4471,8 @@ def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, b
             (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
         )
     if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float(estimate), float("nan"), blocks
-    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2))), blocks
+        return float(estimate), float("nan")
+    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
 
 def _hidden_records(count: int) -> str:
@@ -4529,9 +4517,9 @@ def effect_summaries(
     until the hidden ones hold 0 or more than 20 (``suppressed_levels``); a hidden structural part hides its bins. So no
     mean over 1 to 20 records follows from the shown means and counts. Where every structural record together, or every
     shorter one, is 1 to 20 records, nothing relative to every fitted record is shown (the heritability enrichment and the
-    variant share would give back their count), and where the SNVs' part is hidden nothing is shown relative to them. A
-    bin's positive and negative counts are parts of its records with the zero means beside them, suppressed the same
-    way."""
+    variant share would give back their count, and the other side's share of a variance theirs). Where the SNVs' part is
+    hidden nothing is shown relative to them. A bin's positive and negative counts are parts of its records with the zero
+    means beside them, suppressed the same way."""
     structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
     structural_classes = sorted(set(classes[structural].tolist()))
     short_counts = Counter(classes[~structural].tolist())
@@ -4602,11 +4590,11 @@ def effect_summaries(
             lines["prior_by_length.tsv"].append((trait, arm, name, level, _hidden_records(int(member.sum())), *length_blanks))
             continue
         variance = prior.variance[member]
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
         lines["prior_by_length.tsv"].append((
             trait, arm, name, level, int(member.sum()), _number(variance.mean()), _number(np.exp(np.mean(np.log(variance)))),
             _number(prior.absolute_effect[member].mean()), _number(variance.mean() / prior_reference), _number(second[member].mean()),
-            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error), blocks,
+            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error),
         ))
     class_blanks = ("",) * (len(PRIOR_ENRICHMENT_COLUMNS) - PRIOR_ENRICHMENT_COLUMNS.index("prior_variance"))
     for name, member, hidden in summary_class_rows(classes, lengths):
@@ -4614,14 +4602,14 @@ def effect_summaries(
         if hidden:
             lines["prior_enrichment.tsv"].append((trait, arm, name, _hidden_records(members), *class_blanks))
             continue
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
-        share, share_error, _blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False)
-        heritability, heritability_error, blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan, blocks)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
+        share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
+        heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
         lines["prior_enrichment.tsv"].append((
             trait, arm, name, members, _number(prior.variance[member].mean()), _number(prior.variance[member].mean() / prior_reference),
-            _number(prior.variance[member].sum() / prior.variance.sum()), _number(second[member].mean()), _number(enrichment),
+            _number(prior.variance[member].sum() / prior.variance.sum()) if totals_shown else "", _number(second[member].mean()), _number(enrichment),
             _number(standard_error), *interval(enrichment, standard_error), _number(share), *interval(share, share_error),
-            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error), blocks,
+            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error),
         ))
     return lines
 
@@ -4737,7 +4725,7 @@ def frequency_dependence(
         lines["frequency_alpha.tsv"].append((
             trait, arm, name, members, len({level for level in bins[read].tolist()}), _number(learned), _number(whole), _number(error),
             _number(whole - quantile * error), _number(whole + quantile * error), _number(difference), _number(difference_error),
-            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), blocks, interpretation,
+            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), interpretation,
         ))
     return lines
 
@@ -4848,6 +4836,16 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
         "covariance_term": 2.0 * float(covariance[0, 1]),
         "structural_share": float(covariance[0, 0] + covariance[0, 1]) / total_variance if total_variance > 0.0 else float("nan"),
     }
+
+
+def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> list[tuple[Any, ...]]:
+    """One trait's ``genetic_variance.tsv`` lines, from its observed rows' ``folds`` and its ``decomposition``.
+    ``accuracy.tsv`` leaves out a fold it can read no metric on, so where a fold has 1 to 20 of the rows their count here
+    less the one there could be that fold's, and nothing is shown."""
+    count, per_fold = folds.shape[0], np.bincount(folds)
+    shown = _shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    text = str(count) if shown else _hidden_counts(count, False)[0]
+    return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
 
 
 @dataclass(frozen=True, slots=True)
@@ -5004,13 +5002,10 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     variance_lines: list[tuple[Any, ...]] = [GENETIC_VARIANCE_COLUMNS]
     for trait, trait_name in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
-        count = observed.shape[0]
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        variance_lines.extend(
-            (trait_name, reportable_count(count), quantity, f"{value:.6g}" if _shown(count, None) else "") for quantity, value in decomposition.items()
-        )
+        variance_lines.extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
     summaries: dict[str, list[tuple[Any, ...]]] = {
         "effects_by_class.tsv": [EFFECT_SUMMARY_COLUMNS], "effect_length_correlation.tsv": [LENGTH_CORRELATION_COLUMNS],
         "prior_by_length.tsv": [PRIOR_BY_LENGTH_COLUMNS], "prior_enrichment.tsv": [PRIOR_ENRICHMENT_COLUMNS],
@@ -5034,7 +5029,8 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     for name, lines in summaries.items():
         with (directory / name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, list(summaries))
+    passed, refused = _checked_exportable([directory / name for name in summaries])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable, "not_exportable": refused,
@@ -5430,7 +5426,8 @@ def partial_r2_tables(
     ``seed``, so resample r weights the same families in every trait, and the meta-analysis reads the traits'
     covariance from them (traits observed on overlapping people, or genetically correlated, are not independent), as the
     test of a difference between ancestry groups reads the groups'. A cell's counts are those of the folds its partial
-    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, so the two tables never differ by a dropped fold."""
+    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, and none where those folds are too few people to show
+    a value: the whole cell's count less accuracy.tsv's would be the dropped folds', which can be 1 to 20."""
     # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
     # the families), each in its fold's stratum.
     span = int(families.max(initial=0)) + 1
@@ -5459,11 +5456,15 @@ def partial_r2_tables(
             if (cell, level) in hidden:
                 read.append((cell, level, _hidden_counts(held.count, trait.binary, hidden[(cell, level)]), []))
                 continue
-            selected = _scored_folds(held, trait.targets, trait.binary) if _shown(held.count, cases) else []
+            if not _shown(held.count, cases):
+                read.append((cell, level, (reportable_count(held.count), _cases_text(held.count, cases)), []))
+                continue
+            selected = _scored_folds(held, trait.targets, trait.binary)
             used, used_cases = _evaluated_counts(selected, trait.targets, trait.binary)
-            shown = bool(selected) and _shown(used, used_cases)
-            counts = (reportable_count(used), _cases_text(used, used_cases)) if shown else (reportable_count(held.count), _cases_text(held.count, cases))
-            read.append((cell, level, counts, selected if shown else []))
+            if _shown(used, used_cases):
+                read.append((cell, level, (str(used), _cases_text(used, used_cases)), selected))
+            else:
+                read.append((cell, level, _hidden_counts(held.count, trait.binary), []))
         methods = []
         for method, values in trait.scores.items():
             if all(np.all(np.isfinite(values[rows])) for _cell, _level, _counts, selected in read for rows in selected):
@@ -5891,7 +5892,8 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     for file_name, lines in tables:
         with (directory / file_name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, [file_name for file_name, _lines in tables])
+    passed, refused = _checked_exportable([directory / file_name for file_name, _lines in tables])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable,
@@ -5917,12 +5919,15 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class ExportRule:
     """The columns the export check reads in one table (``check_exportable``): ``sizes``, the counts whose suppression
-    hides the row's ``values``; and ``partitions``, each a shown count with the counts of its parts, shown or suppressed
-    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20."""
+    hides the row's ``values``; ``partitions``, each a shown count with the counts of its parts, shown or suppressed
+    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20; and ``cell``,
+    the report cell and level whose participants every row counts in a table without those columns, the level empty where
+    the table does not name it."""
 
     sizes: tuple[str, ...] = ()
     values: tuple[str, ...] = ()
     partitions: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    cell: tuple[str, str] | None = None
 
 
 def export_rules() -> dict[str, ExportRule]:
@@ -5935,7 +5940,7 @@ def export_rules() -> dict[str, ExportRule]:
         "comparison.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_value")),
         "quarantined.tsv": ExportRule(),
         "uncertified.tsv": ExportRule(),
-        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel")),
+        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel"), cell=("fold", "")),
         "partial_r2.tsv": ExportRule(participants, PARTIAL_R2_COLUMNS[PARTIAL_R2_COLUMNS.index("partial_r2") :]),
         "paired_differences.tsv": ExportRule(participants, PAIRED_DIFFERENCE_COLUMNS[PAIRED_DIFFERENCE_COLUMNS.index("estimate") :]),
         "meta_analysis.tsv": ExportRule(),
@@ -5945,7 +5950,7 @@ def export_rules() -> dict[str, ExportRule]:
             ("variants",), EFFECT_SUMMARY_COLUMNS[EFFECT_SUMMARY_COLUMNS.index("expected_positive") :], (("variants", ("positive_mean", "negative_mean")),)
         ),
         "effect_length_correlation.tsv": ExportRule(("variants",), ("spearman_rho",)),
-        "genetic_variance.tsv": ExportRule(("n",), ("value",)),
+        "genetic_variance.tsv": ExportRule(("n",), ("value",), cell=("all", "all")),
         "prior_by_length.tsv": ExportRule(("variants",), PRIOR_BY_LENGTH_COLUMNS[PRIOR_BY_LENGTH_COLUMNS.index("prior_variance") :]),
         "prior_enrichment.tsv": ExportRule(("variants",), PRIOR_ENRICHMENT_COLUMNS[PRIOR_ENRICHMENT_COLUMNS.index("prior_variance") :]),
         "effect_by_frequency.tsv": ExportRule(("variants",), EFFECT_BY_FREQUENCY_COLUMNS[EFFECT_BY_FREQUENCY_COLUMNS.index("heterozygosity") :]),
@@ -5955,16 +5960,44 @@ def export_rules() -> dict[str, ExportRule]:
         # Its record counts are not participants', and every record in a value has 21 or more expected carriers.
         "locus_variance.tsv": ExportRule(),
         # benchmarks/bench_real/aou_compare.py's comparison of the arms and LDpred2 on the same held-out people.
-        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper")),
+        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper"), cell=("all", "all")),
     }
 
 
-def check_exportable(path: Path) -> None:
+def _shown_participants(row: Mapping[str, str]) -> tuple[int | None, int | None, int | None]:
+    """A row's (rows, cases, controls) as it shows them; None where it does not."""
+    count = int(row["n"]) if (row.get("n") or "").isdigit() else None
+    cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
+    return count, cases, None if count is None or cases is None else count - cases
+
+
+def _shown_by_cell(paths: Sequence[Path]) -> dict[tuple[str, int], dict[tuple[str, str], set[int]]]:
+    """Every participant count the tables of ``paths`` show, by trait and kind (``_shown_participants``' place) and then by
+    report cell and level. A table that counts no participants has none."""
+    shown: dict[tuple[str, int], dict[tuple[str, str], set[int]]] = {}
+    for path in paths:
+        rule = export_rules()[Path(path).name]
+        if "n" not in rule.sizes:
+            continue
+        for row in _read_table(path):
+            cell = rule.cell or (row.get("cell") or "", row.get("level") or "")
+            for kind, count in enumerate(_shown_participants(row)):
+                if count is not None:
+                    shown.setdefault((row["trait"], kind), {}).setdefault(cell, set()).add(count)
+    return shown
+
+
+def check_exportable(path: Path, beside: Sequence[Path] = ()) -> None:
     """Refuse a table no export rule names (``export_rules``), or one whose rule's counts show a count of 1 to 20, a
     value beside a suppressed count or beside a count of 0, a partition whose shown parts leave a rest of 1 to 20, or,
     in a table of cells, an all cell whose count (rows, a disease's cases or its controls) less one grouping's shown
     levels' is 1 to 20. Rows are compared within the rows that agree on every column but the cell, the counts and the
-    values (one trait's one arm and metric, say), as a reader would set them side by side."""
+    values (one trait's one arm and metric, say), as a reader would set them side by side.
+
+    A table that counts participants is read together with the tables ``beside`` it, which this check has passed. Two
+    counts of one cell can be those of different folds, so the table is refused where two counts shown for one cell differ
+    by 1 to 20, or where a trait's all cell less one grouping's levels, each at the largest count any of the tables
+    shows, is 1 to 20."""
     rule = export_rules().get(Path(path).name)
     if rule is None:
         raise ValueError(f"{path}: no export rule names this table, so nothing says which of its columns count.")
@@ -5993,6 +6026,20 @@ def check_exportable(path: Path) -> None:
                 shown = sum(int(row[member]) for member in members if (row.get(member) or "").isdigit())
                 if leaves(int(row[total]) - shown):
                     raise ValueError(f"{path}: the parts of {total} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+    for cells in _shown_by_cell((path, *beside)).values() if "n" in rule.sizes else ():
+        pairs = [pair for counts in cells.values() for pair in itertools.combinations(counts, 2)]
+        levels: dict[str, int] = {}
+        for grouping in {cell for cell, _level in cells} - {"all"}:
+            named = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
+            # A table that names no level counts one of the levels shown, or one the others hide.
+            unnamed = [count for count in cells.get((grouping, ""), ()) if count not in named]
+            pairs += itertools.product(unnamed, named)
+            levels[grouping] = sum(named) + sum(unnamed)
+        if any(leaves(abs(one - other)) for one, other in pairs):
+            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+        for grouping, shown in levels.items():
+            if any(leaves(total - shown) for total in cells.get(("all", "all"), ())):
+                raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     if not rows or not {"cell", "level", "n"} <= set(rows[0]):
         return
     key_columns = [column for column in rows[0] if column not in {"cell", "level", *rule.sizes, *parts, *rule.values}]
@@ -6000,34 +6047,28 @@ def check_exportable(path: Path) -> None:
     for row in rows:
         groups.setdefault(tuple(row[column] for column in key_columns), []).append(row)
 
-    def counted(row: dict[str, str]) -> tuple[int | None, int | None, int | None]:
-        # (rows, cases, controls) as the row shows them; None where it does not.
-        count = int(row["n"]) if row["n"].isdigit() else None
-        cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
-        return count, cases, None if count is None or cases is None else count - cases
-
     for members in groups.values():
         for whole in (row for row in members if row["cell"] == "all"):
             for grouping in {row["cell"] for row in members} - {"all"}:
-                levels = [counted(row) for row in members if row["cell"] == grouping]
-                for index, total in enumerate(counted(whole)):
+                levels = [_shown_participants(row) for row in members if row["cell"] == grouping]
+                for index, total in enumerate(_shown_participants(whole)):
                     if total is not None and leaves(total - sum(level[index] or 0 for level in levels)):
                         raise ValueError(f"{path}: the all cell less the {grouping} levels it shows leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
 
 
-def _checked_exportable(directory: Path, names: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """The tables of ``names`` in ``directory`` that the export check passes (``check_exportable``), and why it refuses
-    each of the others: a refused table stays in the step's directory and is never listed for export."""
-    passed: list[str] = []
+def _checked_exportable(paths: Sequence[Path]) -> tuple[list[Path], dict[str, str]]:
+    """The tables of ``paths`` that the export check passes (``check_exportable``), each beside those passed before it,
+    and by name why it refuses each of the others: a refused table stays in its step's directory and is never staged."""
+    passed: list[Path] = []
     refused: dict[str, str] = {}
-    for name in names:
+    for path in paths:
         try:
-            check_exportable(directory / name)
+            check_exportable(path, passed)
         except ValueError as error:
-            LOGGER.warning("workspace pipeline: %s is not exportable: %s", name, error)
-            refused[name] = str(error)
+            LOGGER.warning("workspace pipeline: %s is not exportable: %s", path.name, error)
+            refused[path.name] = str(error)
         else:
-            passed.append(name)
+            passed.append(path)
     return passed, refused
 
 
@@ -6036,15 +6077,18 @@ EXPORT_SOURCES = ("report", "effects")
 
 
 def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
-    exportable = {
-        name: run.output(step) / name
-        for step in EXPORT_SOURCES
-        for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
-    }
+    """The config's tables, copied out of the steps that list them. Every listed table is checked beside those before it,
+    in EXPORT_SOURCES' order, whether or not this config stages them: they may leave the workspace at different times and
+    are read together all the same."""
+    passed, refused = _checked_exportable([
+        run.output(step) / name for step in EXPORT_SOURCES for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
+    ])
+    exportable = {path.name: path for path in passed}
     for name in run.config.export:
+        if name in refused:
+            raise ValueError(refused[name])
         if name not in exportable:
             raise ValueError(f"{name!r} is not a report output; only {sorted(exportable)} can be staged.")
-        check_exportable(exportable[name])
         shutil.copy2(exportable[name], directory / name)
     return {"staged": list(run.config.export), "sent": "nothing: moving a staged file out of the workspace is the user's action"}
 
