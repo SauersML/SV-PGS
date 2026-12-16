@@ -65,6 +65,7 @@ from all_of_us.held_out import (
     write_baseline_scores,
 )
 from all_of_us.measurement import _group_code_moments, group_moments
+from all_of_us.mirror import push, restore
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
@@ -72,6 +73,7 @@ from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
+from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
@@ -87,6 +89,7 @@ from sv_pgs.output_tables import check_exportable, read_table
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
+from tests.directory_remote import DirectoryRemote
 from tests.oracles import fit_at_exponent, normal_law, recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
@@ -1162,9 +1165,6 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
     """A fan-out store job's tasks (store_shard) start on new disks from one mirror, each converts its chromosome and
     pushes it without completing the step; the next job, restored from the mirror, writes the store a single run writes
     and converts nothing again."""
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run = config.run_directory
@@ -1201,7 +1201,6 @@ def test_a_run_restored_from_a_base_mirror_makes_none_of_its_steps_again_and_pus
     driver finds the samples and store steps under its own keys and skips them, and its pushes send neither to its own
     mirror, which names the base instead."""
     from all_of_us.mirror import Base, push, restore
-    from tests.directory_remote import DirectoryRemote
 
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
@@ -1875,14 +1874,29 @@ def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, 
             WorkspaceConfig.from_mapping({**synthetic.raw, "fit_region": region})
 
 
+def _drawn_ldpred2(monkeypatch: pytest.MonkeyPatch, bindings: WorkspaceBindings) -> list[np.ndarray]:
+    """LDpred2 and the comparison on ``bindings``, each fit's effects drawn; the list holds the records every fit read."""
+    for module in (aou_ldpred2, aou_compare):
+        monkeypatch.setattr(module, "workspace_bindings", lambda: bindings)
+        monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
+    read: list[np.ndarray] = []
+
+    def posterior_effects(train, rows):
+        read.append(train.records.copy())
+        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
+
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
+    # A synthetic disease's held-out cases can be too few to show, which would leave LDpred2 unfitted: fit it anyway here.
+    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    return read
+
+
 def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_compares_ldpred2_on_its_people(
     fitting, monkeypatch, tmp_path: Path
 ) -> None:
     """The APOE run's shape: one disease with few cases (Alzheimer's: cases by their codes, controls 65 and over), a
     single split, both arms fitted on one window's records alone, every report table exportable, then LDpred2 on exactly
     the snv_indel arm's records and the arms and LDpred2 compared on the same held-out people."""
-    from benchmarks.bench_real import aou_compare, aou_ldpred2
-
     synthetic, client = fitting
     region = (22, 1500, 6500)
     raw = {
@@ -1913,19 +1927,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
         check_exportable(run / "export" / name)
 
     # LDpred2 reads exactly the snv_indel arm's records and scores exactly the model's held-out people.
-    monkeypatch.setattr(aou_ldpred2, "workspace_bindings", lambda: bindings)
-    monkeypatch.setattr(aou_compare, "workspace_bindings", lambda: bindings)
-    monkeypatch.setattr(aou_ldpred2, "detect_compute_budget", lambda: BUDGET)
-    monkeypatch.setattr(aou_compare, "detect_compute_budget", lambda: BUDGET)
-    read: list[np.ndarray] = []
-
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
-
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
-    # The synthetic disease's held-out cases are too few to show, which would leave LDpred2 unfitted: fit it anyway here.
-    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    read = _drawn_ldpred2(monkeypatch, bindings)
     scores_path = tmp_path / "ldpred2_held_out.npz"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(tmp_path / "ldpred2.jsonl"), "--scores", str(scores_path)]) == 0
     [records] = read
@@ -1952,7 +1954,6 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
 def test_report_cells_hide_the_levels_from_which_a_small_count_would_follow() -> None:
     """Each family of cells partitions the held-out rows, so a level's small count is hidden with the smallest others
     until the hidden ones hold at least MINIMUM_REPORTED_PARTICIPANTS rows, cases and controls."""
-
     # (ancestry, rows, cases) and (half, rows): every level's rows and cases are its first ones.
     ancestry = (("eur", 300, 40), ("afr", 100, 25), ("amr", 30, 10), ("eas", 25, 0))
     total = sum(rows for _level, rows, _cases in ancestry)
@@ -2011,10 +2012,6 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     """Two named windows on one store: the steps before the fit made once, each region's fit and later steps in its own
     directory on its window alone; the mirror carries each region's own steps and the shared ones once, and a fresh disk
     restored from it fits nothing again; LDpred2 and the comparison run region by region."""
-    from benchmarks.bench_real import aou_compare, aou_ldpred2
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = fitting
     windows = {"left": (21, 1, 4500), "right": (22, 2500, 9500)}
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
@@ -2064,17 +2061,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         assert (restored.run_directory / relative).read_bytes() == (run / relative).read_bytes()
 
     # LDpred2 region by region, each on its region's snv_indel records, then the comparison of each region's arms with it.
-    for module in (aou_ldpred2, aou_compare):
-        monkeypatch.setattr(module, "workspace_bindings", lambda: bindings)
-        monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
-    read: list[np.ndarray] = []
-
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
-
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
-    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
+    read = _drawn_ldpred2(monkeypatch, bindings)
     scores_path, ldpred2_path = tmp_path / "ldpred2_held_out.npz", tmp_path / "ldpred2.jsonl"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(ldpred2_path), "--scores", str(scores_path)]) == 0
     short = [np.flatnonzero(np.isfinite(recorder.fit_calls[len(ARMS) * position].log_variance_offset)) for position in range(len(windows))]
@@ -2161,9 +2148,6 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     """The expensive handoff: independent arm runs with one fit key, their mirrors merged by copying a whole arm,
     then restored to a fresh disk. Real artifact loading and prediction take the result through effects and report,
     including a reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
-    from all_of_us.mirror import push, restore
-    from tests.directory_remote import DirectoryRemote
-
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
                                            "calibration_fraction": 0.25 if likelihood == "bernoulli" else 0.0})
@@ -2313,7 +2297,6 @@ def test_arm_runs_score_their_own_arm_and_either_finishes_the_run_with_one_run_s
     the store or any restart unit. Every report, effects, score and export file is bitwise the one a run holding both arms' models makes
     today (both arms scored in one job), and the arms' parts survive a new disk without being made again."""
     from all_of_us.mirror import adopt, push, restore
-    from tests.directory_remote import DirectoryRemote
 
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "disease_likelihood": likelihood, "cross_fit": cross_fit,
