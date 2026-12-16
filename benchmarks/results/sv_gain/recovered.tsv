@@ -1,0 +1,724 @@
+scenario	heritability	trained	people	method	variants	group	value	svs	recovered	se
+sv_10_often	0.05	EUR	10000	full	all	all	all	127	0.69207	0.056464
+sv_10_often	0.05	EUR	10000	full	all	kind	deletion	74	0.59033	0.097605
+sv_10_often	0.05	EUR	10000	full	all	kind	insertion	43	0.76197	0.080068
+sv_10_often	0.05	EUR	10000	full	all	kind	duplication	10	0.85625	0.078856
+sv_10_often	0.05	EUR	10000	full	all	r2_from_snps	below 0.2	29	0.40027	0.1843
+sv_10_often	0.05	EUR	10000	full	all	r2_from_snps	0.2 to 0.5	36	0.62153	0.072104
+sv_10_often	0.05	EUR	10000	full	all	r2_from_snps	0.5 to 0.8	23	0.81739	0.053453
+sv_10_often	0.05	EUR	10000	full	all	r2_from_snps	0.8 and above	39	0.91831	0.022834
+sv_10_often	0.05	EUR	10000	full	all	minor_allele_frequency	below 0.01	81	0.5593	0.071419
+sv_10_often	0.05	EUR	10000	full	all	minor_allele_frequency	0.01 to 0.05	21	0.66982	0.10113
+sv_10_often	0.05	EUR	10000	full	all	minor_allele_frequency	0.05 and above	25	0.93359	0.009748
+sv_10_often	0.05	EUR	10000	full	all	strength	below 1	37	0.10693	0.067151
+sv_10_often	0.05	EUR	10000	full	all	strength	1 to 3	15	-0.0065738	0.035338
+sv_10_often	0.05	EUR	10000	full	all	strength	3 to 10	29	0.3452	0.07458
+sv_10_often	0.05	EUR	10000	full	all	strength	10 to 30	31	0.71336	0.07324
+sv_10_often	0.05	EUR	10000	full	all	strength	30 to 100	11	0.91731	0.081654
+sv_10_often	0.05	EUR	10000	full	all	strength	100 and above	4	0.93776	0.024592
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps	below 1	57	0.14424	0.064777
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps	1 to 3	19	0.36627	0.12499
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps	3 to 10	36	0.56385	0.088122
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps	10 to 30	14	0.83042	0.076769
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps	30 to 100	1	0.92203	
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	below 1, 0.8 and above	8	-0.40258	0.29409
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	below 1, 0.2 to 0.5	14	0.21963	0.17086
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	below 1, below 0.2	12	0.017452	0.075895
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.85626	0.20327
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	-0.0048758	0.086235
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	3	0.016501	0.17981
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	1 to 3, 0.8 and above	5	-0.064607	0.56205
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	1 to 3, below 0.2	4	-0.014203	0.03129
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	3 to 10, 0.2 to 0.5	9	0.40697	0.11825
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	3 to 10, 0.8 and above	5	-0.039967	0.28963
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	3 to 10, below 0.2	7	0.25582	0.16587
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	3 to 10, 0.5 to 0.8	8	0.43411	0.23219
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	6	0.96949	0.077086
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	10 to 30, below 0.2	6	0.55017	0.27837
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	10	0.71981	0.076353
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	10 to 30, 0.8 and above	9	0.82222	0.11916
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	30 to 100, 0.8 and above	8	0.96644	0.076379
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.88328	0.12447
+sv_10_often	0.05	EUR	10000	full	all	strength, r2_from_snps	100 and above, 0.8 and above	4	0.93776	0.024592
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	16	0.22367	0.14185
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, below 0.2	12	0.017452	0.075895
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	23	0.20691	0.15384
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.11902	0.12855
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	4	-0.014203	0.03129
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	2	-0.014546	0.09545
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	10	0.27766	0.10861
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	6	0.17305	0.030357
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	12	0.42723	0.11284
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	8	0.94034	0.1067
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.68896	0.36966
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	7	0.89377	0.16286
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	6	0.81585	0.099318
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	6	0.96126	0.051046
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	3	0.88328	0.12447
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.96367	0.011155
+sv_10_often	0.05	EUR	10000	full	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.92203	
+sv_10_often	0.05	EUR	10000	full	without SVs	all	all	133	0.094703	0.021566
+sv_10_often	0.05	EUR	10000	full	without SVs	kind	deletion	80	0.082538	0.039318
+sv_10_often	0.05	EUR	10000	full	without SVs	kind	insertion	42	0.099642	0.016784
+sv_10_often	0.05	EUR	10000	full	without SVs	kind	duplication	11	0.14809	0.10166
+sv_10_often	0.05	EUR	10000	full	without SVs	r2_from_snps	below 0.2	28	0.099318	0.025624
+sv_10_often	0.05	EUR	10000	full	without SVs	r2_from_snps	0.2 to 0.5	39	0.10638	0.027462
+sv_10_often	0.05	EUR	10000	full	without SVs	r2_from_snps	0.5 to 0.8	23	0.0070771	0.10137
+sv_10_often	0.05	EUR	10000	full	without SVs	r2_from_snps	0.8 and above	43	0.1324	0.01707
+sv_10_often	0.05	EUR	10000	full	without SVs	minor_allele_frequency	below 0.01	84	0.078209	0.0367
+sv_10_often	0.05	EUR	10000	full	without SVs	minor_allele_frequency	0.01 to 0.05	21	0.081963	0.03255
+sv_10_often	0.05	EUR	10000	full	without SVs	minor_allele_frequency	0.05 and above	28	0.12887	0.010439
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	below 1	35	0.11917	0.088876
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	1 to 3	15	0.029909	0.064918
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	3 to 10	31	0.094457	0.061891
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	10 to 30	34	0.079978	0.022689
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	30 to 100	13	0.11107	0.030714
+sv_10_often	0.05	EUR	10000	full	without SVs	strength	100 and above	5	0.11992	0.0078137
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps	below 1	56	0.1297	0.073605
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps	1 to 3	23	0.0931	0.053917
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps	3 to 10	38	0.098813	0.055316
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps	10 to 30	15	0.083069	0.018999
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps	30 to 100	1	0.11627	
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	below 1, 0.8 and above	8	-0.49372	0.47286
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	14	0.11992	0.10022
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	below 1, below 0.2	10	0.1044	0.15199
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.77904	0.18082
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	-0.077516	0.1174
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	2	0.24555	0.07158
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.8 and above	5	-0.21127	0.85871
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	1 to 3, below 0.2	5	0.024877	0.078914
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.2 to 0.5	11	0.17727	0.062463
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	5	-0.11378	0.27957
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	3 to 10, below 0.2	7	0.14883	0.030484
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.5 to 0.8	8	-0.17238	0.27216
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	6	-0.0047334	0.12618
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	10 to 30, below 0.2	6	0.082455	0.035321
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	11	0.094598	0.025145
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	11	0.1472	0.052716
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.2 to 0.5	1	0.0063673	
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.8 and above	9	0.18063	0.051523
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.092885	0.06558
+sv_10_often	0.05	EUR	10000	full	without SVs	strength, r2_from_snps	100 and above, 0.8 and above	5	0.11992	0.0078137
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	16	0.16262	0.079367
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, below 0.2	10	0.1044	0.15199
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	24	0.14707	0.1923
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.045717	0.14319
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	5	0.024877	0.078914
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	3	0.17222	0.1149
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	10	0.14094	0.019342
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	6	0.073237	0.11048
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	13	0.13679	0.056212
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	8	-0.099845	0.24023
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.055149	0.027971
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	9	0.11368	0.041394
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	7	0.079736	0.02198
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	7	0.19034	0.06105
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	3	0.092885	0.06558
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.11266	0.019218
+sv_10_often	0.05	EUR	10000	full	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.11627	
+sv_10_often	0.05	EUR	10000	one_density	all	all	all	127	0.60757	0.05266
+sv_10_often	0.05	EUR	10000	one_density	all	kind	deletion	74	0.437	0.056396
+sv_10_often	0.05	EUR	10000	one_density	all	kind	insertion	43	0.72972	0.098971
+sv_10_often	0.05	EUR	10000	one_density	all	kind	duplication	10	0.84966	0.074946
+sv_10_often	0.05	EUR	10000	one_density	all	r2_from_snps	below 0.2	29	0.30099	0.13929
+sv_10_often	0.05	EUR	10000	one_density	all	r2_from_snps	0.2 to 0.5	36	0.47698	0.086476
+sv_10_often	0.05	EUR	10000	one_density	all	r2_from_snps	0.5 to 0.8	23	0.72203	0.0891
+sv_10_often	0.05	EUR	10000	one_density	all	r2_from_snps	0.8 and above	39	0.91961	0.022299
+sv_10_often	0.05	EUR	10000	one_density	all	minor_allele_frequency	below 0.01	81	0.48637	0.071937
+sv_10_often	0.05	EUR	10000	one_density	all	minor_allele_frequency	0.01 to 0.05	21	0.39652	0.16447
+sv_10_often	0.05	EUR	10000	one_density	all	minor_allele_frequency	0.05 and above	25	0.93247	0.0099255
+sv_10_often	0.05	EUR	10000	one_density	all	strength	below 1	37	0.071794	0.044513
+sv_10_often	0.05	EUR	10000	one_density	all	strength	1 to 3	15	-0.0077058	0.035388
+sv_10_often	0.05	EUR	10000	one_density	all	strength	3 to 10	29	0.20054	0.057746
+sv_10_often	0.05	EUR	10000	one_density	all	strength	10 to 30	31	0.59353	0.053496
+sv_10_often	0.05	EUR	10000	one_density	all	strength	30 to 100	11	0.88361	0.11416
+sv_10_often	0.05	EUR	10000	one_density	all	strength	100 and above	4	0.94148	0.021299
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps	below 1	57	0.11464	0.043862
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps	1 to 3	19	0.3511	0.11595
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps	3 to 10	36	0.46415	0.081096
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps	10 to 30	14	0.71767	0.09961
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps	30 to 100	1	0.92791	
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	below 1, 0.8 and above	8	-0.40252	0.29404
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	below 1, 0.2 to 0.5	14	0.12709	0.082786
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	below 1, below 0.2	12	0.015191	0.076074
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.85628	0.20324
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	-0.0043396	0.086213
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	3	0.015474	0.17835
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.8 and above	5	-0.086365	0.61619
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	1 to 3, below 0.2	4	-0.014196	0.031281
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.2 to 0.5	9	0.19312	0.064196
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.8 and above	5	-0.13343	0.29306
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	3 to 10, below 0.2	7	0.12573	0.05063
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.5 to 0.8	8	0.40048	0.25659
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	6	0.78736	0.22048
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	10 to 30, below 0.2	6	0.45242	0.19177
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	10	0.59322	0.091516
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.8 and above	9	0.82446	0.1207
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	30 to 100, 0.8 and above	8	0.96497	0.073643
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.82725	0.18047
+sv_10_often	0.05	EUR	10000	one_density	all	strength, r2_from_snps	100 and above, 0.8 and above	4	0.94148	0.021299
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	16	0.16167	0.086159
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, below 0.2	12	0.015191	0.076074
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	23	0.1706	0.15042
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.11948	0.12848
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	4	-0.014196	0.031281
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	2	-0.014546	0.09545
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	10	0.19821	0.071707
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	6	0.11606	0.063484
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	12	0.2992	0.10452
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	8	0.79145	0.20852
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.53427	0.26585
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	7	0.90202	0.1648
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	6	0.64801	0.14506
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	6	0.95608	0.047357
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	3	0.82725	0.18047
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.96364	0.011195
+sv_10_often	0.05	EUR	10000	one_density	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.92791	
+sv_10_often	0.05	EUR	10000	one_density	without SVs	all	all	127	0.090424	0.023483
+sv_10_often	0.05	EUR	10000	one_density	without SVs	kind	deletion	74	0.083125	0.04594
+sv_10_often	0.05	EUR	10000	one_density	without SVs	kind	insertion	43	0.091073	0.016312
+sv_10_often	0.05	EUR	10000	one_density	without SVs	kind	duplication	10	0.13142	0.092539
+sv_10_often	0.05	EUR	10000	one_density	without SVs	r2_from_snps	below 0.2	29	0.088084	0.02432
+sv_10_often	0.05	EUR	10000	one_density	without SVs	r2_from_snps	0.2 to 0.5	36	0.11578	0.02792
+sv_10_often	0.05	EUR	10000	one_density	without SVs	r2_from_snps	0.5 to 0.8	23	0.0069611	0.10136
+sv_10_often	0.05	EUR	10000	one_density	without SVs	r2_from_snps	0.8 and above	39	0.11978	0.010165
+sv_10_often	0.05	EUR	10000	one_density	without SVs	minor_allele_frequency	below 0.01	81	0.073553	0.039469
+sv_10_often	0.05	EUR	10000	one_density	without SVs	minor_allele_frequency	0.01 to 0.05	21	0.082078	0.032561
+sv_10_often	0.05	EUR	10000	one_density	without SVs	minor_allele_frequency	0.05 and above	25	0.12414	0.010202
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	below 1	37	0.11812	0.084019
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	1 to 3	15	-0.040597	0.03363
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	3 to 10	29	0.082818	0.060534
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	10 to 30	31	0.079279	0.02355
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	30 to 100	11	0.11868	0.039997
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength	100 and above	4	0.11599	0.0045801
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps	below 1	57	0.081494	0.051739
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps	1 to 3	19	0.041489	0.036951
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps	3 to 10	36	0.09261	0.058
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps	10 to 30	14	0.089064	0.020201
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps	30 to 100	1	0.11627	
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.8 and above	8	-0.5222	0.45932
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	14	0.12057	0.10012
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	below 1, below 0.2	12	0.10942	0.13627
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.66493	0.07619
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	-0.077483	0.11737
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	3	0.021605	0.18695
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.8 and above	5	-0.23348	0.83905
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, below 0.2	4	-0.051875	0.032981
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.2 to 0.5	9	0.1758	0.066645
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	5	-0.11377	0.27958
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, below 0.2	7	0.12055	0.047148
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.5 to 0.8	8	-0.17238	0.27216
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	6	-0.0044438	0.12624
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, below 0.2	6	0.082455	0.035321
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	10	0.098277	0.026435
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	9	0.11552	0.040684
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, 0.8 and above	8	0.15592	0.057295
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.092885	0.06558
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength, r2_from_snps	100 and above, 0.8 and above	4	0.11599	0.0045801
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	16	0.16305	0.079272
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, below 0.2	12	0.10942	0.13627
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	23	-0.0095112	0.12215
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.029328	0.13254
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	4	-0.051875	0.032981
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	2	-0.04081	0.071595
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	10	0.12397	0.026218
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	6	0.073237	0.11048
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	12	0.15405	0.055603
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	8	-0.099608	0.2403
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.055149	0.027971
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	7	0.095715	0.043276
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	6	0.093398	0.018938
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	6	0.16612	0.068112
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	3	0.092885	0.06558
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.11266	0.019218
+sv_10_often	0.05	EUR	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.11627	
+sv_10_often	0.05	EUR	10000	oracle	all	all	all	93	0.81273	0.027293
+sv_10_often	0.05	EUR	10000	oracle	all	kind	deletion	51	0.72833	0.056485
+sv_10_often	0.05	EUR	10000	oracle	all	kind	insertion	33	0.84799	0.056123
+sv_10_often	0.05	EUR	10000	oracle	all	kind	duplication	9	0.98813	0.04623
+sv_10_often	0.05	EUR	10000	oracle	all	r2_from_snps	below 0.2	20	0.66397	0.15485
+sv_10_often	0.05	EUR	10000	oracle	all	r2_from_snps	0.2 to 0.5	23	0.70937	0.086987
+sv_10_often	0.05	EUR	10000	oracle	all	r2_from_snps	0.5 to 0.8	17	0.87817	0.085311
+sv_10_often	0.05	EUR	10000	oracle	all	r2_from_snps	0.8 and above	33	0.9491	0.025498
+sv_10_often	0.05	EUR	10000	oracle	all	minor_allele_frequency	below 0.01	54	0.66187	0.060262
+sv_10_often	0.05	EUR	10000	oracle	all	minor_allele_frequency	0.01 to 0.05	17	0.86274	0.079303
+sv_10_often	0.05	EUR	10000	oracle	all	minor_allele_frequency	0.05 and above	22	0.9701	0.040194
+sv_10_often	0.05	EUR	10000	oracle	all	strength	below 1	26	0.1191	0.080775
+sv_10_often	0.05	EUR	10000	oracle	all	strength	1 to 3	13	0.13742	0.057514
+sv_10_often	0.05	EUR	10000	oracle	all	strength	3 to 10	20	0.60326	0.1078
+sv_10_often	0.05	EUR	10000	oracle	all	strength	10 to 30	23	0.8523	0.0531
+sv_10_often	0.05	EUR	10000	oracle	all	strength	30 to 100	8	0.91933	0.1002
+sv_10_often	0.05	EUR	10000	oracle	all	strength	100 and above	3	0.93047	0.032714
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps	below 1	45	0.32585	0.046736
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps	1 to 3	15	0.66936	0.12302
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps	3 to 10	23	0.7568	0.078251
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps	10 to 30	9	0.87961	0.028443
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps	30 to 100	1	0.91524	
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	below 1, 0.8 and above	6	0.0697	0.35036
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	below 1, 0.2 to 0.5	11	0.2833	0.29491
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	below 1, below 0.2	6	-0.11226	0.03499
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.85463	0.221
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	0.55239	0.32934
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	2	0.15015	0.050897
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	1 to 3, 0.8 and above	4	0.0028605	0.48121
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	1 to 3, below 0.2	4	0.077402	0.070963
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	3 to 10, 0.2 to 0.5	5	0.63396	0.2228
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	3 to 10, 0.8 and above	5	0.10999	0.25373
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	3 to 10, below 0.2	5	0.53966	0.13833
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	3 to 10, 0.5 to 0.8	5	0.76736	0.35024
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	4	1.028	0.074281
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	10 to 30, below 0.2	5	0.81257	0.14981
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	5	0.76854	0.088105
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	10 to 30, 0.8 and above	9	1.0941	0.074892
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	30 to 100, 0.8 and above	6	1.0317	0.054876
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	30 to 100, 0.5 to 0.8	2	0.83065	0.16408
+sv_10_often	0.05	EUR	10000	oracle	all	strength, r2_from_snps	100 and above, 0.8 and above	3	0.93047	0.032714
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	13	0.22676	0.1336
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	below 1, below 0.2	6	-0.11226	0.03499
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	20	0.51746	0.11461
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.59587	0.29118
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	4	0.077402	0.070963
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	1	0.63853	
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	7	0.54091	0.098282
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	4	0.60586	0.24819
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	6	0.62404	0.19572
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	5	1.0302	0.061036
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.91884	0.057974
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	6	1.0943	0.072835
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	3	0.8178	0.034866
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	5	1.0326	0.041806
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	2	0.83065	0.16408
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	1	0.96699	
+sv_10_often	0.05	EUR	10000	oracle	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.91524	
+sv_10_often	0.05	EUR	10000	oracle	without SVs	all	all	93	0.065397	0.033082
+sv_10_often	0.05	EUR	10000	oracle	without SVs	kind	deletion	51	0.041871	0.074007
+sv_10_often	0.05	EUR	10000	oracle	without SVs	kind	insertion	33	0.082717	0.020222
+sv_10_often	0.05	EUR	10000	oracle	without SVs	kind	duplication	9	0.065366	0.021908
+sv_10_often	0.05	EUR	10000	oracle	without SVs	r2_from_snps	below 0.2	20	0.086137	0.028913
+sv_10_often	0.05	EUR	10000	oracle	without SVs	r2_from_snps	0.2 to 0.5	23	0.061277	0.027368
+sv_10_often	0.05	EUR	10000	oracle	without SVs	r2_from_snps	0.5 to 0.8	17	-0.032339	0.16058
+sv_10_often	0.05	EUR	10000	oracle	without SVs	r2_from_snps	0.8 and above	33	0.10088	0.015905
+sv_10_often	0.05	EUR	10000	oracle	without SVs	minor_allele_frequency	below 0.01	54	0.020896	0.051058
+sv_10_often	0.05	EUR	10000	oracle	without SVs	minor_allele_frequency	0.01 to 0.05	17	0.086785	0.053287
+sv_10_often	0.05	EUR	10000	oracle	without SVs	minor_allele_frequency	0.05 and above	22	0.10936	0.0099556
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	below 1	26	0.080603	0.085978
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	1 to 3	13	-0.036008	0.035155
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	3 to 10	20	0.010472	0.07364
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	10 to 30	23	0.05267	0.032851
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	30 to 100	8	0.10333	0.060702
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength	100 and above	3	0.10996	0.012237
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps	below 1	45	0.03268	0.036114
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps	1 to 3	15	0.024629	0.0405
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps	3 to 10	23	0.037787	0.087807
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps	10 to 30	9	0.08212	0.031017
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps	30 to 100	1	0.10412	
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	below 1, 0.8 and above	6	-0.55173	0.5811
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	11	0.24974	0.054234
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	below 1, below 0.2	6	-0.10571	0.12103
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	below 1, 0.5 to 0.8	3	0.62331	0.27166
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	3	-0.058934	0.10269
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	2	0.22709	0.084375
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	1 to 3, 0.8 and above	4	-0.23923	0.81783
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	1 to 3, below 0.2	4	-0.068152	0.034462
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	3 to 10, 0.2 to 0.5	5	0.073524	0.041106
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	5	-0.19683	0.31018
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	3 to 10, below 0.2	5	0.16165	0.04045
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	3 to 10, 0.5 to 0.8	5	-0.39964	0.14957
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	4	-0.022527	0.23208
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	10 to 30, below 0.2	5	0.076416	0.037093
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	5	0.045416	0.033479
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	9	0.09465	0.045451
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	30 to 100, 0.8 and above	6	0.10111	0.058179
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	30 to 100, 0.5 to 0.8	2	0.10508	0.11058
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength, r2_from_snps	100 and above, 0.8 and above	3	0.10996	0.012237
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	13	0.24012	0.050852
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	below 1, below 0.2	6	-0.10571	0.12103
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	20	-0.067072	0.12912
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	6	0.039221	0.12226
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	4	-0.068152	0.034462
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	1	-0.019229	
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	7	0.15579	0.026959
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	4	0.048491	0.21254
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	6	0.028566	0.044399
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	5	-0.22245	0.39811
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	3	0.048792	0.015255
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	6	0.077102	0.040726
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	3	0.076604	0.033737
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	5	0.11108	0.059023
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	2	0.10508	0.11058
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	1	0.12078	
+sv_10_often	0.05	EUR	10000	oracle	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.8 and above	1	0.10412	
+sv_10	0.05	all	10000	full	all	all	all	7	1.0358	0.33916
+sv_10	0.05	all	10000	full	all	kind	deletion	4	0.79297	0.29141
+sv_10	0.05	all	10000	full	all	kind	insertion	3	1.066	0.27153
+sv_10	0.05	all	10000	full	all	r2_from_snps	0.2 to 0.5	3	0.81092	0.29769
+sv_10	0.05	all	10000	full	all	r2_from_snps	0.5 to 0.8	3	1.0701	0.23274
+sv_10	0.05	all	10000	full	all	r2_from_snps	0.8 and above	1	0.10633	
+sv_10	0.05	all	10000	full	all	minor_allele_frequency	below 0.01	5	0.78878	0.099448
+sv_10	0.05	all	10000	full	all	minor_allele_frequency	0.05 and above	2	1.0782	0.48984
+sv_10	0.05	all	10000	full	all	strength	below 1	1	0.089574	
+sv_10	0.05	all	10000	full	all	strength	1 to 3	2	0.26271	
+sv_10	0.05	all	10000	full	all	strength	3 to 10	1	0.10633	
+sv_10	0.05	all	10000	full	all	strength	10 to 30	2	0.83806	0.042415
+sv_10	0.05	all	10000	full	all	strength	100 and above	1	1.086	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps	below 1	4	0.18767	0.078692
+sv_10	0.05	all	10000	full	all	strength_beyond_snps	3 to 10	1	0.7758	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps	10 to 30	1	0.86063	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps	30 to 100	1	1.086	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	below 1, 0.2 to 0.5	1	0.089574	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	1	0.25015	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	1	0.28343	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	3 to 10, 0.8 and above	1	0.10633	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	1	0.7758	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.86063	
+sv_10	0.05	all	10000	full	all	strength, r2_from_snps	100 and above, 0.5 to 0.8	1	1.086	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	2	0.21147	0.080288
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	1	0.28343	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	1	0.10633	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	1	0.7758	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.86063	
+sv_10	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	1	1.086	
+sv_10	0.05	all	10000	full	without SVs	all	all	7	0.051806	0.030027
+sv_10	0.05	all	10000	full	without SVs	kind	deletion	4	0.046091	0.11691
+sv_10	0.05	all	10000	full	without SVs	kind	insertion	3	0.052516	0.0665
+sv_10	0.05	all	10000	full	without SVs	r2_from_snps	0.2 to 0.5	3	0.037727	0.10944
+sv_10	0.05	all	10000	full	without SVs	r2_from_snps	0.5 to 0.8	3	0.053074	0.063416
+sv_10	0.05	all	10000	full	without SVs	r2_from_snps	0.8 and above	1	0.10758	
+sv_10	0.05	all	10000	full	without SVs	minor_allele_frequency	below 0.01	5	0.01681	0.031429
+sv_10	0.05	all	10000	full	without SVs	minor_allele_frequency	0.05 and above	2	0.057808	0.025087
+sv_10	0.05	all	10000	full	without SVs	strength	below 1	1	-0.7061	
+sv_10	0.05	all	10000	full	without SVs	strength	1 to 3	2	0.25883	
+sv_10	0.05	all	10000	full	without SVs	strength	3 to 10	1	0.10758	
+sv_10	0.05	all	10000	full	without SVs	strength	10 to 30	2	0.0094491	0.056668
+sv_10	0.05	all	10000	full	without SVs	strength	100 and above	1	0.057407	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps	below 1	4	0.10254	0.15915
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps	3 to 10	1	-0.07373	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps	10 to 30	1	0.039606	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps	30 to 100	1	0.057407	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	1	-0.7061	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	1	0.24389	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	1	0.28348	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	1	0.10758	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	1	-0.07373	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.039606	
+sv_10	0.05	all	10000	full	without SVs	strength, r2_from_snps	100 and above, 0.5 to 0.8	1	0.057407	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	2	0.015069	0.47499
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	1	0.28348	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	1	0.10758	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	1	-0.07373	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.039606	
+sv_10	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	1	0.057407	
+sv_10	0.05	all	10000	one_density	all	all	all	8	0.97895	0.31453
+sv_10	0.05	all	10000	one_density	all	kind	deletion	4	0.26331	0.00033156
+sv_10	0.05	all	10000	one_density	all	kind	insertion	4	1.068	0.30506
+sv_10	0.05	all	10000	one_density	all	r2_from_snps	0.2 to 0.5	3	0.2626	0.0066113
+sv_10	0.05	all	10000	one_density	all	r2_from_snps	0.5 to 0.8	3	1.0721	0.23411
+sv_10	0.05	all	10000	one_density	all	r2_from_snps	0.8 and above	2	0.10254	
+sv_10	0.05	all	10000	one_density	all	minor_allele_frequency	below 0.01	6	0.38855	0.25286
+sv_10	0.05	all	10000	one_density	all	minor_allele_frequency	0.05 and above	2	1.0802	0.49278
+sv_10	0.05	all	10000	one_density	all	strength	below 1	1	0.034187	
+sv_10	0.05	all	10000	one_density	all	strength	1 to 3	2	0.26271	
+sv_10	0.05	all	10000	one_density	all	strength	3 to 10	1	0.10254	
+sv_10	0.05	all	10000	one_density	all	strength	10 to 30	3	0.40308	0.30371
+sv_10	0.05	all	10000	one_density	all	strength	100 and above	1	1.0881	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps	below 1	5	0.18048	0.089685
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps	3 to 10	1	0.7758	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps	10 to 30	1	0.26795	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps	30 to 100	1	1.0881	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	below 1, 0.2 to 0.5	1	0.034187	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	1	0.25015	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	1	0.28343	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.8 and above	1	0.10254	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	1	0.7758	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.26795	
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.8 and above	1		
+sv_10	0.05	all	10000	one_density	all	strength, r2_from_snps	100 and above, 0.5 to 0.8	1	1.0881	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	2	0.19813	0.10798
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	1	0.28343	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	2	0.10254	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	1	0.7758	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.26795	
+sv_10	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	1	1.0881	
+sv_10	0.05	all	10000	one_density	without SVs	all	all	8	0.051721	0.033088
+sv_10	0.05	all	10000	one_density	without SVs	kind	deletion	4	0.046091	0.11691
+sv_10	0.05	all	10000	one_density	without SVs	kind	insertion	4	0.052422	0.075648
+sv_10	0.05	all	10000	one_density	without SVs	r2_from_snps	0.2 to 0.5	3	0.037727	0.10944
+sv_10	0.05	all	10000	one_density	without SVs	r2_from_snps	0.5 to 0.8	3	0.053074	0.063416
+sv_10	0.05	all	10000	one_density	without SVs	r2_from_snps	0.8 and above	2	0.095217	
+sv_10	0.05	all	10000	one_density	without SVs	minor_allele_frequency	below 0.01	6	0.01681	0.033374
+sv_10	0.05	all	10000	one_density	without SVs	minor_allele_frequency	0.05 and above	2	0.057709	0.018905
+sv_10	0.05	all	10000	one_density	without SVs	strength	below 1	1	-0.7061	
+sv_10	0.05	all	10000	one_density	without SVs	strength	1 to 3	2	0.25883	
+sv_10	0.05	all	10000	one_density	without SVs	strength	3 to 10	1	0.095217	
+sv_10	0.05	all	10000	one_density	without SVs	strength	10 to 30	3	0.0094491	0.067779
+sv_10	0.05	all	10000	one_density	without SVs	strength	100 and above	1	0.057407	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps	below 1	5	0.098041	0.17381
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps	3 to 10	1	-0.07373	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps	10 to 30	1	0.039606	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps	30 to 100	1	0.057407	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	1	-0.7061	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	1	0.24389	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	1	0.28348	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	1	0.095217	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	1	-0.07373	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.039606	
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	1		
+sv_10	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	100 and above, 0.5 to 0.8	1	0.057407	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	2	0.015069	0.47499
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	1	0.28348	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	2	0.095217	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	1	-0.07373	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	1	0.039606	
+sv_10	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	1	0.057407	
+sv_10_often	0.05	all	10000	full	all	all	all	337	0.70287	0.048274
+sv_10_often	0.05	all	10000	full	all	kind	deletion	195	0.63704	0.061406
+sv_10_often	0.05	all	10000	full	all	kind	duplication	35	0.8089	0.10052
+sv_10_often	0.05	all	10000	full	all	kind	insertion	107	0.80744	0.085088
+sv_10_often	0.05	all	10000	full	all	r2_from_snps	below 0.2	66	0.51741	0.12759
+sv_10_often	0.05	all	10000	full	all	r2_from_snps	0.2 to 0.5	99	0.63286	0.083832
+sv_10_often	0.05	all	10000	full	all	r2_from_snps	0.5 to 0.8	58	0.94464	0.07693
+sv_10_often	0.05	all	10000	full	all	r2_from_snps	0.8 and above	114	0.8132	0.049971
+sv_10_often	0.05	all	10000	full	all	minor_allele_frequency	below 0.01	230	0.54912	0.071668
+sv_10_often	0.05	all	10000	full	all	minor_allele_frequency	0.01 to 0.05	67	0.81316	0.05889
+sv_10_often	0.05	all	10000	full	all	minor_allele_frequency	0.05 and above	40	0.99798	0.03595
+sv_10_often	0.05	all	10000	full	all	strength	below 1	112	0.050842	0.024646
+sv_10_often	0.05	all	10000	full	all	strength	1 to 3	41	0.081596	0.02246
+sv_10_often	0.05	all	10000	full	all	strength	3 to 10	93	0.26074	0.060673
+sv_10_often	0.05	all	10000	full	all	strength	10 to 30	47	0.64307	0.098297
+sv_10_often	0.05	all	10000	full	all	strength	30 to 100	36	0.98462	0.051352
+sv_10_often	0.05	all	10000	full	all	strength	100 and above	8	1.0308	0.045394
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps	below 1	176	0.16297	0.030443
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps	1 to 3	56	0.23974	0.059049
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps	3 to 10	73	0.47162	0.079873
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps	10 to 30	26	0.87619	0.059939
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps	30 to 100	6	1.0186	0.062809
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	below 1, 0.8 and above	22	0.15312	0.074517
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	below 1, below 0.2	28	0.0074316	0.030773
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	below 1, 0.2 to 0.5	35	0.069504	0.038769
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	below 1, 0.5 to 0.8	27	0.13678	0.058054
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, 0.8 and above	17	0.059409	0.063801
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	14	0.093336	0.035494
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, below 0.2	8	0.071059	0.036775
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	2	0.053364	0.35839
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	3 to 10, 0.8 and above	28	0.1396	0.049912
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	3 to 10, below 0.2	24	0.23664	0.078099
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	3 to 10, 0.2 to 0.5	31	0.28334	0.11275
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.37466	0.27652
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, 0.8 and above	21	0.35182	0.11387
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	12	0.59913	0.21581
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	9	0.57777	0.18539
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	10 to 30, below 0.2	5	0.78562	0.11501
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	30 to 100, 0.8 and above	20	0.94937	0.04341
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	30 to 100, 0.2 to 0.5	7	0.91582	0.091694
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	30 to 100, 0.5 to 0.8	8	1.0905	0.049327
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	30 to 100, below 0.2	1	1.0564	
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	100 and above, 0.8 and above	6	0.95376	0.055556
+sv_10_often	0.05	all	10000	full	all	strength, r2_from_snps	100 and above, 0.5 to 0.8	2	1.0748	0.05545
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	80	0.30821	0.065828
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, below 0.2	29	0.01156	0.029511
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	37	0.075976	0.029614
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	30	0.146	0.069252
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	8	0.067733	0.029544
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	22	0.1253	0.039857
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	23	0.24032	0.079403
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	9	0.29629	0.22462
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	25	0.31473	0.14732
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	17	0.47835	0.10561
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.66679	0.17361
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	13	0.7953	0.11933
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	5	0.78562	0.11501
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	15	0.95922	0.047321
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	6	1.1256	0.06085
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	30 to 100, below 0.2	1	1.0564	
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.2 to 0.5	2	0.95097	0.08776
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	3	1.0539	0.060752
+sv_10_often	0.05	all	10000	full	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.98781	0.038095
+sv_10_often	0.05	all	10000	full	without SVs	all	all	323	0.057703	0.0071405
+sv_10_often	0.05	all	10000	full	without SVs	kind	deletion	187	0.059907	0.010825
+sv_10_often	0.05	all	10000	full	without SVs	kind	duplication	35	0.055572	0.02061
+sv_10_often	0.05	all	10000	full	without SVs	kind	insertion	101	0.053576	0.0061203
+sv_10_often	0.05	all	10000	full	without SVs	r2_from_snps	below 0.2	62	0.050448	0.012548
+sv_10_often	0.05	all	10000	full	without SVs	r2_from_snps	0.2 to 0.5	96	0.048012	0.017151
+sv_10_often	0.05	all	10000	full	without SVs	r2_from_snps	0.5 to 0.8	57	0.062807	0.0084083
+sv_10_often	0.05	all	10000	full	without SVs	r2_from_snps	0.8 and above	108	0.089987	0.0088682
+sv_10_often	0.05	all	10000	full	without SVs	minor_allele_frequency	below 0.01	220	0.048229	0.012346
+sv_10_often	0.05	all	10000	full	without SVs	minor_allele_frequency	0.01 to 0.05	63	0.071986	0.0094574
+sv_10_often	0.05	all	10000	full	without SVs	minor_allele_frequency	0.05 and above	40	0.066292	0.008428
+sv_10_often	0.05	all	10000	full	without SVs	strength	below 1	107	0.03593	0.034112
+sv_10_often	0.05	all	10000	full	without SVs	strength	1 to 3	39	0.020504	0.034648
+sv_10_often	0.05	all	10000	full	without SVs	strength	3 to 10	87	0.035182	0.024612
+sv_10_often	0.05	all	10000	full	without SVs	strength	10 to 30	46	0.069556	0.015062
+sv_10_often	0.05	all	10000	full	without SVs	strength	30 to 100	36	0.067852	0.011325
+sv_10_often	0.05	all	10000	full	without SVs	strength	100 and above	8	0.054182	0.0042613
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps	below 1	167	0.052598	0.019986
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps	1 to 3	54	0.06475	0.019298
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps	3 to 10	70	0.057525	0.016301
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps	10 to 30	26	0.05645	0.010307
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps	30 to 100	6	0.058394	0.012718
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	below 1, 0.8 and above	20	0.10416	0.33509
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	below 1, below 0.2	27	0.017891	0.042324
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	34	0.039554	0.046439
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	below 1, 0.5 to 0.8	26	0.08152	0.14697
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.8 and above	17	0.060973	0.055104
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	12	0.008301	0.055649
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, below 0.2	8	0.024547	0.049194
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	2	0.077711	0.37548
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	25	0.035253	0.041627
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	3 to 10, below 0.2	21	0.051309	0.010166
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.2 to 0.5	31	0.014945	0.057952
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.055517	0.048681
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	20	0.088569	0.0281
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	12	0.066741	0.0092127
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	9	0.092466	0.030027
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	10 to 30, below 0.2	5	0.058622	0.033941
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.8 and above	20	0.1258	0.014729
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.2 to 0.5	7	0.057968	0.023861
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	30 to 100, 0.5 to 0.8	8	0.0576	0.0162
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	30 to 100, below 0.2	1	0.045011	
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	100 and above, 0.8 and above	6	0.051984	0.0090283
+sv_10_often	0.05	all	10000	full	without SVs	strength, r2_from_snps	100 and above, 0.5 to 0.8	2	0.055437	0.006629
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	75	0.080292	0.025166
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, below 0.2	28	0.014286	0.038573
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	35	0.053007	0.038409
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	29	0.04505	0.10882
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	8	0.037616	0.047484
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	21	0.062807	0.032502
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	20	0.050635	0.010355
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	9	0.078465	0.062478
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	25	0.0086725	0.05261
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	16	0.07568	0.027263
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.089326	0.025296
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	13	0.064032	0.013624
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	5	0.058622	0.033941
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	15	0.11948	0.019396
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	6	0.04157	0.015195
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, below 0.2	1	0.045011	
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.2 to 0.5	2	0.055894	0.029038
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.064509	0.0019351
+sv_10_often	0.05	all	10000	full	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.042837	0.004218
+sv_10_often	0.05	all	10000	one_density	all	all	all	337	0.66002	0.050114
+sv_10_often	0.05	all	10000	one_density	all	kind	deletion	195	0.57238	0.065405
+sv_10_often	0.05	all	10000	one_density	all	kind	duplication	35	0.79732	0.099276
+sv_10_often	0.05	all	10000	one_density	all	kind	insertion	107	0.80077	0.086771
+sv_10_often	0.05	all	10000	one_density	all	r2_from_snps	below 0.2	66	0.44545	0.1495
+sv_10_often	0.05	all	10000	one_density	all	r2_from_snps	0.2 to 0.5	99	0.57724	0.076548
+sv_10_often	0.05	all	10000	one_density	all	r2_from_snps	0.5 to 0.8	58	0.9339	0.079808
+sv_10_often	0.05	all	10000	one_density	all	r2_from_snps	0.8 and above	114	0.8036	0.050896
+sv_10_often	0.05	all	10000	one_density	all	minor_allele_frequency	below 0.01	230	0.49476	0.063391
+sv_10_often	0.05	all	10000	one_density	all	minor_allele_frequency	0.01 to 0.05	67	0.76048	0.065366
+sv_10_often	0.05	all	10000	one_density	all	minor_allele_frequency	0.05 and above	40	0.99914	0.035472
+sv_10_often	0.05	all	10000	one_density	all	strength	below 1	112	0.035695	0.023061
+sv_10_often	0.05	all	10000	one_density	all	strength	1 to 3	41	0.057526	0.026474
+sv_10_often	0.05	all	10000	one_density	all	strength	3 to 10	93	0.19632	0.046621
+sv_10_often	0.05	all	10000	one_density	all	strength	10 to 30	47	0.55238	0.088397
+sv_10_often	0.05	all	10000	one_density	all	strength	30 to 100	36	0.97048	0.064297
+sv_10_often	0.05	all	10000	one_density	all	strength	100 and above	8	1.028	0.046876
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps	below 1	176	0.14043	0.031512
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps	1 to 3	56	0.20111	0.057868
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps	3 to 10	73	0.42149	0.068833
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps	10 to 30	26	0.81368	0.071739
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps	30 to 100	6	1.015	0.061904
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	below 1, 0.8 and above	22	0.01909	0.17974
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	below 1, below 0.2	28	-0.0035516	0.032592
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	below 1, 0.2 to 0.5	35	0.056279	0.032563
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	below 1, 0.5 to 0.8	27	0.11686	0.073655
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.8 and above	17	0.055958	0.062293
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.2 to 0.5	14	0.059485	0.035581
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, below 0.2	8	0.05504	0.028605
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	1 to 3, 0.5 to 0.8	2	0.059032	0.36732
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.8 and above	28	0.076358	0.023674
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	3 to 10, below 0.2	24	0.1931	0.077301
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.2 to 0.5	31	0.2055	0.099513
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.23585	0.16449
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.8 and above	21	0.33489	0.1105
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.2 to 0.5	12	0.51614	0.1821
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, 0.5 to 0.8	9	0.56919	0.19221
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	10 to 30, below 0.2	5	0.63184	0.19425
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	30 to 100, 0.8 and above	20	0.94292	0.042404
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	30 to 100, 0.2 to 0.5	7	0.88637	0.11542
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	30 to 100, 0.5 to 0.8	8	1.0916	0.051074
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	30 to 100, below 0.2	1	1.0564	
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	100 and above, 0.8 and above	6	0.95378	0.055464
+sv_10_often	0.05	all	10000	one_density	all	strength, r2_from_snps	100 and above, 0.5 to 0.8	2	1.0704	0.0598
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	80	0.28326	0.068664
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, below 0.2	29	-0.0041573	0.029713
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	37	0.065347	0.02514
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	30	0.097116	0.068116
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	8	0.059039	0.025282
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	22	0.074025	0.028192
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	23	0.19579	0.078681
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	9	0.25932	0.22906
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	25	0.21989	0.1067
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	17	0.44064	0.11018
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.63076	0.16989
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	13	0.7373	0.13395
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	5	0.63184	0.19425
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	15	0.95779	0.047067
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	6	1.129	0.062029
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	30 to 100, below 0.2	1	1.0564	
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.2 to 0.5	2	0.94695	0.076215
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	3	1.0495	0.064298
+sv_10_often	0.05	all	10000	one_density	all	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.98829	0.03725
+sv_10_often	0.05	all	10000	one_density	without SVs	all	all	323	0.057584	0.0072182
+sv_10_often	0.05	all	10000	one_density	without SVs	kind	deletion	187	0.06	0.010962
+sv_10_often	0.05	all	10000	one_density	without SVs	kind	duplication	35	0.055297	0.020561
+sv_10_often	0.05	all	10000	one_density	without SVs	kind	insertion	101	0.053039	0.0058631
+sv_10_often	0.05	all	10000	one_density	without SVs	r2_from_snps	below 0.2	62	0.050581	0.01252
+sv_10_often	0.05	all	10000	one_density	without SVs	r2_from_snps	0.2 to 0.5	96	0.048176	0.017387
+sv_10_often	0.05	all	10000	one_density	without SVs	r2_from_snps	0.5 to 0.8	57	0.062515	0.0082752
+sv_10_often	0.05	all	10000	one_density	without SVs	r2_from_snps	0.8 and above	108	0.088898	0.009067
+sv_10_often	0.05	all	10000	one_density	without SVs	minor_allele_frequency	below 0.01	220	0.048195	0.012514
+sv_10_often	0.05	all	10000	one_density	without SVs	minor_allele_frequency	0.01 to 0.05	63	0.071673	0.0095461
+sv_10_often	0.05	all	10000	one_density	without SVs	minor_allele_frequency	0.05 and above	40	0.066176	0.0084045
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	below 1	107	0.036059	0.034326
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	1 to 3	39	0.023002	0.034655
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	3 to 10	87	0.03557	0.025259
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	10 to 30	46	0.068997	0.014964
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	30 to 100	36	0.067689	0.011385
+sv_10_often	0.05	all	10000	one_density	without SVs	strength	100 and above	8	0.053594	0.004395
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps	below 1	167	0.051653	0.019692
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps	1 to 3	54	0.065451	0.019297
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps	3 to 10	70	0.05748	0.016584
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps	10 to 30	26	0.056104	0.010258
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps	30 to 100	6	0.058395	0.012717
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.8 and above	20	0.10751	0.33726
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	below 1, below 0.2	27	0.018495	0.043237
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.2 to 0.5	34	0.039882	0.046172
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	below 1, 0.5 to 0.8	26	0.079305	0.14732
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.8 and above	17	0.066705	0.057892
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.2 to 0.5	12	0.012043	0.055977
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, below 0.2	8	0.024547	0.049194
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	1 to 3, 0.5 to 0.8	2	0.089862	0.36658
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.8 and above	25	0.034845	0.041705
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, below 0.2	21	0.051326	0.01016
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.2 to 0.5	31	0.016206	0.059365
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.053193	0.048063
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.8 and above	20	0.083252	0.029177
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.2 to 0.5	12	0.066149	0.0086475
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, 0.5 to 0.8	9	0.092074	0.030107
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	10 to 30, below 0.2	5	0.058917	0.033826
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, 0.8 and above	20	0.12591	0.014876
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, 0.2 to 0.5	7	0.057726	0.024009
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, 0.5 to 0.8	8	0.057355	0.01614
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	30 to 100, below 0.2	1	0.045011	
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	100 and above, 0.8 and above	6	0.050363	0.0079322
+sv_10_often	0.05	all	10000	one_density	without SVs	strength, r2_from_snps	100 and above, 0.5 to 0.8	2	0.055439	0.006631
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.8 and above	75	0.077236	0.025988
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, below 0.2	28	0.014842	0.039405
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.2 to 0.5	35	0.053299	0.038197
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	below 1, 0.5 to 0.8	29	0.045965	0.10846
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, below 0.2	8	0.037616	0.047484
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.2 to 0.5	21	0.066673	0.032905
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, below 0.2	20	0.050653	0.010349
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.5 to 0.8	9	0.07576	0.062356
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.2 to 0.5	25	0.0093353	0.053854
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	1 to 3, 0.8 and above	16	0.074121	0.027513
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.5 to 0.8	10	0.089003	0.02536
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.2 to 0.5	13	0.063327	0.013549
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, below 0.2	5	0.058917	0.033826
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	3 to 10, 0.8 and above	15	0.11846	0.019566
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.5 to 0.8	6	0.041212	0.014912
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, below 0.2	1	0.045011	
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.2 to 0.5	2	0.055894	0.029038
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	30 to 100, 0.5 to 0.8	3	0.064511	0.0019331
+sv_10_often	0.05	all	10000	one_density	without SVs	strength_beyond_snps, r2_from_snps	10 to 30, 0.8 and above	2	0.042837	0.004218

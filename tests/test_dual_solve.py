@@ -514,6 +514,42 @@ def test_a_nearly_singular_core_gets_a_finite_certificate(share: float, relative
     assert np.all(norm(solved - exact) <= certificate + 120 * np.linalg.cond(total) * EPS * size)
 
 
+@pytest.mark.parametrize(
+    ("seed", "gap", "lowest", "relative"), [(2, 1e-4, False, 1e-3), (2, -1e-4, True, 1e-2), (5, -1e-4, True, 1e-2), (4, 1e-4, True, 1e-1)],
+)
+def test_a_first_solve_reaches_its_bound_though_its_certificate_rises_on_the_way(seed: int, gap: float, lowest: bool, relative: float) -> None:
+    """Correlated columns and a core whose lowest eigenvalue is ``gap`` of what the data alone give it, with right sides that live on the
+    eliminated sites. The model's first solve leaves Z_L loose, and a better Z_L brings the core nearer to singular: a certificate that
+    did not fall across a round is not at float64's floor. Read as that, it ended these solves up to 6e4 times above their bounds."""
+    rng = np.random.default_rng(seed)
+    raw = np.zeros((200, 400))
+    state = rng.standard_normal(200)
+    for column in range(400):
+        state = 0.9 * state + np.sqrt(1.0 - 0.9**2) * rng.standard_normal(200)
+        raw[:, column] = state
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + 50) for start in range(0, 400, 50)]
+    precision = 400 * np.exp(rng.standard_normal(400))
+    sites = np.sort(rng.choice(400, 8, replace=False))
+    bulk = np.setdiff1d(np.arange(400), sites)
+    schur = genotypes[:, sites].T @ np.linalg.solve(np.eye(200) + (genotypes[:, bulk] / precision[bulk]) @ genotypes[:, bulk].T, genotypes[:, sites])
+    levels, axes = np.linalg.eigh(0.5 * (schur + schur.T))
+    everywhere = rng.standard_normal((400, 3))[:, : 1 if lowest else 3]
+    precision[sites] = -levels[0] * (1.0 - gap)
+    right = 1e-3 * everywhere
+    right[sites] += axes[:, :1] if lowest else everywhere[sites]
+    bound = relative * np.sqrt(np.square(right).T @ (1.0 / np.maximum(precision + 200, 0.2)))
+    gaussian = _solver(genotypes, bounds, np.ones((200, 1)), np.ones((200, 1)))
+    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, bound)
+    assert np.all(certificate <= bound), certificate / bound
+    total = genotypes.T @ genotypes + np.diag(precision)
+    exact = np.linalg.solve(total, right)
+    error = solved - exact
+    rounding = 400 * np.linalg.cond(total) * EPS * np.sqrt(np.abs(np.sum(right * exact, axis=0)))
+    assert np.all(np.sqrt(np.abs(np.sum(error * (total @ error), axis=0))) <= certificate + rounding)
+
+
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:
     genotypes, bounds, covariates, training, noise, precision, _negative = _gaussian_problem(57)
     gaussian = _solver(genotypes, bounds, covariates, training)
