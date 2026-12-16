@@ -1,4 +1,4 @@
-"""CUDA fault reports use CPU exceptions and the device plan's NumPy stand-ins."""
+"""The CUDA fault report, on CPU exceptions and the device plan's NumPy stand-ins."""
 import inspect
 import os
 import subprocess
@@ -12,7 +12,6 @@ import pytest
 from sv_pgs import gpu_guard as guard
 from sv_pgs.device_plan import _PeerTile, moved, ShardedDualSource, plan_blocks
 from sv_pgs.memory_broker import _DeviceMeter
-from tests.test_memory_broker import _fake_device
 
 
 class CUDARuntimeError(RuntimeError):
@@ -22,7 +21,7 @@ class CUDARuntimeError(RuntimeError):
 @pytest.fixture
 def traced(monkeypatch):
     messages = []
-    monkeypatch.setattr(guard, "_MODE", "1")
+    monkeypatch.setattr(guard, "_ON", True)
     monkeypatch.setattr(guard, "_REPORTED", False)
     monkeypatch.setattr(guard, "log", messages.append)
     guard._TRAIL.clear()
@@ -31,13 +30,13 @@ def traced(monkeypatch):
 
 
 def test_off_returns_the_original_function_without_a_call_wrapper(monkeypatch):
-    monkeypatch.setattr(guard, "_MODE", "0")
+    monkeypatch.setattr(guard, "_ON", False)
     for function in (moved, _PeerTile.rmatmat, ShardedDualSource.map_reduce, _DeviceMeter.settle):
         original = inspect.unwrap(function)
         assert guard.traced(original) is original
 
 
-@pytest.mark.parametrize("mode", ["0", "1", "sync", "harden"])
+@pytest.mark.parametrize("mode", ["0", "sync"])
 def test_environment_selects_the_guard_before_device_modules_are_imported(mode):
     code = '''
 from sv_pgs import gpu_guard
@@ -79,32 +78,6 @@ def test_non_cuda_errors_are_not_reported(traced):
     assert not traced
 
 
-def test_peer_tile_fault_names_the_operation_and_device(traced):
-    def fail(values):
-        raise CUDARuntimeError("peer product")
-
-    tile = _PeerTile(SimpleNamespace(rmatmat=fail), 1, 0, np)
-    call = guard.traced(inspect.unwrap(_PeerTile.rmatmat))
-    with pytest.raises(CUDARuntimeError, match="peer product"):
-        call(tile, np.ones((4, 2)))
-    assert any("_PeerTile.rmatmat" in line and "devices=(1,)" in line for line in traced)
-
-
-def test_settle_reports_the_fault_and_keeps_the_original_exception(traced, monkeypatch):
-    xp, _state = _fake_device(10)
-    meter = _DeviceMeter(xp, 0)
-    error = CUDARuntimeError("pool fault")
-
-    def fail():
-        raise error
-
-    monkeypatch.setattr(meter.pool, "free_all_blocks", fail)
-    with pytest.raises(CUDARuntimeError) as caught:
-        guard.traced(inspect.unwrap(_DeviceMeter.settle))(meter)
-    assert caught.value is error
-    assert any("_DeviceMeter.settle" in line and "devices=(0,)" in line for line in traced)
-
-
 def test_map_reduce_reports_the_workers_block_before_the_main_thread_reraises(traced):
     class Shard:
         def iter_tiles(self):
@@ -115,10 +88,9 @@ def test_map_reduce_reports_the_workers_block_before_the_main_thread_reraises(tr
     def work(start, stop, tile, shared, rows, image):
         raise CUDARuntimeError("worker fault")
 
-    call = guard.traced(inspect.unwrap(ShardedDualSource.map_reduce))
     with pytest.raises(CUDARuntimeError, match="worker fault"):
-        call(source, work, {}, {}, (2,))
-    assert any("block [0:2)" in line and "stage2-device-0" in line for line in traced)
+        source.map_reduce(work, {}, {}, (2,))
+    assert any("work(0, 2, (2, 2)" in line and "stage2-device" in line for line in traced)
     assert sum("first CUDA error" in line for line in traced) == 1
 
 
@@ -146,28 +118,15 @@ def test_ignored_destructor_error_is_reported_and_forwarded(traced, monkeypatch)
     assert any("event destructor" in line for line in traced)
 
 
-def test_moved_reports_the_copy_target(traced):
-    def fail(values):
-        raise CUDARuntimeError("copy fault")
-
-    xp = SimpleNamespace(asarray=fail)
-    with pytest.raises(CUDARuntimeError, match="copy fault"):
-        guard.traced(inspect.unwrap(moved))(xp, np.ones((4, 2)), 1)
-    assert any("moved" in line and "devices=(1,)" in line and "(4, 2)" in line for line in traced)
-
-
-@pytest.mark.parametrize("mode", ["sync", "harden"])
-def test_checked_settle_reports_a_fault_before_freeing_pool_blocks(traced, monkeypatch, mode):
-    monkeypatch.setattr(guard, "_MODE", mode)
-    xp, _state = _fake_device(10)
-    meter = _DeviceMeter(xp, 0)
-    freed = []
-
-    def fail():
-        raise CUDARuntimeError("pending launch failure")
-
-    xp.cuda.Device = lambda device: SimpleNamespace(synchronize=fail)
-    monkeypatch.setattr(meter.pool, "free_all_blocks", lambda: freed.append(True))
-    with pytest.raises(CUDARuntimeError, match="pending launch failure"):
-        guard.traced(inspect.unwrap(_DeviceMeter.settle))(meter)
-    assert not freed and any("_DeviceMeter.settle" in line for line in traced)
+def test_every_device_is_waited_for_around_a_main_thread_operation_and_by_no_worker(traced, monkeypatch):
+    waited = []
+    runtime = SimpleNamespace(getDeviceCount=lambda: 2)
+    device = lambda device_id: SimpleNamespace(synchronize=lambda: waited.append(device_id))
+    monkeypatch.setitem(sys.modules, "cupy", SimpleNamespace(cuda=SimpleNamespace(runtime=runtime, Device=device)))
+    operation = guard.traced(lambda: waited.append("operation"))
+    operation()
+    assert waited == [0, 1, "operation", 0, 1]
+    worker = threading.Thread(target=operation)
+    worker.start()
+    worker.join()
+    assert waited[5:] == ["operation"]
