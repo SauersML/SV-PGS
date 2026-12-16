@@ -497,8 +497,8 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
-# Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
-# correlation 0.951 against the sample-route reference. The sample-only comparison remains an extended check.
+# The band route's case stays in the normal suite: its own convergence estimate once admitted a fit whose held-out scores
+# correlated 0.951 with the sample route's, which is why every band fit now goes on from the samples (``_fit_group``).
 @pytest.mark.parametrize("route", [pytest.param("samples", marks=pytest.mark.slow), "gram"])
 def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
@@ -506,10 +506,10 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     that covers its group's. Whether the outer criterion is met is the engine's own outcome on this store either way, and
     it flips both ways between a model's fits.
 
-    Each model alone is fitted on the sample route, the full-data likelihood both routes share and the reference route:
-    alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
-    fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
-    the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
+    Each model alone takes its group's route. Timing alone chooses the route, so it is pinned: the two begin their search at
+    different fixed points, and on this store model 1 has two maxima of V. From the sample route's start every annotation
+    stays without weight, at V = -484.4; from the band route's one of them gains, at V = -480.5 in the samples' own
+    likelihood, and the coefficients of the two correlate 0.87."""
     from sv_pgs import stage2_wiring
 
     from sv_pgs import scale_mixture_ep
@@ -534,7 +534,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
         if kind != "joint trial" or line.endswith(": accepted"):
             errors[model] = value
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     for model in (1, 4):  # another trait on each training set
         alone = _fitted_group(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
         joint, single = together.scoring[model], alone.scoring[0]
