@@ -23,6 +23,11 @@ import build_pptx  # noqa: E402
 import sim_gallery  # noqa: E402
 from sim_gallery import plt  # noqa: E402
 
+needs_arial = pytest.mark.skipif(
+    sim_gallery._font() == "DejaVu Sans",
+    reason="the figures are laid out for Helvetica or Arial; matplotlib finds neither here, and DejaVu Sans is wider",
+)
+
 
 def simulated_grids() -> dict[str, list[dict]]:
     """Three simulations of every architecture at every training size in each grid, with AUCs and gains in the
@@ -215,6 +220,7 @@ def row_notes(ax) -> dict[str, str]:
     return notes
 
 
+@needs_arial
 def test_the_all_of_us_figure_fills_the_right_column_with_its_spare_height_between_the_panels(monkeypatch):
     fig, _ = aou_figure(MATCHED, COMMON, compared_rows(), POOLED, GROUPS)
     assert [title(ax) for ax in fig.axes] == PANELS
@@ -240,6 +246,7 @@ def test_the_all_of_us_figure_fills_the_right_column_with_its_spare_height_betwe
     plt.close(natural)
 
 
+@needs_arial
 def test_every_all_of_us_label_is_one_line_on_the_canvas_and_touches_no_other_label_or_mark():
     for q in (0.3, 0.01):
         fig, _ = aou_figure(MATCHED, COMMON, compared_rows(q), POOLED, GROUPS)
@@ -272,6 +279,7 @@ def test_every_all_of_us_label_is_one_line_on_the_canvas_and_touches_no_other_la
         plt.close(fig)
 
 
+@needs_arial
 def test_the_per_trait_panel_draws_each_methods_held_out_r2_in_percent_on_an_absolute_axis():
     fig, lines = aou_figure(MATCHED, COMMON, compared_rows(), POOLED, GROUPS)
     r2 = fig.axes[0]
@@ -297,6 +305,7 @@ def test_the_per_trait_panel_draws_each_methods_held_out_r2_in_percent_on_an_abs
     plt.close(fig)
 
 
+@needs_arial
 def test_the_pooled_rows_draw_the_json_values_with_their_one_sided_p():
     fig, lines = aou_figure(MATCHED, COMMON, compared_rows(), POOLED, GROUPS)
     _, versus, gain = fig.axes
@@ -331,6 +340,7 @@ def test_the_pooled_rows_draw_the_json_values_with_their_one_sided_p():
     plt.close(fig)
 
 
+@needs_arial
 def test_a_fit_that_did_not_converge_and_a_value_the_json_lacks_are_in_no_panel():
     for unconverged in ({"unconverged": True}, {"flags": "uncertified"}):
         fig, _ = aou_figure([{**MATCHED[0], **unconverged}, *MATCHED[1:]], COMMON, compared_rows(), POOLED, GROUPS)
@@ -389,6 +399,7 @@ def test_a_q_below_005_stars_its_interval_and_the_key_and_none_draws_neither():
         plt.close(fig)
 
 
+@needs_arial
 def test_the_figure_is_drawn_without_ancestry_rows_when_aou_ancestry_json_is_missing(monkeypatch, tmp_path):
     numbers = {"matched": {"rows": [{"trait": "egfr", "relative": 0.3, "relative_lower": -1.1, "relative_upper": 1.7}],
                            "common": {"relative": 0.2, "relative_lower": -0.6, "relative_upper": 1.1,
