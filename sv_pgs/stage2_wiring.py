@@ -291,7 +291,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         mean_move=np.zeros(1),
         draw_tolerance=np.full(1, 1.0 / draw_count),
         noise_gain=np.zeros(1),
-        mean_error=np.zeros(1),
         # p_eff = 0: there are no effects, so the prediction tolerance p_eff / K is 0 and the move is 0 with it.
         effective_effects=np.zeros(1),
         outer_iterations=np.zeros(1, dtype=np.int64),
@@ -316,8 +315,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         refused_releases=np.zeros(1, dtype=np.int64),
         fell=np.zeros(1),
         far_field=np.zeros(1),
-        far_field_scale=np.zeros(1),
-        far_field_scale_error=np.zeros(1),
     )
     return _ModelFit(
         scoring=scoring,
