@@ -2286,37 +2286,50 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stop
         run_pipeline(config, bindings, BUDGET, finish=True)
 
 
-@pytest.mark.parametrize("damage", ["missing_directory", "missing_trait", "wrong_key", "wrong_names", "wrong_covariates", "wrong_record", "truncated_file"])
-def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, damage) -> None:
+def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting) -> None:
+    """One arm's models are handed over whole, then with each damage in turn. Whole, the run goes on to fit the other arm;
+    damaged, it stops first and says what is wrong."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
-    root = config.run_directory / "fit.partial" / "models" / ARMS[0]
-    folder, record = root / config.diseases[0], root / (config.diseases[0] + ".json")
-    if damage in ("missing_directory", "missing_trait"):
+
+    def hand_over(name: str, damage) -> None:
+        run = config.run_directory.with_name(name)
+        shutil.copytree(config.run_directory, run, symlinks=True)
+        folder = run / "fit.partial" / "models" / ARMS[0] / config.diseases[0]
+        damage(folder, folder.with_name(folder.name + ".json"))
+        try:
+            run_pipeline(dataclasses.replace(config, run_directory=run), _bindings(_Recorder(fits_before_failing=0), client), BUDGET, through="fit")
+        finally:
+            assert not (run / "fit").exists()
+
+    def recorded(**content):
+        return lambda folder, record: record.write_text(json.dumps({**json.loads(record.read_text()), **content}))
+
+    def saved(field: str, change):
+        def damage(folder: Path, record: Path) -> None:
+            model = _load_model(folder)
+            setattr(model, field, change(getattr(model, field)))
+            (folder / "model.pickle").write_bytes(pickle.dumps(model))
+        return damage
+
+    def lose_the_trait(folder: Path, record: Path) -> None:
         shutil.rmtree(folder)
-        if damage == "missing_trait":
-            record.unlink()
-    elif damage in ("wrong_key", "wrong_record", "truncated_file"):
-        content = json.loads(record.read_text())
-        if damage == "wrong_key":
-            content["fit_key"] = "other run"
-        elif damage == "wrong_record":
-            content["models"] = ["other_trait/fold0"]
-        else:
-            content["model_files"] = {"model.pickle": (folder / "model.pickle").stat().st_size + 1}
-        record.write_text(json.dumps(content))
-    else:
-        model = _load_model(folder)
-        if damage == "wrong_names":
-            model.model_names = tuple("other/" + name for name in model.model_names)
-        else:
-            model.covariate_names = tuple(reversed(model.covariate_names))
-        (folder / "model.pickle").write_bytes(pickle.dumps(model))
-    recorder = _Recorder(fits_before_failing=0)
-    with pytest.raises(ValueError):
-        run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert not recorder.fit_calls and not (config.run_directory / "fit").exists()
+        record.unlink()
+
+    with pytest.raises(RuntimeError, match="preempted"):
+        hand_over("whole", lambda folder, record: None)
+    for number, (message, damage) in enumerate({
+        "has no model directory": lambda folder, record: shutil.rmtree(folder),
+        "missing traits": lose_the_trait,
+        "different fit key": recorded(fit_key="other run"),
+        "names different models from its directory": recorded(models=["other_trait/fold0"]),
+        "missing or truncated model.pickle": recorded(model_files={"model.pickle": 1}),
+        "does not hold its trait's models": saved("model_names", lambda names: tuple("other/" + name for name in names)),
+        "different covariate names or order": saved("covariate_names", lambda names: tuple(reversed(names))),
+    }.items()):
+        with pytest.raises(ValueError, match=message):
+            hand_over(f"damaged{number}", damage)
 
 
 @pytest.mark.parametrize("all_traits", [False, True])
