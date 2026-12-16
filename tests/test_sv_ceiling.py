@@ -1,0 +1,75 @@
+"""The ceiling's sampler against enumeration, and its matrices against the direct ones."""
+import itertools
+
+import numpy as np
+
+from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
+from benchmarks.prior_study.tagging import products, ridge
+from benchmarks.sv_value import learned
+
+
+def test_the_posterior_of_linked_records_is_the_enumerated_one():
+    rng = np.random.default_rng(3)
+    people, records, noise = 60, 6, 0.8
+    shared = rng.normal(size=(people, 2))
+    values = shared[:, [0, 0, 0, 1, 1, 1]] + 0.3 * rng.normal(size=(people, records))
+    score = values.T @ (values[:, 1] * 0.35 + np.sqrt(noise) * rng.normal(size=people))
+    gram, causal, variance = values.T @ values, np.array([0.1, 0.2, 0.1, 0.05, 0.2, 0.0]), np.array([0.1, 0.05, 0.4, 0.1, 0.2, 0.3])
+    log_weights, means = [], []
+    for present in itertools.product([False, True], repeat=records - 1):
+        chosen, mean = np.flatnonzero(np.append(present, False)), np.zeros(records)
+        precision = gram[np.ix_(chosen, chosen)] / noise + np.diag(1.0 / variance[chosen])
+        solved = np.linalg.solve(precision, score[chosen] / noise)
+        log_weights.append(0.5 * score[chosen] @ solved / noise - 0.5 * np.linalg.slogdet(precision)[1] - 0.5 * np.log(variance[chosen]).sum()
+                           + np.log(causal[chosen]).sum() + np.log1p(-np.delete(causal, chosen)).sum())
+        mean[chosen] = solved
+        means.append(mean)
+    weights = np.exp(np.array(log_weights) - max(log_weights))
+    exact = weights @ np.array(means) / weights.sum()
+    found = posterior_mean(gram, score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1)[0]
+    np.testing.assert_allclose(found, exact, atol=0.002)
+    assert np.abs(exact).max() > 0.1
+
+
+def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
+    rng = np.random.default_rng(5)
+    values = rng.normal(size=(50, 4)) @ rng.normal(size=(4, 4)) + 0.5 * rng.normal(size=(50, 4))
+    gram, variance, noise = values.T @ values, np.array([0.3, 0.1, 0.02, 0.2]), 0.7
+    q1, q2 = left_by_ridge(gram, np.array([0]), np.arange(1, 4), noise / variance[1:])
+    posterior = np.linalg.inv(gram / noise + np.diag(1.0 / variance))
+    np.testing.assert_allclose(1.0 / posterior[0, 0], 1.0 / variance[0] + gram[0, 0] * q1[0] / noise)
+    shrink = np.linalg.inv(np.eye(50) + values[:, 1:] * variance[1:] @ values[:, 1:].T / noise)
+    np.testing.assert_allclose(q2[0], np.sum((shrink @ values[:, 0]) ** 2) / gram[0, 0])
+
+
+def test_one_causal_record_among_copies_and_alone():
+    copies = one_causal(np.ones((4, 4)), np.full(4, 20.0), np.full(4, 0.01), 5.0, 2_000, 1)
+    np.testing.assert_allclose(copies[2], 0.25)
+    # alone, averaged over the effects' own distribution: the formula's learned share
+    nodes, weights = np.polynomial.hermite_e.hermegauss(40)
+    for signal in (3.0, 30.0):
+        strengths = nodes * np.sqrt(signal)
+        shares = [one_causal(np.eye(1), np.array([signal]), np.array([0.01]), strength, 40_000, at)[0] for at, strength in enumerate(strengths)]
+        np.testing.assert_allclose(weights * strengths**2 @ shares / (weights.sum() * signal), learned(signal, 0.01)[0], atol=0.01)
+
+
+def test_the_products_are_those_of_the_residuals():
+    rng = np.random.default_rng(6)
+    genotypes, covariates = rng.binomial(2, 0.3, size=(700, 90)).astype(np.float32), np.column_stack([np.ones(90), rng.normal(size=(90, 2))])
+    traits = rng.normal(size=(3, 90))
+    left = np.eye(90) - covariates @ np.linalg.pinv(covariates)
+    square, cross = products(genotypes, traits, covariates)
+    np.testing.assert_allclose(square, genotypes @ left @ genotypes.T, atol=1e-10)
+    np.testing.assert_allclose(cross, genotypes @ left @ traits.T, atol=1e-10)
+
+
+def test_records_that_are_the_same_in_everybody_get_no_weight():
+    rng = np.random.default_rng(7)
+    genotypes, covariates = rng.binomial(2, 0.3, size=(40, 3_000)), np.column_stack([np.ones(3_000), rng.normal(size=(3_000, 4))])
+    constant = np.arange(5, 25)
+    genotypes[constant] = 2
+    square, cross = products(genotypes, genotypes[:2], covariates)
+    assert not square[constant].any() and not square[:, constant].any() and not cross[constant].any()
+    weights = ridge(square, cross, 1e-4)
+    assert not weights[constant].any()
+    np.testing.assert_allclose(weights[:2, :2], np.eye(2), atol=0.01)
