@@ -1,6 +1,6 @@
 """One command for a round of the study's fits: every trait and arm, from one staged source to every job submitted, with
 the plan printed first. Never launched by an agent: launching is the user's decision, and only --execute changes
-anything (it stages, writes, copies and submits); without it the command only reads, and with --offline not even that.
+anything (it stages, writes and submits); without it the command only reads, and with --offline not even that.
 
     python3 launcher/workspace/round.py ROUND.json [--timeline budget|today|projected|TIMELINE.json] [--offline]
     python3 launcher/workspace/round.py ROUND.json --execute
@@ -18,11 +18,9 @@ What a round uses:
   env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
   run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it, for a later round
   whose base the run is.
-- The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold: by default through
-  BASE_RUN (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is
-  made and the base must be kept as long as the run is), or with "reuse": "copy" server-side into each run's own mirror,
-  each step's objects first and its _COMPLETE.json last, once the copy's names and sizes are the base's. A step's key
-  is its code, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline._run_step``). A run's
+- The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
+  (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
+  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline._run_step``). A run's
   config is its base run's, but for its marker directory and the keys only the fit and later steps read
   (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the base's staged source and the commit, by
   file where the trees' sv_pgs are the same and otherwise by the commit's launcher/workspace/step_codes.py; a step whose
@@ -63,8 +61,7 @@ ROUND.json:
   and optionally "arms", "run_prefix" (aou-<round>), the fit's "machine_type", "gpu_type", "gpu_count",
   "run_disk_type" and "run_disk_gb" (ONE_GPU's; a named A2's GPUs from its name), "provisioning_model" (SPOT), "max_retries" (3 on Spot, else 0),
   "through" (report, or export), "fit_slot" (train-1), "merge_slot" (train-2), "hourly_usd" (the budget
-  guard's rate; the priced rate rounded up), "env_from" (the first trait's base run), "reuse" (base or copy),
-  "reuse_steps" (samples .. direct_sv), "config" (CONFIG_OVERRIDES' keys), "merge_cpu_machine_type" (a merge job's; CPU_MERGE's), "warm_start" (true: each arm from its own earlier model; false: every arm
+  guard's rate; the priced rate rounded up), "env_from" (the first trait's base run), "config" (CONFIG_OVERRIDES' keys), "merge_cpu_machine_type" (a merge job's; CPU_MERGE's), "warm_start" (true: each arm from its own earlier model; false: every arm
   cold), "max_run_hours" (8: a GPU job's attempt's cap, submit.sh's MAX_RUN_HOURS; null for the slot's),
   "max_resubmissions" (4) and "spend_cap_usd" (three times the round's projected dollars). A trait may carry its own machine_type, gpu_type, gpu_count, run_disk_type and run_disk_gb, as a trait whose
   codes outgrow one A100-40 does, and its "warm_from", the runs whose saved models start its arms (its base_run; name
@@ -151,8 +148,6 @@ ROUNDS = "_rounds"
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
 """The ops bucket's svpgs/ as a job's mount shows it (run_step.sh.template)."""
 COMPLETE = "_COMPLETE.json"
-DIRECTORIES = ".directories.json"
-"""Beside a mirrored step, its directories (run_mirror.DIRECTORIES)."""
 BASES = ".bases"
 """In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (run_mirror.BASES)."""
 LOCAL_SSD_GB = 375
@@ -252,7 +247,7 @@ def read_spec(raw: dict) -> dict:
     """The spec with its defaults, checked: a RoundError names the first key that is wrong."""
     known = {
         "round", "source_commit", "traits", "arms", "run_prefix", "provisioning_model", "max_retries", "through",
-        "fit_slot", "merge_slot", "hourly_usd", "env_from", "reuse", "reuse_steps", "config",
+        "fit_slot", "merge_slot", "hourly_usd", "env_from", "config",
         "merge_cpu_machine_type", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd",
         "max_run_hours", *SHAPE_KEYS,
     }
@@ -331,12 +326,6 @@ def read_spec(raw: dict) -> dict:
         raise RoundError("a merge job goes on its own slot: the fit's slot still names each run's fit job")
     spec.setdefault("env_from", traits[0]["base_run"])
     _match(r"[a-z][a-z0-9-]{0,25}", spec["env_from"], "env_from")
-    spec.setdefault("reuse", "base")
-    if spec["reuse"] not in ("base", "copy"):
-        raise RoundError("reuse is base (BASE_RUN) or copy")
-    spec.setdefault("reuse_steps", list(PREPARED))
-    if not isinstance(spec["reuse_steps"], list) or not set(spec["reuse_steps"]) <= set(PREPARED):
-        raise RoundError(f"reuse_steps names some of {PREPARED}")
     spec.setdefault("config", {})
     if not isinstance(spec["config"], dict) or not set(spec["config"]) <= set(CONFIG_OVERRIDES):
         raise RoundError(f"config sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key")
@@ -494,19 +483,6 @@ class Gcloud:
         """One object, server-side."""
         self._run(["storage", "cp", self.url(source), self.url(target)], change=True)
 
-    def copy_tree(self, source: str, target: str, skip=()) -> None:
-        """A directory, server-side, entry by entry at its top (a directory with cp -r, an object with cp), but the
-        top-level objects named in ``skip``, which the caller copies after checking the rest."""
-        entries: dict = {}
-        for name in self.listing(source):
-            first, _slash, rest = name.partition("/")
-            entries[first] = entries.get(first, False) or bool(rest)
-        for name, directory in sorted(entries.items()):
-            if directory:
-                self._run(["storage", "cp", "-r", self.url(f"{source}/{name}"), self.url(target) + "/"], change=True)
-            elif name not in skip:
-                self.copy(f"{source}/{name}", f"{target}/{name}")
-
     def upload(self, local: Path, parent: str) -> None:
         """A local directory into the directory ``parent``, under its own name."""
         self._run(["storage", "cp", "-r", str(local), self.url(parent) + "/"], change=True)
@@ -654,16 +630,14 @@ def same_code(commit: Path, base: Path, lists=None) -> dict:
     return found
 
 
-def reusable(wanted: list, complete: set, code: dict) -> tuple:
-    """The steps of ``wanted`` a run takes from its base, and why each other one is its job's to make: a step's key
+def reusable(complete: set, code: dict) -> tuple:
+    """The steps before the fit a run takes from its base, and why each other one is its job's to make: a step's key
     holds its code and its upstream steps' keys, so it is taken only where it is complete in the base, its code is the
     same (``code``: step -> True or False; absent, unknown) and every step it reads is taken too."""
     taken, made = [], {}
     for step in PREPARED:
         blocked = [up for up in UPSTREAM[step] if up not in taken]
-        if step not in wanted:
-            made[step] = "not asked"
-        elif step not in complete:
+        if step not in complete:
             made[step] = "not complete in the base"
         elif code.get(step) is None:
             made[step] = "its code unchecked"
@@ -847,7 +821,7 @@ def run_config(base: dict, run_id: str, trait: dict, spec: dict, accept_from) ->
 # ---------------------------------------------------------------------------
 class Plan:
     """The round as planned: its runs (each with the steps it keeps and remakes and its arm's start) and their fit jobs;
-    each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the copies, the checks and
+    each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the checks and
     the notes."""
 
     def __init__(self, spec: dict, timeline_label: str, timeline: dict) -> None:
@@ -858,7 +832,6 @@ class Plan:
         self.runs: list = []
         self.jobs: list = []
         self.finishes: list = []
-        self.copies: list = []
         self.checks: list = []
         self.notes: list = []
 
@@ -954,7 +927,6 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
     trees: dict = {}
     downloaded: dict = {}
     found: dict = {}
-    wanted = list(spec["reuse_steps"])
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
         config = None if base not in bases else run_config(bases[base], run_id, trait, spec, None)
@@ -963,14 +935,14 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
             made, taken = {"steps": "offline: the base was not read"}, []
         else:
             if base not in found:
-                held, elsewhere = holders(cloud, base, wanted)
+                held, elsewhere = holders(cloud, base, PREPARED)
                 if elsewhere:
                     plan.notes.append(f"the base {base} names bases in other buckets, not followed: {', '.join(elsewhere)}")
                 found[base] = held, {holder: source_of(cloud, holder) for holder in sorted(set(held.values()))}
             held, sources = found[base]
             for holder, source in sources.items():
                 if source is None:
-                    plan.check(False, f"{run_id}: no staged source of {holder}, which holds {', '.join(step for step in wanted if held.get(step) == holder)}")
+                    plan.check(False, f"{run_id}: no staged source of {holder}, which holds {', '.join(step for step in PREPARED if held.get(step) == holder)}")
                 elif source not in downloaded:
                     downloaded[source] = cloud.download(source, plan.work / "bases" / str(len(downloaded)))
                     plan.check(downloaded[source] is not None, f"source: svpgs/{source}, {holder}'s, read whole")
@@ -981,7 +953,7 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
                 tree = downloaded.get(source)
                 if tree is not None and (source, listed_as) not in trees:
                     trees[source, listed_as] = same_code(commit, tree, lists)
-            taken, made = reusable(wanted, set(held), {step: trees.get((sources[holder], listed_as), {}).get(step) for step, holder in held.items()})
+            taken, made = reusable(set(held), {step: trees.get((sources[holder], listed_as), {}).get(step) for step, holder in held.items()})
             if held.get("store") and sources[held["store"]]:
                 accept_from = f"{OPS_MOUNT}/{sources[held['store']]}"
                 other = [step for step in taken if sources[held[step]] != sources[held["store"]]]
@@ -989,7 +961,7 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
                     plan.check(False, f"{run_id}: accept_steps_from names the store's source, but {', '.join(other)} are held by a run staged "
                                f"from {', '.join(sorted({str(sources[held[step]]) for step in other}))}: the job remakes any of them whose "
                                "record holds a key of the earlier formula that the store's source does not give", failure="warn")
-            if "store" in wanted and "store" not in taken:
+            if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
             if spec["warm_start"] and "warm_start_models" not in spec["config"]:
                 kept = kept_store(held["store"]) if "store" in taken else None
@@ -997,12 +969,8 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
         if config is not None and accept_from is not None:
             config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
-                          "made": {step: why for step, why in made.items() if why != "not asked"}, "config": config, "shape": shape, "start": start})
-        if spec["reuse"] == "copy":
-            for step in taken:
-                plan.copies.append((held[step], run_id, step, sum(cloud.listing(f"{held[step]}/run/{step}").values())))
-        plan.jobs.append(_job(run_id, spec["fit_slot"], "fit", job_environment(spec, run_id, spec["fit_slot"], shape, plan.staging,
-                                                                               base if spec["reuse"] == "base" and wanted else None, FIT_ARMS=arm)))
+                          "made": made, "config": config, "shape": shape, "start": start})
+        plan.jobs.append(_job(run_id, spec["fit_slot"], "fit", job_environment(spec, run_id, spec["fit_slot"], shape, plan.staging, base, FIT_ARMS=arm)))
     started = [(run, *run["start"]) for run in plan.runs if run["start"]]
     if started:
         # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.
@@ -1085,8 +1053,7 @@ def render(plan: Plan) -> str:
     lines = [
         f"round {spec['round']}: {len(spec['traits'])} trait{'s' if len(spec['traits']) > 1 else ''} x {len(spec['arms'])} arms, one run each (FIT_ARMS), each trait's finished by its later arm's job",
         f"jobs: {usual['machine_type']} x{usual['gpu_count']} {usual['gpu_type']} {spec['provisioning_model']}, MAX_RETRIES {spec['max_retries']}, "
-        f"run disk {usual['run_disk_type']} {usual['run_disk_gb']} GB, through {spec['through']}; steps before the fit by "
-        + ("BASE_RUN (no copy)" if spec["reuse"] == "base" else "server-side copy"),
+        f"run disk {usual['run_disk_type']} {usual['run_disk_gb']} GB, through {spec['through']}; steps before the fit by BASE_RUN (no copy)",
         *plan.notes, "", f"runs ({len(plan.runs)}): each step before the fit kept from the base or remade by the job, and each arm's start:",
         f"  {'RUN_ID':<14} {'arm':<18} {'base':<12} steps before the fit",
     ]
@@ -1105,9 +1072,6 @@ def render(plan: Plan) -> str:
         if run["shape"] != usual:
             shape = run["shape"]
             lines.append(f"  {'':<14} shape: {shape['machine_type']} x{shape['gpu_count']} {shape['gpu_type']}, {shape['run_disk_type']} {shape['run_disk_gb']} GB")
-    if spec["reuse"] == "copy":
-        lines += ["", f"server-side copies: {len(plan.copies)} steps, {sum(size for *_names, size in plan.copies) / 1e9:,.0f} GB, each step's objects, "
-                  "then its names and sizes checked against the base's, then its _COMPLETE.json"]
     counts = f"{len(plan.jobs)} fit" + (f", then {len(plan.finishes)} CPU merge where needed" if plan.finishes else "")
     lines += ["", f"jobs ({counts}), each by submit.sh with the workspace's settings (" + " ".join(WORKSPACE_ENVIRONMENT) + ") from the environment and these:"]
     for entries, what in ((plan.jobs, "fit job (submit.sh fit)"), (plan.finishes, "CPU merge job (submit.sh merge)")):
@@ -1140,10 +1104,9 @@ def render(plan: Plan) -> str:
     lines += ["", *dollars(plan)]
     lines += ["", "checks:"] + [f"  [{state}] {text}" for state, text in plan.checks]
     lines.append("  [--execute] the staging's source.sha256 is the commit's (written before its tree) and its names and sizes are the "
-                 "commit's files before any job is submitted, a copied step's "
-                 "are its holder's before its _COMPLETE.json, and each job checks its copy of the source against source.sha256")
+                 "commit's files before any job is submitted, and each job checks its copy of the source against source.sha256")
     failed = [text for state, text in plan.checks if state == "FAIL"]
-    lines += ["", "dry run: nothing was changed; " + (f"--execute refuses: {len(failed)} check(s) failed" if failed else "--execute stages, writes, copies and submits the above")]
+    lines += ["", "dry run: nothing was changed; " + (f"--execute refuses: {len(failed)} check(s) failed" if failed else "--execute stages, writes and submits the above")]
     return "\n".join(lines)
 
 
@@ -1175,22 +1138,6 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
             raise RoundError(f"env.tar of {plan.spec['env_from']} did not copy whole")
 
 
-def copy_step(cloud: Gcloud, holder: str, run_id: str, step: str) -> None:
-    """One completed step, server-side: its objects but its record, checked name by name and size by size against the
-    holder's, then its directories and its record."""
-    source, target = f"{holder}/run/{step}", f"{run_id}/run/{step}"
-    for _attempt in range(2):
-        cloud.copy_tree(source, target, skip=(COMPLETE,))
-        wanted = {name: size for name, size in cloud.listing(source).items() if name != COMPLETE}
-        if wanted and cloud.listing(target) == wanted:
-            break
-    else:
-        raise RoundError(f"{run_id}: the copy of {holder}'s {step} is not whole after two attempts; its record was not copied")
-    if cloud.read(f"{holder}/run/{step}{DIRECTORIES}") is not None:
-        cloud.copy(f"{holder}/run/{step}{DIRECTORIES}", f"{run_id}/run/{step}{DIRECTORIES}")
-    cloud.copy(f"{source}/{COMPLETE}", f"{target}/{COMPLETE}")
-
-
 JOB_ENVIRONMENT = (
     "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "PARTNER_RUN", "MACHINE_TYPE", "GPU_TYPE",
     "GPU_COUNT", "PROVISIONING_MODEL", "MAX_RETRIES", "MAX_RUN_HOURS", "MAX_RUN_SECONDS", "RUN_DISK_TYPE", "RUN_DISK_GB", "SHARED_RUNTIME",
@@ -1217,7 +1164,7 @@ def submit(entry: dict, launcher: Path) -> None:
 
 
 def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
-    """The round's staging, each run's config, STAGED_SOURCE object and copied steps, the round's record, and every fit
+    """The round's staging, each run's config and STAGED_SOURCE object, the round's record, and every fit
     job; --follow submits the CPU merges it takes."""
     failed = [text for state, text in plan.checks if state == "FAIL"]
     if failed:
@@ -1227,10 +1174,7 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
     for run in plan.runs:
         cloud.write(f"{run['run_id']}/run_config.json", json.dumps(run["config"], indent=2) + "\n")
         cloud.write(f"{run['run_id']}/STAGED_SOURCE", plan.staging + "\n")
-        for holder, run_id, step, _size in plan.copies:
-            if run_id == run["run_id"]:
-                copy_step(cloud, holder, run_id, step)
-        print(f"{run['run_id']}: config written" + (f", {' '.join(run['reuse'])} copied and checked" if plan.copies else ""), flush=True)
+        print(f"{run['run_id']}: config written", flush=True)
     record = {"spec": plan.spec, "jobs": [entry["name"] for entry in plan.jobs], "cpu_merges": [entry["name"] for entry in plan.finishes]}
     cloud.write(f"{plan.staging}/round.json", json.dumps(record, indent=2) + "\n")
     for entry in plan.jobs:
@@ -1822,7 +1766,7 @@ def main(argv=None) -> int:
     parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json).")
     parser.add_argument("--timeline", default="budget", help="budget, today, projected, or a TIMELINE.json of each phase's [low, high] minutes.")
     parser.add_argument("--offline", action="store_true", help="Plan without reading the bucket (its checks are skipped).")
-    parser.add_argument("--execute", action="store_true", help="Stage, write each run's config, copy and submit the fit jobs (with --follow: the CPU merges and resubmissions).")
+    parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the fit jobs (with --follow: the CPU merges and resubmissions).")
     parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume, and submit each CPU merge that is needed.")
     parser.add_argument("--watch", type=float, default=0.0, help="With --follow: look again every this many minutes until the round has ended.")
     parser.add_argument("--state", type=Path, default=Path.home() / ".svpgs-follow",

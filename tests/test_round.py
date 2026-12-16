@@ -201,7 +201,6 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, changed: str = "") -> 
             (run / "run" / step / "part").mkdir(parents=True)
             (run / "run" / step / "part/data.bin").write_bytes(step.encode() * 10)
             (run / "run" / step / planner.COMPLETE).write_text(json.dumps({"key": f"{step}-key"}))
-            (run / "run" / f"{step}{planner.DIRECTORIES}").write_text('["part"]')
     return tmp_path / "fake"
 
 
@@ -245,8 +244,8 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
 
 def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_misplace_a_job(tmp_path) -> None:
     spec = planner.read_spec(_spec("abc1234"))
-    assert (spec["reuse"], spec["max_retries"], spec["run_disk_type"], spec["run_disk_gb"], spec["provisioning_model"]) == ("base", 3, "local-ssd", 1500, "SPOT")
-    assert spec["reuse_steps"] == list(planner.PREPARED) and spec["arms"] == list(planner.ARMS) and spec["env_from"] == "aou-wl5"
+    assert (spec["max_retries"], spec["run_disk_type"], spec["run_disk_gb"], spec["provisioning_model"]) == (3, "local-ssd", 1500, "SPOT")
+    assert spec["arms"] == list(planner.ARMS) and spec["env_from"] == "aou-wl5"
     assert planner.read_spec(_spec("abc1234", provisioning_model="STANDARD"))["max_retries"] == 0
     # The fit's shape: one A100 where the spec names none of it, a named A2's GPUs from its
     # name; canaries by a trait's code or name.
@@ -587,24 +586,6 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     other = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     with pytest.raises(planner.RoundError, match="another tree"):
         planner.stage(planner.build(planner.read_spec(_spec(other, count=1)), *planner.read_timeline("budget"), None, repository), planner.Gcloud(BUCKET, True))
-
-
-def test_copy_mode_copies_each_step_whole_before_its_record(tmp_path, cloud) -> None:
-    repository, commit = _repository(tmp_path / "repo")
-    fake = _bucket(tmp_path, repository, "l")
-    plan = planner.build(planner.read_spec(_spec(commit, count=1, reuse="copy", arms=["with_sv"])), *planner.read_timeline("budget"), planner.Gcloud(BUCKET, True), repository)
-    assert "BASE_RUN" not in plan.jobs[0]["environment"] and len(plan.copies) == len(planner.PREPARED)
-    planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
-    svpgs = fake / "gcs" / BUCKET / "svpgs"
-    for step in planner.PREPARED:
-        assert planner.tree_files(svpgs / "aou-r7-l2/run" / step) == planner.tree_files(svpgs / "aou-wl5/run" / step)
-        assert (svpgs / "aou-r7-l2/run" / f"{step}{planner.DIRECTORIES}").is_file()
-    calls = _calls(fake)
-    for step in planner.PREPARED:
-        record = next(index for index, call in enumerate(calls) if call.startswith("storage cp") and call.endswith(f"aou-r7-l2/run/{step}/{planner.COMPLETE}"))
-        objects = [index for index, call in enumerate(calls) if call.startswith("storage cp") and f"aou-r7-l2/run/{step}/" in call.split()[-1]]
-        assert calls[objects[0]].startswith("storage cp -r") and calls[objects[0]].endswith(f"aou-r7-l2/run/{step}/")
-        assert objects[-1] == record and all(index < record for index in objects[:-1])
 
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("sha256sum") is None, reason="run_step.sh runs on Linux")
