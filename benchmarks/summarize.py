@@ -26,7 +26,9 @@ COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "left_out", "why", "commits")
 REPEATED = ", repeated"
-OWN_TABLES: dict[str, str] = {name: "benchmarks.prior_study.convergence" for name in ("convergence", "weak_signal")}
+OWN_TABLES: dict[str, str] = {
+    "contest": "benchmarks.contest", "convergence": "benchmarks.prior_study.convergence", "weak_signal": "benchmarks.prior_study.convergence",
+}
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
