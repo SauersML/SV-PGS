@@ -2688,10 +2688,6 @@ class _FullDataMeanField:
         for model in np.flatnonzero(restored):
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
-        # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best_state = [None] * self.model_count
-        self._held = [None] * self.model_count
-        self._at = [None] * self.model_count
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -3215,6 +3211,8 @@ def fit_empirical_bayes(
             chosen, restored = tuple(fit.hyperparameters for fit in fits), np.zeros(len(fits), dtype=bool)
             if name != "base":
                 chosen, restored = oracle.restore_best(chosen, 0.5 / draw_count)
+            # The outer loop is over: nothing goes back to a trial's state, and the states' copies need the room.
+            oracle.best_state, oracle._held, oracle._at = ([None] * len(fits) for _kept in range(3))
             return Stage(
                 states=tuple(oracle._state(model) for model in range(len(fits))), hyperparameters=chosen,
                 fits=tuple(replace(fit, step=replace(fit.step, tighten=None, resolve=None)) for fit in fits), restored=restored,
