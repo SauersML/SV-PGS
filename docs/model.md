@@ -49,7 +49,7 @@ $P_j=s_j/\sigma^2$, $h_j=x_{Pj}'(r+x_{Pj}m_j)/\sigma^2$, $r=y_P-X_Pm$. Each upda
 
 $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_j}{2\sigma^2}-\sum_j\Big[h_jm_j-\tfrac12P_j(m_j^2+v_j)-\log Z_j\Big].$$
 
-**EP** (`small_n`). Gaussian sites $(\tau_j,\nu_j)$, $\Sigma^{-1}=\mathrm{diag}\,\tau+X_P'X_P/\sigma^2$, $P_j=1/\Sigma_{jj}-\tau_j$,
+**EP** (`full_data_fit`, not reached by a command). Gaussian sites $(\tau_j,\nu_j)$, $\Sigma^{-1}=\mathrm{diag}\,\tau+X_P'X_P/\sigma^2$, $P_j=1/\Sigma_{jj}-\tau_j$,
 $h_j=\mu_j/\Sigma_{jj}-\nu_j$; the sites match $m_j$ and $v_j$. $\tau_j$ may be negative.
 
 **Noise.** $\sigma^2=(\lVert r\rVert^2+\mathrm{tr})/(n-k)$, where $\mathrm{tr}$ is $\sum_js_jv_j$ (mean field) or
@@ -60,7 +60,7 @@ For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto$ evidence$_c$: the ELBO plus the correction above where the dense route has it, the ELBO alone on the streamed route.
+$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above (`mean_field.evidence_correction`).
 
 ## Empirical Bayes
 

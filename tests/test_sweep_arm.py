@@ -1,6 +1,6 @@
 """One arm's traits in one sweep pass (``device_sweep.sweep_models`` with each trait's own standardization, members and
 lattice; ``ArmTraits``, ``trait_lattices``), on the host through the numpy reference kernels: every trait's sweep is
-the host sweep (``mean_field._sweep``) of that trait's own fit, which holds only its training rows, its own members
+the host sweep (``mean_field.sweep``) of that trait's own fit, which holds only its training rows, its own members
 (the rows not constant there, less any its filters left out) standardized on those rows, and its own lattice, to
 rounding; a trait's sweep is the same to the bit whichever traits share the pass; and ``ArmTraits`` is Stage 0's
 standardization of each trait's training rows.
@@ -16,7 +16,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.config import ModelConfig
 from sv_pgs.device_sweep import MOMENTS, PANEL, ArmTraits, HostPanelKernels, PanelGrams, SweepLayout, sweep_models, trait_lattices
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.mean_field import _sweep as host_sweep
+from sv_pgs.mean_field import sweep as host_sweep
 
 # Three blocks over 240 samples; eleven traits [real: an arm's 11 traits] on training rows of 35-90% of them [real:
 # 1.7e4-4.4e4 of ~5e4], lattices of 20-40 nodes; pieces of 100 members and Grams decoded 64 columns at a time.

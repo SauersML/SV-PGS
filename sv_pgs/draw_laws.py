@@ -17,7 +17,7 @@ Sampling law of ``ProductMixtureDraws``. Draw k is one sample of the mixture: it
 honest draw from the weights; the draws' components are independent, so the share of draws from component c is
 Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
 the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
-variance (``scale_mixture_ep._components``; the law of ``mean_field.product_law``). This replaces the largest-remainder
+variance (``scale_mixture_ep._components``). This replaces the largest-remainder
 quotas the draws were allotted by before (deterministic counts round(w_c K), which give a component of weight below
 1 / (2K) no draw at all and one of weight 1 - 1/(3K) all of them, so the draws' mixture was not q's).
 
@@ -295,7 +295,7 @@ class ProductMixtureDraws:
         """Rows start..stop-1 of every draw: per component present among the draws and per class present in the rows,
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
         own counter."""
-        from sv_pgs.mean_field import _sample_nodes
+        from sv_pgs.mean_field import sample_nodes
         from sv_pgs.scale_mixture_ep import _components
 
         rows = np.arange(int(start), int(stop), dtype=np.int64)
@@ -320,7 +320,7 @@ class ProductMixtureDraws:
                     np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[members]], grid, omega[members], shift[members]
                 )
                 nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
-                _sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
+                sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
                 conditional = np.take_along_axis(terms.conditional_variance, nodes, axis=1)
                 values[members] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
             out[:, draws] = values

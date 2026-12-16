@@ -14,7 +14,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
-from sv_pgs.mean_field import _sweep as sample_sweep
+from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
@@ -310,7 +310,8 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
     m solves m = M(h - kappa (m - t)): the maximum over the shift of the coordinate's minorizer
     J(s) = (h - s) M(s) + log Z(s) - (kappa / 2) (M(s) - t)^2, which is the coordinate's ELBO less the term, and which
     at kappa = 0 is the plain update's (s = h)."""
-    from sv_pgs.gram_space import _proximal_shift, _tilted
+    from sv_pgs.gram_space import _proximal_shift
+    from sv_pgs.mean_field import tilted_law
 
     generator = np.random.default_rng(9)
     nodes = 30
@@ -321,12 +322,12 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
     log_weights, conditional = np.empty(nodes), np.empty(nodes)
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:
-        log_normalizer, mean, *_moments = _tilted(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
+        log_normalizer, mean, *_moments = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
         return (h - shift) * mean + log_normalizer - 0.5 * kappa * (mean - target) ** 2
 
     for h, omega, kappa, target in ((3.0, 40.0, 120.0, -0.02), (-25.0, 400.0, 900.0, 0.05), (0.4, 9.0, 2.0, 0.3)):
         shift = _proximal_shift(h, omega, kappa, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
-        mean = _tilted(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)[1]
+        mean = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)[1]
         np.testing.assert_allclose(shift, h - kappa * (mean - target), rtol=1e-12, atol=1e-12 * abs(h))
         best = minorizer(shift, h, omega, kappa, target)
         for delta in (1e-3, 1e-2, 1e-1):

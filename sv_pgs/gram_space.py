@@ -50,6 +50,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.mean_field import tilted_law
 from sv_pgs.memory_broker import HOST, current_broker, device_pool, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
@@ -64,44 +65,6 @@ def _host(values: Any) -> np.ndarray:
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _tilted(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
-    """Member ``member``'s q_j at precision ``omega`` and shift ``h``: its prior's scale mixture times exp(h b - omega
-    b^2 / 2) over the lattice, as (log normalizer, mean, variance, third and fourth central moments); ``log_weights``
-    and ``conditional`` are scratch (the nodes' weights and conditional variances)."""
-    node_count = node_variance.shape[1]
-    peak = -np.inf
-    for node in range(node_count):
-        variance_node = node_variance[member, node]
-        ratio = variance_node * omega
-        if ratio == np.inf:
-            conditional[node] = 1.0 / omega
-            log_weights[node] = log_density[row, node] - 0.5 * (log_node_variance[member, node] + np.log(omega)) + 0.5 * h * h * conditional[node]
-        else:
-            conditional[node] = 1.0 / (1.0 / variance_node + omega) if variance_node > 0.0 else 0.0
-            log_weights[node] = log_density[row, node] - 0.5 * np.log1p(ratio) + 0.5 * h * h * conditional[node]
-        if log_weights[node] > peak:
-            peak = log_weights[node]
-    total = 0.0
-    for node in range(node_count):
-        log_weights[node] = np.exp(log_weights[node] - peak)
-        total += log_weights[node]
-    log_normalizer = peak + np.log(total)
-    new_mean = 0.0
-    for node in range(node_count):
-        new_mean += log_weights[node] / total * h * conditional[node]
-    new_variance = 0.0
-    new_third = 0.0
-    new_fourth = 0.0
-    for node in range(node_count):
-        offset = h * conditional[node] - new_mean
-        weight = log_weights[node] / total
-        new_variance += weight * (conditional[node] + offset * offset)
-        new_third += weight * (offset * offset * offset + 3.0 * conditional[node] * offset)
-        new_fourth += weight * (offset**4 + 6.0 * conditional[node] * offset * offset + 3.0 * conditional[node] * conditional[node])
-    return log_normalizer, new_mean, new_variance, new_third, new_fourth
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
     """The shift of member ``member``'s coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its
     mean m_j = E_q b_j (``GramBand.sweep``'s): q_j is then its law at shift h - kappa (m_j - target), so m_j solves
@@ -109,7 +72,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
     least one (M rises with the shift, by the law's variance), so its root lies within |g(m)| of any m: Newton's steps
     inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
     mean = target
-    moments = _tilted(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+    moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
     gap = mean - moments[1]
     lower, upper = (mean - gap, mean) if gap > 0.0 else (mean, mean - gap)
     while gap != 0.0:
@@ -119,7 +82,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         if candidate == lower or candidate == upper:
             break
         mean = candidate
-        moments = _tilted(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+        moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
         gap = mean - moments[1]
         if gap > 0.0:
             upper = mean
@@ -138,7 +101,7 @@ def _gram_sweep(
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
     groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (class, node variances and moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field._sweep``'s, with its
+    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
@@ -164,7 +127,7 @@ def _gram_sweep(
                 h, omega, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), row, member, log_density, node_variance,
                 log_node_variance, log_weights, conditional,
             )
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = _tilted(
+        log_normalizer, new_mean, new_variance, new_third, new_fourth = tilted_law(
             h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional,
         )
         step = new_mean - old_mean
@@ -188,7 +151,7 @@ def _gram_sweep(
 
 @dataclass
 class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``mean_field._sweep``'s, with ``residual_size`` the size of the residual
+    """A Gram-space sweep's ELBO pieces: as ``mean_field.sweep``'s, with ``residual_size`` the size of the residual
     square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
 
     divergence: float
@@ -247,12 +210,8 @@ class GramBand:
         self._arrays: dict | None = None
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
-        self.reads = 0
         self.read_bytes = 0
-        self._unscaled()
-
-    def _unscaled(self) -> None:
-        """The far field's measured scale unset (1: chance's own 1/n per pair; ``far_field_scale`` sets the store's)."""
+        # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
         self.far_scale = 1.0
 
     @classmethod
@@ -287,9 +246,8 @@ class GramBand:
         band._arrays.update({("cross", block): values for block, values in enumerate(cross) if values is not None})
         band._broker = current_broker()
         band._cache = {}
-        band.reads = 0
         band.read_bytes = 0
-        band._unscaled()
+        band.far_scale = 1.0
         return band
 
     # blocks
@@ -312,7 +270,6 @@ class GramBand:
         if self._arrays is not None:
             return self._arrays[key]
         values = read_block(self.ld, kind, block)
-        self.reads += 1
         self.read_bytes += int(values.nbytes)
         return values
 
@@ -400,9 +357,6 @@ class GramBand:
                 out[own] += self._times(cross, values[following], xp)
                 out[following] += self._times(cross, values[own], xp, transposed=True)
         return out
-
-    def quadratic(self, values: F64Array) -> float:
-        return float(values @ _host(self.product(values[:, None]))[:, 0])
 
     # the sweep
 

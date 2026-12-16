@@ -4870,7 +4870,7 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     where the model's deviation from the realized gain is within the gain's resolution, the cubic term is unseen and
     L / (2 e) at e = resolution / m is no bound (the mode objective's gain is resolved to rounding, so that radius was
     some 1e13 L, and the next Newton step on the weak directions ran thousands of units to where the EP double loop has
-    no fixed point: tests/test_small_n.py's recoding test, which had taken 3 s, never ended), so the radius doubles."""
+    no fixed point and the fit never ended), so the radius doubles."""
     if length < radius * (1.0 - _HALF_PRECISION):
         return radius
     predicted = _predicted_gain(newton, proposal)
