@@ -2785,6 +2785,30 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     np.testing.assert_array_equal(second, np.zeros(1))
 
 
+def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
+    # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
+    # base falls back to the decrement it has; its sides asked for none, failed at every step, and the check raised
+    # that no basin was there. A request finer than the base's decrement is refused here, as it is on such a ray.
+    prior, cavity = _annotated_problem(101)
+    weights, ascended, interior = _ascended(prior, cavity)
+    evidence = _corrected(
+        prior, weights, _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
+        cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+    )
+    assert evidence is not None and evidence.inner_decrement > 0.0 and abs(evidence.value - ascended.value) <= evidence.error + ascended.error
+    check = lambda: engine._stationarity(prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    resolved = check()
+    solve = engine._evidence
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < evidence.inner_decrement else solve(*arguments))
+    approached = check()
+    assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
+    # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
+    scale = 0.5 * (evidence.effective_degrees + evidence.penalty_sizes)
+    allowed = 2.0 * np.max(scale) * ((2.0 * evidence.inner_decrement) ** 0.25 + engine._HALF_PRECISION ** 0.5)
+    inside = np.ix_(interior, interior)
+    assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypatch, step):
     from types import SimpleNamespace
