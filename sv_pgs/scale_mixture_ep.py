@@ -120,7 +120,7 @@ import numba
 import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
-from scipy.linalg import solve_triangular
+from scipy.linalg import qr, solve_triangular
 from scipy.optimize import brentq
 
 from sv_pgs import engine_kernels
@@ -3704,21 +3704,21 @@ def _corrected(
     )
 
 
-def _range_projector(matrix: F64Array) -> tuple[F64Array, F64Array]:
-    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (matrix + matrix.T))
-    kept = eigenvalues > _EPSILON * matrix.shape[0] * max(float(eigenvalues[-1]), np.finfo(np.float64).tiny)
-    return eigenvalues[kept], eigenvectors[:, kept]
+def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array, complement: F64Array) -> tuple[float, F64Array]:
+    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the null space's ``complement``.
 
-
-def _log_pseudo_determinant(matrix: F64Array) -> float:
-    eigenvalues, _vectors = _range_projector(matrix)
-    return float(np.sum(np.log(eigenvalues)))
-
-
-def _pseudo_inverse_trace(total: F64Array, part: F64Array) -> float:
-    """tr(S^+ S_i): the number of the total penalty's dimensions that S_i accounts for."""
-    eigenvalues, eigenvectors = _range_projector(total)
-    return float(np.sum((eigenvectors.T @ part @ eigenvectors).diagonal() / eigenvalues))
+    With the stacked factors sqrt(lambda_i) R_i = Q T, S = T'T there, and block i's rows of Q have the squared norm
+    lambda_i tr(S^+ S_i). S itself loses a weight below eps times another on the same coordinates; the stack, its rows
+    sorted by size and its columns pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
+    blocks = prior.smoothing_blocks
+    if not complement.shape[1]:
+        return 0.0, np.zeros(len(blocks))
+    stack = np.vstack([np.exp(0.5 * weight) * (block.factor @ complement[block.coordinates]) for block, weight in zip(blocks, log_smoothing)])
+    owner = np.repeat(np.arange(len(blocks)), [block.factor.shape[0] for block in blocks])
+    order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
+    rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
+    shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
+    return 2.0 * float(np.sum(np.log(np.abs(np.diag(triangle))))), shares
 
 
 @dataclass(frozen=True)
@@ -3786,19 +3786,6 @@ def _profiled_factor(matrix: F64Array, null_basis: F64Array, complement: F64Arra
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
         rounding=_EPSILON * (matrix.shape[0] + 1) * float(np.sum(np.abs(rotated_weight) * np.outer(root, root))),
     )
-
-
-def _penalty_groups(prior: ScaleMixturePrior) -> list[I64Array]:
-    """The coordinates of each connected set of overlapping penalty blocks: log|S|_+ factors over them."""
-    groups: list[set[int]] = []
-    for block in prior.smoothing_blocks:
-        coordinates = set(int(coordinate) for coordinate in block.coordinates)
-        touching = [group for group in groups if group & coordinates]
-        for group in touching:
-            groups.remove(group)
-            coordinates |= group
-        groups.append(coordinates)
-    return [np.array(sorted(group), dtype=np.int64) for group in groups]
 
 
 def _evidence(
@@ -3886,7 +3873,7 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant = sum(_log_pseudo_determinant(penalty[np.ix_(group, group)]) for group in _penalty_groups(prior))
+    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing, complement)
     # B + S at x_rho: the fixed-cavity A + S there plus the EP-response part held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).
@@ -3931,14 +3918,9 @@ def _evidence_once(
     effective_degrees = np.empty(len(prior.smoothing_blocks))
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
     responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
-    group_of = {int(coordinate): group for group in _penalty_groups(prior) for coordinate in group}
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
         lambda_weight = float(np.exp(log_weight))
         coordinates = block.coordinates
-        group = group_of[int(coordinates[0])]
-        embedded = np.zeros((group.shape[0], group.shape[0]))
-        inside = np.searchsorted(group, coordinates)
-        embedded[np.ix_(inside, inside)] = block.matrix
         residual = block.factor @ coefficients[coordinates]
         pull = np.zeros_like(coefficients)
         pull[coordinates] = lambda_weight * (block.factor.T @ residual)
@@ -3949,7 +3931,7 @@ def _evidence_once(
         penalty_sizes[position] = lambda_weight * float(residual @ residual)
         evidence_gradient[position] = (
             -0.5 * lambda_weight * float(residual @ residual)
-            + 0.5 * lambda_weight * _pseudo_inverse_trace(penalty[np.ix_(group, group)], embedded)
+            + 0.5 * penalty_shares[position]
             - 0.5 * lambda_weight * float(np.sum(total_weight[np.ix_(coordinates, coordinates)] * block.matrix))
             + 0.5 * float(total_curvature_gradient @ (covariance @ pull))
         )
@@ -3986,7 +3968,8 @@ def _smoothing_bounds(prior: ScaleMixturePrior, objective: _Objective) -> list[t
     for block in prior.smoothing_blocks:
         block_data = data[np.ix_(block.coordinates, block.coordinates)]
         data_norm = max(float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (block_data + block_data.T))))), np.finfo(np.float64).tiny)
-        penalty_eigenvalues, _vectors = _range_projector(block.matrix)
+        penalty_eigenvalues = np.linalg.eigvalsh(block.matrix)
+        penalty_eigenvalues = penalty_eigenvalues[penalty_eigenvalues > _EPSILON * penalty_eigenvalues.shape[0] * penalty_eigenvalues[-1]]
         bounds.append((
             float(np.log(_HALF_PRECISION * data_norm / penalty_eigenvalues[0])),
             float(np.log(data_norm / (_HALF_PRECISION * penalty_eigenvalues[-1]))),
