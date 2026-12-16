@@ -79,17 +79,18 @@ from 5% on. With more people to learn from, rare SVs should be predicted better.
 
 - **Whether SVs matter for your trait.** How much larger their effects are than those of SNVs was put in by hand. The table says what
   follows from it, not which row is true.
-- **The size of the gain with all variants.** The set keeps every SV but only one in seven of the other records, so for SVs under 5%
-  the others miss more here than in real people, and the gain comes out too large. Keeping every record would err the other way: all
-  simulated people come from a few thousand real haplotypes, so SNPs predict their rare SVs too well. The part missed, $1-R^2$:
+- **The size of the gain with all variants.** The set keeps every SV but only one in seven of the other records. In the same simulated
+  people these miss 2.2 times as much of an SV as all records do. For SVs under 5% they also miss more than in real people, so the
+  gain comes out too large. The part missed, $1-R^2$:
 
-  | SV frequency | This set | The same people, every record | Real people |
-  |---|---|---|---|
-  | under 1% | 0.60 | 0.27 | 0.47 |
-  | 1 to 5% | 0.38 | 0.18 | 0.26 |
-  | 5% and more | 0.13 | 0.06 | 0.17 |
+  | SV frequency | This set | Real people |
+  |---|---|---|
+  | under 1% | 0.60 | 0.47 |
+  | 1 to 5% | 0.38 | 0.26 |
+  | 5% and more | 0.13 | 0.17 |
 
-  In the simulated people the SVs were predicted from SNPs and small indels within 250 kb, learned in 20,000 people.
+  In the simulated people the SVs were predicted from SNPs and small indels within 250 kb, learned in 20,000 people. All of them come
+  from a few thousand real haplotypes. How much that alone helps the prediction is still being measured.
 - **The whole genome.** This is one region of one chromosome.
 - **SVs that the reference panel leaves out,** above all multi-copy and complex ones.
 

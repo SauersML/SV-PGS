@@ -3483,6 +3483,43 @@ def test_a_search_started_just_beside_its_maximum_certifies(count, signals, size
         assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
 
 
+def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
+    """Each solve of one place gives a cavity whose V is a nat lower and whose offset is a nat higher, so the evidence stands
+    still. The first plan only finds x at its maximum; the next has to compare V at the cavity the state was made at."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, solved, planned = start.coefficients.size, [], []
+
+    def fixed_points(hyperparameters):
+        solved.append(replace(cavity))
+        return [FixedPoint(
+            cavity=solved[-1], posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=float(len(solved)),
+        )]
+
+    def value(at):
+        return -1.0 - next(place for place, other in enumerate(solved) if other is at)
+
+    def step(_prior, hyperparameters, at, *arguments, **keywords):
+        planned.append(value(at))
+        return engine.HyperStep(
+            hyperparameters=hyperparameters, evidence=planned[-1], evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0),
+            stationarity_errors=np.zeros(0), stationarity_gain=1.0 if len(planned) == 1 else 0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, _hyperparameters, point, *arguments: engine._State(
+        value=value(point.cavity), offset=point.evidence_offset, error=0.0, decrement=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
+
+
 @pytest.mark.parametrize("seed", [408, 412])
 def test_a_search_goes_on_while_a_cheap_step_is_left(seed):
     """Both searches ended "planned twice from one state". At seed 408 x's decrement was 1e-5, but its remaining move

@@ -27,7 +27,7 @@ def _config(monkeypatch: pytest.MonkeyPatch, lists: str, **changes) -> Workspace
     return WorkspaceConfig.from_mapping({
         "run_directory": "/run", "marker_directory": "/markers", "chromosomes": ["chr21", "chr22"],
         "imputed_halves": [{"label": "A", "batches": ["001", "002"], "batch_path": "/a/{chromosome}.{batch}.bcf"}],
-        "truth_calls": None, "imputation_reference_ids": None, "strata_directory": "/strata",
+        "truth_calls": None, "strata_directory": "/strata",
         "bubble_split": "/bubbles/{chromosome}.vcf.gz", "genetic_map": "/maps/{chromosome}.map", "tandem_repeats": "/repeats.bed.gz",
         "gene_annotation": "/genes.gtf.gz", "crosswalk": "/crosswalk.tsv", "crosswalk_columns": ["research_id", "sequencing_id"],
         "ancestry": "/ancestry.tsv", "relatedness": "/relatedness.tsv", "relatedness_columns": ["i.s", "j.s", "kin"],
