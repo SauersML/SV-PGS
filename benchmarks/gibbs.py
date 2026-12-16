@@ -15,7 +15,7 @@ import numpy as np
 from scipy import linalg
 from scipy.special import logsumexp
 
-SWEEPS_PER_JOINT_DRAW = 10
+SWEEPS_PER_JOINT_DRAW = 10  # and a thirtieth of the records where that is more: a joint draw costs about as much as so many sweeps
 SWAP_CORRELATION = 0.3
 
 
@@ -117,7 +117,8 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
     np.fill_diagonal(linked, False)
     partners, bounds = np.flatnonzero(linked) % records, np.concatenate([[0], np.cumsum(linked.sum(axis=1))])
     rng = np.random.default_rng(seed)
-    rounds, burn = max(1, sweeps // SWEEPS_PER_JOINT_DRAW), max(1, sweeps // (5 * SWEEPS_PER_JOINT_DRAW))
+    between = min(max(SWEEPS_PER_JOINT_DRAW, records // 30), max(1, sweeps // 2))
+    rounds, burn = max(1, sweeps // between), max(1, sweeps // (5 * between))
     out = {name: [] for name in ("mean", "second", "slope", "responsibility", "fitted", "draws")}
     for chain in range(chains):
         beta = np.zeros(records) if starts is None else np.array(starts[chain], dtype=np.float64)
@@ -127,7 +128,7 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
             if step == burn:
                 totals[:], by_class[:], fitted = 0.0, 0.0, 0.0
             field = score - gram @ beta
-            _sweeps(gram, field, noise, *tables[:3], tables[3], class_index, partners, bounds, beta, node, SWEEPS_PER_JOINT_DRAW, int(rng.integers(2**31)), totals, by_class)
+            _sweeps(gram, field, noise, *tables[:3], tables[3], class_index, partners, bounds, beta, node, between, int(rng.integers(2**31)), totals, by_class)
             deviation = np.sqrt(node_variance[np.arange(records), node])
             core = gram * deviation[:, None] * deviation[None, :] / noise
             core[np.diag_indices(records)] += 1.0
@@ -137,7 +138,7 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
             fitted += float(beta @ (gram @ beta))
             if step >= burn and (step - burn) % max(1, rounds // draws) == 0:
                 kept.append(beta.copy())
-        total = rounds * SWEEPS_PER_JOINT_DRAW
+        total = rounds * between
         for name, value in (("mean", totals[:, 0] / total), ("second", totals[:, 1] / total), ("slope", totals[:, 2] / total), ("responsibility", by_class / total),
                             ("fitted", fitted / rounds), ("draws", np.array(kept))):
             out[name].append(value)

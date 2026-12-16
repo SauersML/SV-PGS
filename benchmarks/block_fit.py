@@ -135,6 +135,14 @@ class BlockPoints:
             if gain <= self.tolerance and gain * rate / (1.0 - rate) <= self.tolerance:
                 return value
 
+    def bound(self, hyperparameters) -> float:
+        """The bound at its fixed point and the cavities there, without the response that the engine's outer loop asks for."""
+        if getattr(hyperparameters, "noise", None) is not None:
+            self.noise = float(hyperparameters.noise)
+        self.evidence = self.solve_bound(hyperparameters)
+        self.cavity = Cavity(precision=self.squares / self.noise, shift=self.shift.copy())
+        return self.evidence
+
     def bound_response(self):
         omega, squares, noise = self.squares / self.noise, self.squares, self.noise
         mean, variance, shift, third, fourth = (getattr(self, name).copy() for name in ("mean", "variance", "shift", "third", "fourth"))

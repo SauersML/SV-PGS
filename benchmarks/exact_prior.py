@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from scipy import linalg
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 from scipy.stats import wishart
@@ -423,10 +424,13 @@ class Evidence:
             return total
         if self.name == "inside":
             return inside_evidence(self.problem, self.points, values, self.roots)
-        (point,) = self.points([values])
-        if point is None:
-            raise ArithmeticError(self.points.log[-1])
-        self.cavity = point.cavity
+        if self.name == "ep":
+            (point,) = self.points([values])
+            if point is None:
+                raise ArithmeticError(self.points.log[-1])
+        else:
+            self.points.bound(values)
+        self.cavity = self.points.cavity
         if self.name == "free":
             return self.points.evidence + free_response(self.points, self.problem.parts, self.roots, self.problem.rank)[0]
         parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
@@ -473,21 +477,22 @@ def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) 
     not positive definite (they count as nothing). With ``parts``, sets of records within one block, only R's part inside
     each set counts: the sum over LD blocks that leaves out the chance LD between them."""
     total, indefinite = 0.0, 0
-    omega = points.squares / points.noise
     pieces = [(b, slice(None)) for b in range(len(points.grams))] if parts is None else [(0, part) for part in parts]
 
     def one(piece):
         block, part = piece
         variance = points.variance[points.spans[block]][part]
         gram = points.grams[block] if parts is None else points.grams[block][np.ix_(part, part)]
-        sign, value = np.linalg.slogdet(gram / points.noise + np.diag(1.0 / variance - omega[points.spans[block]][part]))
-        return sign, value, variance
+        root = np.sqrt(variance)
+        matrix = gram * (root / points.noise)[:, None] * root[None, :]
+        np.fill_diagonal(matrix, 1.0)
+        try:
+            return -float(np.sum(np.log(np.diag(linalg.cholesky(matrix, lower=True, overwrite_a=True, check_finite=False)))))
+        except np.linalg.LinAlgError:
+            return None
 
-    for sign, value, variance in points.pool.map(one, pieces):
-        if sign > 0:
-            total -= 0.5 * float(np.sum(np.log(variance))) + 0.5 * value
-        else:
-            indefinite += 1
+    for value in points.pool.map(one, pieces):
+        total, indefinite = (total, indefinite + 1) if value is None else (total + value, indefinite)
     return total, indefinite
 
 
