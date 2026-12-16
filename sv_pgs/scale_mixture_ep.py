@@ -526,8 +526,8 @@ def scale_mixture_prior(
             # additive models", 2011). Under a flat prior there, a direction along which the evidence rises without
             # bound, such as a scale shrinking a group of signal-free variants' variance to zero (for each, log Z_j
             # climbs as its variance falls wherever its z^2 < 1), had no maximum: the empirical Bayes walked log
-            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step
-            # (tests/test_bench_sim_derived.py). With a proper prior the evidence's Occam term, (1/2) log lambda per
+            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step.
+            # With a proper prior the evidence's Occam term, (1/2) log lambda per
             # direction, falls without bound as the precision does, so the weight has a maximum or its lambda = infinity
             # edge, where the term is removed (the start, as for every block).
             blocks.append(SmoothingBlock(f"{name} null space", coordinates, eigenvectors[:, ~kept].T))
