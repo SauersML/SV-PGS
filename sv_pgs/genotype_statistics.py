@@ -611,7 +611,7 @@ class LdGramStore:
 
     def block(self, block_index: int) -> ProjectedLdBlock:
         entry = self._blocks[block_index]
-        width = int(entry["reduced_stop"]) - int(entry["reduced_start"])
+        width = self.block_width(block_index)
 
         def view(name: str, columns: int) -> NDArray:
             if width * columns == 0:
@@ -630,14 +630,12 @@ class LdGramStore:
     def adjacent_block(self, block_index: int) -> NDArray[np.float32] | None:
         """``X~_{b-1}^T X~_b`` (float32) between block ``b`` and its chromosome's previous block, in
         the units of ``projected_gram``; None for a chromosome's first block."""
-        if block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]:
+        if not self.has_adjacent(block_index):
             return None
-        previous, entry = self._blocks[block_index - 1], self._blocks[block_index]
-        rows = int(previous["reduced_stop"]) - int(previous["reduced_start"])
-        columns = int(entry["reduced_stop"]) - int(entry["reduced_start"])
+        rows, columns = self.block_width(block_index - 1), self.block_width(block_index)
         if rows * columns == 0:
             return np.zeros((rows, columns), dtype=np.float32)
-        offset = int(entry["adjacent_offset"])
+        offset = int(self._blocks[block_index]["adjacent_offset"])
         return np.asarray(self._arrays["adjacent"][offset : offset + rows * columns]).reshape(rows, columns)
 
     def block_width(self, block_index: int) -> int:
@@ -713,11 +711,6 @@ class LdGramStore:
         offset = int(self._blocks[block_index][f"{name}_offset"])
         return np.array(self._arrays[name][offset : offset + length], dtype=np.float64)
 
-    def _concatenated(self, name: str) -> NDArray[np.float64]:
-        if name not in self._arrays:
-            return np.zeros(0, dtype=np.float64)
-        return np.asarray(self._arrays[name], dtype=np.float64)
-
     def ld_diagonal(self) -> NDArray[np.float64]:
         """``R_jj`` for every reduced column, in reduced order."""
         return self._in_reduced_order("diagonal")
@@ -727,12 +720,7 @@ class LdGramStore:
         return self._in_reduced_order("ld_score")
 
     def _in_reduced_order(self, name: str) -> NDArray[np.float64]:
-        values = self._concatenated(name)
-        pieces = [
-            values[int(entry[f"{name}_offset"]) : int(entry[f"{name}_offset"]) + int(entry["reduced_stop"]) - int(entry["reduced_start"])]
-            for entry in self._blocks
-        ]
-        return np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float64)
+        return np.concatenate([self._vector(name, block, self.block_width(block)) for block in range(self.block_count)])
 
 
 class _LdGramWriter:

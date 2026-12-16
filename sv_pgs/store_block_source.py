@@ -134,12 +134,10 @@ class StoreGenotypeBlockSource:
         if self._cupy is not None:
             self._copy_stream = self._cupy.cuda.Stream(non_blocking=True)
         # Every block's signed codes held on the device after the first read, a cache of the shared ledger
-        # (``memory_broker``), so each later read (every mean-field sweep, every dual-solver pass) builds its tiles from
-        # device memory instead of the store. It is admitted from what the ledger has left, never from a free-memory
-        # snapshot, and a later allocation that needs its bytes evicts it (``_drop_resident``): the read in progress
-        # streams the blocks it has not reached, and the next read asks for it again, since the peak that evicted it can
-        # be one step's own and a set never readmitted streams every later read (6-10 minutes each on an All of Us
-        # whole-genome fit, where a resident read takes seconds).
+        # (``memory_broker``), so that later reads take their tiles from device memory. It is admitted from what the
+        # ledger has left, and a later allocation that needs its bytes evicts it (``_drop_resident``): the read in
+        # progress streams the blocks it has not reached, and the next read asks for it again, since the peak that
+        # evicted it can be one step's own.
         self._resident: list[Any] | None = None
         self._resident_complete = False
         self._evictions = 0
@@ -177,8 +175,7 @@ class StoreGenotypeBlockSource:
     def _drop_resident(self) -> None:
         """The ledger evicts the resident set: its blocks are freed as their last tile releases them, and the next read
         asks for it again."""
-        # A paused read and _keep can own this list too; eviction releases every block except a tile's own.
-        # The live curvature OOMs prompted this ownership check [real, hyperlipidemia and aou-wh5].
+        # A paused read and _keep can own this list too; clearing it releases every block except a tile's own.
         if self._resident is not None:
             self._resident.clear()
         self._resident = None
@@ -190,9 +187,7 @@ class StoreGenotypeBlockSource:
         """Whether this source's codes are held on its device, or would be at its next read (within what the ledger has
         left): its reads after the one that fills them are then device passes, not reads of the store.
 
-        What is left is counted as the admission counts it, the pool's free blocks returned first (``remaining``), not as
-        the pool stands: a device whose CuPy pool still held freed blocks answered no, then admitted the set at its first
-        read, and the fit took the band route."""
+        What is left is counted as the admission counts it, the pool's free blocks returned first (``remaining``)."""
         if self._resident is not None:
             return True
         return self._cupy is not None and self._broker is not None and self._broker.remaining(self._pool) >= self.resident_codes_bytes
