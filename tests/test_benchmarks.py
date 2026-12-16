@@ -296,6 +296,15 @@ def test_the_table_takes_every_measure_from_the_scores(tmp_path):
     assert "| sparse_h0.05 | all | svpgs | 1 | 0.2500 |" in (text := contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])) and "7.0000" in text
 
 
+def test_the_table_shows_the_median_and_every_seeds_difference(tmp_path):
+    ours, others = (0.1, 0.2, 0.6), (0.2, 0.1, 0.1)
+    _results(tmp_path, {("c", f"sparse_h0.05_s{seed}", method): values[k] for method, values in (("svpgs", ours), ("ridge", others)) for k, seed in enumerate((2, 9, 10))})
+    lines = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines()
+    first, second = ([cell.strip() for cell in line.split("|")] for line in lines if line.startswith("| sparse_h0.05 | all |"))
+    assert first[5] == "0.3000" and first[-4] == "0.2000" and first[-2] == "-"
+    assert second[-4] == "0.1000" and second[-2] == "2: +0.1000, 9: -0.1000, 10: -0.5000"
+
+
 def test_the_table_pairs_each_cohort_with_itself(tmp_path):
     values = {("a", "expression_s0", "svpgs"): 0.1, ("a", "expression_s0", "ridge"): 0.2, ("b", "expression_s0", "svpgs"): 0.5, ("b", "expression_s0", "ridge"): 0.8,
               ("a", "expression_s1", "svpgs"): 0.3, ("b", "expression_s1", "ridge"): 0.9}
