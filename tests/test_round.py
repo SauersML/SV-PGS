@@ -233,7 +233,7 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
     imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.module}
     assert imported <= set(sys.stdlib_module_names) | {"launcher", "spend", "round_cost", "__future__"}
-    assert planner.STEPS == workspace_pipeline.STEP_NAMES and planner.ARMS == workspace_pipeline.ARMS
+    assert planner.ARMS == workspace_pipeline.ARMS
     upstream = {step.name: step.upstream for step in workspace_pipeline._STEPS}
     assert {step: tuple(upstream[step]) for step in planner.PREPARED} == planner.UPSTREAM
     assert planner.PREPARED == workspace_pipeline.STEP_NAMES[:workspace_pipeline.STEP_NAMES.index("fit")]

@@ -3511,8 +3511,8 @@ def _checked_trait_model(run: _Run, cohort: _Cohort, arm: str, trait: int, folde
 def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     """Check the saved-model handoff, without changing the fitting computation or its key.
 
-    The mirror binds each copied record to its source partial's key. Old local records have only their enclosing
-    KEY_FILE; they are checked against their saved model here and bound on the next push. A record without its
+    The mirror binds each copied record to its source partial's key (``fit_key``). A record the fit step has just written
+    has only its enclosing KEY_FILE: it is checked against its saved model and bound here. A record without its
     directory, or an arm with only some traits, is an incomplete transfer: stop before invoking the fitter, so a
     resubmission cannot spend hours replacing a model that merely has not arrived. A directory saved just before a
     preemption, without its record yet, is left for the fit step to record without fitting it again.
@@ -3583,11 +3583,9 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                     )
                 if fitted.provenance.problem_digest != expected_problem:
                     raise ValueError(f"model {folder} belongs to a different cohort or training problem.")
-            if "fit_key" not in record:
-                LOGGER.warning("workspace pipeline: legacy record %s has no source fit key; using its enclosing key after model validation", record_path)
             if len(record["models"]) != len(fitted.model_names) or set(record["models"]) != set(fitted.model_names):
                 raise ValueError(f"model record {record_path} names different models from its directory.")
-            # The artifact is the source of the verdict, including for records written before acceptance was saved.
+            # The artifact is the source of the verdict.
             # Refresh it in cohort order so a swapped record cannot quarantine the wrong trait or certify a bad fit.
             record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
@@ -3599,7 +3597,7 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                     record["offset_digests"] = expected_offsets
                 if record != json.loads(record_path.read_text(encoding="utf-8")):
                     _write_json(record_path, record)
-            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8")).get("acceptance"):
+            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8"))["acceptance"]:
                 raise ValueError(f"completed model record {record_path} disagrees with its saved model.")
             del fitted
 
@@ -3913,8 +3911,8 @@ class _Scores:
     held_out_linear_predictor: F64Array
     held_out_genetic: F64Array
     structural_genetic: F64Array
-    held_out_calibrated_logits: F64Array | None = None
-    held_out_structural: F64Array | None = None
+    held_out_calibrated_logits: F64Array
+    held_out_structural: F64Array
 
 
 def score_batches(model_bytes: Sequence[int], host_bytes: int) -> list[range]:
@@ -4410,8 +4408,7 @@ def _read_scores(run: _Run) -> _Scores:
         raise ValueError("the score step's arms are not this driver's.")
     if tuple(str(name) for name in arrays["model_names"]) != _fit_cohort(run).model_names:
         raise ValueError("the score step's model names or order differ from the cohort's.")
-    # A field with a default is absent from an older score step's arrays.
-    return _Scores(**{field.name: arrays[field.name] for field in dataclasses.fields(_Scores) if field.name in arrays.files or field.default is dataclasses.MISSING})
+    return _Scores(**{field.name: arrays[field.name] for field in dataclasses.fields(_Scores)})
 
 
 # ---------------------------------------------------------------------------
@@ -5531,7 +5528,7 @@ def method_pairs(methods: Sequence[str]) -> list[tuple[str, str]]:
 
 
 def stacked_scores(
-    targets: F64Array, covariates: F64Array, scores: Mapping[str, F64Array], structural: F64Array | None, families: I64Array, folds: I64Array,
+    targets: F64Array, covariates: F64Array, scores: Mapping[str, F64Array], structural: F64Array, families: I64Array, folds: I64Array,
     evaluated: Sequence[int], seed: int,
 ) -> dict[str, F64Array]:
     """For every baseline method among ``scores`` (one not in ARMS), each STACKED_PARTS score added to it: per evaluated
@@ -5539,8 +5536,7 @@ def stacked_scores(
     held-out families (``held_out_comparison.cross_fitted_stack``, STACKING_SPLITS parts), so a person's stacked score
     comes from weights fitted on other families of their fold and never on them; NaN off the held-out rows
     (``targets`` is NaN there). Every stack of a fold deals its families the same way (seeded by ``seed`` and the fold), so
-    two stacked scores differ by what they add alone. ``structural`` (the with_sv arm's held-out structural part) None
-    leaves the structural stack out. A stack is what the best SNV score gains from the SV-PGS score on the same people:
+    two stacked scores differ by what they add alone. ``structural`` is the with_sv arm's held-out structural part. A stack is what the best SNV score gains from the SV-PGS score on the same people:
     the gain of ``<baseline>+structural`` over the baseline is the structural records' alone."""
     parts = {"with_sv": scores["with_sv"], "structural": structural}
     stacked: dict[str, F64Array] = {}
@@ -5548,8 +5544,6 @@ def stacked_scores(
         if baseline in ARMS:
             continue
         for part in STACKED_PARTS:
-            if parts[part] is None:
-                continue
             result = np.full(targets.shape[0], np.nan)
             for fold in evaluated:
                 rows = np.flatnonzero((folds == fold) & np.isfinite(targets))
@@ -5862,7 +5856,7 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
         metric = ("log_likelihood_gain" if run.config.calibration_fraction else "delta_auc") if binary else "delta_pgs_partial_r2"
         linear = scores.held_out_linear_predictor[:, rows, trait]
         genetic = scores.held_out_genetic[:, rows, trait]
-        frozen = np.full(linear.shape, np.nan) if scores.held_out_calibrated_logits is None else scores.held_out_calibrated_logits[:, rows, trait]
+        frozen = scores.held_out_calibrated_logits[:, rows, trait]
         covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
         row: list[Any] = [name, reportable_count(rows.shape[0]), _cases_text(rows.shape[0], cases), metric, "", "", "", "", "", f"{weights[name]:.6g}"]
         if name in quarantined:
@@ -5945,7 +5939,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         # Frozen probabilities are produced by this outer model's reserved development families.
         # Other folds' out-of-fold models trained on this fold's labels: calibrating from
         # those models would indirectly reuse evaluation labels and is not outer validation.
-        frozen = np.full(linear.shape, np.nan) if scores.held_out_calibrated_logits is None else scores.held_out_calibrated_logits[:, :, trait]
+        frozen = scores.held_out_calibrated_logits[:, :, trait]
         # A disease's genetic score is also read as a quantitative trait's is (pgs_partial_r2: its squared correlation with
         # the outcome after both are residualized on the trait's covariates), the measure the LDpred2 baseline reports
         # (benchmarks/bench_real/aou_ldpred2.py), so every trait compares with it on one scale.
@@ -6019,8 +6013,9 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         evaluated_folds = cohort.evaluated_folds(trait, fold_count)
         methods = {arm: scores.held_out_genetic[arm_index, :, trait] for arm_index, arm in enumerate(ARMS)}
         methods |= {baseline: values[:, trait] for baseline, values in baselines.items() if np.isfinite(values[:, trait]).any()}
-        structural = None if scores.held_out_structural is None else scores.held_out_structural[:, trait]
-        methods |= stacked_scores(targets, covariates, methods, structural, cohort.families, cohort.folds, evaluated_folds, run.config.seed)
+        methods |= stacked_scores(
+            targets, covariates, methods, scores.held_out_structural[:, trait], cohort.families, cohort.folds, evaluated_folds, run.config.seed,
+        )
         held_out.append(HeldOutTrait(name, cohort.trait_types[trait] == TraitType.BINARY, targets, covariates, methods, evaluated_folds))
     held_out_tables, incomplete = partial_r2_tables(
         held_out, cohort.families, cohort.folds, cohort.ancestry, run.config.seed, BOOTSTRAP_RESAMPLES, run.budget.host_bytes // 2

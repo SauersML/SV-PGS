@@ -2797,7 +2797,7 @@ def test_saved_provenance_rejects_an_arm_or_training_problem_swap(workspace, dam
     assert not resumed.fit_calls
 
 
-def test_legacy_records_are_checked_and_missing_verdicts_are_recovered_from_the_model(workspace) -> None:
+def test_unbound_records_are_checked_and_their_verdicts_come_from_the_model(workspace) -> None:
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
@@ -3400,7 +3400,6 @@ def test_method_pairs_and_the_stacks_scored_from_weights_fitted_on_other_familie
         )
         np.testing.assert_allclose(stacks[name][held], expected, rtol=1e-12)
     # Without a structural part, only the whole score is stacked.
-    assert sorted(workspace_pipeline.stacked_scores(targets, covariates, scores, None, families, folds, (1,), 7)) == ["ldpred2_auto+with_sv"]
 
 
 def _baseline_cohort(rows: int = 60) -> workspace_pipeline._Cohort:

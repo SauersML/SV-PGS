@@ -107,13 +107,12 @@ ARMS = ("snv_indel", "with_sv")
 """workspace_pipeline.ARMS."""
 ARM_DIGITS = {"snv_indel": "1", "with_sv": "2"}
 """A run's arm in its RUN_ID (aou-wl1, aou-wl2)."""
-STEPS = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
-"""workspace_pipeline.STEP_NAMES (tests/test_round.py checks they agree)."""
 UPSTREAM = {
     "samples": (), "store": (), "phenotypes": (), "cohort": ("samples", "phenotypes"), "measurement": ("samples", "cohort", "store"),
     "direct_sv": ("samples", "cohort", "store", "measurement"),
 }
-"""The steps before the fit, each with the steps whose keys its key holds (workspace_pipeline._STEPS)."""
+"""The steps before the fit, each with the steps whose keys its key holds (workspace_pipeline._STEPS; tests/test_round.py
+checks they agree)."""
 PREPARED = tuple(UPSTREAM)
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
