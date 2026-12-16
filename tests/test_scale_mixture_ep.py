@@ -1998,6 +1998,27 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out)
 
 
+def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_range():
+    # One node holds the density, so log Z is that node's own term, at every distance from the largest h^2 c / 2, 0 to 785 nats. A
+    # limit of 0 keeps the linear sum also where the kernel would hand it to the exact form: the term is right or, below the normal
+    # range, 0.
+    nodes = np.linspace(-9.0, 4.0, 400)
+    precision, shift = np.ones(1), np.full(1, 40.0)
+    top = 0.5 * 40.0**2 / (1.0 + np.exp(-nodes[-1]))
+    lost, out = 0, np.empty((1, 1))
+    for node in range(nodes.shape[0]):
+        alone = np.full((1, nodes.shape[0]), -np.inf)
+        alone[0, node] = 0.0
+        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out)
+        expected = float(_kernel_terms(alone[0], np.zeros(1), nodes, precision, shift)[3][0, node])
+        if out[0, 0] == -np.inf:
+            lost += 1
+            assert expected - top <= np.log(np.finfo(np.float64).tiny) + 1.0
+        else:
+            assert abs(out[0, 0] - expected) <= 1e-13 * max(1.0, abs(expected)), (node, out[0, 0], expected)
+    assert 0 < lost < nodes.shape[0]
+
+
 def test_the_column_log_sums_are_the_sums_of_the_logs():
     # Running products flushed at the square root of the normal range: the sums of the logs to rounding, with factors
     # small enough to be logged alone, and the lost flag where a term is below the threshold.
@@ -2438,6 +2459,102 @@ def test_a_walk_that_never_held_a_certified_state_ascends_until_its_budget(monke
     assert fit.iterations >= 1
     assert not np.array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
+
+
+@pytest.mark.parametrize("fall", [3.0, 0.6 * _EVIDENCE_TOLERANCE], ids=["one long fall", "many small falls"])
+def test_a_walk_of_inner_steps_does_not_end_below_its_start(monkeypatch, fall):
+    """E - P is sin(2 pi x) - fall x along the first coefficient and every Newton step from a whole x is one period: E
+    rises at both ends of the step, so the trapezoid rule of the two gradients calls it an ascent, and falls by ``fall``
+    between them. The oracle gives E's value, which says so: at once where the fall is above the tolerance, and at the
+    second step where only the walk's sum is. The walk shortens its step then and finds the maximum of the period."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size = start.coefficients.size
+    first = np.eye(size)[0]
+
+    def place(coefficients) -> float:
+        return float(coefficients[0] - start.coefficients[0])
+
+    def evidence(x: float) -> float:
+        return float(np.sin(2.0 * np.pi * x) - fall * x)
+
+    def gradient(coefficients) -> np.ndarray:
+        return (2.0 * np.pi * np.cos(2.0 * np.pi * place(coefficients)) - fall) * first
+
+    def fixed_points(hyperparameters):
+        coefficients = hyperparameters[0].coefficients
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: np.inf, effective_effects=0.0,
+            evidence_offset=evidence(place(coefficients)) - _data_value(prior, coefficients, cavity, _WORKING_BYTES),
+        )]
+
+    def no_hyper_step(*arguments, **keywords):
+        raise FloatingPointError("no certified maximum in the test")
+
+    def newton(view, weights, coefficients, *arguments):
+        slope, curvature = gradient(coefficients), 2.0 * np.pi - fall
+        return engine._NewtonB(
+            view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=curvature * np.eye(size),
+            eigenvectors=np.eye(size), eigenvalues=np.full(size, curvature), definite=True, decrement=0.5 * float(slope @ slope) / curvature,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: None)
+    monkeypatch.setattr(engine, "hyper_step", no_hyper_step)
+    monkeypatch.setattr(engine, "_newton_b", newton)
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda view, weights, coefficients, *arguments: gradient(coefficients))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.iterations >= 1
+    assert evidence(place(fit.hyperparameters.coefficients)) > evidence(0.0)
+
+
+def test_no_accepted_inner_step_lowers_the_evidence_of_one_effect_among_150_variants(monkeypatch):
+    """One effect of five standard errors among 150 independent variants, from a start a tenth as wide as the estimates.
+    Judged by the two ends' gradients alone, x took a step of length 165 that lost 4.06 nats, more than the start is
+    below the maximum, and the fit had to climb back."""
+    count = 150
+    rng = np.random.default_rng([count, 1, 50, 6])
+    precision = rng.uniform(100.0, 800.0, count)
+    effect = np.zeros(count)
+    effect[0] = 5.0 * rng.choice([-1.0, 1.0], 1)[0] / np.sqrt(precision[0])
+    cavity = Cavity(precision=precision, shift=precision * effect + np.sqrt(precision) * rng.standard_normal(count))
+    offset = np.zeros(count)
+    nodes, floor, top = derived_lattice(cavity.precision, cavity.shift, offset, _LATTICE_TOLERANCE)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(count, dtype=np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
+        nodes=nodes, floor=floor, top=top,
+    )
+    start = initial_hyperparameters(prior, 0.1 * float(np.mean(np.square(cavity.shift / cavity.precision))))
+    still = GaussianPosterior(cavity_response=lambda mean, second, tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+    ends, rises = [], []
+
+    def fixed_points(hyperparameters):
+        moments = tilted_moments(prior, hyperparameters[0], cavity, _WORKING_BYTES)
+        return [FixedPoint(
+            cavity=cavity, posterior=still, mean=moments.mean,
+            precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+            effective_effects=float(np.sum(cavity.precision * moments.variance)), evidence_offset=0.0,
+        )]
+
+    def evidence(hyperparameters) -> float:
+        finite = np.where(np.isfinite(hyperparameters.log_smoothing), hyperparameters.log_smoothing, -np.inf)
+        value = _data_value(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES)
+        return value - _penalty_value(prior, finite, hyperparameters.coefficients)[0]
+
+    def trial(newton, step, plain=engine._trial):
+        ends[:] = plain(newton, np.zeros_like(step)), plain(newton, step)
+        return ends[1]
+
+    def log(line):
+        if "inner step accepted" in line:
+            rises.append(evidence(ends[1]) - evidence(ends[0]))
+
+    monkeypatch.setattr(engine, "_trial", trial)
+    monkeypatch.setattr(engine, "log", log)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified, fit.refusal
+    assert rises and min(rises) >= -_EVIDENCE_TOLERANCE, rises
 
 
 @pytest.mark.parametrize("step", [np.nan, np.inf])

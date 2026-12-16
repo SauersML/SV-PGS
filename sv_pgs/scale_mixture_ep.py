@@ -109,6 +109,7 @@ import functools
 import hashlib
 import weakref
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from types import ModuleType
 from typing import Callable, Iterator, Sequence
 
@@ -526,8 +527,8 @@ def scale_mixture_prior(
             # additive models", 2011). Under a flat prior there, a direction along which the evidence rises without
             # bound, such as a scale shrinking a group of signal-free variants' variance to zero (for each, log Z_j
             # climbs as its variance falls wherever its z^2 < 1), had no maximum: the empirical Bayes walked log
-            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step
-            # (tests/test_bench_sim_derived.py). With a proper prior the evidence's Occam term, (1/2) log lambda per
+            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step.
+            # With a proper prior the evidence's Occam term, (1/2) log lambda per
             # direction, falls without bound as the precision does, so the weight has a maximum or its lambda = infinity
             # edge, where the term is removed (the start, as for every block).
             blocks.append(SmoothingBlock(f"{name} null space", coordinates, eigenvectors[:, ~kept].T))
@@ -3005,6 +3006,49 @@ def _moving_exact(log_density, step, eta, grid, P, h2, terms):
     return np.log(total) + shift_peak, bad
 
 
+# exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below
+# 1e-17. The high part of log 2 has 24 bits, so n times it is exact.
+_LOG_2_HIGH = float(np.float32(math.log(2.0)))
+_LOG_2_LOW = float(Decimal(2).ln() - Decimal(_LOG_2_HIGH))
+_PER_LOG_2 = 1.0 / math.log(2.0)
+_EXP_TAYLOR = np.array([1.0 / math.factorial(order) for order in range(14)])
+# fp64 holds 52 bits below its leading one and, above them, the exponent plus 1023: n plus this has n + 1023 in its lowest bits.
+_FRACTION_BITS = 52
+_EXPONENT_BIAS = 1023.0
+_TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
+
+
+@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
+    """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
+    ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0; r is larger there, and where its polynomial
+    overflows the node is not finite and ``_moving_exact`` takes the row. No calls, no branches and no sum: it runs in vector
+    instructions."""
+    for k in range(exp_grid.shape[0]):
+        variance = base * exp_grid[k]
+        one_plus = 1.0 + variance * P
+        x = 0.5 * h2 * (variance / one_plus) - m
+        n = np.floor(x * _PER_LOG_2 + 0.5)
+        n = n if n > -_EXPONENT_BIAS else -_EXPONENT_BIAS
+        r = (x - n * _LOG_2_HIGH) - n * _LOG_2_LOW
+        exp_r = _EXP_TAYLOR[-1]
+        for order in range(_EXP_TAYLOR.shape[0] - 2, -1, -1):
+            exp_r = exp_r * r + _EXP_TAYLOR[order]
+        terms[k] = weights[k] * exp_r / np.sqrt(one_plus)
+        powers[k] = n + _TO_LOWEST_BITS
+
+
+@numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _moving_node_sum(terms, powers, power_bits):
+    """sum_k terms[k] 2^n of ``_moving_node_terms``; ``power_bits`` is ``powers``' memory as integers, where the shift leaves 2^n."""
+    for k in range(power_bits.shape[0]):
+        power_bits[k] <<= _FRACTION_BITS
+    total = 0.0
+    for k in range(terms.shape[0]):
+        total += terms[k] * powers[k]
+    return total
+
+
 @numba.njit(parallel=True, cache=True, error_model="numpy")
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
@@ -3014,8 +3058,9 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
     density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
     the largest h^2 c_k / 2 (c = v / (1 + v P) grows with v, so it is the top node's): one exponential and one square
-    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before.
-    Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where subnormal terms could matter),
+    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before
+    (``_moving_node_terms``). A term below the normal range counts as 0.
+    Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where such terms could matter),
     the (row, step) is taken by ``_moving_exact``."""
     rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
     density_peak = np.empty(count)
@@ -3031,7 +3076,8 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     exp_grid = np.exp(grid)
     bad = np.zeros(rows, dtype=np.bool_)
     for row in numba.prange(rows):
-        terms = np.empty(nodes)
+        terms, powers = np.empty(nodes), np.empty(nodes)
+        power_bits = powers.view(np.int64)
         P, h2 = precision[row], shift[row] * shift[row]
         for step in range(count):
             eta = log_scale_rows[row] + slopes[row] * steps[step]
@@ -3040,11 +3086,8 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
             fast = base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0
             if fast:
                 m = 0.5 * h2 * (top / (1.0 + top * P))
-                total = 0.0
-                for k in range(nodes):
-                    variance = base * exp_grid[k]
-                    one_plus = 1.0 + variance * P
-                    total += weights[step, k] * np.exp(0.5 * h2 * (variance / one_plus) - m) / np.sqrt(one_plus)
+                _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
+                total = _moving_node_sum(terms, powers, power_bits)
                 if total >= lost_below and np.isfinite(total):
                     out[row, step] = np.log(total) + m + density_peak[step]
                     continue
@@ -4913,6 +4956,16 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     return max(2.0 * radius, radius / (2.0 * deviation)) if deviation * predicted > resolution else 2.0 * radius
 
 
+def _penalized_evidence(newton: _NewtonB, coefficients: F64Array, point: FixedPoint, working_bytes: int) -> float:
+    """E - P at ``coefficients`` (in ``newton``'s view, at its weights) and their fixed point; NaN where the oracle gives
+    E no value (EP's)."""
+    if not np.isfinite(point.evidence_offset):
+        return np.nan
+    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+    value = _data_value(newton.view, coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
+    return value - _penalty_value(newton.view, weights, coefficients)[0]
+
+
 def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, proposal: F64Array) -> tuple[float, float]:
     """Local trapezoid gain for the objective whose gradient defines the inner Newton step.
 
@@ -5124,11 +5177,11 @@ def fit_hyperparameters(
       every accepted joint step lands in a certified state, so only an inner step can leave one (and one from a state
       whose error is mostly x's decrement is refused where it would).
     - Otherwise x takes inner steps at rho_k. An inner step ascends L_rho, not V (a function of the weights alone),
-      so it is accepted on any certified rise: the natural monotonicity test where B + S is positive definite
-      (Deuflhard, Newton Methods for Nonlinear Problems, 2004, Section 3.1.4: at the trial's fixed point
-      g'(B + S)^-1 g, in the step's own B + S, must fall), the trapezoid rule of the gradient's path integral where
-      it is not (the step then maximizes the model inside a radius, More and Sorensen, starting at the Cauchy step's
-      length on |B + S|, ``_cauchy_radius``, and doubling when an accepted step reached it); a refused one halves.
+      so L_rho's own values at the fixed points decide wherever they differ by more than ``tolerance``, which each is
+      solved to: a rise above the step's start is accepted, a fall below the walk's highest value is refused. Between
+      them, and where the oracle gives no value (EP's), the trapezoid rule of the gradient's path integral decides. The
+      step maximizes the model inside a radius (More and Sorensen), starting at the Cauchy step's length on |B + S|,
+      ``_cauchy_radius``; a refused one halves.
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
@@ -5168,6 +5221,8 @@ def fit_hyperparameters(
     fits: list[OuterFit | None] = [None] * count
     pending: list[_OuterTrial | None] = [None] * count
     radii: list[float | None] = [None] * count
+    # The last accepted inner step's state and the highest E - P its walk reached: it holds only while the state stands.
+    peaks: list[tuple[MixtureHyperparameters | None, float]] = [(None, np.nan)] * count
     iterations, halvings, unresolved = [0] * count, [0] * count, [0] * count
     # |G - pi| at the model's last whole joint trial: the local model's measured error (unknown before the first).
     remainders = [np.inf] * count
@@ -5871,6 +5926,7 @@ def fit_hyperparameters(
             assert proposal is not None
             length = float(np.linalg.norm(proposal))
             resolved = length > _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+            rise = there = peak = np.nan
             if trial_point is None:
                 accepted = False
                 unresolved[model] += 1
@@ -5883,7 +5939,12 @@ def fit_hyperparameters(
                 if not np.all(np.isfinite(gradient)):
                     end_walk(model, entry.step, newton.decrement, "the inner trial's gradient is not finite")
                     continue
-                if not np.any(gradient):
+                here = _penalized_evidence(newton, newton.origin, points[model], working_bytes)
+                there = _penalized_evidence(newton, newton.origin + proposal, trial_point, working_bytes)
+                walked, highest = peaks[model]
+                rise, peak = there - here, max(here, highest) if walked is hyperparameters[model] else here
+                falls = there < peak - tolerance
+                if not np.any(gradient) and not falls:
                     # The data no longer see x at the trial: every derivative is at rounding, the density has collapsed
                     # onto a lattice node (the mixing density's width -> 0 boundary: on gene 1 [real] with the
                     # mean-field fixed point solved to its Newton decrement, V's supremum lies there, Newton's steps
@@ -5906,17 +5967,18 @@ def fit_hyperparameters(
                         continue
                     uncertified(model, replace(entry, remaining=np.inf), last_step, newton.decrement, "density collapsed to the family's boundary")
                     continue
-                # The step is an ascent where the trapezoid rule of the two fixed points' gradients along it is
-                # positive (the path integral of E's gradient to first order). A decrement test in the origin's
-                # metric refused every step inside the radius on the mean-field test problem: with B + S's
-                # eigenvalues 2e-5 and 1e-2 the decrement is the weak direction's g^2 / lambda, which no step shorter
-                # than Newton's thousand units lowers, so the loop halved to x's resolution and read a maximum where
-                # the state's own error was 9.6 nats.
+                # Where the values leave it open, the step is an ascent if the trapezoid rule of the two fixed points'
+                # gradients along it is positive (the path integral of E's gradient to first order; past a maximum it
+                # can be positive over a fall, and a walk that trusts it goes round in circles). A decrement test in
+                # the origin's metric refused every step inside the radius on the mean-field test problem: with B +
+                # S's eigenvalues 2e-5 and 1e-2 the decrement is the weak direction's g^2 / lambda, which no step
+                # shorter than Newton's thousand units lowers, so the loop halved to x's resolution and read a maximum
+                # where the state's own error was 9.6 nats.
                 mode_gain = 0.5 * float((newton.gradient + gradient) @ proposal)
                 # The trust-region test (Nocedal and Wright, Algorithm 4.1): a step whose ratio of realized to predicted
                 # gain is undefined (either gain not finite, a prediction of no gain, or a quotient past double
                 # precision's range) is refused and shortened.
-                accepted = _ratio_defined(mode_gain, _predicted_gain(newton, proposal))
+                accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
@@ -5998,10 +6060,11 @@ def fit_hyperparameters(
                     inner_gains[model] = []
                 log(
                     f"eb outer: model {model} inner step accepted: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g} "
-                    f"{'definite' if newton.definite else 'indefinite'}, gain {inner_gain:.4g}, state error "
+                    f"{'definite' if newton.definite else 'indefinite'}, evidence rose by {rise:.3g}, gain {inner_gain:.4g}, state error "
                     f"{trial_state.error if trial_state is not None else np.inf:.3g} (decrement {trial_state.decrement if trial_state is not None else np.inf:.3g})"
                 )
                 hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
+                peaks[model] = (trial, max(peak, there))
                 displaced[model] = False
                 iterations[model] += 1
                 if trial_state is not None:
@@ -6022,7 +6085,7 @@ def fit_hyperparameters(
             inner_gains[model] = []
             log(
                 f"eb outer: model {model} inner step refused: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g}, "
-                f"{'unresolved trial' if trial_point is None else 'below resolution' if not resolved else 'no certified value' if left else 'no ascent'}"
+                f"evidence rose by {rise:.3g}, {'unresolved trial' if trial_point is None else 'below resolution' if not resolved else 'no certified value' if left else 'no ascent'}"
             )
             if not resolved:
                 if departures[model] is not None:
