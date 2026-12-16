@@ -2096,10 +2096,12 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
     """A full metered device with an idle cache still gives curvature a device-wide chunk. With those same bytes
     genuinely live it refuses before launching, rather than silently scheduling one kernel per variant."""
     from types import SimpleNamespace
+    from contextvars import ContextVar
+    from sv_pgs import memory_broker
     from sv_pgs.memory_broker import MemoryBroker, device_pool
 
     device = SimpleNamespace(id=0, attributes={"MultiProcessorCount": 4, "MaxThreadsPerMultiProcessor": 32})
-    xp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: device))
+    xp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: device, runtime=SimpleNamespace(getDevice=lambda: 0)))
     pool = device_pool(0)
     capacity = 1 << 20
     live = [capacity - 1]
@@ -2109,7 +2111,7 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
             live[0] = 0
         lease = broker.admit(pool, live[0], "old panels", evict, allocated=True)
         assert lease is not None
-    monkeypatch.setattr(engine, "current_broker", lambda: broker)
+    monkeypatch.setattr(memory_broker, "_CURRENT", ContextVar("ledger", default=broker))
     with engine.device_scope(xp):
         if available:
             chunk, budget = engine._derivative_chunk(capacity, 146, 1000)
@@ -2134,12 +2136,14 @@ def test_the_device_kernels_set_their_error_flag_atomically():
 
 def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monkeypatch):
     from types import SimpleNamespace
+    from contextvars import ContextVar
+    from sv_pgs import memory_broker
     from sv_pgs.memory_broker import MemoryBroker, device_pool
 
     device = SimpleNamespace(id=0, attributes={"MultiProcessorCount": 4, "MaxThreadsPerMultiProcessor": 32})
-    xp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: device))
+    xp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: device, runtime=SimpleNamespace(getDevice=lambda: 0)))
     broker = MemoryBroker({device_pool(0): 1 << 20}, meters={device_pool(0): lambda: 0})
-    monkeypatch.setattr(engine, "current_broker", lambda: broker)
+    monkeypatch.setattr(memory_broker, "_CURRENT", ContextVar("ledger", default=broker))
     row_bytes = engine.engine_kernels.derivative_row_bytes(146)
     with engine.device_scope(xp):
         assert engine._derivative_chunk(1 << 20, 146, 7)[0] == 7

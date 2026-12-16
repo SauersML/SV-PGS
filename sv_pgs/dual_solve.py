@@ -46,7 +46,7 @@ import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs.marginal_variances import BlockGrams, BulkSolve, WindowCross
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
+from sv_pgs.memory_broker import HOST, current_broker, grantable, to_host
 from sv_pgs.progress import log
 
 _DUAL_LIVE_COLUMN_ARRAYS = (
@@ -242,23 +242,11 @@ class DualModels:
         return root * projected if after else projected
 
     def column_block(self, rows: int, columns: int) -> int:
-        """Columns of a samples x columns operand the complement forms at once: all of them on the host, and on a device
-        as many as leave its temporaries (``_COMPLEMENT_ARRAYS``, rows x block float64 each) within what the shared ledger
-        can grant there (``memory_broker``: the remainder with every idle cache counted, since the allocator evicts them
-        first), at least one. The whole operand was formed at once before: seven samples x columns temporaries of the
-        dual solver's block CG on a genome fit asked 1.87 GB of an A100-40GB with 40.26 GB already held (bench-sim chr22
-        s005 [sim])."""
-        xp = self.array_module
-        if xp is np or columns == 0:
-            return max(columns, 1)
-        broker = current_broker()
-        if broker is None:
-            return columns
-        pool = device_pool(int(xp.cuda.runtime.getDevice()))
-        if pool not in broker.capacities:
-            return columns
-        per_column = len(_COMPLEMENT_ARRAYS) * int(rows) * np.dtype(np.float64).itemsize
-        return max(1, min(columns, broker.reclaimable(pool) // max(per_column, 1)))
+        """Columns of a samples x columns operand the complement forms at once: as many as keep its temporaries
+        (``_COMPLEMENT_ARRAYS``, rows x block float64 each) within what the device can still grant (``grantable``), at
+        least one, and all of them on the host."""
+        per_column = len(_COMPLEMENT_ARRAYS) * rows * np.dtype(np.float64).itemsize
+        return max(1, grantable(self.array_module, columns * per_column) // max(per_column, 1))
 
     def _blocked(self, values: Any, column_models: Any, before: bool, after: bool) -> Any:
         """``_complement_block`` over blocks of ``column_block`` columns, into one output."""

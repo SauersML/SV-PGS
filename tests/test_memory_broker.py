@@ -8,13 +8,15 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from sv_pgs import memory_broker
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, memory_scope
+from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, grantable, memory_scope
 
 
 def _budget(host_bytes: int) -> ComputeBudget:
@@ -232,6 +234,27 @@ def test_a_metered_pool_counts_its_live_bytes_and_admits_caches_from_what_they_l
     assert dropped == [1] and broker.held("device0") == 50
     with pytest.raises(MemoryError):
         broker.make_room("device0", 60, "past what anything frees")
+
+
+def test_a_pass_may_take_its_whole_plan_on_the_host_and_on_a_device_what_is_left_there(monkeypatch):
+    broker, allocate, state = _metered_device(1000)
+    allocate(600)
+    state.update(used=400, cached=200)
+    dropped = []
+    assert broker.admit("device0", 400 * _UNIT, "codes", lambda: dropped.append(True), allocated=True)
+    # Outside a ledger: the device's free bytes and its pool's unused blocks.
+    cupy, outside = _fake_device(1000)
+    outside.update(free=300, cached=200)
+    assert grantable(np, 2000 * _UNIT) == 2000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT) == 500 * _UNIT
+    monkeypatch.setattr(memory_broker, "_CURRENT", ContextVar("ledger", default=broker))
+    assert grantable(np, 2000 * _UNIT) == 2000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT) == 1000 * _UNIT
+    assert grantable(cupy, 2000 * _UNIT, evicting=False) == 600 * _UNIT
+    assert not dropped and state["cached"] == 0, "asking returns the pool's unused blocks and drops no cache"
+    state["free"] -= 100
+    assert grantable(cupy, 2000 * _UNIT, evicting=False) == 500 * _UNIT, "bytes held outside the pool count"
+    assert grantable(cupy, _UNIT, evicting=False) == _UNIT
 
 
 def test_a_scope_shares_one_ledger_and_outside_it_each_caller_has_its_own():

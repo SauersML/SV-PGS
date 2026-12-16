@@ -121,7 +121,7 @@ from scipy.optimize import brentq
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import row_kernel
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, to_host
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -1105,38 +1105,10 @@ _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixt
 solve_key: contextvars.ContextVar[bytes | None] = contextvars.ContextVar("scale_mixture_ep_solve_key", default=None)
 
 
-def _device_budget(working_bytes: int) -> int:
-    """The bytes a pass may allocate at once on the fit's device: ``working_bytes`` (sized for the host) bounded by
-    what the current ledger's device pool can still grant (``memory_broker``: its remainder plus its idle caches), so
-    a device chunk is sized from the device's memory, not the host's; ``working_bytes`` itself on the host or outside
-    a ledger's scope. A device allocation past the ledger's capacity is refused by its allocator (``MemoryError``):
-    on bench-sim chr22 [sim, 466k columns] the line integrals' chunks, sized from the host's budget, were refused at
-    41.6 GB of an A100-40GB."""
-    xp = _DEVICE.get()
-    if xp is np:
-        return int(working_bytes)
-    broker = current_broker()
-    if broker is None:
-        return int(working_bytes)
-    pool = device_pool(int(xp.cuda.Device().id))
-    if pool not in broker.capacities:
-        return int(working_bytes)
-    return max(1, min(int(working_bytes), int(broker.reclaimable(pool))))
-
-
 def _device_room(working_bytes: int) -> int:
-    """The bytes a pass may allocate without evicting a cache, measured after returning the pool's free blocks.
-    Line logs asked for 6.97 GB with 35.6 GB held, and kernel rows for 1.04 GB with 41.29 GB held on a 41.79 GB
-    device [real, hyperlipidemia and aou-wh5 hypertension]. Each pass reads the room again; a refused piece halves.
-    On the host or without a device ledger the caller's budget applies."""
-    xp = _DEVICE.get()
-    broker = current_broker()
-    if xp is np or broker is None:
-        return int(working_bytes)
-    pool = device_pool(int(xp.cuda.Device().id))
-    if pool not in broker.capacities:
-        return int(working_bytes)
-    return max(1, min(int(working_bytes), int(broker.remaining(pool))))
+    """The bytes a pass may allocate on the fit's device without evicting a cache (``grantable``). Each pass asks again;
+    a refused piece halves."""
+    return max(1, grantable(_DEVICE.get(), working_bytes, evicting=False))
 
 
 def _kernel_pieces() -> Callable:
@@ -2318,11 +2290,7 @@ def _derivative_chunk(working_bytes: int, grid_size: int, largest_class: int) ->
     floor = max(1, min(largest_class, wave, (int(working_bytes) - overhead) // row_bytes))
     broker = current_broker()
     pool = device_pool(int(xp.cuda.Device().id))
-    available = _device_budget(working_bytes)
-    if broker is None or pool not in broker.capacities:
-        free, _total = xp.cuda.runtime.memGetInfo()
-        available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
-    budget = max(overhead + floor * row_bytes, available)
+    budget = max(overhead + floor * row_bytes, grantable(xp, working_bytes))
     chunk = max(floor, min(largest_class, (budget - overhead) // row_bytes))
     if broker is not None and pool in broker.capacities:
         broker.make_room(pool, overhead + chunk * row_bytes, "EB derivative chunk")
@@ -2954,7 +2922,7 @@ def _moving_line_sum(
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
     xp = _DEVICE.get() if array_module is None else array_module
-    budget = int(working_bytes) if xp is np else _device_budget(working_bytes)
+    budget = grantable(xp, working_bytes)
     # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
     # (the host's one output is less).
     chunk = max(1, budget // (max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize)))

@@ -52,7 +52,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import promoted_product
 from sv_pgs.mean_field import tilted_law
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host, transient_device_arrays
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, grantable, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -262,18 +262,6 @@ class GramBand:
 
     # products
 
-    def _chunk_rows(self, columns: int, xp: Any, copies: int) -> int:
-        """Rows of a stored block promoted at once on a device: ``copies`` float64 copies of them (the rows, and with the
-        magnitudes their absolute values) within the fit's working set and within what the ledger can grant there
-        (``memory_broker``: its capacity less every byte the device holds, with the idle caches counted as reclaimable,
-        since the allocator evicts them before it refuses)."""
-        available = self.working_bytes
-        if self._broker is not None:
-            pool = device_pool(int(xp.cuda.runtime.getDevice()))
-            if pool in self._broker.meters:
-                available = min(available, self._broker.reclaimable(pool))
-        return max(1, available // max(1, _FLOAT_BYTES * columns * copies))
-
     def _times(self, matrix: Any, values: Any, xp: Any, transposed: bool = False, absolute: bool = False) -> Any:
         """matrix @ values (or matrix' @ values) in float64, the stored float32 promoted a row chunk at a time; with
         ``absolute``, also |matrix| @ |values|."""
@@ -282,7 +270,8 @@ class GramBand:
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None
-        step = self._chunk_rows(columns, xp, 2 if absolute else 1)
+        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
+        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
         for first in range(0, rows, step):
             last = min(first + step, rows)
             # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.

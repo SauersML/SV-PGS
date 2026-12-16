@@ -45,7 +45,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, Lease, to_host
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
@@ -973,23 +973,9 @@ class _FullDataMeanField:
     def _dense_columns(self) -> int:
         """How many dense float64 columns of the design a read may form at once, three (n x width) arrays of them alive: the
         predictor variance's columns, their weighted copy and their projection, or a panel Gram build's members, one
-        model's masked ones and the product's copy of these. They fit the host working set, and on a device what the shared
-        ledger can grant there (``memory_broker``: the capacity less every live allocation, with the idle caches, the
-        resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them before it
-        refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB piece
-        against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's cached
-        blocks, read at each call, stand in for the ledger."""
+        model's masked ones and the product's copy of these."""
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
-        available = self.working_bytes
-        xp = self.gaussian.array_module
-        if xp is not np:
-            pool = self._device_pool()
-            if pool is not None:
-                available = min(available, self._broker.reclaimable(pool))
-            else:
-                free, _total = xp.cuda.runtime.memGetInfo()
-                available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
-        return max(1, int(available // column_bytes))
+        return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
         """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):

@@ -1,5 +1,4 @@
 """Line passes and kernel chunks use current device room and recover from refused allocations on CPU fakes."""
-from types import SimpleNamespace
 import weakref
 
 import numpy as np
@@ -7,24 +6,6 @@ import pytest
 
 from sv_pgs import scale_mixture_ep as engine
 from tests.test_scale_mixture_ep import _problem, _hyperparameters, _WORKING_BYTES
-from tests.test_memory_broker import _metered_device, _UNIT
-
-
-def test_device_room_returns_idle_pool_blocks_but_does_not_count_resident_codes(monkeypatch):
-    broker, allocate, state = _metered_device(1000)
-    allocate(600)
-    state.update(used=400, cached=200)
-    dropped = []
-    assert broker.admit("device0", 400 * _UNIT, "codes", lambda: dropped.append(True), allocated=True)
-    monkeypatch.setattr(engine, "current_broker", lambda: broker)
-    xp = SimpleNamespace(cuda=SimpleNamespace(Device=lambda: SimpleNamespace(id=0)))
-    with engine.device_scope(xp):
-        assert engine._device_room(1000 * _UNIT) == 600 * _UNIT
-        state["free"] -= 100
-        assert engine._device_room(1000 * _UNIT) == 500 * _UNIT
-        assert engine._device_room(_UNIT) == _UNIT
-    assert not dropped and state["cached"] == 0
-    assert engine._device_room(_WORKING_BYTES) == _WORKING_BYTES
 
 
 @pytest.mark.parametrize("held", [False, True])

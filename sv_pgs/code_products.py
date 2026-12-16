@@ -50,7 +50,7 @@ import numba
 
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
-from sv_pgs.memory_broker import current_broker, device_pool
+from sv_pgs.memory_broker import grantable
 
 DIGIT_BITS = 7
 """Each operand digit covers 7 bits: balanced digits lie in [-64, 63], safely inside int8."""
@@ -563,17 +563,9 @@ class CodeBlockTile:
         return padded
 
     def _column_block(self, columns: int, per_column_bytes: int) -> int:
-        """Columns of a product formed at once: all of them outside a ledger, else as many as leave their temporaries
-        (``per_column_bytes`` each) within what the shared ledger can grant there (``memory_broker.reclaimable``: the
-        remainder with every idle cache counted, since the allocator evicts them first), at least one."""
-        xp = self._array_module
-        broker = current_broker()
-        if broker is None or columns == 0:
-            return max(columns, 1)
-        pool = device_pool(int(xp.cuda.runtime.getDevice()))
-        if pool not in broker.capacities:
-            return columns
-        return max(1, min(columns, broker.reclaimable(pool) // max(int(per_column_bytes), 1)))
+        """Columns of a product formed at once on the device: as many as keep their temporaries (``per_column_bytes`` each)
+        within what it can still grant (``grantable``), at least one."""
+        return max(1, grantable(self._array_module, columns * per_column_bytes) // max(per_column_bytes, 1))
 
     def _codes_times(self, operand: Any) -> Any:
         """S @ operand for operand [n, K] float64; returns [p_b, K] float64. On a device a block of columns at a time

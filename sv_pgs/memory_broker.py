@@ -485,3 +485,21 @@ def current_broker() -> MemoryBroker | None:
     """The current scope's broker, None outside every scope (for code that is handed no budget: it charges the scope's
     ledger where there is one)."""
     return _CURRENT.get()
+
+
+def grantable(array_module: Any, nbytes: int, evicting: bool = True) -> int:
+    """How much of a working set of ``nbytes``, planned for the host, may be allocated at once where ``array_module`` puts
+    its arrays: all of it on the host; on the current device no more than the ledger can still grant, or than is free there
+    outside a ledger. With ``evicting`` the ledger's idle caches count as free, and allocating that much drops them; a pass
+    that is to leave them in place asks without. 0 where nothing is left: a caller that needs one piece takes one."""
+    if array_module is np:
+        return int(nbytes)
+    runtime = array_module.cuda.runtime
+    broker, pool = current_broker(), device_pool(runtime.getDevice())
+    if broker is None or pool not in broker.capacities:
+        free = runtime.memGetInfo()[0] + array_module.get_default_memory_pool().free_bytes()
+    elif evicting:
+        free = broker.reclaimable(pool)
+    else:
+        free = broker.remaining(pool)
+    return max(0, min(int(nbytes), int(free)))
