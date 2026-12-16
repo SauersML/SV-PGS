@@ -90,7 +90,7 @@ def error(trait: str, seed: int) -> float:
     codes, covariates, target, genetic, classes = simulate(trait, seed)
     scoring = fit(codes[:TRAINING], covariates[:TRAINING], target[:TRAINING], classes)
     others = (codes[TRAINING:][:, np.asarray(scoring.store_rows)].astype(np.float64) - 127.0 - scoring.signed_means) / scoring.signed_scales
-    return float(np.var(others @ scoring.coefficients - genetic[TRAINING:]))
+    return round(float(np.var(others @ scoring.coefficients - genetic[TRAINING:])), 5)  # as stored
 
 
 def main() -> None:
