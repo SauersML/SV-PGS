@@ -8,8 +8,6 @@ from sv_pgs.content_identity import file_digest
 from sv_pgs.draw_laws import DenseDraws
 from sv_pgs.workspace_pipeline import genotype_file_fingerprint, variant_effects
 
-ENDED = dict.fromkeys(("penalty_weights", "never_tried", "refused_releases", "fell"), np.zeros(1))
-
 
 def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restored(tmp_path):
     path = tmp_path / 'genotypes.bcf'
@@ -50,7 +48,7 @@ def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
     from sv_pgs.model_acceptance import acceptance
     model = SimpleNamespace(model_names=('null',), scoring=(), refusals=('no variable genetic columns',),
                             certificate=dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([0]), restored_best=np.array([False]), **ENDED))
+                                             budget_unresolved=np.array([0]), restored_best=np.array([False]), far_field_scale=np.array([0.])))
     assert acceptance(model)['accepted']
     assert not acceptance(model)['deployment_validated']
     for term, value in (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True)):
@@ -67,7 +65,7 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
     import pytest
     model = SimpleNamespace(model_names=('trait',), scoring=(), refusals=('lattice check unresolved: refit failed',),
                             certificate=dict(outer_criterion_met=np.array([False]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([1]), restored_best=np.array([True]), **ENDED))
+                                             budget_unresolved=np.array([1]), restored_best=np.array([True]), far_field_scale=np.array([0.])))
     require_scorable(model)
     model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
     with pytest.raises(ValueError, match='fit_failed'):
@@ -113,6 +111,19 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     variance, positive = law.marginal_summary(0, 1, center)
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
+
+
+def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_route_is_truncated():
+    from sv_pgs.model_acceptance import acceptance
+    certificate = dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]), budget_unresolved=np.array([0]),
+                       restored_best=np.array([False]))
+    # The band-accelerated full-data route records the band's far-field diagnostic and a far-field scale of 0.
+    accelerated = SimpleNamespace(model_names=('model',), scoring=(), refusals=(),
+                                  certificate=certificate | {'far_field': np.array([0.03]), 'far_field_scale': np.array([0.0])})
+    assert acceptance(accelerated)['accepted']
+    # The pure summary route left its far field out of the likelihood and records the measured scale.
+    summary = SimpleNamespace(**(vars(accelerated) | {'certificate': accelerated.certificate | {'far_field_scale': np.array([1.2])}}))
+    assert not acceptance(summary)['accepted'] and 'far_field_scale' in {issue['code'] for issue in acceptance(summary)['issues']}
 
 
 def test_exact_zero_draws_are_neither_positive_nor_negative_effects():
