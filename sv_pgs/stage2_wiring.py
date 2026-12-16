@@ -946,12 +946,12 @@ def _fit_group(
                 # one with the higher bound. Each lattice's prior is a finite mixture, so both bounds are on evidences of the same
                 # data. Rechecking both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
-                for source, source_prior, higher in ((fit, fit_prior, False), (refit, moved, True)):
+                for candidate, candidate_prior, higher in ((fit, fit_prior, False), (refit, moved, True)):
                     chosen = [model for model in kept if bool(refit.bound[model] > fit.bound[model]) == higher]
                     if chosen:
-                        finish(source.search(chosen), source_prior, chosen, {
+                        finish(candidate.search(chosen), candidate_prior, chosen, {
                             model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; "
-                            f"the fit on {source_prior.grid_size} nodes stands, its bound the higher by {abs(refit.bound[model] - fit.bound[model]):.3g} nats"
+                            f"the fit on {candidate_prior.grid_size} nodes stands, its bound the higher by {abs(refit.bound[model] - fit.bound[model]):.3g} nats"
                             + ("" if fit.certified[model] else "; the fit it continued was uncertified as well, and the lattice is not moved again")
                             for model in chosen
                         })
