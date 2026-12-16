@@ -51,7 +51,7 @@ quadrature has relative error 1 - e^(-EVIDENCE_TOLERANCE / n), so the n persons 
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numba
@@ -66,6 +66,7 @@ from sv_pgs.scale_mixture_ep import (
     ROUGHNESS_ORDER,
     MixtureHyperparameters,
     ScaleMixturePrior,
+    SmoothingBlock,
     class_log_density,
     halved_lattice,
     relattice,
@@ -718,7 +719,9 @@ def maximize_count_density(prior: ScaleMixturePrior, log_smoothing: F64Array, co
         masses = np.exp(class_log_density(prior, allowed @ reduced)[0])
         gradient = mapping.T @ (counts - total * masses) - penalty @ reduced
         curvature = mapping.T @ (total * (np.diag(masses) - np.outer(masses, masses))) @ mapping + penalty
-        step = np.linalg.lstsq(curvature, gradient, rcond=None)[0]
+        # At a unit diagonal, or the least squares drop the data's directions beside a large penalty's.
+        scale = 1.0 / np.sqrt(np.maximum(np.diag(curvature), np.finfo(np.float64).tiny))
+        step = scale * np.linalg.lstsq(scale[:, None] * curvature * scale, scale * gradient, rcond=None)[0]
         if 0.5 * float(gradient @ step) <= _EPSILON * (abs(value) + total):
             return allowed @ reduced
         length = 1.0
@@ -763,8 +766,6 @@ def laplace_evidence(
         return log_likelihood
     mapping = prior.coefficient_map[: prior.grid_size]
     penalty = _penalty_matrix(prior, log_smoothing)
-    eigenvalues = np.linalg.eigvalsh(penalty)
-    kept = eigenvalues > _EPSILON * penalty.shape[0] * max(float(eigenvalues[-1]), np.finfo(np.float64).tiny)
     negative_hessian = mapping.T @ observed_information @ mapping + penalty
     null = prior.null_basis
     full, profiled = _log_determinant(negative_hessian), _log_determinant(null.T @ negative_hessian @ null)
@@ -774,7 +775,7 @@ def laplace_evidence(
     return (
         log_likelihood
         - 0.5 * float(coefficients @ penalty @ coefficients)
-        + 0.5 * float(np.sum(np.log(eigenvalues[kept])))
+        + 0.5 * float(np.sum(np.log(np.diag(penalty)[null.shape[1] :])))
         - 0.5 * full
         + 0.5 * profiled
     )
@@ -803,6 +804,21 @@ def _density_prior(nodes: F64Array, top: float, occasion_count: int) -> ScaleMix
         floor=float(nodes[0]),
         top=min(top, float(nodes[-1])),
     )
+
+
+def _separated(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
+    """The same model with the roughness penalty's null space on the first coefficients and a diagonal penalty on the rest.
+
+    In mixed coordinates the penalty's rounding falls on the null space, where a narrow log-normal density has large
+    coefficients: x' S x, 0 in exact arithmetic, was then millions of nats of either sign on a fine lattice at a large
+    weight, and it outweighed the data's curvature there.
+    """
+    (block,), null = prior.smoothing_blocks, prior.null_basis
+    _left, singular, rows = np.linalg.svd(block.factor, full_matrices=False)
+    basis, free = np.hstack([null, rows.T]), null.shape[1]
+    diagonal = SmoothingBlock(block.name, np.arange(free, basis.shape[1]), np.diag(singular))
+    separated = replace(prior, coefficient_map=prior.coefficient_map @ basis, null_basis=np.eye(basis.shape[1], free), smoothing_blocks=(diagonal,))
+    return separated, MixtureHyperparameters(basis.T @ hyperparameters.coefficients, hyperparameters.log_smoothing)
 
 
 def _moment_hyperparameters(prior: ScaleMixturePrior, squared_deviations: F64Array, spacing: float) -> MixtureHyperparameters:
@@ -875,7 +891,7 @@ class _Model:
         # J / (J - 1) over the repeated occasions only: a singleton's J - 1 is 0, and it has no deviation to scale.
         repeated_counts = counts[occasions.person_index[repeated]]
         scaled = np.square(deviations[repeated]) * repeated_counts / (repeated_counts - 1.0)
-        return _State(fixed_effects, level_variance, prior, _moment_hyperparameters(prior, scaled, spacing))
+        return _State(fixed_effects, level_variance, *_separated(prior, _moment_hyperparameters(prior, scaled, spacing)))
 
     def residuals(self, state: _State) -> F64Array:
         return self.transformed - self.occasions.design @ state.fixed_effects
@@ -1063,8 +1079,7 @@ class _Model:
             if nodes[1] - nodes[0] <= bound:
                 return state
             _check_lattice(2 * nodes.shape[0], 2 * nodes.shape[0], self.working_bytes)
-            prior, hyperparameters = halved_lattice(state.prior, state.hyperparameters)
-            state = _State(state.fixed_effects, state.level_variance, prior, hyperparameters)
+            state = _State(state.fixed_effects, state.level_variance, *_separated(*halved_lattice(state.prior, state.hyperparameters)))
 
     @staticmethod
     def observed_information(state: _State, expectation: LevelPosterior) -> F64Array:
@@ -1087,8 +1102,7 @@ class _Model:
         data = mapping.T @ self.observed_information(state, expectation) @ mapping
         block = state.prior.smoothing_blocks[0]
         data_norm = max(float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (data + data.T))))), np.finfo(np.float64).tiny)
-        penalty_eigenvalues = np.linalg.eigvalsh(block.matrix)
-        smallest = float(np.min(penalty_eigenvalues[penalty_eigenvalues > _EPSILON * block.matrix.shape[0] * float(penalty_eigenvalues[-1])]))
+        smallest = float(np.min(np.square(np.diag(block.factor))))
         return float(np.log(data.shape[0] * _EPSILON * data_norm / smallest)), float(np.log(data_norm / (_HALF_PRECISION * smallest)))
 
     def fit(self, start: _State) -> tuple[_State, LevelPosterior, float]:
@@ -1210,8 +1224,8 @@ def _carried(start: _State, model: _Model) -> _State:
     """Another exponent's fit as this one's start. Both transforms touch the reading at the readings' geometric mean, so
     the fixed effects, the level variance and the noise density carry over; only the lattice is this exponent's."""
     fresh = model.start().prior
-    prior, hyperparameters = relattice(start.prior, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
-    return _State(start.fixed_effects, start.level_variance, prior, hyperparameters)
+    moved = relattice(start.prior, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
+    return _State(start.fixed_effects, start.level_variance, *_separated(*moved))
 
 
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:

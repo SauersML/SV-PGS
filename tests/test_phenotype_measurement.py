@@ -34,7 +34,7 @@ from sv_pgs.phenotype_measurement import (
     level_posterior,
     person_tolerance,
 )
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density, spacing_bound
 from tests.oracles import fit_at_exponent, level_posterior_at
 from tests.phenotype_bounds import rounding_gamma, sampling_bound, variance_component_standard_errors
 
@@ -495,6 +495,25 @@ def test_the_bracketed_search_ends_within_its_tolerance_of_the_maximum(scale):
         assert -EVIDENCE_TOLERANCE < curve(bracketed_maximum(curve, start, -np.inf, np.inf)) <= 0.0
     # Rising to an end of the range, the search returns that end.
     assert bracketed_maximum(curve, -2.0, -3.0, -1.0) == -1.0 and bracketed_maximum(curve, 1.0, 0.5, 2.0) == 0.5
+
+
+def test_a_density_the_penalty_leaves_free_pays_no_penalty_at_a_large_weight(monkeypatch):
+    """On a lattice eight times as fine as the start's, x' S x of a log-normal density, 0 in exact arithmetic, rounded
+    to more nats than the likelihood has, and a large weight's evidence with it."""
+    monkeypatch.setattr("sv_pgs.phenotype_measurement.spacing_bound", lambda size, tolerance: spacing_bound(size, tolerance) / 8.0)
+    generator = np.random.default_rng(7)
+    person_index = np.repeat(np.arange(200), 5)
+    noise = generator.normal(size=1000) * np.exp(generator.normal(0.0, 0.5, 1000))
+    values = np.round(50.0 + generator.normal(0.0, 3.0, 200)[person_index] + noise, 1)
+    model = _Model(_as_recorded(person_index, values, np.ones((1000, 1))), 1.0, WORKING_BYTES)
+    start = model.start()
+    expectation = model.expectation(start, True, None)
+    _lower, upper = model.smoothing_range(start, expectation)
+    weighted = model._with_density(start, start.hyperparameters.coefficients, np.array([upper]))
+    assert model.penalized(weighted, expectation) == pytest.approx(model.log_likelihood(expectation), abs=EVIDENCE_TOLERANCE)
+    state, expectation, certified = model.converge(start, np.array([upper]))
+    # At this end of the range the evidence is at its limit, the likelihood.
+    assert certified and model.evidence(state, expectation) == pytest.approx(model.log_likelihood(expectation), abs=EVIDENCE_TOLERANCE)
 
 
 def test_the_fit_recovers_gaussian_data_within_sampling_error():
