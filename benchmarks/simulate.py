@@ -3,9 +3,8 @@
 msprime draws the haplotypes of three populations under the out-of-Africa history of Gutenkunst et al. 2009 with
 recombination hotspots, so allele frequencies and linkage disequilibrium decay as in people. Some sites become indels,
 tandem repeats and structural variants with lengths and annotations. A method sees dosages, not genotypes: each
-haplotype's allele is known with probability r^2 and is otherwise the whole cohort's allele frequency, which gives a
-dosage of that r^2 that is calibrated in the cohort (not in each population); r^2 is lower for repeats, structural
-variants and rare alleles.
+haplotype's allele is known with probability r^2 and is otherwise the population's allele frequency, which gives a
+calibrated dosage of exactly that r^2 (lower for repeats, structural variants and rare alleles).
 
 A trait has causal records of every class; the structural ones are enriched and larger. The binary trait is a
 liability above a threshold. Everything is a function of the size and the seed.
@@ -13,7 +12,6 @@ liability above a threshold. Everything is a function of the size and the seed.
 from __future__ import annotations
 
 import json
-import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -45,7 +43,6 @@ class Size:
 
 SIZES = {
     "tiny": Size(training=400, test=200, records=600, chromosomes=2, megabases=0.5, causal=10, heritability=0.5),
-    "cis": Size(training=600, test=1_000, records=5_000, chromosomes=1, megabases=2.0, causal=5, heritability=0.2),  # one gene's window
     "small": Size(training=2_000, test=2_000, records=10_000, chromosomes=2, megabases=5.0, causal=60, heritability=0.5),
     "medium": Size(training=10_000, test=4_000, records=100_000, chromosomes=5, megabases=15.0, causal=500, heritability=0.5),
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),
@@ -68,7 +65,6 @@ def demography():
     model.set_symmetric_migration_rate(["YRI", "CHB"], 1.9e-5)
     model.set_symmetric_migration_rate(["YRI", "CEU"], 3e-5)
     model.add_population_split(time=out_of_africa, derived=["CEU", "CHB"], ancestral="OOA")
-    model.add_symmetric_migration_rate_change(time=out_of_africa, populations=["YRI", "OOA"], rate=25e-5)
     model.add_population_split(time=5_600, derived=["YRI", "OOA"], ancestral="AMH")
     model.add_population_split(time=8_800, derived=["AMH"], ancestral="ANC")
     return model
@@ -201,7 +197,3 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
                "structural_share_of_genetic_variance": float(np.cov(scale * structural, centred)[0, 1] / centred.var())}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     return summary
-
-
-if __name__ == "__main__":  # SIZE SEED OUT
-    simulate(SIZES[sys.argv[1]], int(sys.argv[2]), Path(sys.argv[3]))

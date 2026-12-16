@@ -1,1 +1,1 @@
-"""Comparisons with other methods, and timings."""
+"""Benchmarks that no method lane controls (EVIDENCE_RULE: accuracy claims come only from these)."""

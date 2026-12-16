@@ -79,7 +79,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         candidate = mean - gap / (1.0 + kappa * moments[2])
         if not lower < candidate < upper:
             candidate = 0.5 * (lower + upper)
-        if not lower < candidate < upper:  # also where the shift, and so the gap, is NaN
+        if candidate == lower or candidate == upper:
             break
         mean = candidate
         moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)

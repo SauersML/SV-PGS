@@ -19,8 +19,9 @@ product, solve and fit made from it (tests/test_training_codes.py).
 Memory. The codes are a cache of the host ledger (``memory_broker``): admitted before Stage 0 from what the host has
 left, candidates x training samples bytes (17-44 GB at the whole genome's ~1.0 million HapMap3 records and 17,000-44,000
 training samples, more with the structural variants), evicted whenever a mandatory lease needs the room, after which
-every read is the store's as before (a read in progress takes the blocks it has not reached from the store).
-``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
+every read is the store's as before (a read in progress takes the blocks it has not reached from the store). The
+evaluation codes of the EB monitor (``eb_monitor.EvaluationCodes``) are admitted after them, so the ledger evicts those
+first. ``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
 on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
 the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
 
@@ -28,12 +29,15 @@ The restart store (``restart_store``). On a device the fill keeps each block's c
 (``StoreGenotypeBlockSource._iter_prepared``), whichever source it read them from, and a read whose every block has its
 unit takes them from the units first: a restarted fit's Stage 0 is its unit's, which reads no tile and so keeps no
 codes, and its devices fill from the units on the local disk. Codes are made only where Stage 0 runs (``_stage0``'s
-``tiles``), so a restart admits none."""
+``tiles``), so a restart admits none.
+
+CODE_CACHE_SWITCH set to 0 keeps no codes: every read of Stage 2 is the store's, as before."""
 from __future__ import annotations
 
 import contextlib
+import os
 import weakref
-from typing import Any
+from typing import Any, Sequence
 
 import numba
 import numpy as np
@@ -43,6 +47,15 @@ from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
+
+CODE_CACHE_SWITCH = "SVPGS_CODE_CACHE"
+"""The environment variable that, set to 0, keeps no codes (``code_cache_on``); unset or anything else, they are kept.
+The fit is the same bit for bit either way, so no step's key reads it."""
+
+
+def code_cache_on() -> bool:
+    """Whether Stage 0's pass keeps the training codes (``CODE_CACHE_SWITCH``)."""
+    return os.environ.get(CODE_CACHE_SWITCH, "").strip() != "0"
 
 
 @numba.njit(cache=True, nogil=True)
@@ -157,13 +170,16 @@ class TrainingCodes:
 
 
 class CodeTee(DosageStoreTileSource):
-    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to ``codes``,
-    which never fail the read; the tiles themselves are unchanged."""
+    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to each of
+    ``keepers`` (``TrainingCodes``, ``eb_monitor.EvaluationCodes``: each keeps its own columns of it, never failing the
+    read); the tiles themselves are unchanged."""
 
-    def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, codes: TrainingCodes) -> None:
+    def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, keepers: Sequence[Any]) -> None:
         super().__init__(store, candidate_rows)
-        self._codes = codes
+        self._keepers = tuple(keepers)
 
     def read_rows(self, chromosome: str, start: int, stop: int, out: U8Array) -> None:
         super().read_rows(chromosome, start, stop, out)
-        self._codes.capture(self.store_rows(chromosome)[start:stop], out[: stop - start])
+        rows = self.store_rows(chromosome)[start:stop]
+        for keeper in self._keepers:
+            keeper.capture(rows, out[: stop - start])

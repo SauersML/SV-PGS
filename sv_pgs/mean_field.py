@@ -16,6 +16,8 @@ from __future__ import annotations
 import numba
 import numpy as np
 
+from sv_pgs._typing import F64Array
+
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def tilted_law(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
@@ -104,7 +106,7 @@ def sweep(design, squares, members, class_index, log_density, node_variance, log
     return divergence, weighted_variance, residual_square, sizes
 
 
-@numba.njit(cache=True, nogil=True)
+@numba.njit(cache=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at
     the last node: the inverse CDF of the row's node law (``draw_laws.ProductMixtureDraws``), by bisection. One row's
@@ -128,3 +130,17 @@ def sample_nodes(responsibility, uniform, nodes):
                 else:
                     high = middle
             nodes[row, draw] = min(low, node_count - 1)
+
+
+def evidence_correction(design: F64Array, variance: F64Array, noise: float) -> float | None:
+    """What the ELBO misses of log p(y) by q's independence, to second order: 1/2 (sum_j log(1 / v_j) - log|R|), R =
+    diag(1 / v_j - ||x_j||^2 / sigma^2) + Xp'Xp / sigma^2 the precision of the linear response around the fixed point.
+    R's diagonal is 1 / v_j, so this is -1/2 log det of its correlation form, zero or more. Exact for a Gaussian prior;
+    None where R is not positive definite. ``design`` is Xp over the effects, ``variance`` their v_j."""
+    scaled = design * np.sqrt(variance / noise)
+    correlation = scaled.T @ scaled
+    np.fill_diagonal(correlation, 1.0)
+    try:
+        return -float(np.sum(np.log(np.diag(np.linalg.cholesky(correlation)))))
+    except np.linalg.LinAlgError:
+        return None

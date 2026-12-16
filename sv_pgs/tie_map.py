@@ -7,6 +7,11 @@ from numpy.typing import NDArray
 from sv_pgs.data import TieMap
 
 
+def _compact_identity_tie_map(variant_count: int) -> TieMap:
+    identity_indices = np.arange(int(variant_count), dtype=np.int32)
+    return TieMap(identity_indices, identity_indices.copy(), np.ones(identity_indices.shape[0], dtype=np.float32))
+
+
 def tie_map_from_representatives(representative: NDArray[np.int64], sign: NDArray[np.float32]) -> TieMap:
     """The TieMap of variants that each name their group's representative (``representative[r] = r`` for a
     representative) and their sign to it (+1 for a copy, -1 for a negated copy); reduced order follows the

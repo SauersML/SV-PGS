@@ -1,14 +1,26 @@
 """Integer copy number as a store column: its code scale, its origin and its values.
 
-A multi-copy CNV (PDXDC1, KANSL1, WASH3P) has more than three integer states, so it is no ALT count. Such a record
-(``VariantClass.COPY_NUMBER``) is stored as value = CN - modal CN, through the store's per-record decode
+A multi-copy CNV (PDXDC1, KANSL1, WASH3P) is not a biallelic ALT count. Its
+genotype is an integer copy number with more than three states, which fails
+Hardy-Weinberg and Mendelian checks as a 0/1/2 dosage. Such a record
+(``VariantClass.COPY_NUMBER``) is stored as its copy number measured from the
+record's modal copy number, value = CN - modal CN, through the store's
+per-record affine decode
 
-    value = code / codes_per_unit + value_origin,
+    value = code / codes_per_unit + value_origin.
 
-with codes_per_unit = floor(MAXIMUM_CODE / max CN), the largest scale at which its highest copy number fits a code, so that every
-integer copy number is exact, and value_origin = -modal CN. An ALT count has CODES_PER_DOSAGE and 0.
+An ALT-count record has ``codes_per_unit = CODES_PER_DOSAGE`` (127) and
+``value_origin = 0``. A copy-number record has
+``codes_per_unit = floor(MAXIMUM_CODE / max CN)``, the largest scale at which
+its highest copy number still fits a code, so every integer copy number is
+exact and a recalibrated D* keeps 1 / codes_per_unit of a copy of resolution;
+its ``value_origin`` is -modal CN. The codes stay uint8 in [0, MAXIMUM_CODE].
 
-Code on standardized columns (Stage 0, the fit, scoring) needs neither number; only code that reads values in their own units does."""
+Every stage that works on standardized columns (Stage 0, Stage 2, scoring) is
+affine-invariant per column and needs neither number; only code that reads
+values in their own units (a frequency, a scale floor, the measurement model's
+moments) decodes them.
+"""
 
 from __future__ import annotations
 
