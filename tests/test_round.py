@@ -15,12 +15,14 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import numpy as np
 
 import pytest
 
+from launcher.workspace import budget_guard
 from launcher.workspace import round as planner
 from sv_pgs import workspace_pipeline
 from tests.test_study_budget import _UV, _fake_cloud
@@ -121,6 +123,8 @@ elif args[:3] == ["batch", "jobs", "describe"]:
     text = state.read_text().strip()
     record = json.loads(text) if text.startswith("{") else {"status": {"state": text}}
     print(json.dumps(record) if "--format=json" in args else record["status"]["state"])
+elif args[:3] == ["batch", "jobs", "list"]:
+    print("[]")
 elif args[:3] == ["batch", "tasks", "list"]:
     tasks = root / "jobs" / (next(value.split("=", 1)[1] for value in args if value.startswith("--job=")) + ".tasks")
     print(tasks.read_text() if tasks.is_file() else "[]")
@@ -136,7 +140,7 @@ else:
 FAKE_SUBMIT = """#!/bin/bash
 python3 -c 'import json, os, sys; print(json.dumps({name: os.environ.get(name, "") for name in sys.argv[1:]}))' \
   RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS PARTNER_RUN MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL \
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS HOURLY_USD PROJECT_ID >> "$FAKE_GCS/submitted.jsonl"
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_GCS/submitted.jsonl"
 echo "$1" >> "$FAKE_GCS/commands.log"
 """
 STEP_CODES = """import sys
@@ -179,10 +183,19 @@ def _spec(commit: str, count: int = 11, **changes) -> dict:
     return spec
 
 
+def _ledger(fake: Path, jobs=(), cap_usd: float = 3000) -> None:
+    """The study's ledger, with an entry reserved for each (name, dollars, seconds ago) of ``jobs``."""
+    path = fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"cap_usd": cap_usd, "before_usd": 0, "opened_at": 0, "jobs": {
+        name: {"most_usd": usd, "reserved_at": time.time() - ago} for name, usd, ago in jobs}}))
+
+
 def _bucket(tmp_path: Path, repository: Path, codes: str, changed: str = "") -> Path:
     """The ops bucket's base runs, one per trait code: each run's config, its staged source (the repository's tree, with
     ``changed`` appended to its sv_pgs/store.py) and env.tar, and every step before the fit completed in its mirror."""
     runs = tmp_path / "fake/gcs" / BUCKET / "svpgs"
+    _ledger(tmp_path / "fake")
     for code in codes:
         run = runs / f"aou-w{code}5"
         name = next(name for name, letter in TRAITS if letter == code)
@@ -231,7 +244,7 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     ast.parse(source, feature_version=(3, 8))
     imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
     imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.module}
-    assert imported <= set(sys.stdlib_module_names) | {"launcher", "spend", "__future__"}
+    assert imported <= set(sys.stdlib_module_names) | {"launcher", "budget_guard", "spend", "__future__"}
     assert planner.ARMS == workspace_pipeline.ARMS
     upstream = {step.name: step.upstream for step in workspace_pipeline._STEPS}
     assert {step: tuple(upstream[step]) for step in planner.PREPARED} == planner.UPSTREAM
@@ -294,17 +307,17 @@ def test_the_eleven_trait_round_and_the_most_it_can_cost(tmp_path, capsys) -> No
     for entry, (run_id, trait, arm) in zip(plan.jobs, planner.runs_of(planner.read_spec(_spec(commit)))):
         assert entry["environment"]["RUN_ID"] == run_id == f"aou-r7-{trait['code']}{planner.ARM_DIGITS[arm]}"
         assert {key: entry["environment"][key] for key in ("SHARED_RUNTIME", "RUN_DISK_TYPE", "RUN_DISK_GB", "MAX_RETRIES", "PROVISIONING_MODEL",
-                                                           "STAGED_SOURCE", "FIT_ARMS", "BUDGET_SLOT", "HOURLY_USD")} == {
+                                                           "STAGED_SOURCE", "FIT_ARMS", "BUDGET_SLOT", "MAX_RUN_HOURS")} == {
             "SHARED_RUNTIME": "1", "RUN_DISK_TYPE": "local-ssd", "RUN_DISK_GB": "1500", "MAX_RETRIES": "3", "PROVISIONING_MODEL": "SPOT",
-            "STAGED_SOURCE": "_rounds/r7", "FIT_ARMS": arm, "BUDGET_SLOT": "train-1", "HOURLY_USD": "5"}
+            "STAGED_SOURCE": "_rounds/r7", "FIT_ARMS": arm, "BUDGET_SLOT": "train-1", "MAX_RUN_HOURS": "8"}
     assert planner.main([str(tmp_path / "round.json"), "--offline", "--repository", str(repository)]) == 0
     shown = capsys.readouterr().out
     assert "offline: the bucket was not read" in shown and "dry run: nothing was changed" in shown and "svpgs-aou-r7-l1-train-1" in shown
-    # 22 jobs x 4 attempts x 8 h of an a2-highgpu-2g on Spot ($4.40802/h) with 1500 GiB of local SSD ($0.0433 per GiB and 730 h).
-    assert f"at most ${22 * 4 * 8 * (4.40802 + 0.0433 * 1500 / 730):.2f}, every job taking 4 attempts of 8 h" in shown
+    # 4 attempts x (8 h + 1 h to start) of 22 a2-highgpu-2g on Spot ($4.40802/h) with 1500 GiB of local SSD ($0.0433 per
+    # GiB and 730 h), and of 11 n2d-standard-16 on Spot ($0.327008/h) with 200 GB of pd-balanced ($0.10).
+    most = 4 * 9 * (22 * (4.40802 + 0.0433 * 1500 / 730) + 11 * (0.327008 + 0.10 * 200 / 730))
+    assert f"can cost at most ${most:.2f}, each taking 4 attempts of 8 h and 1 h to start" in shown
     assert "once the round has cost $100.00 (spend_cap_usd)" in shown
-    uncapped = planner.build(planner.read_spec(_spec(commit, max_run_hours=None)), None, repository)
-    assert "at most their budget slots" in planner.dollars(uncapped)
 
 
 def test_a_trait_with_its_own_shape_gets_its_own_machine_and_price(tmp_path) -> None:
@@ -386,6 +399,30 @@ def test_the_later_arm_finishes_the_run_and_a_cpu_merge_is_the_fallback(tmp_path
     (fake / "jobs/svpgs-aou-r7-l2-train-2").write_text("RUNNING")
     assert planner.follow(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r") == []
     assert len((fake / "submitted.jsonl").read_text().splitlines()) == 2
+
+
+def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp_path, cloud) -> None:
+    repository, commit = _repository(tmp_path / "repo")
+    fake = _bucket(tmp_path, repository, "l")
+    fits = 2 * 4 * 9 * (4.40802 + 0.0433 * 1500 / 730)
+    merge = 4 * 9 * (0.327008 + 0.10 * 200 / 730)
+    # Another run's jobs hold the rest: one dollar too little, then one dollar over.
+    for other, missing in ((2250 - fits - merge + 1, True), (2250 - fits - merge - 1, False)):
+        _ledger(fake, [("svpgs-aou-r6-l1-train-1", other, 0)])
+        plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+        ((state, text),) = [check for check in plan.checks if check[1].startswith("the study's money")]
+        assert state == ("FAIL" if missing else "ok") and f"${other:.2f} reserved for 1 jobs" in text and f"can cost at most ${fits + merge:.2f}" in text
+        if missing:
+            with pytest.raises(planner.RoundError, match="more than is left"):
+                planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
+            assert not (fake / "submitted.jsonl").exists() and not (fake / "gcs" / BUCKET / "svpgs/_rounds").exists()
+    # The round's own jobs, once in the ledger, are not counted twice (--follow plans the round again).
+    _ledger(fake, [("svpgs-aou-r7-l1-train-1", fits / 2, 0), ("svpgs-aou-r7-l2-train-1", fits / 2, 0)])
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+    assert any(f"not yet in the ledger can cost at most ${merge:.2f}" in text for _state, text in plan.checks)
+    (fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER).unlink()
+    with pytest.raises(planner.RoundError, match="nothing is started"):
+        planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
 
 
 def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, cloud, capsys) -> None:

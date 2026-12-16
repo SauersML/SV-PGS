@@ -12,8 +12,8 @@
 #   follow.sh ensure                       start each recorded round's follower that is not running
 #   follow.sh install-boot                 run "ensure" whenever the app's Jupyter server starts
 #
-# "start" keeps the workspace's settings from its environment (round.py's WORKSPACE_ENVIRONMENT, PROJECT_ID, REGION,
-# STUDY_BUDGET) in STATE/<round>.env and records the round in STATE/rounds/<round>, which "ensure" and the supervisor
+# "start" keeps the workspace's settings from its environment (round.py's WORKSPACE_ENVIRONMENT, PROJECT_ID,
+# REGION) in STATE/<round>.env and records the round in STATE/rounds/<round>, which "ensure" and the supervisor
 # read. A follower that ends (its round done, a STOP object) takes its round out of STATE/rounds, and so does "stop", so
 # nothing starts it again; one that exits because another follower holds the round (round.py's status 4) is not started
 # again by its supervisor. STATE is SVPGS_FOLLOW_STATE, ~/.svpgs-follow by default: the follower's lock, pid file and
@@ -92,7 +92,7 @@ start() {
   fi
   : > "$STATE/$round.env"
   # PATH too: "ensure" from the Jupyter server's hook finds python3 and gcloud where this terminal does.
-  for name in $(cd "$here" && python3 -c 'import round; print(" ".join(round.WORKSPACE_ENVIRONMENT))') PROJECT_ID REGION STUDY_BUDGET PATH; do
+  for name in $(cd "$here" && python3 -c 'import round; print(" ".join(round.WORKSPACE_ENVIRONMENT))') PROJECT_ID REGION PATH; do
     [ -z "${!name:-}" ] || printf 'export %s=%q\n' "$name" "${!name}" >> "$STATE/$round.env"
   done
   printf '%s\n%s\n' "$spec" "$minutes" > "$STATE/rounds/$round"

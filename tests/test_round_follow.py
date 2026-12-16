@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from launcher.workspace import round as planner
-from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
+from tests.test_round import BUCKET, LAUNCHER, _arrays, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
 
 MARK = "20261022T120000Z"
 """A marker time after every fixture job's creation (CREATED)."""
@@ -331,27 +331,24 @@ def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not
     svpgs = fake / "gcs" / BUCKET / "svpgs"
     (svpgs / plan.staging / "round.json").parent.mkdir(parents=True, exist_ok=True)
     (svpgs / plan.staging / "round.json").write_text("{}")
-    # l1's job is in Batch. l2's slot was reserved 20 minutes ago and Batch has no job: someone deleted it, so it is
-    # ended, not submitted again.
+    # l1's job is in Batch. l2's was reserved 20 minutes ago and Batch has no job: someone deleted it, so it is ended,
+    # not submitted again.
     _set(fake, "svpgs-aou-r7-l1-train-1", "RUNNING")
-    slots = svpgs / "aou-r7-l2/budget/slots"
-    slots.mkdir(parents=True)
-    (slots / "train-1.json").write_text("{}")
-    os.utime(slots / "train-1.json", (time.time() - 1200, time.time() - 1200))
+    _ledger(fake, [("svpgs-aou-r7-l2-train-1", 160, 1200)])
     follower.forget()
     planner.follow(plan, gcloud, cloud, "p", "r", follower)
     assert not _submitted(fake) and "reserved" in follower.ended["svpgs-aou-r7-l2-train-1"][1]
     # With no reservation, --execute stopped before it: submitted on its own slot.
-    (slots / "train-1.json").unlink()
+    _ledger(fake)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     planner.follow(plan, gcloud, cloud, "p", "r", follower)
     assert [(entry["RUN_ID"], entry["BUDGET_SLOT"]) for entry in _submitted(fake)] == [("aou-r7-l2", "train-1")]
-    # This follower's own submission reserved the slot and failed: once the reservation is old, another slot.
+    # This follower's own submission stopped halfway, its job reserved: once the reservation is old, another slot.
     (svpgs / "_rounds/r7/follow/chains/svpgs-aou-r7-l2-train-1.json").unlink()
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
 
     def refused(entry, launcher):
-        (slots / f"{entry['environment']['BUDGET_SLOT']}.json").write_text("{}")
+        _ledger(fake, [(entry["name"], 160, 0)])
         raise planner.RoundError(f"{entry['name']} was not submitted: quota")
 
     with monkeypatch.context() as patched:
@@ -361,7 +358,7 @@ def test_a_root_job_execute_did_not_submit_is_submitted_and_a_deleted_one_is_not
     follower.forget()
     waiting = planner.follow(plan, gcloud, cloud, "p", "r", follower)
     assert "svpgs-aou-r7-l2-train-1" in dict(waiting) and len(_submitted(fake)) == 1
-    os.utime(slots / "train-1.json", (time.time() - 1200, time.time() - 1200))
+    _ledger(fake, [("svpgs-aou-r7-l2-train-1", 160, 1200)])
     follower.forget()
     planner.follow(plan, gcloud, cloud, "p", "r", follower)
     assert [(entry["RUN_ID"], entry["BUDGET_SLOT"]) for entry in _submitted(fake)][1:] == [("aou-r7-l2", "train-3")]
@@ -414,14 +411,11 @@ def test_a_pair_eb_fitted_no_genetic_signal_in_is_marked_and_not_merged(tmp_path
     assert not json.loads((svpgs / f"_rounds/r7/follow/signal/{trait}.json").read_text())["null_collapse"]
 
 
-def test_a_gpu_job_s_attempt_is_capped_and_the_cap_is_within_the_slot(tmp_path) -> None:
+def test_every_job_s_attempt_is_capped(tmp_path) -> None:
     repository, commit = _repository(tmp_path / "repo")
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), None, repository)
-    assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs)
-    assert "MAX_RUN_HOURS" not in plan.finishes[0]["environment"]
-    plan = planner.build(planner.read_spec(_spec(commit, count=1, max_run_hours=None)), None, repository)
-    assert not any("MAX_RUN_HOURS" in entry["environment"] for entry in plan.jobs)
-    for wrong in (0, 2.5, 100, True):
+    assert all(entry["environment"]["MAX_RUN_HOURS"] == "8" for entry in plan.jobs + plan.finishes)
+    for wrong in (0, 2.5, 100, True, None):
         with pytest.raises(planner.RoundError, match="max_run_hours"):
             planner.read_spec(_spec(commit, max_run_hours=wrong))
 

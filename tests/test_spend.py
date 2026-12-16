@@ -7,7 +7,7 @@ import re
 import subprocess
 import sys
 
-from launcher.workspace import budget_guard, spend
+from launcher.workspace import spend
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
 NOW = datetime.datetime(2026, 10, 20, 20, 0, tzinfo=datetime.timezone.utc)
@@ -73,9 +73,7 @@ def _study_jobs():
     ]
 
 
-def test_the_script_s_constants_are_the_launcher_s() -> None:
-    assert spend.STUDY_USD == budget_guard.MAX_STUDY_USD
-    # The preemption it counts is one the job templates retry.
+def test_the_preemption_it_counts_is_one_the_job_templates_retry() -> None:
     for template in ("job_fit.json.template", "job_store.json.template"):
         (codes,) = re.findall(r'"action": "RETRY_TASK", "actionCondition": \{"exitCodes": \[([0-9, ]+)\]\}', (LAUNCHER / template).read_text())
         assert spend.PREEMPTED in [int(code) for code in codes.split(",")]
@@ -103,7 +101,7 @@ def test_each_job_is_priced_by_its_shape_and_time_and_each_run_is_totalled() -> 
     total = wa1 + 1.5 * _rate("n2d-highmem-96", "STANDARD", 1000) + 0.35 * _rate("a2-highgpu-2g", "STANDARD", 100)
     assert totals["all"] == ["runs", "6", f"{total:.2f}"]
     assert f"running now: 1 job(s), ${_rate('n2d-highmem-96', 'STANDARD', 1000):.2f} per hour" in text
-    assert f"estimated Batch spend ${total:.2f}, {100 * total / 3000:.1f}% of the $3,000 envelope" in text
+    assert f"estimated Batch spend ${total:.2f}" in text
     assert "unpriced, not in the total: svpgs-aou-wa3-train-2" in text
     # Durations only: no clock time of any zone.
     assert not re.search(r"\d\d:\d\d", text)

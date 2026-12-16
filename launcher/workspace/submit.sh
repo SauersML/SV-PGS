@@ -20,8 +20,9 @@
 # A store job with TASK_COUNT > 1 (THROUGH=store) is a fan-out: task i converts the run config's chromosome i on its
 # own VM (workspace-run --store-shard), and the next job, finding every chromosome in the mirror, writes the store.
 #
-# Each job reserves one slot of its run's budget plan (budget_guard.py; other runs' slots are not counted) before submission.
-# Batch limits task runtime; separately billed resources use the plan's non-task reserve.
+# Every job is reserved in the study's one ledger, at the most it can cost, before it is submitted (budget_guard.py): a
+# job that could take the study over its cap is not started, nor is any while the ledger cannot be read. BUDGET_SLOT is
+# the job's own name within its run, such as train-1, used once.
 set -euo pipefail
 job="${1:-}"
 # A merge job is a store job's CPU machine finishing one run (MERGE=1 in its task script, run_step.sh): it restores no
@@ -34,9 +35,8 @@ case "$job" in
   *) echo "usage: submit.sh store|fit|merge" >&2; exit 2 ;;
 esac
 here="$(cd "$(dirname "$0")" && pwd)"
-: "${PROJECT_ID:?}" "${REGION:?}" "${OPS_BUCKET:?}" "${RUN_ID:?}" "${HOURLY_USD:?}" "${BUDGET_SLOT:?}"
+: "${PROJECT_ID:?}" "${REGION:?}" "${OPS_BUCKET:?}" "${RUN_ID:?}" "${BUDGET_SLOT:?}" "${MAX_RUN_HOURS:?}"
 : "${THROUGH:?}"
-STUDY_BUDGET="${STUDY_BUDGET:-$here/study_budget.template.json}"
 MAX_RETRIES="${MAX_RETRIES:-0}"
 TASK_COUNT="${TASK_COUNT:-1}"
 if [[ ! "$TASK_COUNT" =~ ^[1-9][0-9]*$ ]] || { [ "$spec" = fit ] && [ "$TASK_COUNT" != 1 ]; }; then
@@ -111,17 +111,12 @@ export RUN_DISK_TYPE
 if [[ ! "$RUN_ID" =~ ^[a-z][a-z0-9-]{0,25}$ ]]; then
   echo "RUN_ID must be a lowercase study ID, at most 26 characters; keep it across restarts" >&2; exit 2
 fi
-# MAX_RUN_HOURS (optional): each attempt's cap in whole hours, below what the slot pays for. An attempt still running
+# MAX_RUN_HOURS: each attempt's cap in whole hours, which the job's reservation pays for in full. An attempt still running
 # there ends with Batch's exit 50005, which Batch does not retry; round.py --follow resubmits it only where the attempt
 # left new restart units or steps on the mirror, so a long fit goes on from them and a stuck one stops.
-MAX_RUN_HOURS="${MAX_RUN_HOURS:-}"
-cap=()
-if [ -n "$MAX_RUN_HOURS" ]; then
-  [[ "$MAX_RUN_HOURS" =~ ^[1-9][0-9]?$ ]] || { echo "MAX_RUN_HOURS is a whole number of hours, 1 to 99" >&2; exit 2; }
-  cap=(--max-seconds "$((MAX_RUN_HOURS * 3600))")
-fi
-MAX_RUN_SECONDS="$(python3 "$here/budget_guard.py" duration --plan "$STUDY_BUDGET" --slot "$BUDGET_SLOT" --hourly-usd "$HOURLY_USD" --retries "$MAX_RETRIES" --tasks "$TASK_COUNT" ${cap[@]+"${cap[@]}"})"
-export MAX_RUN_SECONDS MAX_RETRIES
+[[ "$MAX_RUN_HOURS" =~ ^[1-9][0-9]?$ ]] || { echo "MAX_RUN_HOURS is a whole number of hours, 1 to 99" >&2; exit 2; }
+[[ "$BUDGET_SLOT" =~ ^[a-z][a-z0-9-]{0,20}$ ]] || { echo "BUDGET_SLOT is a short lowercase name, such as train-1" >&2; exit 2; }
+export MAX_RUN_SECONDS="$((MAX_RUN_HOURS * 3600))" MAX_RETRIES
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 # Both jobs mount the workspace's CDR bucket read-only, CDR_STORAGE_PATH (gs://<bucket>/<release>), billed to the
@@ -160,8 +155,6 @@ script["text"] = script["text"].replace("/launcher/run_step.sh", f"/launcher/{sy
 spec["logsPolicy"]["logsPath"] = spec["logsPolicy"]["logsPath"].replace("/launcher/batch.log", f"/launcher/{sys.argv[2]}/batch.log")
 path.write_text(json.dumps(spec))
 PY
-python3 "$here/budget_guard.py" reserve --plan "$STUDY_BUDGET" --slot "$BUDGET_SLOT" --hourly-usd "$HOURLY_USD" --retries "$MAX_RETRIES" \
-  --tasks "$TASK_COUNT" --spec "$stage/job.json" --ledger "gs://${OPS_BUCKET}/svpgs/${RUN_ID}/budget" ${cap[@]+"${cap[@]}"}
-gcloud storage cp "$stage/run_step.sh" "gs://${OPS_BUCKET}/svpgs/${RUN_ID}/launcher/${BUDGET_SLOT}/run_step.sh" --if-generation-match=0
-echo "submitting ${job} in reserved slot ${BUDGET_SLOT}: ${TASK_COUNT} task(s), ${MAX_RUN_SECONDS} seconds per attempt, at most $((MAX_RETRIES + 1)) attempts"
-gcloud batch jobs submit "svpgs-${RUN_ID}-${BUDGET_SLOT}" --project="${PROJECT_ID}" --location="${REGION}" --config="$stage/job.json"
+echo "${job} job ${BUDGET_SLOT}: ${TASK_COUNT} task(s), ${MAX_RUN_HOURS} hours per attempt, at most $((MAX_RETRIES + 1)) attempts"
+python3 "$here/budget_guard.py" submit --job "svpgs-${RUN_ID}-${BUDGET_SLOT}" --spec "$stage/job.json" \
+  --upload "$stage/run_step.sh" "gs://${OPS_BUCKET}/svpgs/${RUN_ID}/launcher/${BUDGET_SLOT}/run_step.sh"

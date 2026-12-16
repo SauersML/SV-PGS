@@ -1,6 +1,6 @@
-"""Estimate what the study's Google Batch jobs have cost, to track the $3,000 envelope (budget_guard.py reserves each
-job's slot of its own run's plan; this is what every run's jobs then ran). It submits, changes and deletes nothing: it reads one
-`gcloud batch jobs list` (and, with --per-task, each job's `gcloud batch tasks list`), from gcloud or from saved files.
+"""Estimate what each of the study's Google Batch jobs has cost (budget_guard.py keeps the study's ledger and its cap). It
+submits, changes and deletes nothing: it reads one `gcloud batch jobs list` (and, with --per-task, each job's `gcloud
+batch tasks list`), from gcloud or from saved files.
 It prints job names, machine shapes, durations and dollars, nothing about participants, and no clock times.
 
 A job costs its VM hours times its machine's hourly price for its provisioning model (an A2's price includes its GPUs),
@@ -65,8 +65,6 @@ DISK_USD_PER_GIB_MONTH = {
 }
 HOURS_PER_MONTH = 730
 """Compute Engine's month for prorating a monthly price by the hour."""
-STUDY_USD = 3000
-"""budget_guard.MAX_STUDY_USD: the envelope the total is set against."""
 PREEMPTED = 50001
 """Batch's exit code for a task whose Spot VM was preempted."""
 ON_VM = ("ASSIGNED", "RUNNING")
@@ -181,8 +179,8 @@ def attempts_of(task: dict) -> list[tuple[datetime.datetime, datetime.datetime |
     return spans
 
 
-def report(jobs: list[dict], now: datetime.datetime, tasks_of: dict[str, list[dict]] | None = None, study_usd: float = STUDY_USD) -> str:
-    """One line per job, then each run's total, the running jobs' rate, and the total against the envelope."""
+def report(jobs: list[dict], now: datetime.datetime, tasks_of: dict[str, list[dict]] | None = None) -> str:
+    """One line per job, then each run's total, the running jobs' rate, and the total."""
     rows = []
     for job in jobs:
         name = str(job.get("name", "?")).rsplit("/", 1)[-1]
@@ -238,7 +236,7 @@ def report(jobs: list[dict], now: datetime.datetime, tasks_of: dict[str, list[di
     lines.append(f"{'all runs':<15} {sum(counted.values()):>5} {total:>9.2f}")
     lines.append("")
     lines.append(f"running now: {sum(1 for row in rows if row[3] == 'RUNNING')} job(s), ${burning:.2f} per hour")
-    lines.append(f"estimated Batch spend ${total:.2f}, {100 * total / study_usd:.1f}% of the ${study_usd:,.0f} envelope")
+    lines.append(f"estimated Batch spend ${total:.2f}")
     if unpriced:
         lines.append(f"unpriced, not in the total: {', '.join(unpriced)}")
     lines.append(f"VM and disk time only (not storage, the workspace app or Spot price changes); prices: {PRICES_SOURCE}")
@@ -257,7 +255,6 @@ def main() -> None:
     parser.add_argument("--listing", type=Path, help="A saved `gcloud batch jobs list --format=json`, instead of listing.")
     parser.add_argument("--per-task", action="store_true", help="Count each task's VM spans (one `gcloud batch tasks list` per job).")
     parser.add_argument("--task-listings", type=Path, help="With --listing: a directory of saved task lists, <job>.json each.")
-    parser.add_argument("--study-usd", type=float, default=STUDY_USD, help="The envelope the total is set against.")
     args = parser.parse_args()
     scope = ["--location", args.location] + (["--project", args.project] if args.project else [])
     jobs = json.loads(args.listing.read_text()) if args.listing is not None else gcloud_json(["batch", "jobs", "list", *scope])
@@ -267,7 +264,7 @@ def main() -> None:
     elif args.per_task:
         names = [str(job.get("name", "")).rsplit("/", 1)[-1] for job in jobs]
         tasks_of = {name: gcloud_json(["batch", "tasks", "list", "--job", name, *scope]) for name in names if name}
-    print(report(jobs, datetime.datetime.now(datetime.timezone.utc), tasks_of, args.study_usd))
+    print(report(jobs, datetime.datetime.now(datetime.timezone.utc), tasks_of))
 
 
 if __name__ == "__main__":
