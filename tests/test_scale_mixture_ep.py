@@ -10,6 +10,7 @@ import pathlib
 import weakref
 from functools import partial
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -169,9 +170,9 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
 @pytest.mark.parametrize("mean_square", [0.97, 1.02, 1.3, 4.0, 40.0])
 def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
     """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
-    and without signal at the range's lower end. From starts all over the range, also far below where it is flat, the best place asked
-    for is within the tolerance of it."""
-    lowest, highest, tolerance = -12.0, 8.0, _EVIDENCE_TOLERANCE
+    and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
+    best place asked for is within the tolerance of it."""
+    lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
 
     def evidence(place):
         ratio = float(np.exp(place))
@@ -179,8 +180,8 @@ def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
         return value, 1000.0 * ratio * (mean_square / (1.0 + ratio) - 1.0) / (1.0 + ratio)
 
     best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
-    for start in np.linspace(lowest, highest, 9):
-        search = engine._uphill(float(start), lowest, highest, 0.7, tolerance)
+    for start in np.linspace(lowest, highest, 181):
+        search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
         place, values = next(search), []
         while place is not None:
             assert lowest <= place <= highest
@@ -189,8 +190,8 @@ def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
                 place = search.send(values[-1])
             except StopIteration:
                 place = None
-        print(f"mean square {mean_square}, from {start:.3g}: {len(values)} places, {best - max(values)[0]:.2g} short of the best")
-        assert max(values)[0] >= best - tolerance
+        assert max(values)[0] >= best - tolerance, f"from {start}: {best - max(values)[0]:.3g} short of the best"
+        assert len(values) < 20, f"from {start}: {len(values)} places"
 
 
 def test_tilted_moments_match_quadrature_of_the_mixture_times_the_cavity():
@@ -1747,16 +1748,41 @@ def test_a_finite_log_variance_past_double_precision_keeps_its_finite_normalizer
     assert np.isclose(log_component[0, 0], -0.5 * (1000.0 + np.log(2.0)) + 0.5 * 9.0 / 2.0, rtol=0.0, atol=1e-9)
 
 
-def test_the_fused_host_objective_is_the_held_rows_objective():
-    """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the held kernel rows' path,
+def _objective_from_components(prior, coefficients, cavity):
+    """(value, magnitude, gradient, Hessian) of ``_data_objective`` from each record's dense components."""
+    grid_size, scale_span = prior.grid_size, slice(prior.density_size, prior.density_size + prior.scale_size)
+    gradient = np.zeros(prior.density_size + prior.scale_size)
+    hessian = np.zeros((gradient.shape[0], gradient.shape[0]))
+    value = magnitude = 0.0
+    for class_position, class_rows in enumerate(prior.class_rows):
+        span, mass = slice(class_position * grid_size, (class_position + 1) * grid_size), np.exp(class_log_density(prior, coefficients))[class_position]
+        gradient[span] -= class_rows.shape[0] * mass
+        hessian[span, span] -= class_rows.shape[0] * (np.diag(mass) - np.outer(mass, mass))
+    for class_position, rows, terms in engine._class_terms(prior, coefficients, cavity, _WORKING_BYTES):
+        span, weights, design = slice(class_position * grid_size, (class_position + 1) * grid_size), terms.responsibility, prior.scale_design[rows]
+        mean = np.sum(weights * terms.first, axis=1)
+        centred = terms.first - mean[:, None]
+        value += float(np.sum(terms.log_normalizer))
+        magnitude += float(np.sum(np.abs(terms.log_normalizer)))
+        gradient[span] += weights.sum(axis=0)
+        gradient[scale_span] += design.T @ mean
+        hessian[span, span] += np.diag(weights.sum(axis=0)) - weights.T @ weights
+        hessian[span, scale_span] += (weights * centred).T @ design
+        hessian[scale_span, scale_span] += design.T @ (np.sum(weights * (np.square(centred) + terms.second), axis=1)[:, None] * design)
+    hessian[scale_span, : prior.density_size] = hessian[: prior.density_size, scale_span].T
+    return SimpleNamespace(value=value, magnitude=magnitude, gradient=gradient, hessian=hessian)
+
+
+def test_the_fused_host_objective_is_the_sum_of_the_components():
+    """``_host_objective`` (one fused pass per row, the device kernel's host twin) against the dense components' sums,
     value, gradient and Hessian, with an annotation scale design and in small chunks; and ``_data_value``'s fused
     pass against the rows' normalizers."""
-    from sv_pgs.scale_mixture_ep import _held_rows_objective, _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
+    from sv_pgs.scale_mixture_ep import _host_objective, _data_value, _kernel_chunks, class_log_density, log_scale
 
     prior, cavity = _problem(variant_count=60, seed=51, node_count=12)
     assert prior.scale_size
     hyperparameters = _hyperparameters(prior, 52, log_smoothing=1.0)
-    expected = _held_rows_objective(prior, hyperparameters.coefficients, cavity, _WORKING_BYTES, True)
+    expected = _objective_from_components(prior, hyperparameters.coefficients, cavity)
     for working_bytes in (_WORKING_BYTES, 1 << 12):
         got = _host_objective(prior, hyperparameters.coefficients, cavity, working_bytes, True)
         np.testing.assert_allclose(got.value, expected.value, rtol=1e-12)

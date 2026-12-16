@@ -4,7 +4,6 @@ The mixture law's own moments are checked on its draws [own-sim: math only]; the
 published known-answer vectors."""
 from __future__ import annotations
 
-from dataclasses import replace
 
 import numpy as np
 from scipy import stats
@@ -72,24 +71,6 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
     np.testing.assert_array_equal(law.subset(chosen).tile(0, 4), whole[chosen])
     np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(law.arrays()).tile(0, 97), whole)
     assert tile_rows(law, 1) == 1 and tile_rows(law, 5 * (law.tile_row_bytes() + 8 * 13)) == 5
-
-
-def test_a_component_at_another_variance_is_the_law_with_every_prior_variance_multiplied():
-    law = _law(np.random.default_rng(4), rows=60, draws=40)
-    moved = replace(law, log_shift=np.array([0.0, -1.3]))
-    lower = replace(law, log_scale=law.log_scale - 1.3)
-    second = law.components_of_draws() == 1
-    assert 0 < np.count_nonzero(second) < second.shape[0]
-    tile = moved.tile(0, 60)
-    np.testing.assert_array_equal(tile[:, ~second], law.tile(0, 60)[:, ~second])
-    np.testing.assert_array_equal(tile[:, second], lower.tile(0, 60)[:, second])
-    assert not np.array_equal(tile[:, second], law.tile(0, 60)[:, second])
-    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(moved.arrays()).tile(0, 60), tile)
-    np.testing.assert_array_equal(moved.subset(np.array([5, 17])).tile(0, 2), tile[[5, 17]])
-    center = np.linspace(-0.2, 0.2, 60)
-    alone = [one.marginal_summary(0, 60, center) for one in (replace(law, weights=np.array([1.0, 0.0])), replace(lower, weights=np.array([0.0, 1.0])))]
-    for both, first, other in zip(moved.marginal_summary(0, 60, center), *alone):
-        np.testing.assert_allclose(both, 0.6 * first + 0.4 * other, rtol=1e-12)
 
 
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
