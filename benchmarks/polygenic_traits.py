@@ -81,7 +81,7 @@ def fit(codes, covariates, target, classes):
             fitted = fit_models(
                 store=store, store_columns=np.arange(people), covariates=covariates, covariate_columns=np.ones((1, 2), dtype=bool), targets=target[:, None],
                 training=np.ones((people, 1), dtype=bool), trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget,
-                work_dir=Path(folder) / "fit", seed=0, draw_count=DRAWS, inference="mean_field", annotated_prior=False,
+                work_dir=Path(folder) / "fit", seed=0, draw_count=DRAWS, annotated_prior=False,
             )
     return fitted.scoring[0]
 

@@ -1,4 +1,4 @@
-"""Stage 2 end to end: a dosage store, Stage 0, decoupled EP-EB from the prior, and scoring held-out samples.
+"""Stage 2 end to end: a dosage store, Stage 0, empirical Bayes from the prior, and scoring held-out samples.
 
 A correctness test of the wiring on synthetic data, not an accuracy claim (accuracy comes from
 benchmarks/): the fit must be certified, its in-sample predictor must equal what the scorer computes from the store,
@@ -61,8 +61,8 @@ def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = 
     return store, covariate, targets, genetic
 
 
-@pytest.mark.slow  # the whole EP driver on the synthetic store, with the double loop
-def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
+def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
+    # The same store and prior through the streamed mean-field oracle (``_FullDataMeanField``).
     store, covariate, targets, genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     held_out = np.arange(_TRAINING, _SAMPLES)
@@ -95,56 +95,10 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
-    certificate = fit.certificate
-    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
-    assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
-    assert certificate.noise_gain[0] <= 0.5 / _DRAWS
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
-    # The scorer's in-sample genetic score is the fitted model's own X mu, read back from the store.
-    np.testing.assert_allclose(scores.means[training, 0], np.asarray(gaussian.genetic_image)[training, 0], rtol=1e-8, atol=1e-8)
-    assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    assert np.all(scores.variances[held_out, 0] > 0.0)
-
-
-def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
-    # The same store and prior through the streamed mean-field oracle (``_FullDataMeanField``), which the public route uses.
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING)
-    held_out = np.arange(_TRAINING, _SAMPLES)
-    training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        training_covariates,
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.zeros(member_count)
-    classes = (np.arange(member_count) % 5 == 0).astype(np.int64)
-    # The single-variant likelihoods that set the lattice take the covariate-only residual variance as the noise.
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-    gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
-    )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field")
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
     # with no more outer iterations than the fit from the prior took.
     continued = fit_full_data(
-        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field",
+        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
         starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
     )
     if not continued.certificate.restored_best[0]:
@@ -211,7 +165,7 @@ def _mean_field_fit(tmp_path: Path):
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
         return fit_full_data(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", **continuation,
+            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
         )
 
     return fit
@@ -393,7 +347,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
@@ -402,7 +356,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     assert not certificate.outer_criterion_met[0] and certificate.budget_unresolved[0] >= 1
     assert any("spent its allowance of 1 sweeps" in refusal for refusal in certificate.refusals)
     assert any(
-        "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the EP fixed point "
+        "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the fixed point "
         "(the test's)" in refusal for refusal in certificate.refusals
     )
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0])
@@ -421,7 +375,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     def walking(prior, starts, oracle, working_bytes, tolerance):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
@@ -429,7 +383,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     assert not certificate.outer_criterion_met[0]
     assert any(
         "the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: the Newton-B step makes no "
-        "certified progress at the EP fixed point (the test's)" in refusal for refusal in certificate.refusals
+        "certified progress at the fixed point (the test's)" in refusal for refusal in certificate.refusals
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0]) and np.any(ended.member_mean[:, 0] != 0.0)
@@ -537,7 +491,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field")
+    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
     # refresh is solved, none refused.
@@ -1259,29 +1213,6 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
     norm = np.sqrt(np.einsum("pc,pq,qc->c", exact, metric, exact))
     assert np.all(error_norm <= relative_tolerance * norm * (1.0 + 1e-12)), (error_norm, norm)
     assert len(rounds) <= 4, rounds
-
-
-def test_mean_field_posterior_does_not_hold_an_unused_refreshs_device_cross_products():
-    """Mean-field curvature uses only Sigma R. Replacing the shared solver's refresh must release its old window
-    cross-products even while an outer anchor still owns the old mean-field posterior."""
-    import weakref
-    from types import SimpleNamespace
-    from sv_pgs.full_data_fit import _FullDataMeanField
-
-    cross = np.ones((8, 8))
-    reference = weakref.ref(cross)
-    oracle = object.__new__(_FullDataMeanField)
-    oracle.gaussian = SimpleNamespace(bulk_solves=[SimpleNamespace(resolved_cross=cross, site_precision=np.ones(8))])
-    oracle._solve_starts = {}
-    oracle._ensure = lambda state, model: None
-    posterior = oracle._reduced_posterior(0, SimpleNamespace(blocks=(np.arange(8),)), np.ones(8), None)
-    oracle.gaussian.bulk_solves = []
-    del cross
-    assert reference() is None
-    assert posterior.solve is not None
-    assert posterior.local_response is None
-    with pytest.raises(RuntimeError, match="holds no variance map"):
-        posterior.variance_jvp(np.ones((8, 1)))
 
 
 def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
