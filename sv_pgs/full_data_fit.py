@@ -1896,13 +1896,19 @@ class _FullDataMeanField:
             self.version += 1
 
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves, the residual is q's in it, and
-        the panel Grams of the old metric are released."""
-        self.sites[model] = sites
-        self._install_metric()
-        self.residual[model] = self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
-        self._panel_grams.drop(model)
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves, and the residual is q's in it,
+        (I - H) W^1/2 (z - E eta) with no read of the genotypes: E eta is X m plus covariates, which I - H removes."""
+        mean = self._predictor_mean(model)
+        self._move_sites(model, sites)
+        xp = self.gaussian.array_module
+        gap = xp.asarray((self.root[:, model] * (self.targets[:, model] - mean))[:, None])
+        self.residual[model] = np.asarray(_host(self.models.complement(gap, xp.full(1, model, dtype=xp.int64))), dtype=np.float64)[:, 0]
         self.reweights += 1
+
+    def _predictor_mean(self, model: int) -> F64Array:
+        """A binary model's E eta_i under q on its training rows, z_i - r_i / sqrt(omega_i), 0 elsewhere."""
+        rows = self.training[:, model] > 0.0
+        return np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, self.root[:, model], 1.0), 0.0)
 
     def _moment_pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """Column ranges of a block for the predictor-variance read: its three dense (n x width) float64 arrays (the
@@ -1927,14 +1933,12 @@ class _FullDataMeanField:
             yield start, min(start + width, count)
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
-        z_i - r_i / sqrt(omega_i) and (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the group's column's effect variance (its
-        members' sum: each member is its own independent factor) and H_ii = omega_i ||F'c_i||^2 the weighted covariate
-        leverage (F F' = (C'WC)^+). One read of the store, the projected columns formed piece by piece."""
+        """A binary model's E eta_i (``_predictor_mean``) and Var eta_i under q on its training rows (0 elsewhere;
+        ``binary_likelihood``), the variance (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the group's column's effect
+        variance (its members' sum: each member is its own independent factor) and H_ii = omega_i ||F'c_i||^2 the
+        weighted covariate leverage (F F' = (C'WC)^+). One read of the store, the projected columns formed piece by
+        piece."""
         rows = self.training[:, model] > 0.0
-        root = self.root[:, model]
-        safe = np.where(rows, root, 1.0)
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / safe, 0.0)
         group_variance = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
         xp = self.gaussian.array_module
         models = self.models
@@ -1955,8 +1959,8 @@ class _FullDataMeanField:
         factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
         whitened = covariates @ factor
         leverage = self.weights[:, model] * np.sum(whitened * whitened, axis=1)
-        variance = np.where(rows, (explained + leverage) / (safe * safe), 0.0)
-        return mean, variance
+        variance = np.divide(explained + leverage, self.weights[:, model], out=np.zeros(self.sample_count), where=rows)
+        return self._predictor_mean(model), variance
 
     # state
 
