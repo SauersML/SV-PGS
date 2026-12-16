@@ -1,54 +1,22 @@
-"""Stage 2: each model fitted on the full data, and its scoring models.
+"""Each group of models fitted on the full data, and their scoring models.
 
-Two fixed points serve ``scale_mixture_ep.fit_hyperparameters`` here: the mean-field product of ``mean_field`` on
-the streamed design (``_FullDataMeanField``, ``fit_full_data(inference="mean_field")``: the public route's, since
-EP's oracle refused 59 of 65 calls on the wiring store, "the EP refreshes' updates line up with no contraction",
-2026-09-21) and EP as this docstring describes below (``inference="ep"``).
+``fit_empirical_bayes`` learns each model's prior (``scale_mixture_ep.fit_hyperparameters``: its evidence, gradient and
+curvature, and the outer steps) from the mean-field fixed points of ``_FullDataMeanField``: the product
+q = prod_j q_j of ``mean_field`` by coordinate ascent on the ELBO, one pass over the genotypes per sweep, with the
+noise variance at its stationary value. ``_GramMeanField`` reaches the same fixed points with its sweeps on Stage 0's
+banded Gram. The prior without annotation groups is fitted first, then the annotated one from there. The start splits
+each trait's residual variance into a genetic and a noise part by Haseman-Elston moments (``moment_starts``), so the
+genetic variance never starts above the phenotypic. Its ``search`` then averages over the fixed points that coordinate
+ascent has at the fitted prior (``_mode_mixture``). With K draws at scoring, everything is solved to 1 / (2K) nats, the
+draws' own resolution.
 
-For every model (a quantitative trait on its training rows) q(beta) is ``dual_solve.DualGaussian``'s Gaussian:
-its mean is exact on the full-data operator and certified in the posterior metric, and non-positive sites are
-eliminated exactly, so EP is unclipped. Every cavity comes from q's certified marginal variances
-(``marginal_variances``, leave-block-out). Block-Jacobi variances are block conditionals: their
-cavity-precision errors reach p99 28-58% at production, and they appear nowhere here.
-The variant side, from tilted moments to the prior's empirical Bayes, is ``scale_mixture_ep``.
+A binary model (``binary_likelihood``) has the Polya-Gamma bound as its likelihood: at fixed sites the weighted Gaussian
+problem with W = diag(omega), working response z = kappa / omega and known unit noise. The dual solver carries W as
+sample weights (``DualGaussian.reweight``), the oracle rebuilds every array bound to that metric when the sites move,
+and the sites' update xi^2 = E eta^2 stands where the noise's does. Each mixture component keeps its own sites, and so
+its own covariate terms and predictive intercept shift (``BinaryComponent``).
 
-The fit starts from the prior itself (moment-matched sites) at a start that splits each trait's residual variance
-into genetic and noise parts by Haseman-Elston moments of Stage 0's statistics (``moment_starts``), so the start's
-genetic variance never exceeds the phenotypic. ``scale_mixture_ep.fit_hyperparameters`` then alternates two steps.
-1. The EP fixed point at the current hyperparameters (``_FullDataFixedPoints``):
-   a. Refresh: solve the mean at the current sites and compute the certified marginal variances z and the
-      cavities (P = 1/z - tau). Negative sites are halved while the global precision is not positive definite or a
-      cavity's tilted law is not proper (1 + v P <= 0 at a lattice node). Non-negative sites always pass, so this
-      ends; only the path to the fixed point changes.
-      The cavity is the information the data removed, D - z, which amplifies a variance error by about 1/(D q)
-      where each variant carries little data; so every refresh is certified on tr(D - z) per block
-      (``block_information_certificate``, from the dual solve's own products, with the solve accuracy it derives),
-      and a violated block refuses the fixed point (novel-inference: the equivalent failed there).
-   b. Check, at the refresh. The undamped EP update from these cavities moves the mean by
-      Sigma (delta nu - delta tau o mu), exactly to first order in the site change. The fixed point is certified when
-      that move is at most p_eff / K in the posterior metric (the scorer's Monte Carlo resolution with K draws),
-      and when the noise update's evidence gain, n_eff (delta log sigma^2)^2 / 4, is at most 1/(2K).
-   c. Otherwise, mean-only EP with P frozen. Each site moves toward the one that makes q's marginal the tilted law,
-      and the mean is re-solved; with frozen variances this is the stationarity of a convex function of the mean
-      (math-epeb). A pass that does not shrink the move estimates an eigenvalue of the site map at or past -1
-      (rho = sqrt of the move ratio), and the damping 1/(1 + rho) sends it to zero. It runs until the frozen move
-      is below p_eff / K. Then comes the noise update sigma^2 = RSS / (n - k - gamma), with
-      gamma = p - sum_j tau_j z_j (``noise_variance``), and the loop returns to (a).
-2. The outer step at that fixed point: the weights by the B-evidence (``hyper_step``), and x by Newton on the
-   total curvature B + S, accepted by the natural monotonicity test, with a trust region where B + S is
-   indefinite. It is never the plain EP-EM step, which diverges where (A + S)^-1 (B + S) exceeds 2 and has no
-   maximum to move to where A + S is indefinite.
-The fit ends when every model's Newton-B decrement plus its weights' remaining gain is at most 1/(2K).
-
-A binary model (``binary_likelihood``) runs on the mean-field route only: its likelihood is the Polya-Gamma bound,
-which at fixed sites is the weighted Gaussian problem with W = diag(omega), working response z = kappa / omega and unit
-noise, known. The dual solver carries its weights as sample weights (``DualGaussian.reweight``), the oracle holds its
-sites and rebuilds every metric-bound array from them (the projector, the column squares, the projected targets and
-the device panels' Grams, all keyed by the sites), the ELBO it reports is the Bernoulli bound, and the sites' update
-xi^2 = E eta^2 stands where the noise's does, its exact gain the certificate's ``noise_gain``. Each mixture component
-keeps its own sites, and the scoring model's covariate terms and predictive intercept shift come from each
-component's own metric (``BinaryComponent``).
-"""
+``inference="ep"`` replaces the mean-field fixed point by expectation propagation's (``_FullDataFixedPoints``)."""
 
 from __future__ import annotations
 
@@ -133,14 +101,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _HALF_PRECISION = _EPSILON ** 0.5
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
-"""The sweeps a model's empirical Bayes may spend over the stages of one ``fit_full_data`` (the nested search's base and
-annotated stages, or a continuation's one) before it ends where it is (``_FullDataMeanField.pass_allowance``): the
-outer loop's own stopping rule has no bound on its work, and a fit that walks outside every basin walks on (chr22 T2D's
-fit of three models spent 10,252 sweeps [real], where the chr22 fits that certified spent 85-400). A model that has
-spent it is refused every new trial, so the loop ends uncertified by its own rules, and the fit returns its best-ELBO
-state with its certificate's outer criterion unmet. The round's empirical Bayes has 75 minutes on its slowest arm at
-about 1 s a sweep (under ~4,000 sweeps a cold fit, the mode mixture included), and the mixture's ridge
-start and at most K = 64 orders from zero take the rest at 7-16 sweeps a cold solve [real]."""
+"""The most sweeps one model's empirical Bayes may use over a fit's stages. The outer loop's own stopping rule bounds no
+work; past this the model is refused every new trial and returns its best state, uncertified."""
 
 
 def stage0_lattice(
@@ -543,13 +505,9 @@ def _release_held_squares(cache: dict) -> None:
 def _collect_cycles() -> None:
     """Free the outer loop's unreachable reference cycles before the next fixed point, and log each device's ledger.
 
-    A hyper step's ``tighten`` and ``resolve`` close over the step itself and its correction, so a replaced step is
-    a cycle only the cyclic collector frees, and with it every correction, posterior and response it reached; the
-    collector's own schedule runs on object counts, not bytes. Uncollected, they held device arrays that the ledger
-    counts as live, the curvature's derivative chunks are sized from what it has left, and on the All of Us
-    whole-genome fits [real] the derivatives took 1.2 s, then 161, 440 and 772 s over successive outer iterations (a
-    few 1-3 s calls between them, where a collection happened to run). One collection per oracle call costs well
-    under a second against a fixed point of minutes."""
+    A hyper step's ``tighten`` and ``resolve`` close over the step, so a replaced step and the device arrays it reached are
+    freed only by the cyclic collector, which runs on object counts, not bytes; the curvature's chunks are sized from the
+    memory that is left."""
     found = gc.collect()
     broker = current_broker()
     if broker is None:
@@ -777,8 +735,21 @@ class _NoDefinitePass(NoFixedPoint):
 
 
 class _FullDataFixedPoints:
-    """``scale_mixture_ep.FixedPoints`` on the full data: each model's certified EP fixed point at its
-    hyperparameters, with its noise variance stationary, warm from the previous call (the module docstring's step 1)."""
+    """``scale_mixture_ep.FixedPoints`` by expectation propagation: each model's certified fixed point at its
+    hyperparameters, with its noise variance stationary, warm from the previous call. q is ``DualGaussian``'s Gaussian.
+
+    1. Refresh: solve the mean at the current sites and compute the certified marginal variances z (``marginal_variances``)
+       and the cavities, P = 1/z - tau. Negative sites are halved while the global precision is not positive definite or a
+       cavity's tilted law is not proper (1 + v P <= 0 at a lattice node). A cavity is the information the data removed,
+       D - z, which amplifies a variance error by about 1/(D q), so each refresh certifies tr(D - z) per block
+       (``block_information_certificate``), and a violated block refuses the fixed point.
+    2. Check: the undamped update moves the mean by Sigma (delta nu - delta tau o mu), to first order in the sites. The
+       fixed point is certified when that move is at most p_eff / K in the posterior metric and the noise update gains at
+       most 1/(2K).
+    3. Otherwise the mean moves alone with P held, a convex problem, each site towards the one that makes q's marginal the
+       tilted law. A pass that does not shrink the move estimates an eigenvalue of the site map at or past -1
+       (rho = sqrt of the move ratio) and is damped by 1/(1 + rho). Then the noise,
+       sigma^2 = RSS / (n - k - gamma) with gamma = p - sum_j tau_j z_j, and back to 1."""
 
     def __init__(
         self,
@@ -1459,7 +1430,7 @@ class _FullDataFixedPoints:
 
     def _frozen_passes(self, hyperparameters: Sequence[MixtureHyperparameters], frozen: F64Array, target_precision: F64Array, target_shift: F64Array) -> None:
         """Mean-only EP with the cavity precisions frozen, from the check's targets, until the frozen move is below
-        p_eff / K (the module docstring's step 1c)."""
+        p_eff / K (``_FullDataFixedPoints``, step 3)."""
         gaussian = self.gaussian
         model_count = gaussian.model_count
         previous_move, damping = np.full(model_count, np.inf), 1.0
@@ -2591,26 +2562,16 @@ class _FullDataMeanField:
         return omega, tau, nu, live
 
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
-        """Each model's fixed point of the higher ELBO between the solve from the carried state and the solve from the
-        start (coordinate ascent has several fixed points at one x; the latter is not
-        run where it is known to need more passes than its budget, ``_solved``). The dual solver is factored at q's
-        sites when a fixed point's response first asks for it (``_ensure``): a trial refused before that never does.
+        """Each model's fixed point (``_solved``). The dual solver is factored at q's sites when a fixed point's response
+        first asks for it (``_ensure``): a trial refused before that never does.
 
-        A model at a fixed point this oracle returned for it, asked at the same hyperparameters, keeps that point
-        unsolved while other models are solved: the outer loop of a joint fit asks every model at each call, a model
-        whose fit has ended or that waits included (``scale_mixture_ep.fit_hyperparameters``). Restoring an accepted
-        point after a refused trial restores its held record too; the trial's record cannot make that accepted point
-        look unsolved. Both the state identity and the hyperparameters must match: another state's basin at the same
-        hyperparameters is not interchangeable. A call where every model is so solves them all, as before: the outer
-        loop's last call, which leaves the oracle at the returned points by solving there once more (without it the
-        returned point can sit below a best-ELBO state and its certificate is withheld).
+        A model asked at the hyperparameters and state of the fixed point it holds keeps it unsolved while others are solved: a
+        joint fit's outer loop asks every model at each call. A call where every model is so solves them all, which leaves the
+        oracle at the points the outer loop returns.
 
-        A model whose passes have reached its ``pass_allowance`` (``EB_PASSES``) is refused every trial after this
-        oracle's first call (None, as a trial with no fixed point), and is solved again only at the point it holds: the
-        outer loop halves, polishes and plans once more against refusals that cost no sweep, then returns the model
-        uncertified (``scale_mixture_ep.fit_hyperparameters``), and the fit returns its best-ELBO state
-        (``restore_best``). Its first refusal is logged, counted in ``unresolved`` and marked in ``allowance_spent``
-        (``fit_full_data`` gives the certificate its reason)."""
+        A model that has spent its ``pass_allowance`` is refused every new trial after the first call, at no sweep: the outer
+        loop ends it uncertified by its own rules, and the fit returns its best-ELBO state (``restore_best``). The first
+        refusal counts in ``unresolved`` and is marked in ``allowance_spent``."""
         _collect_cycles()
         self._solve_starts.age()
         at_held = [
@@ -2648,28 +2609,14 @@ class _FullDataMeanField:
 
     def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[_ModelState] | None:
         """The models ``solving`` each at the fixed point of the higher ELBO between the solve from the carried state and,
-        after this oracle's first call, the solve from the start, every other model left as it is; the solved models'
-        entry states (which a refusal of the call puts back), or None where some model reaches no fixed point (the trial
-        is refused whole, as EP's oracle refuses, and every one is put back). No dual-solver factor: the mode mixture's
-        orders take only this, since nothing of the mixture reads one (``_mode_mixture``). The models' carried solves
-        run side by side, then their cold solves (``_solve_models``: on a device each round's sweeps are one pass over
-        the store), each reaching what it reaches alone, in as many of its own passes (``model_passes``).
+        after this oracle's first call, the solve from the start, the other models left as they are. Returns the solved
+        models' entry states (which a refusal of the call puts back), or None, with every model put back, where one reaches no
+        fixed point. The carried solves run side by side, then the cold ones (``_solve_models``).
 
-        The cold solve gets the carried solve's own count of passes, and no more, so where the cold
-        start is known to need more it can only be abandoned at that count: it is then not run, and the carried solve's
-        fixed point is the one the call would have chosen. The need is measured, never assumed: the first call's solve
-        starts at the cold start, and every cold solve that runs measures it again (its passes where it converged, one
-        more than it used where it was abandoned). A need measured at earlier hyperparameters can fall below a later
-        budget unseen (a cold solve converged in 7 passes at a budget of 8 where the first call's had taken 14, on
-        test_stage2_by_mean_field_carries_tie_members), so the cold solve also runs at the model's 1st, 2nd, 4th, 8th,
-        ... budgeted call whatever its need: a skipped cold solve that has become quick is found within a doubling of
-        the calls so far, and an oracle asked R times runs about log2 R of them it would have skipped. The whole-genome
-        fit's base phase is where this pays: its cold start is zero, from which the first solve took 7-16 sweeps
-        [real], while its carried solves take 2-3, each followed by a cold solve abandoned at 2-3 sweeps of 35-70 s.
-        Where a cold solve the need ruled out would have converged within its budget and above the carried solve's
-        ELBO, the call keeps the carried fixed point instead (on three of the repository's CPU test fits no cold solve
-        won: of 17 cold solves 15 were abandoned and 2 converged below the carried solve's ELBO, by 2.92 and 0.02
-        nats)."""
+        A cold solve gets as many passes as the model's carried solve took, so one known to need more is not run. Its need is
+        measured by the first call, which starts there, and by every cold solve that runs. An old need can exceed today's, so
+        the cold solve also runs at the model's 1st, 2nd, 4th, 8th, ... budgeted call: one that has become quick is found within
+        a doubling of the calls so far, at about log2 R extra solves in R calls."""
         entry = [self._state(model) for model in solving]
         first = self.refreshes == 0
         candidates: list[list[_ModelState]] = [[] for _ in range(self.model_count)]
@@ -2894,31 +2841,18 @@ class _FullDataMeanField:
 
 class _GramMeanField(_FullDataMeanField):
     """``_FullDataMeanField`` with its sweeps on Stage 0's banded Gram (``gram_space``): the same fixed points, ELBO, noise
-    updates, responses and certificate. A model's residual is carried as its fields c = Xp'r over the groups (the
-    sample-space oracle's r, seen through Xp'). Quantitative models only, each Stage 0's target of its own index (the
-    band's scores, y'Py and C'y are per target; its Grams are every model's).
+    updates, responses and certificate, for quantitative models. A model's residual is carried as its fields c = Xp'r over
+    the groups.
 
-    Exact route (the dual solver ``dual_solve.DualGaussian`` and the ``band``): the posterior solves are the dual
-    solver's own, over the samples (on bench-sim-like stores a band-preconditioned flexible CG on the exact operator took
-    as many exact products as the dual's CG takes iterations, 5 to 15 per solve against about 8, and its resolved sites'
-    elimination holds groups x |L| arrays where the dual's holds samples x |L|), and the sweeps, the many passes of a
-    fit, are the band's, by iterative refinement of the mean-field fixed point. At the start of a solve one read of the store gives the exact fields c = Xp'(y_P - Xp
-    mbar) at the current means, and the far field f = c - (s - G_band mbar), what the band leaves out there; the sweeps
-    then run on the band with f held (fields s + f - G_band mbar: coordinate ascent on the ELBO whose quadratic term's
-    far part is linearized at the round's means, exact there), to the band solve's own tolerance; the exact fields
-    are read again at the new means, and another round follows while the change of f could still move the fixed
-    point by more than the tolerance (its pending gain, sum_j v_j df_j^2 / (2 sigma^4): each q_j's gain from the shift of
-    its field alone, as the sweeps' own remainder is each coordinate's). Where f stops changing, the band's fields plus
-    f are the exact fields, so the fixed point is the sample-space oracle's; the final state's residual and ELBO are
-    the exact ones. Every other read of the design (the responses' Gram products, the mixture's move test) is the
-    sample-space oracle's own. A round holds the far field at its start m0, a stale field rather than a minorizer, so it
-    can lower the exact ELBO, by d'F d / 2 sigma^2 for its step d on the group sums (F = G - G_band); such a round is
-    redone from m0 under the minorizer that subtracts (lambda / 2 sigma^2) ||mbar - m0||^2 on the sums (tight at m0,
-    below the exact ELBO wherever lambda >= d'F d / d'd), lambda starting at the failed step's Rayleigh quotient and
-    doubling until the round is accepted, so the accepted rounds never lower the exact ELBO; rounds otherwise run at
-    lambda = 0, at no cost. A round whose pending gain does not shrink refuses the solve (the refinement does not
-    contract there), counted in ``unresolved``. The pending gain is a local coordinate estimate, not a bound on coupled
-    slow modes; ``stage2_wiring`` therefore continues a converged band fit on the sample route before accepting it."""
+    A solve refines the far field, what the band leaves out. One read of the store gives the exact fields c at the current
+    sums m0 and the far field f = c - (s - G_band m0); the sweeps run on the band with f held, to their own tolerance; the
+    exact fields are read again, and another round follows while the change of f could still move the fixed point by more
+    than the tolerance (its pending gain sum_j v_j df_j^2 / (2 sigma^4)). Where f stops changing, the band's fields plus f
+    are the exact ones. A round can lower the exact ELBO, by d'F d / (2 sigma^2) for its step d and F = G - G_band. It is
+    then redone from m0 with (lambda / 2 sigma^2) ||m - m0||^2 subtracted, lambda starting at the failed step's Rayleigh
+    quotient and doubling until the round is accepted. A round whose pending gain does not shrink refuses the solve,
+    counted in ``unresolved``. The pending gain is each coordinate's own, no bound on a slow direction of many, so
+    ``stage2_wiring`` continues a band fit on the samples before accepting it."""
 
     def __init__(
         self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
@@ -3185,42 +3119,22 @@ def fit_empirical_bayes(
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
 ) -> EmpiricalBayesFit:
-    """Stage 2 from the prior (see the module docstring); ``seed`` draws the certificate's variant-side probes.
-    ``starts`` (with ``start_noise`` and ``start_mean``, the members' means per model) continue an earlier fit of this
-    model on another lattice (``stage2_wiring``'s lattice check): the empirical Bayes starts from its hyperparameters
-    carried to this prior, with the annotation groups already entered, in place of the nested search from the prior.
-    ``inference`` names the fixed point: "mean_field" (``_FullDataMeanField``: the product q of ``mean_field`` on the
-    streamed design) or "ep" (this module's EP, started from the mean-field fixed point).
+    """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
+    certificate's probes.
 
-    ``sites`` gives each binary model's starting Polya-Gamma sites (None for a quantitative model;
-    ``binary_likelihood``), with the dual solver already in their metric (its sample weights the sites' weights, its
-    targets their working responses): such a model is fitted on its Bernoulli bound at unit noise, known, by the
-    mean-field route only, and its fixed points move their own sites. Stage 0's statistics for it are those of its
-    start's equal-weight problem (response 4 kappa at noise 4, ``stage2_wiring``), exact at xi = 0.
+    - ``sites``: each binary model's starting Polya-Gamma sites, None for a quantitative model. The dual solver is already
+      in their metric, and ``statistics`` are those of the start's equal-weight problem (response 4 kappa at noise 4).
+    - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
+      hyperparameters carried to this prior, in place of the nested search.
+    - ``band``: sweep on the banded Gram (``_GramMeanField``).
+    - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
 
-    The certificate is bound to the returned state. On the mean-field route a model whose best-ELBO state is returned
-    in place of where the outer loop ended (``restore_best``) has its outer-loop terms (remaining gain, Newton
-    decrement, prediction move) withheld as NaN and its outer criterion unmet, since they describe the state the loop
-    ended at, and ``restored_best`` says so; the fixed-point terms (mean move, noise gain) are the returned mixture's,
-    the largest over its components (each measured at its own fixed point); ``mixture_components`` counts them,
-    ``budget_unresolved`` counts the mode search's solves that ended at their derived work budgets and a spent allowance, and
-    ``state_digest`` is the SHA-256 of the returned mean, hyperparameters, noise, components, weights and covariate
-    coefficients (``state_digest``).
-
-    ``mixture_start`` (saved fits' modes, ``stage2_wiring``) starts the mode mixture's search from those components
-    (``_mode_mixture``) on the mean-field route of quantitative models; it is ignored elsewhere. ``mode_orders`` (None:
-    the whole-budget search of K orders) makes the search a seeded one: every start component solved, then the ridge
-    start and ``mode_orders`` random orders (``_mode_mixture``).
-
-    A fit from the prior on the mean-field route whose outer loop raises ``NoCertifiedProgress`` returns every model's
-    best-ELBO state, uncertified, with the loop's error among its refusals (``_ended_fits``), so the arm is scored and
-    flagged rather than lost; a continuation (``starts``: a seed's start, or a lattice check's refit) raises instead,
-    for its caller to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
+    The certificate describes the returned state. A model returned at its best-ELBO state, not where the outer loop ended
+    (``restore_best``), has that loop's terms withheld (NaN) and its outer criterion unmet. A fit from the prior whose outer
+    loop makes no certified progress returns its best states too, uncertified (``_ended_fits``); a continuation raises, for
+    its caller to fit from the prior or keep the fit it continued."""
     continued = starts is not None
-    # The empirical Bayes' per-variant passes (the data objective, its derivatives and line integrals, the tilted
-    # moments) run on the Gaussian's device (``scale_mixture_ep.device_scope``), as the small-n
-    # route's do: on the host each was a numba pass over every variant on the VM's cores while its GPUs waited, the
-    # fit's silent bulk (AoU chr22 disease fits: twenty-minute stretches inside hyper_step's evidence maximizations).
+    # The empirical Bayes' passes over the variants run on the Gaussian's device (``scale_mixture_ep.device_scope``).
     device = gaussian.array_module
     # EB starts where each trait's genetic variance fits inside its phenotypic variance: the first mean
     # solve's iterations grow with the prior signal per sample, which a start at the lattice centre puts far past it.
