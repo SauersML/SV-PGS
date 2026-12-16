@@ -1224,17 +1224,13 @@ class _FullDataMeanField:
         factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
         factored = time.perf_counter()
         models, root = metric
-        xp, weight = self.gaussian.array_module, root[:, model][:, None]
+        source, xp = self.gaussian.source, self.gaussian.array_module
+        weight = xp.asarray(root[:, model])[:, None]
 
         def product(values: F64Array) -> F64Array:
-            image = np.zeros((self.sample_count, values.shape[1]))
-            for start, stop, tile in self.gaussian.source.blocks():
-                image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-            projected = weight * np.asarray(_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
-            result = precision[:, None] * values
-            for start, stop, tile in self.gaussian.source.blocks():
-                result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
-            return result
+            image = _times(source, values)
+            projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
+            return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
         timing(
