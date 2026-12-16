@@ -88,14 +88,13 @@ def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_vari
 
 @dataclass(frozen=True)
 class Posterior:
-    """Per chain (first axis): the records' means and second moments, their d log Z / d log v, the classes' summed node
-    responsibilities, and ``fitted`` = E|X beta|^2; ``draws`` holds thinned draws of all effects (chains x draws x records)."""
+    """Per chain (first axis): the records' means and second moments, their d log Z / d log v, and the classes' summed node
+    responsibilities; ``draws`` holds thinned draws of all effects (chains x draws x records)."""
 
     mean: np.ndarray
     second: np.ndarray
     slope: np.ndarray
     responsibility: np.ndarray
-    fitted: np.ndarray
     draws: np.ndarray
 
     @property
@@ -119,14 +118,14 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
     rng = np.random.default_rng(seed)
     between = min(max(SWEEPS_PER_JOINT_DRAW, records // 30), max(1, sweeps // 2))
     rounds, burn = max(1, sweeps // between), max(1, sweeps // (5 * between))
-    out = {name: [] for name in ("mean", "second", "slope", "responsibility", "fitted", "draws")}
+    out = {name: [] for name in ("mean", "second", "slope", "responsibility", "draws")}
     for chain in range(chains):
         beta = np.zeros(records) if starts is None else np.array(starts[chain], dtype=np.float64)
         node = np.argmax(log_density, axis=1)[class_index].astype(np.int64)
-        totals, by_class, fitted, kept = np.zeros((records, 3)), np.zeros(log_density.shape), 0.0, []
+        totals, by_class, kept = np.zeros((records, 3)), np.zeros(log_density.shape), []
         for step in range(burn + rounds):
             if step == burn:
-                totals[:], by_class[:], fitted = 0.0, 0.0, 0.0
+                totals[:], by_class[:] = 0.0, 0.0
             field = score - gram @ beta
             _sweeps(gram, field, noise, *tables[:3], tables[3], class_index, partners, bounds, beta, node, between, int(rng.integers(2**31)), totals, by_class)
             deviation = np.sqrt(node_variance[np.arange(records), node])
@@ -135,12 +134,11 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
             lower = linalg.cholesky(core, lower=True, overwrite_a=True, check_finite=False)
             half = linalg.solve_triangular(lower, deviation * score / noise, lower=True, check_finite=False) + rng.standard_normal(records)
             beta = deviation * linalg.solve_triangular(lower, half, lower=True, trans="T", check_finite=False)
-            fitted += float(beta @ (gram @ beta))
             if step >= burn and (step - burn) % max(1, rounds // draws) == 0:
                 kept.append(beta.copy())
         total = rounds * between
         for name, value in (("mean", totals[:, 0] / total), ("second", totals[:, 1] / total), ("slope", totals[:, 2] / total), ("responsibility", by_class / total),
-                            ("fitted", fitted / rounds), ("draws", np.array(kept))):
+                            ("draws", np.array(kept))):
             out[name].append(value)
     return Posterior(**{name: np.array(values) for name, values in out.items()})
 
