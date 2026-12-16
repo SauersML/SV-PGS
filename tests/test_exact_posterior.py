@@ -14,6 +14,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, block_grams
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.test_binary_likelihood import _dense_step
@@ -127,7 +128,7 @@ def test_the_gibbs_sweeps_reach_the_exact_posterior_of_linked_variants(tmp_path,
     With pieces of 3 the four variants' LD also reaches across the pieces."""
     monkeypatch.setattr(full_data_fit, "GIBBS_WIDTH", width)
     problem = _problem(tmp_path, linked=True)
-    oracle, solved, noise = _solved("mean_field", problem)
+    oracle, solved, noise = _solved(problem)
     _evidence, mean, covariance = _exact(problem, noise)
     deviation = np.sqrt(np.diag(covariance))
     residual = oracle.residual[0].copy()
@@ -137,6 +138,25 @@ def test_the_gibbs_sweeps_reach_the_exact_posterior_of_linked_variants(tmp_path,
     assert np.linalg.norm((solved - mean) / deviation) > 2.0 * np.linalg.norm((swept - mean) / deviation)
     np.testing.assert_array_equal(oracle.mean[:, 0], solved)
     np.testing.assert_array_equal(oracle.residual[0], residual)
+
+
+def test_the_gibbs_sweeps_form_a_gram_again_where_the_ledger_cannot_hold_them_all(tmp_path, monkeypatch):
+    monkeypatch.setattr(full_data_fit, "GIBBS_WIDTH", 3)
+    problem = _problem(tmp_path, linked=True)
+    oracle, _mean, _noise = _solved(problem)
+    draw_count, reads = 64, full_data_fit.GIBBS_SETTLING + full_data_fit.averaged_reads(64)
+    needed = 4 * 8 * full_data_fit.GIBBS_CHAINS + 4 * 4 * draw_count
+    results = []
+    # Pieces of 3 and 1 variants: room for both Grams, then for the larger one alone.
+    for spare, formed in ((4 * (9 + 1), 2), (4 * 9, 2 * reads)):
+        oracle._broker = broker = MemoryBroker({HOST: needed + spare})
+        purposes, reserve = [], broker.reserve
+        broker.reserve = lambda pool, nbytes, purpose: purposes.append(purpose) or reserve(pool, nbytes, purpose)
+        results.append(oracle.gibbs(0, problem.hyperparameters, draw_count=draw_count, key=(3, 5)))
+        assert purposes.count("a Gibbs piece's Gram") == formed
+        assert broker.held(HOST) == 0
+    for roomy, tight in zip(*results):
+        np.testing.assert_array_equal(roomy, tight)
 
 
 def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):
