@@ -43,10 +43,26 @@ def posterior(estimate: np.ndarray, gram: np.ndarray, causal: np.ndarray, scale:
     return np.einsum("cd,cdr->dr", weights / weights.sum(axis=0), np.array(means))
 
 
-def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: float = 1.0, draws: int = DRAWS) -> tuple[np.ndarray, np.ndarray]:
+def mixture_mean(estimate: np.ndarray, precision: float, chances: tuple[float, ...], scales: tuple[float, ...]) -> np.ndarray:
+    """[draws]: the posterior mean of one record's effect, which is normal with variance ``scales[k]`` with probability
+    ``chances[k]`` and otherwise zero. ``precision`` is the record's x'x and ``estimate`` its x'y, as in ``posterior``."""
+    spreads = np.array([1.0 / (precision + 1.0 / scale) for scale in scales])
+    means = estimate[:, None] * spreads
+    logs = np.log(chances) + 0.5 * (np.log(spreads) - np.log(scales) + estimate[:, None] * means)
+    top = np.maximum(logs.max(axis=1, keepdims=True), 0.0)
+    weights = np.exp(logs - top)
+    return (weights * means).sum(axis=1) / (weights.sum(axis=1) + (1.0 - sum(chances)) * np.exp(-top[:, 0]))
+
+
+def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: float = 1.0, draws: int = DRAWS,
+            others: float | None = None, hidden: float | None = None) -> tuple[np.ndarray, np.ndarray]:
     """[draws] true effects of the SV and [draws, 2] the score's weights on the SV and on its tag, all per standard
     deviation in the training ancestry. ``signal`` is people x variance the SV explains / unexplained variance, on
-    average over SVs. A causal SV's variance is ``ratio`` times a causal tag's, and the score knows that."""
+    average over SVs. A causal SV's variance is ``ratio`` times a causal tag's, and the score knows that. ``others`` is
+    the chance that the tag is causal itself, ``causal`` if not given. Without the SV's genotype the score knows which
+    record stands for an SV, as one that uses the SV's best guess from SNPs does; with ``hidden`` it only knows that one
+    in so many records carries an SV's effect."""
+    others = causal if others is None else others
     rng = np.random.default_rng(0)
     link = np.sqrt(tagging)
     gram = signal * np.array([[1.0, link], [link, 1.0]])
@@ -54,7 +70,9 @@ def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: fl
     effect, noise = np.concatenate([half, -half]), np.concatenate([noise, noise])
     data = effect[:, None] * gram[0] + noise
     if typed:
-        return effect, posterior(data, gram, np.full(2, causal), np.array([1.0, 1.0 / ratio]))
+        return effect, posterior(data, gram, np.array([causal, others]), np.array([1.0, 1.0 / ratio]))
+    if hidden is not None:
+        return effect, np.column_stack([np.zeros(draws), mixture_mean(data[:, 1], signal, (others, hidden), (1.0 / ratio, tagging))])
     # The tag stands for the SV: its effect is the SV's times the link, and it is as likely.
     alone = posterior(data[:, 1:] * link, gram[1:, 1:] * link**2, np.full(1, causal))
     return effect, np.column_stack([np.zeros(draws), alone[:, 0] * link])

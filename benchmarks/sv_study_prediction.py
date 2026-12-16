@@ -49,6 +49,11 @@ TESTED, CHOOSING = 1_500, 1_000
 SMALL, SVS = 9_824, 176
 """The study's records in 5 Mb."""
 CAUSAL = 0.01
+KINDS = ("sv_without", "sv_guessed", "sv_with", "other")
+"""What a score holds of a variant: an SV without its genotype, one replaced by its best guess from SNPs with European
+weights, one with its genotype, and another record with its genotype."""
+SETTINGS = ((10_000, 0.05, 0.1, (10.0,)), (10_000, 0.05, 0.01, (1.0, 3.0, 10.0, 30.0)), (16_000, 0.05, 0.01, (10.0, 30.0)), (16_000, 0.005, 0.01, (10.0, 30.0)), (16_000, 0.0008, 0.01, (10.0, 30.0)))
+"""People, heritability, the share of SVs that are causal, and how many times another record's variance a causal SV has."""
 EDGES = (0.0, 0.01, 0.05, 0.5001)
 TAGGED = (-1.0, 0.2, 0.5, 0.8, 1.0)
 
@@ -107,48 +112,51 @@ def one_draw(task: tuple[int, int, float]) -> list[dict]:
     return rows
 
 
-def arms(rows: list[dict], people: int, heritability: float, ratio: float) -> tuple[dict[str, np.ndarray], dict[str, dict[str, float]]]:
+def arms(rows: list[dict], people: int, heritability: float, often: float, ratio: float) -> tuple[dict[str, np.ndarray], dict[str, dict[str, float]]]:
     """Per stand-in what each arm's score holds of it as an SV and as another record, and per group each arm's r2."""
     table = {name: np.array([row[name] for row in rows]) for name in rows[0]}
     everywhere = sum(weight * table[f"frequency_{group}"] for group, weight in COHORT_WEIGHTS.items())
     varies = 2.0 * everywhere * (1.0 - everywhere)
     per_allele = np.maximum(varies, 1e-6) ** ALPHA
-    level = heritability / (CAUSAL * (SMALL + SVS * ratio) * (per_allele * varies).mean())
+    level = heritability / ((SMALL * CAUSAL + SVS * often * ratio) * (per_allele * varies).mean())
     at_home = 2.0 * table["frequency_taught"] * (1.0 - table["frequency_taught"])
     tagging = np.clip(np.nan_to_num(table["r2_EUR"], nan=0.0), 1e-4, 0.999)
     noise = 1.0 - 0.6 * heritability
     parts: dict[str, np.ndarray] = {"tagging": tagging, "recombination": table["recombination"], "frequency_taught": table["frequency_taught"], "seed": table["seed"]}
     for group in SCORED:
         parts[f"variance_{group}"] = level * per_allele * 2.0 * table[f"frequency_{group}"] * (1.0 - table[f"frequency_{group}"])
-        for kind in ("sv_without", "sv_with", "other"):
+        for kind in KINDS:
             parts[f"shared_{kind}_{group}"], parts[f"spread_{kind}_{group}"] = np.zeros(len(rows)), np.zeros(len(rows))
     for index in range(len(rows)):
         if at_home[index] == 0.0:
             continue
-        for kind, fold, typed in (("sv_without", ratio, False), ("sv_with", ratio, True), ("other", 1.0, True)):
+        for kind in KINDS:
+            fold, chance = (1.0, CAUSAL) if kind == "other" else (ratio, often)
             signal = people * level * per_allele[index] * fold * at_home[index] / noise
-            effect, weights = effects(max(signal, 1e-3), tagging[index], CAUSAL, typed, fold if kind != "other" else 1.0, 8_000)
+            hidden = SVS * often / SMALL if kind == "sv_without" else None
+            effect, weights = effects(max(signal, 1e-3), tagging[index], chance, kind in ("sv_with", "other"), fold, 8_000, CAUSAL, hidden)
             for group in SCORED:
                 home_slope = max(table["slope_EUR"][index], 1e-4) if np.isfinite(table["slope_EUR"][index]) else np.nan
                 slope, fit = table[f"slope_{group}"][index], table[f"r2_{group}"][index]
                 kept, loose = (slope / home_slope, (2.0 * slope - fit) / max(2.0 * home_slope - table["r2_EUR"][index], 1e-4)) if np.isfinite(slope + fit + home_slope) else (0.0, 0.0)
                 parts[f"shared_{kind}_{group}"][index], parts[f"spread_{kind}_{group}"][index] = shared_and_spread(effect, weights, tagging[index], kept, loose)
-    return parts, {group: summary(parts, group, ratio, np.arange(len(rows))) for group in SCORED}
+    return parts, {group: summary(parts, group, often * ratio, np.arange(len(rows))) for group in SCORED}
 
 
-def summary(parts: dict[str, np.ndarray], group: str, ratio: float, chosen: np.ndarray) -> dict[str, float]:
-    """r2 without and with the SVs' genotypes, if the SVs are the ``chosen`` stand-ins and the other records all of them."""
+def summary(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.ndarray) -> dict[str, float]:
+    """r2 without and with the SVs' genotypes, if the SVs are the ``chosen`` stand-ins and the other records all of them.
+    ``weight`` is the share of SVs that are causal times a causal SV's variance relative to another record's."""
     variance = parts[f"variance_{group}"]
     small = {name: SMALL * CAUSAL * (variance * parts[f"{name}_other_{group}"]).mean() for name in ("shared", "spread")}
-    svs = {name: SVS * CAUSAL * ratio * (variance[chosen] * parts[f"{name}_{group}"][chosen]).mean() for name in ("shared_sv_without", "spread_sv_without", "shared_sv_with", "spread_sv_with")}
-    of_svs = SVS * CAUSAL * ratio * variance[chosen].mean()
+    svs = {name: SVS * weight * (variance[chosen] * parts[f"{name}_{group}"][chosen]).mean() for name in (f"{part}_{kind}" for part in ("shared", "spread") for kind in KINDS[:3])}
+    of_svs = SVS * weight * variance[chosen].mean()
     total = SMALL * CAUSAL * variance.mean() + of_svs
-    without, with_svs = ((small["shared"] + svs[f"shared_{arm}"]) ** 2 / ((small["spread"] + svs[f"spread_{arm}"]) * total) for arm in ("sv_without", "sv_with"))
+    without, guessed, with_svs = ((small["shared"] + svs[f"shared_{arm}"]) ** 2 / ((small["spread"] + svs[f"spread_{arm}"]) * total) for arm in KINDS[:3])
     unlearned = variance[chosen][parts["frequency_taught"][chosen] * (1.0 - parts["frequency_taught"][chosen]) == 0.0].sum() / variance[chosen].sum()
-    return {"share": of_svs / total, "without": without, "gain": with_svs - without, "per_share": (with_svs - without) * total / of_svs, "absent": unlearned}
+    return {"share": of_svs / total, "without": without, "gain": with_svs - without, "per_share": (with_svs - without) * total / of_svs, "over_guess": (with_svs - guessed) * total / of_svs, "absent": unlearned}
 
 
-def with_error(parts: dict[str, np.ndarray], group: str, ratio: float, chosen: np.ndarray, name: str) -> str:
+def with_error(parts: dict[str, np.ndarray], group: str, weight: float, chosen: np.ndarray, name: str) -> str:
     """The number and its standard error from leaving out one simulated region at a time."""
     seeds = np.unique(parts["seed"])
     if chosen.size < 10:
@@ -158,30 +166,30 @@ def with_error(parts: dict[str, np.ndarray], group: str, ratio: float, chosen: n
         stays = parts["seed"] != seed
         reduced = {key: column[stays] for key, column in parts.items()}
         positions = np.flatnonzero(np.isin(np.flatnonzero(stays), chosen))
-        values.append(summary(reduced, group, ratio, positions)[name])
+        values.append(summary(reduced, group, weight, positions)[name])
     error = np.sqrt((len(seeds) - 1) * np.var(values))
-    return f"{summary(parts, group, ratio, chosen)[name]:.2f} ({error:.2f})"
+    return f"{summary(parts, group, weight, chosen)[name]:.2f} ({error:.2f})"
 
 
 def report(rows: list[dict]) -> str:
     lines = []
-    for people, heritability, ratios in ((10_000, 0.05, (1.0, 3.0, 10.0, 30.0)), (99_999, 0.05, (10.0,)), (99_999, 0.0008, (10.0,))):
-        lines += ["", f"{people:,} Europeans teach the score, h2 {heritability:g}. Gain in r2 with the true genetic value per share of the genetic variance in SVs.", "",
-                  "| a causal SV's variance | scored in | SVs' share | r2 without SVs | gain | gain per share | SVs' variance absent in the training people |", "|---|---|---|---|---|---|---|"]
+    for people, heritability, often, ratios in SETTINGS:
+        lines += ["", f"{people:,} Europeans teach the score, h2 {heritability:g}, {100 * often:g}% of the SVs are causal. Gain in r2 with the true genetic value per share of the genetic variance in SVs.", "",
+                  "| a causal SV's variance | scored in | SVs' share | r2 without SVs | gain | gain per share | beyond a guess from SNPs | SVs' variance absent in the training people |", "|---|---|---|---|---|---|---|---|"]
         for ratio in ratios:
-            parts, found = arms(rows, people, heritability, ratio)
+            parts, found = arms(rows, people, heritability, often, ratio)
             everyone = np.arange(len(rows))
             for group in SCORED:
                 one = found[group]
-                lines.append(f"| {ratio:g} times | {group} | {one['share']:.3f} | {one['without']:.3f} | {one['gain']:.4f} | {with_error(parts, group, ratio, everyone, 'per_share')} | {100 * one['absent']:.0f}% |")
-            if ratio == 10.0:
+                lines.append(f"| {ratio:g} times | {group} | {one['share']:.3f} | {one['without']:.3f} | {one['gain']:.4f} | {with_error(parts, group, often * ratio, everyone, 'per_share')} | {with_error(parts, group, often * ratio, everyone, 'over_guess')} | {100 * one['absent']:.0f}% |")
+            if ratio == 10.0 and heritability == 0.05:
                 minor = np.minimum(parts["frequency_taught"], 1.0 - parts["frequency_taught"])
                 split = [(f"in Europeans {100 * low:g} to {100 * min(high, 0.5):g}%", (minor > low) & (minor <= high)) for low, high in zip(EDGES, EDGES[1:])]
                 split += [(f"predicted at home with R2 {max(low, 0):g} to {high:g}", (minor > 0) & (parts["tagging"] > low) & (parts["tagging"] <= high)) for low, high in zip(TAGGED, TAGGED[1:])]
                 lines += ["", f"The same per share by the SV's kind, {ratio:g} times:", "", "| if all SVs were | of the stand-ins | " + " | ".join(SCORED) + " |", "|---|---|" + "---|" * len(SCORED)]
                 for label, members in split:
                     chosen = np.flatnonzero(members)
-                    lines.append(f"| {label} | {100 * members.mean():.0f}% | " + " | ".join(with_error(parts, group, ratio, chosen, "per_share") for group in SCORED) + " |")
+                    lines.append(f"| {label} | {100 * members.mean():.0f}% | " + " | ".join(with_error(parts, group, often * ratio, chosen, "per_share") for group in SCORED) + " |")
                 lines.append("")
     table = {name: np.array([row[name] for row in rows]) for name in rows[0]}
     strong = table["r2_EUR"] > 0.2
