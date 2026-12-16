@@ -2224,6 +2224,49 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
 
 
+def test_a_weight_at_infinity_is_released_wherever_v_is_higher_in_its_range(monkeypatch):
+    """Quadratic models whose V along the range is known: the first with a hill of .8 nats and, 11 log units further down, one of
+    13, then 300 with five random axes. The place found has at least half the gain of the range's highest, wherever that lies, a
+    gain within the tolerance is none, and the way takes few places."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    rng, tolerance = np.random.default_rng(3), _EVIDENCE_TOLERANCE
+    weights, everything = np.zeros(len(prior.smoothing_blocks)), frozenset(range(len(prior.smoothing_blocks)))
+    size = engine._restricted_prior(prior, everything - {0})[1].shape[1]
+    released, off_centre, visited = 0, 0, []
+    models = [(np.ones(2), np.array([1.0, np.exp(8.0)]), np.array([2.0, np.sqrt(40.0)]))]
+    for _model in range(300):
+        data, penalty = np.exp(rng.uniform(-3.0, 3.0, 5)), np.exp(rng.uniform(-3.0, 3.0, 5))
+        models.append((data, penalty, np.sqrt(data) * rng.normal(size=5) * rng.choice([1.0, 3.0])))
+    for data, penalty, pull in models:
+
+        def evidence(rho):
+            total = data + np.exp(rho) * penalty
+            share, sizes = np.exp(rho) * penalty / total, np.exp(rho) * penalty * np.square(pull / total)
+            return SimpleNamespace(
+                value=float(np.sum(0.5 * np.log(share) + 0.5 * np.square(pull) / total)), gradient=np.array([0.5 * np.sum(1.0 - share - sizes)]),
+                penalty_sizes=np.array([np.sum(sizes)]), coefficients=np.zeros(size), responses=np.zeros((size, 1)),
+            )
+
+        places = []
+        monkeypatch.setattr(engine, "_basins", lambda view, at, *arguments: places.append(at[0]) or [evidence(at[0])])
+        monkeypatch.setattr(engine, "_corrected", lambda view, at, basin, *arguments: basin)
+        lower = np.log(np.sqrt(np.finfo(float).eps) * data.max() / penalty.min())
+        upper = np.log(data.max() / (np.sqrt(np.finfo(float).eps) * penalty.max()))
+        found = engine._release(
+            prior, 0, weights, everything, [np.zeros(prior.coefficient_size)], 0.0, lower, upper, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance,
+        )
+        highest = max(evidence(rho).value for rho in np.linspace(lower, upper, 3001))
+        visited.append(len(places))
+        gain = tolerance if found is None else evidence(found[0]).value
+        assert highest <= 2.0 * gain
+        if found is not None:
+            assert gain > tolerance
+            released += 1
+            off_centre += evidence(0.5 * (lower + upper)).value <= tolerance
+    assert 0 < off_centre < released < len(models)
+    assert np.mean(visited) < 20.0, visited
+
+
 @pytest.mark.parametrize("fault", ["zero radius", "nan radius", "quadratic", "weights quadratic", "gradient", "spectrum", "proposal", "trial gradient", "boundary", "resolution"])
 def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault):
     """A numeric fault returns an uncertified model with its reason. The oracle's last point is returned, including the
