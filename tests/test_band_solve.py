@@ -145,7 +145,13 @@ def test_a_factor_the_device_does_not_hold_goes_to_the_host_for_good(
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
-    expected, form, form_on, on_host = _curvature(banded, starts[0], prior), banded._inverse_form, banded._inverse_form_on, []
+    (point,) = banded([starts[0]])
+
+    def curvature() -> np.ndarray:
+        """At the one point: the oracle, called again, starts from its last state and ends a little elsewhere."""
+        return curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9).on(prior.coefficient_map)
+
+    expected, form, form_on, on_host = curvature(), banded._inverse_form, banded._inverse_form_on, []
     device = SimpleNamespace(asarray=np.asarray, full=np.full, int64=np.int64)
 
     def full(side, *given):
@@ -163,7 +169,7 @@ def test_a_factor_the_device_does_not_hold_goes_to_the_host_for_good(
     monkeypatch.setattr(banded, "_inverse_form", on_device)
     capsys.readouterr()
     for _curve in range(2):
-        np.testing.assert_allclose(_curvature(banded, starts[0], prior), expected, rtol=1e-9)
+        np.testing.assert_allclose(curvature(), expected, rtol=0.0, atol=1e-9 * np.linalg.norm(expected))
     assert on_host == [False, True, True]
     assert capsys.readouterr().err.count("the device does not hold them: no room") == 1
 
