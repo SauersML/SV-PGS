@@ -310,28 +310,31 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
     J(s) = (h - s) M(s) + log Z(s) - (kappa / 2) (M(s) - t)^2, which is the coordinate's ELBO less the term, and which
     at kappa = 0 is the plain update's (s = h)."""
     from sv_pgs.gram_space import _proximal_shift
-    from sv_pgs.mean_field import tilted_law
+    from sv_pgs.mean_field import law_moments, node_terms
 
     generator = np.random.default_rng(9)
     nodes = 30
     grid = np.linspace(-14.0, 3.0, nodes)
     log_density = np.log(generator.dirichlet(np.ones(nodes), size=1))
-    log_node_variance = np.ascontiguousarray((grid + 0.4)[None, :])
-    node_variance = np.exp(log_node_variance)
-    log_weights, conditional = np.empty(nodes), np.empty(nodes)
+    weights = np.empty(nodes)
+
+    def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
+        base, conditional = np.empty((2, 1, nodes))
+        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
+        return base[0], conditional[0]
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:
-        log_normalizer, mean, *_moments = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
+        log_normalizer, mean, *_moments = law_moments(shift, *terms(omega), weights)
         return (h - shift) * mean + log_normalizer - 0.5 * kappa * (mean - target) ** 2
 
     for h, omega, kappa, target in ((3.0, 40.0, 120.0, -0.02), (-25.0, 400.0, 900.0, 0.05), (0.4, 9.0, 2.0, 0.3)):
-        shift = _proximal_shift(h, omega, kappa, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
-        mean = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)[1]
+        shift = _proximal_shift(h, kappa, target, *terms(omega), weights)
+        mean = law_moments(shift, *terms(omega), weights)[1]
         np.testing.assert_allclose(shift, h - kappa * (mean - target), rtol=1e-12, atol=1e-12 * abs(h))
         best = minorizer(shift, h, omega, kappa, target)
         for delta in (1e-3, 1e-2, 1e-1):
             assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
-        assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
+        assert _proximal_shift(h, 0.0, target, *terms(omega), weights) == h
     # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
     for h in (np.nan, np.inf):
-        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))
+        assert not np.isfinite(_proximal_shift(h, 2.0, 0.3, *terms(9.0), weights))

@@ -18,41 +18,53 @@ import numpy as np
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def tilted_law(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
-    """Member ``member``'s q_j at precision ``omega`` and shift ``h``: its prior's scale mixture times exp(h b - omega
-    b^2 / 2) over the lattice, as (log normalizer, mean, variance, third and fourth central moments); ``log_weights``
-    and ``conditional`` are scratch (the nodes' weights and conditional variances). With d_k = h c_k - m, mu_3 = sum_k w_k
-    (d_k^3 + 3 c_k d_k) and mu_4 = sum_k w_k (d_k^4 + 6 c_k d_k^2 + 3 c_k^2).
+def _node_term(variance, log_variance, omega, log_density):
+    """A node's part of every law at precision ``omega``, whatever its shift: log pi - log(1 + v omega) / 2 and the conditional
+    variance c = v / (1 + v omega).
 
     A node whose variance overflows has the limits log(1 + v omega) = log v + log omega and c = 1 / omega. Compiled with
     reassociation and contraction only: full fastmath assumes no infinities, which deletes that branch."""
-    node_count = node_variance.shape[1]
+    ratio = variance * omega
+    if ratio == np.inf:
+        return log_density - 0.5 * (log_variance + np.log(omega)), 1.0 / omega
+    return log_density - 0.5 * np.log1p(ratio), 1.0 / (1.0 / variance + omega) if variance > 0.0 else 0.0
+
+
+@numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
+def node_terms(log_scale, grid, omega, rows, log_density, base, conditional):
+    """``base[j, k]`` and ``conditional[j, k]`` = the terms of member j's node of variance exp(log_scale[j] + grid[k])."""
+    for member in numba.prange(base.shape[0]):
+        for node in range(grid.shape[0]):
+            log_variance = log_scale[member] + grid[node]
+            base[member, node], conditional[member, node] = _node_term(np.exp(log_variance), log_variance, omega[member], log_density[rows[member], node])
+
+
+@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+def law_moments(h, base, conditional, weights):
+    """The law at shift ``h`` whose nodes have the terms ``base`` and ``conditional``, as (log normalizer, mean, variance, third and
+    fourth central moments); ``weights`` is scratch and may be ``base``. With d_k = h c_k - m, mu_3 = sum_k w_k (d_k^3 + 3 c_k d_k)
+    and mu_4 = sum_k w_k (d_k^4 + 6 c_k d_k^2 + 3 c_k^2)."""
+    node_count = base.shape[0]
+    for node in range(node_count):
+        weights[node] = base[node] + 0.5 * h * h * conditional[node]
     peak = -np.inf
     for node in range(node_count):
-        variance_node = node_variance[member, node]
-        ratio = variance_node * omega
-        if ratio == np.inf:
-            conditional[node] = 1.0 / omega
-            log_weights[node] = log_density[row, node] - 0.5 * (log_node_variance[member, node] + np.log(omega)) + 0.5 * h * h * conditional[node]
-        else:
-            conditional[node] = 1.0 / (1.0 / variance_node + omega) if variance_node > 0.0 else 0.0
-            log_weights[node] = log_density[row, node] - 0.5 * np.log1p(ratio) + 0.5 * h * h * conditional[node]
-        if log_weights[node] > peak:
-            peak = log_weights[node]
+        if weights[node] > peak:
+            peak = weights[node]
     total = 0.0
     for node in range(node_count):
-        log_weights[node] = np.exp(log_weights[node] - peak)
-        total += log_weights[node]
+        weights[node] = np.exp(weights[node] - peak)
+        total += weights[node]
     log_normalizer = peak + np.log(total)
     new_mean = 0.0
     for node in range(node_count):
-        new_mean += log_weights[node] / total * h * conditional[node]
+        new_mean += weights[node] / total * h * conditional[node]
     new_variance = 0.0
     new_third = 0.0
     new_fourth = 0.0
     for node in range(node_count):
         offset = h * conditional[node] - new_mean
-        weight = log_weights[node] / total
+        weight = weights[node] / total
         new_variance += weight * (conditional[node] + offset * offset)
         new_third += weight * (offset * offset * offset + 3.0 * conditional[node] * offset)
         new_fourth += weight * (offset**4 + 6.0 * conditional[node] * offset * offset + 3.0 * conditional[node] * conditional[node])
@@ -69,6 +81,15 @@ def tilted_laws(h, omega, rows, log_density, node_variance, log_node_variance):
         for quantity in range(laws.shape[1]):
             laws[member, quantity] = law[quantity]
     return laws
+
+
+@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+def tilted_law(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
+    """Member ``member``'s q_j at precision ``omega`` and shift ``h``, its prior's scale mixture times exp(h b - omega b^2 / 2) over
+    the lattice, as ``law_moments`` gives it; ``log_weights`` and ``conditional`` are scratch."""
+    for node in range(node_variance.shape[1]):
+        log_weights[node], conditional[node] = _node_term(node_variance[member, node], log_node_variance[member, node], omega, log_density[row, node])
+    return law_moments(h, log_weights, conditional, log_weights)
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
