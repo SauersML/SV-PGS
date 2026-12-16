@@ -109,7 +109,9 @@ Points to know:
 - **Copy numbers.** `sv_pgs.copy_number` encodes integer copy numbers; such a record's effect is per copy.
 - **Output.** `scores.npz` holds `model_names` and, per person and model, `genetic_mean` and `genetic_variance` (the
   score), `linear_predictor` (with the intercept and covariates), and `predictive_mean` and `predictive_variance`. For
-  a binary trait `predictive_mean` is the probability of being a case.
+  a binary trait `predictive_mean` is the probability of being a case. `converged` says, per model, whether its fit
+  reached its own stopping criterion. Where it is false, the scores are the best state the fit reached, not its
+  solution; `fit` and `score` both print a warning with the reason.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline
