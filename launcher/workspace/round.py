@@ -54,6 +54,10 @@ round (follow/lease.json and a lock on its machine), and every action goes to it
 follow/follow.log). launcher/workspace/follow.sh runs it detached on the workspace app, and starts it again when the
 app restarts.
 
+What a stopped fit loses: the mirror holds its Stage 0 and each finished model, nothing of an empirical Bayes under way.
+The next attempt starts that again from the beginning (1 to 5 hours on a whole genome, round_cost.py), so a model whose
+empirical Bayes needs longer than one attempt's cap (max_run_hours) cannot finish by resubmission and ends as stuck.
+
 ROUND.json:
   {"round": "r7", "source_commit": "<sha>",
    "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...],
