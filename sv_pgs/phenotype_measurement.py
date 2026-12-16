@@ -246,7 +246,8 @@ class _NoiseTables(NamedTuple):
     directions: F64Array  # D, R x K: rho's leading singular directions
     features: F64Array  # D rho, then the noise score's mean and variance (``_louis_sums``): points x 3 x (R + 2)
     strips: F64Array  # 0, then strip half-widths b, each twice the last
-    envelopes: F64Array  # log sum_k pi_k e^(b^2 / (2 s_k)) N(e; 0, s_k), which falls with |e|: strips x points
+    squares: F64Array  # e^2 at the points
+    envelopes: F64Array  # log sum_k pi_k e^(b^2 / (2 s_k)) N(e; 0, s_k), falling and convex in e^2: strips x points
 
 
 def _log_density_table(log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int) -> tuple[float, F64Array, F64Array]:
@@ -303,7 +304,7 @@ def _noise_tables(
         features = np.concatenate([probabilities @ directions.T, score[..., None], spread[..., None]], axis=2)
     envelopes = np.empty((strips.shape[0], squares.shape[0]))
     launch(_fill_envelopes, log_heights, rates, squares[:, 0], strips, envelopes)
-    return _NoiseTables(float(np.sqrt(variances[0])), 1.0 / spacing, log_density, 2.0 * mean, probabilities, directions, features, strips, envelopes)
+    return _NoiseTables(float(np.sqrt(variances[0])), 1.0 / spacing, log_density, 2.0 * mean, probabilities, directions, features, strips, squares[:, 0].copy(), envelopes)
 
 
 @numba.njit(parallel=True, cache=True, error_model="numpy")
@@ -353,12 +354,17 @@ def _interpolate(residuals, scale, cells_per_unit, table, values):
 
 @numba.njit(cache=True, error_model="numpy", inline="always")
 def _log_ceiling(own, low, high, envelope, tables):
-    """The largest log prod_j g(r_j - T) over low <= T <= high can be, log g the envelope: each factor at the table
-    point below the reading's distance from the interval."""
-    total = 0.0
+    """A bound on log prod_j g(r_j - T) over low <= T <= high, log g the envelope: each factor at the reading's
+    distance from the interval, where the chord between two table points in e^2 is above a convex function (past the
+    table, a falling one is below its last value)."""
+    total, last = 0.0, envelope.shape[0] - 1
     for reading in own:
         distance = max(max(low - reading, reading - high), 0.0)
-        total += envelope[min(_cell(distance, tables.scale, tables.cells_per_unit)[0], envelope.shape[0] - 1)]
+        cell = min(_cell(distance, tables.scale, tables.cells_per_unit)[0], last)
+        total += envelope[cell]
+        if cell < last:
+            below, above = tables.squares[cell], tables.squares[cell + 1]
+            total += (envelope[cell + 1] - envelope[cell]) * max(distance * distance - below, 0.0) / (above - below)
     return total
 
 
