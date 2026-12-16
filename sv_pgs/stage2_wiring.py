@@ -999,8 +999,7 @@ def _fit_group(
                     position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
                     for position, entry in enumerate(starting)
                 }
-                # Not from the restart store's states either: the seeded fit kept its own there, under this prior's key. The
-                # seeded search keeps its mode starts.
+                # The seeded search keeps its mode starts.
                 fit = solve(fit_prior, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
             pending = list(range(len(columns)))
             while pending:
