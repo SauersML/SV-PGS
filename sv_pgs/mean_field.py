@@ -52,23 +52,23 @@ def law_moments(h, base, conditional, weights):
         if weights[node] > peak:
             peak = weights[node]
     total = 0.0
+    centre = 0.0
     for node in range(node_count):
         weights[node] = np.exp(weights[node] - peak)
         total += weights[node]
-    log_normalizer = peak + np.log(total)
-    new_mean = 0.0
-    for node in range(node_count):
-        new_mean += weights[node] / total * h * conditional[node]
-    new_variance = 0.0
-    new_third = 0.0
-    new_fourth = 0.0
+        centre += weights[node] * conditional[node]
+    share = 1.0 / total
+    new_mean = h * (centre * share)
+    second = 0.0
+    third = 0.0
+    fourth = 0.0
     for node in range(node_count):
         offset = h * conditional[node] - new_mean
-        weight = weights[node] / total
-        new_variance += weight * (conditional[node] + offset * offset)
-        new_third += weight * (offset * offset * offset + 3.0 * conditional[node] * offset)
-        new_fourth += weight * (offset**4 + 6.0 * conditional[node] * offset * offset + 3.0 * conditional[node] * conditional[node])
-    return log_normalizer, new_mean, new_variance, new_third, new_fourth
+        square = offset * offset
+        second += weights[node] * (conditional[node] + square)
+        third += weights[node] * offset * (square + 3.0 * conditional[node])
+        fourth += weights[node] * (square * square + 6.0 * conditional[node] * square + 3.0 * conditional[node] * conditional[node])
+    return peak + np.log(total), new_mean, second * share, third * share, fourth * share
 
 
 @numba.njit(parallel=True, cache=True)
