@@ -96,7 +96,7 @@ np.savez(
 )
 np.savez(
     "people.npz",
-    sample_indices=np.flatnonzero(~training),                # store columns, in any order
+    sample_indices=np.flatnonzero(~training),                # store columns: integers, each once, in any order
     covariates=age[~training, None],                         # [people, covariates], no intercept
     covariate_names=np.array(["age"]),                       # the model's, in any order
 )
