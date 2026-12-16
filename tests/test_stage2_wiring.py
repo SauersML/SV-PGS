@@ -766,11 +766,11 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (False, "certified")])
-def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
-    """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic does the same; certified refits still advance until their lattice check passes. The modes are
-    searched once, at the fit that is kept."""
+@pytest.mark.parametrize("first_certified, refit", [(False, "lower"), (True, "lower"), (False, "higher"), (True, "higher"), (False, "quadratic"), (False, "certified")])
+def test_of_a_fit_and_its_uncertified_lattice_refit_the_higher_bound_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
+    """An uncertified refit costs one lattice move and leaves the check open; the model keeps the fit with the higher bound.
+    After a failed quadratic only the coarser fit is there; certified refits still advance until their lattice check
+    passes. The modes are searched once, at the fit that is kept."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
@@ -793,7 +793,8 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
             searched.append(dataclasses.replace(found, certificate=dataclasses.replace(found.certificate, outer_criterion_met=certified)))
             return searched[-1]
 
-        fits.append(dataclasses.replace(fit, certified=certified, search=search))
+        bound = fit.bound if len(nodes) == 1 else fits[0].bound + (1.0 if refit == "higher" else -1.0)
+        fits.append(dataclasses.replace(fit, bound=bound, certified=certified, search=search))
         return fits[-1]
 
     def check(*arguments):
@@ -807,7 +808,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     assert len(nodes) == (3 if refit == "certified" else 2)
     # Refinement bisects midpoint cells without shrinking their integration interval.
     assert nodes[1] == 2 * nodes[0]
-    kept = fits[-1] if refit == "certified" else fits[0]
+    kept = fits[-1] if refit in ("certified", "higher") else fits[0]
     np.testing.assert_array_equal(fitted.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
     (modes,) = searched
     np.testing.assert_array_equal(modes.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)

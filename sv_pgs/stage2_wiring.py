@@ -942,15 +942,19 @@ def _fit_group(
                         for model in moving
                     })
                     break
-                # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
-                # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
+                # Neither lattice is certified for a model whose refit isn't, so its certificate says so whichever fit it keeps: the
+                # one with the higher bound. Each lattice's prior is a finite mixture, so both bounds are on evidences of the same
+                # data. Rechecking both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
-                if kept:
-                    finish(fit.search(kept), fit_prior, kept, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
-                        + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
-                        for model in kept
-                    })
+                for source, source_prior, higher in ((fit, fit_prior, False), (refit, moved, True)):
+                    chosen = [model for model in kept if bool(refit.bound[model] > fit.bound[model]) == higher]
+                    if chosen:
+                        finish(source.search(chosen), source_prior, chosen, {
+                            model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; "
+                            f"the fit on {source_prior.grid_size} nodes stands, its bound the higher by {abs(refit.bound[model] - fit.bound[model]):.3g} nats"
+                            + ("" if fit.certified[model] else "; the fit it continued was uncertified as well, and the lattice is not moved again")
+                            for model in chosen
+                        })
                 pending = [model for model in moving if model not in kept]
                 fit_prior, fit = moved, refit
         finally:

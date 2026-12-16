@@ -288,16 +288,17 @@ class FullDataFit:
 @dataclass(frozen=True)
 class EmpiricalBayesFit:
     """Each model's fitted hyperparameters and the fixed point they were certified at, before its modes are searched:
-    the noise variances, the members' means and cavities (precision and shift; members x models), and whether its last
-    stage's outer criterion is met. ``courses`` say what each model has been through, in the fits this one continues too: a
-    later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
-    mixture of the models it is given, every other model at this fixed point alone."""
+    the noise variances, the members' means and cavities (precision and shift; members x models), its ``bound`` on the log
+    evidence, and whether its last stage's outer criterion is met. ``courses`` say what each model has been through, in the
+    fits this one continues too: a later stage starts where an earlier one gave up, and its own certificate cannot tell.
+    ``search`` makes the fit: the mode mixture of the models it is given, every other model at this fixed point alone."""
 
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise: F64Array
     mean: F64Array
     cavity_precision: F64Array
     cavity_shift: F64Array
+    bound: F64Array
     certified: BoolArray
     courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
@@ -2248,7 +2249,7 @@ def fit_empirical_bayes(
     return EmpiricalBayesFit(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        certified=certified, courses=tuple(courses), search=search,
+        bound=np.asarray(fixed_points.elbo, dtype=np.float64).copy(), certified=certified, courses=tuple(courses), search=search,
     )
 
 
