@@ -1,0 +1,49 @@
+# Does a fit miss parts of its prior because it never tries them?
+
+*The fits of this comparison have not been started. Everything on this page was written before any of them.*
+
+**Answer.** Not known yet.
+
+## The question
+
+The default prior can give SVs, other classes and every annotation their own curves. A fit begins with all of these switched off (their penalty weights
+at infinity) and learns one density for all records first. The search with the annotations begins where that ended. If nothing is left to gain there, the
+fit is certified at once, and no curve was ever tried. `a26e96a3e` made a fit say so ("4 of 9 penalty weights were never tried") but didn't change it.
+Does it cost accuracy, and does it help to try every weight before a fit may end?
+
+## What is compared
+
+The default prior (`full`) twice, on the same traits, people and data: SV-PGS as it is on main, and with one change: a fit isn't certified before a plan
+was free to switch on every weight that is still off. A weight is tried as before, once, in the middle of its range.
+
+| Traits, all at heritability 0.05 with 10,000 people and 10,000 records | Seeds | What for |
+|---|---|---|
+| `sv_10_often`: 10% of the SVs and 1% of the other records have an effect, an SV's with ten times the variance | 0 to 31 | the gain |
+| the ten scenarios of the contest | 0 to 4 | harm, and gains elsewhere |
+
+`../medium_svs` measures on the first set how much there is to win.
+
+## How it will be judged
+
+The change goes into the package if all of these hold:
+
+1. On `sv_10_often` the mean r2 rises, and the 95% interval of the paired difference lies above 0.
+2. In none of the ten scenarios does the mean r2 fall by more than .002.
+3. No certified fit is left with a weight that was never tried.
+4. A fit takes on average no more than half as long again.
+5. Over all traits, no more fits end without converging than before, but for two.
+
+If it does, it is confirmed once on the contest's seeds 7 to 9. If 3 holds and 1 doesn't, one try in the middle of the range isn't enough, or the
+criterion itself rejects the SVs' own density. The criterion over the whole range then decides between the two.
+
+## What is expected
+
+`predicted.tsv`. Where one density is the truth (`infinitesimal`, `sparse`), nothing should change.
+
+**What was known before.** On 14 seeds of `sv_10_often` the default prior and one density give the same r2 to five decimals in most traits, and most of
+those fits name a weight that was never tried. No fit with the change had been made.
+
+## What this can't show
+
+- That these curves are learned as well as they could be. It only asks whether they are tried.
+- What a real trait would gain: the signal in this region is far above that of a real trait.
