@@ -63,7 +63,7 @@ from sv_pgs.progress import log
 from sv_pgs.restart_store import (
     REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key, unit_version,
 )
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs import warm_seeds
@@ -75,10 +75,11 @@ _EPSILON = float(np.finfo(np.float64).eps)
 def _move_lattice(
     prior: ScaleMixturePrior, hyperparameters: Sequence[MixtureHyperparameters],
     move: Callable[[ScaleMixturePrior, MixtureHyperparameters], tuple[ScaleMixturePrior, MixtureHyperparameters]],
+    transfer: Callable[[ScaleMixturePrior, ScaleMixturePrior, MixtureHyperparameters], MixtureHyperparameters],
 ) -> tuple[ScaleMixturePrior, list[MixtureHyperparameters]]:
-    """Move a group's shared prior once, transferring each model's own coefficients to it."""
+    """Move a group's shared prior once, each other model's own coefficients by ``transfer``, ``move``'s own."""
     moved, first = move(prior, hyperparameters[0])
-    return moved, [first, *(transfer_hyperparameters(prior, moved, item) for item in hyperparameters[1:])]
+    return moved, [first, *(transfer(prior, moved, item) for item in hyperparameters[1:])]
 
 
 @dataclass(frozen=True)
@@ -968,9 +969,9 @@ def _fit_group(
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
                 if any(checks[model].extend for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice)
+                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice, density_past_top)
                 if any(checks[model].refine for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice)
+                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
                 try:
                     # Continued from the fit on the checked lattice (its hyperparameters carried to the moved lattice, its
                     # noise, its members' means and its mode mixture's components), not from the prior: on bench-sim chr22
