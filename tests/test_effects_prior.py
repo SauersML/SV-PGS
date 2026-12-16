@@ -15,9 +15,9 @@ from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_t
 
 def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """The real fitter (``fit_model.fit``: ``fit_full_data``'s empirical Bayes at its default, mean-field inference),
-    saved and read back by ``artifact``: each model's prior at each record is the fit's own prior second moment at its fitted hyperparameters, and the effects step reads it from every model. A single split,
-    as the All of Us runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value
-    shows."""
+    saved and read back by ``artifact``: each model's prior at each record is the fit's own prior second
+    moment at its fitted hyperparameters, and the effects step reads it from every model. A single split, as the All of Us
+    runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
     for module in (workspace_pipeline, output_tables, all_of_us):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
     # Each model's prior second moment per record, from the fitted prior and hyperparameters, keyed by its posterior means.
