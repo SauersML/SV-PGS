@@ -33,7 +33,9 @@ uv run sv-pgs score model store people.npz scores.npz
 ```
 
 Neither command overwrites its output. The script below writes `store`, `cohort.npz` and `people.npz` for simulated
-people. It shows the formats; it is not a benchmark. On 8 CPU threads its fit took 85 seconds and its score 11.
+people. It shows the formats; it is not a benchmark. On 12 CPU threads its fit took 29 seconds with
+`OPENBLAS_NUM_THREADS=1` set and 68 to 76 seconds without it, with the same scores; scoring took 5 to 7 seconds. A
+larger fit (12,000 people, 8,000 records, 4 CPU threads) got further in the same time without it.
 
 ```python
 import numpy as np
