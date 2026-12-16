@@ -68,7 +68,7 @@ from sv_pgs.restart_store import (
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.step_code import unit_digests
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import CodeTee, TrainingCodes, code_cache_on
+from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
@@ -693,13 +693,12 @@ def _fit_group(
 
     def tiles() -> DosageStoreTileSource:
         nonlocal training_codes
-        if code_cache_on():
-            try:
-                training_codes = TrainingCodes(candidates, training_columns)
-                return CodeTee(store, candidates, training_codes)
-            except MemoryError as error:
-                log(f"training codes: not kept: {error}")
-        return DosageStoreTileSource(store, candidates)
+        try:
+            training_codes = TrainingCodes(candidates, training_columns)
+        except MemoryError as error:
+            log(f"training codes: not kept: {error}")
+            return DosageStoreTileSource(store, candidates)
+        return CodeTee(store, candidates, training_codes)
 
     stage0_unit = _stage0(store, candidates, training_columns, covariates, store_targets, config, budget, work_dir, restart, group, store_key, tiles)
     statistics = load_statistics(stage0_unit[0])
