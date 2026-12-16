@@ -27,7 +27,6 @@ def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_vari
     np.random.seed(seed)
     records, nodes = log_weight.shape
     weights = np.empty(nodes)
-    accepted = 0
     for _sweep in range(count):
         for j in range(records):
             square = gram[j, j]
@@ -82,8 +81,6 @@ def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_vari
                 beta[j] += step_j
                 beta[i] += step_i
                 node[j], node[i] = b, a
-                accepted += 1
-    return accepted
 
 
 @dataclass(frozen=True)
@@ -127,7 +124,7 @@ def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: 
             if step == burn:
                 totals[:], by_class[:] = 0.0, 0.0
             field = score - gram @ beta
-            _sweeps(gram, field, noise, *tables[:3], tables[3], class_index, partners, bounds, beta, node, between, int(rng.integers(2**31)), totals, by_class)
+            _sweeps(gram, field, noise, *tables, class_index, partners, bounds, beta, node, between, int(rng.integers(2**31)), totals, by_class)
             deviation = np.sqrt(node_variance[np.arange(records), node])
             core = gram * deviation[:, None] * deviation[None, :] / noise
             core[np.diag_indices(records)] += 1.0
