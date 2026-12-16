@@ -3480,9 +3480,8 @@ def _standardized(
     """(penalized value, Tierney-Kadane terms, standardized directions, remaining gains) at x: the eigenvectors of -H's Schur
     complement on the complement of the profiled null space, each moved with the null coordinates' first-order
     response and scaled to unit curvature, and each one's O(1) term k4/8 + 5 k3^2/24 from exact third and fourth
-    derivatives. A direction's remaining gain is the most its fourth-order expansion can rise at its Newton step s = g'b
-    (unit curvature), s^2 / 2 + |k3 s^3| / 6 + |k4 s^4| / 24: zero at a maximum. None where the Schur complement is not
-    positive definite (x is not inside a basin)."""
+    derivatives, and ``_remaining_gains`` along each. None where the Schur complement is not positive definite (x is not
+    inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
     value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
@@ -3502,9 +3501,15 @@ def _standardized(
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
     directions = moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
     third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    steps = np.abs(directions.T @ gradient)
-    gains = steps**2 / 2.0 + np.abs(third) * steps**3 / 6.0 + np.abs(fourth) * steps**4 / 24.0
-    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, gains
+    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, _remaining_gains(directions.T @ gradient, third, fourth)
+
+
+def _remaining_gains(slopes: F64Array, third: F64Array, fourth: F64Array) -> F64Array:
+    """How far a line of unit curvature rises from its value at x to its own hill's top, to fourth order in its slope s:
+    the top of s t - t^2 / 2 + k3 t^3 / 6 + k4 t^4 / 24 lies s^2 / 2 + k3 s^3 / 6 + (k4 / 24 + k3^2 / 8) s^4 above x. The
+    signed terms are taken at their size, so a skewed hill is not cut short. Zero at a maximum."""
+    size = np.abs(slopes)
+    return size**2 / 2.0 + np.abs(third) * size**3 / 6.0 + (np.abs(fourth) / 24.0 + third**2 / 8.0) * size**4
 
 
 def _correction_value(
