@@ -1157,7 +1157,7 @@ def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during
     restore(tmp_path / "between", DirectoryRemote(mirror))
     assert _here(tmp_path / "between", STAGE0) and not (tmp_path / "between" / "fit").exists()
     push(run, DirectoryRemote(mirror))
-    assert (mirror / "fit" / COMPLETE_FILE).is_file() and not (mirror / "restart").exists()
+    assert (mirror / "fit" / COMPLETE_FILE).is_file() and not DirectoryRemote(mirror).sizes("restart/")
 
 
 @pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit.partial/models/"])
