@@ -598,6 +598,45 @@ def _two_trait_oracle(tmp_path: Path):
     return oracle, starts, statistics, prior
 
 
+def test_a_solve_s_jumps_save_sweeps_and_a_bad_one_leaves_no_trace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve that jumps along its slow direction meets the same criterion in fewer sweeps than one that never does, at
+    an ELBO no lower than the tolerance below it. Where the sweep after a jump fails, the solve is bit for bit the one
+    without jumps, one sweep longer."""
+    from sv_pgs import full_data_fit
+
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    sweep = full_data_fit._FullDataMeanField._sweep
+    left: list[np.ndarray] = []
+    jumps: list[bool] = []
+
+    def solved(rate_sweeps: float, spoiled: bool = False):
+        left.clear()
+        jumps.clear()
+
+        def watched(self, model, hyperparameters):
+            jumped = bool(left) and not np.array_equal(left[-1], self.mean[:, model])
+            jumps.append(jumped)
+            swept = sweep(self, model, hyperparameters)
+            left.append(self.mean[:, model].copy())
+            return (np.nan, *swept[1:]) if jumped and spoiled else swept
+
+        monkeypatch.setattr(full_data_fit, "_RATE_SWEEPS", rate_sweeps)
+        monkeypatch.setattr(full_data_fit._FullDataMeanField, "_sweep", watched)
+        oracle = oracle_of([0])
+        oracle._solve_model(0, starts[0])
+        return oracle, len(jumps), sum(jumps)
+
+    plain, plain_sweeps, none = solved(np.inf)
+    jumped, sweeps, some = solved(3)
+    assert none == 0 < some and sweeps < plain_sweeps
+    assert jumped.elbo[0] >= plain.elbo[0] - 0.5 / _DRAWS
+    undone, undone_sweeps, _restored = solved(3, spoiled=True)
+    assert undone_sweeps == plain_sweeps + 1
+    for name in ("mean", "variance", "shift", "noise", "elbo"):
+        np.testing.assert_array_equal(getattr(undone, name), getattr(plain, name))
+    np.testing.assert_array_equal(undone.residual[0], plain.residual[0])
+
+
 def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> None:
     """A model still at the fixed point the oracle returned for it, asked at the same hyperparameters, keeps that point
     while the call solves the others (a joint fit's outer loop asks every model at each call, one whose fit has ended

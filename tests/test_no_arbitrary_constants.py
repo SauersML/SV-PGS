@@ -206,6 +206,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_standardized'): ('math', frozenset({8.0, 5.0, 24.0}), 'Tierney and Kadane (1986): the O(1) Laplace term E[u^4]/24 k4 + E[u^6]/72 k3^2 = k4/8 + 5 k3^2/24'),
     ('krylov_recycle.py', 'block_gcro_dr'): ('derived', frozenset({3}), 'byte accounting: the solution, residual and right-hand side are the three p x r arrays kept beside the cycle'),
     ('full_data_fit.py', '_FullDataFixedPoints._solve'): ('math', frozenset({0.25}), "KL(q || q') to second order in a site change: 1/2 r'Sigma r + 1/4 dtau'(Sigma o Sigma) dtau, the Fisher metric of q's statistics (beta, -beta^2/2); the variance part's 1/4 = 1/2 x 1/2"),
+    ('full_data_fit.py', '_RATE_SWEEPS'): ('derived', frozenset({3}), "three sweeps' ELBOs make two gains, and two gains the rate they fall by"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
     ('mean_field.py', '_sweep'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
