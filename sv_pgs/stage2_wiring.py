@@ -47,6 +47,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
@@ -1025,6 +1026,7 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
 # OpenBLAS's threads stay awake after a call and take the processors from Numba's kernels, so BLAS has one thread for
 # the whole fit.
 @threadpool_limits.wrap(limits=1, user_api="blas")
+@one_processor_free()
 def fit_models(
     *,
     store: DosageStore,

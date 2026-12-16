@@ -1,8 +1,8 @@
 """bench-sim submission: LDpred2-auto on every variant class, the all-variant arm of ldpred2_auto.py.
 
 ldpred2_auto.py runs on SNVs at HapMap3's density, as published practice does, so part of its gap to a method that sees
-every record is input, not method. This arm gets the input SBayesRC gets: every class at a minor allele frequency of at
-least 1% (``sbayesrc.common_rows``). The GWAS, the LD window and the settings are ldpred2_auto.py's.
+every record is input, not method. This arm gets every class at a minor allele frequency of at least 1%
+(``common_rows``). The GWAS, the LD window and the settings are ldpred2_auto.py's.
 
 Only the band is built differently, since the correlations of so many variants fit neither in memory nor in one dgCMatrix.
 The projected dosages are computed a row block at a time and kept while a column block's window reaches them. Each
@@ -18,16 +18,30 @@ import tempfile
 
 import numpy as np
 
-from benchmarks.bench_sim.submissions.ldpred2_auto import WINDOW_CM, covariate_basis
-from benchmarks.bench_sim.submissions.sbayesrc import Model, Stages, common_rows, gemm_nt
+from benchmarks.bench_sim.submissions.ldpred2_auto import CHUNK, MINOR_ALLELE_FLOOR, WINDOW_CM, Model, covariate_basis, read_dosages
 
-__all__ = ["Model", "fit"]
-CHUNK = 4096
 _SCRIPT = pathlib.Path(__file__).with_name("ldpred2_auto_allvar.R")
 
 
-def _dosages(source, rows: np.ndarray) -> np.ndarray:
-    return np.asarray(source.codes(rows), dtype=np.float32) / np.float32(127.0)
+def common_rows(train) -> np.ndarray:
+    """Every record of minor allele frequency >= 1%, ordered by genetic position."""
+    frequency = np.empty(train.n_variants)
+    for start in range(0, train.n_variants, CHUNK):
+        rows = np.arange(start, min(start + CHUNK, train.n_variants))
+        frequency[rows] = read_dosages(train, rows).mean(axis=1) / 2.0
+    rows = np.flatnonzero(np.minimum(frequency, 1.0 - frequency) >= MINOR_ALLELE_FLOOR)
+    cm = np.asarray(train.variants["cm"], dtype=np.float64)[rows]
+    return rows[np.argsort(cm, kind="stable")]
+
+
+def gemm_nt(left: np.ndarray, right: np.ndarray) -> np.ndarray:
+    """left @ right.T in the inputs' precision; on the GPU (CuPy), equal to rounding, when BASELINES_GPU=1."""
+    if os.environ.get("BASELINES_GPU") == "1":
+        import cupy as cp
+        product = cp.asnumpy(cp.asarray(left) @ cp.asarray(right).T)
+        cp.get_default_memory_pool().free_all_blocks()
+        return product
+    return left @ right.T
 
 
 class Adjuster:
@@ -44,7 +58,7 @@ class Adjuster:
 
     def block(self, rows: np.ndarray):
         """Dosage means, b, se, |P x|^2 and the unit-norm projected dosages (float32) of the records `rows`."""
-        dosages = _dosages(self.train, rows)
+        dosages = read_dosages(self.train, rows)
         means = dosages.mean(axis=1, dtype=np.float64)
         projected = dosages - (dosages @ self.basis32) @ self.basis32.T
         del dosages
@@ -92,7 +106,7 @@ def write_band(train, rows: np.ndarray, folder: pathlib.Path):
     return means, beta, se, lo, hi, scores
 
 
-def posterior_effects(train, rows: np.ndarray, stage=None) -> tuple[np.ndarray, np.ndarray]:
+def posterior_effects(train, rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The training dosage means and LDpred2-auto's posterior mean effects of the records `rows` (rising in cM)."""
     # on a network scratch TMPDIR, files the R session's forked workers still hold open linger as .nfs entries for a
     # while after it exits; a directory that cannot be removed yet must not discard a finished fit
@@ -100,8 +114,6 @@ def posterior_effects(train, rows: np.ndarray, stage=None) -> tuple[np.ndarray, 
                                      ignore_cleanup_errors=True) as directory:
         folder = pathlib.Path(directory)
         means, beta, se, lo, hi, scores = write_band(train, rows, folder)
-        if stage is not None:
-            stage("GWAS and LD band written")
         np.column_stack([beta, se]).astype("<f8").tofile(folder / "sumstats.bin")
         lo.astype("<i4").tofile(folder / "ld_lo.bin")
         hi.astype("<i4").tofile(folder / "ld_hi.bin")
@@ -109,15 +121,11 @@ def posterior_effects(train, rows: np.ndarray, stage=None) -> tuple[np.ndarray, 
         (folder / "meta.txt").write_text(f"{rows.shape[0]} {train.n_samples} {int(train.cores)} {CHUNK}\n")
         single = {name: "1" for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")}
         subprocess.run(["Rscript", str(_SCRIPT), str(folder)], check=True, env=os.environ | single)
-        if stage is not None:
-            stage("LDpred2 done")
         return means, np.fromfile(folder / "beta.bin", dtype="<f8")
 
 
 def fit(train) -> Model:
-    stage = Stages("ldpred2_auto_allvar")
     rows = common_rows(train)
-    stage(f"{rows.shape[0]} common records found")
     structural = (np.asarray(train.variants["cls"])[rows] >= 2).astype(np.float64)
-    means, effects = posterior_effects(train, rows, stage)
+    means, effects = posterior_effects(train, rows)
     return Model(rows, means, effects, structural)

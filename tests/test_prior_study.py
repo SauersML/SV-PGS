@@ -197,7 +197,8 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     others = np.setdiff1d(np.arange(200), row)
     known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
     predicted = seen @ np.linalg.lstsq(known, cohort.dosages(row, cohort.training)[0], rcond=None)[0]
-    trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), "infinitesimal_h0.5", 0)
+    everyone = np.ones(cohort.test.size, dtype=bool)
+    trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), everyone, "infinitesimal_h0.5", 0)
     for share in (0.0, 0.5, 1.0):
         np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * trait.unseen[:, 0])
         svs = trait.scored("C", tmp_path)
@@ -210,8 +211,14 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         assert record == row[0] and share == pytest.approx(trait.sizes[scored][0]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
     cohort.codes[1] = cohort.codes[0]  # this process's copy only
     expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T).T)) > 0.9).sum(axis=0) - 1
-    np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), np.ones(cohort.test.size, dtype=bool)), expected)
+    np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), everyone), expected)
     assert expected[0] == expected[1] == 1
+    # Trained in one group: only that group's people judge the recovered part.
+    first = sv_gain.held_out_groups(cohort)["first"]
+    at_home = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), first, "infinitesimal_h0.5", 0)
+    np.save(tmp_path / "scores.npy", np.where(first, at_home.genetic_value, 0.0))
+    svs = at_home.scored("C", tmp_path)
+    assert at_home.unseen.shape == (first.sum(), 1) and svs["covariance"][0] == pytest.approx(0.0, abs=1e-12)
     whole, beyond, strength = trait.sizes["all"]
     assert 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
 

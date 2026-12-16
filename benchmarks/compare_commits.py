@@ -171,8 +171,8 @@ def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
 
 
 def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
-    """The logistic intercept and slope of a binary outcome on ``predictor``; nan where there are none, as for a predictor
-    that separates the outcomes, so that one such fit does not end the comparison."""
+    """The logistic intercept and slope of a binary outcome on ``predictor``, whose slope is 0 where it is constant. Both
+    are nan where there are none, as when it separates the outcomes, so that one such fit does not end the comparison."""
     try:
         intercept, slope = logistic_recalibration_coefficients(predictor, outcome)
     except ValueError:

@@ -24,6 +24,9 @@ def test_a_copy_is_predicted_whole_and_an_unlinked_variant_not_at_all():
     own = np.array([0, 1])
     result = predict(taught, taught[own], own, {"choosing": (choosing, choosing[own]), "home": (home, home[own])})
     assert result["best"][0] == 3
+    np.testing.assert_allclose(result["single"][3, 0], 1.0, rtol=1e-6)
+    np.testing.assert_allclose(result["single"][4, 1], np.corrcoef(taught[4], taught[1])[0, 1] ** 2, atol=1e-6)
+    assert result["single"][0, 0] == 0.0
     assert result["r2_home"][0] > 0.99 and result["slope_home"][0] > 0.99
     assert abs(result["r2_home"][1]) < 0.02
     np.testing.assert_allclose(explained(home[own], home[own]), 1.0)
