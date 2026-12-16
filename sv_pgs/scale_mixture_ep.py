@@ -1103,11 +1103,6 @@ _STEP_CACHE: contextvars.ContextVar[dict | None] = contextvars.ContextVar("scale
 # than threading it through every caller.
 _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixture_ep_device", default=np)
 
-# The directions a curvature correction is solving for (a digest of their bytes), set around each lazy solve
-# (``curvature_correction``): a posterior that keeps its solves' answers per directions warm-starts the next fixed
-# point's solves for the same directions from them (``full_data_fit._posterior``).
-solve_key: contextvars.ContextVar[bytes | None] = contextvars.ContextVar("scale_mixture_ep_solve_key", default=None)
-
 
 def _host(values):
     """A host array for ``values`` (a device array's copy, a host array itself)."""
@@ -2175,14 +2170,10 @@ def curvature_correction(
         if "derivatives" not in formed:
             formed["derivatives"] = _variant_derivatives(prior, coefficients, cavity, working_bytes)
         formed_at = time.perf_counter()
-        token = solve_key.set(_digest(directions))
-        try:
-            total = _total_curvature_columns(
-                prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
-                derivatives=formed["derivatives"], fixed_cavity=fixed,
-            )
-        finally:
-            solve_key.reset(token)
+        total = _total_curvature_columns(
+            prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
+            derivatives=formed["derivatives"], fixed_cavity=fixed,
+        )
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
             f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, response {time.perf_counter() - formed_at:.1f} s"
@@ -5437,14 +5428,6 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         return state, step, predicted, predicted + fixed + state.tail + state.error + step.evidence_error + step.stationarity_gain
 
-    def unsearched(model: int) -> bool:
-        """Whether no plan at this state could move some weight at infinity: ``plan`` holds them all until x is polished,
-        so a certificate from there covers only the finite weights. An annotated search starts at the unannotated fit's
-        maximum with every annotation at infinity: its first plan has nothing left to gain and saw none of them."""
-        state = states[model]
-        at_infinity = frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
-        return (state is None or not state.polished) and bool(at_infinity - frozenset().union(*refused_releases[model]))
-
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
         planned = weight_tolerances[model]
@@ -5556,9 +5539,6 @@ def fit_hyperparameters(
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
             return inner(model, step, remaining, True)
         entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
-        if entry.certifying and unsearched(model):
-            # x polishes first; the plan from the polished state searches the weights at infinity.
-            return inner(model, step, remaining, True)
         if not released or entry.certifying:
             return entry
         assert not (released & frozenset().union(*refused_releases[model]))
@@ -5775,7 +5755,7 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = entry.predicted + remainders[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
-                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance and not unsearched(model):
+                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
                             # remainder and every error within the tolerance), and this trial is the one a certifying

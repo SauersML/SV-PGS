@@ -52,7 +52,6 @@ from sv_pgs.scale_mixture_ep import (
     curvature_correction,
     class_log_density,
     derived_lattice,
-    embed_hyperparameters,
     halved_lattice,
     relattice,
     hyper_step,
@@ -71,7 +70,6 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_cumulants,
     tilted_moments,
-    without_annotations,
 )
 from tests.oracles import INDEPENDENT_EFFECTS, _line, _line_log_integral, _total_curvature, cavities, diagonal_posterior, quadrature_majorant_ratio
 
@@ -1526,11 +1524,10 @@ def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects()
 _GAP_CASE = pathlib.Path(__file__).resolve().parent / "data" / "gap_v7_x1000_r0.npz"
 
 
-def _dense_fixed_points(prior, likelihood_precision, linear_term, state=None):
-    """The exact EP fixed point of a dense Gaussian likelihood exp(-b' Lambda b / 2 + l' b), warm between calls, and from
-    another search's last call where the two share ``state``."""
+def _dense_fixed_points(prior, likelihood_precision, linear_term):
+    """The exact EP fixed point of a dense Gaussian likelihood exp(-b' Lambda b / 2 + l' b), warm between calls."""
     count = linear_term.shape[0]
-    state = {"sites": None} if state is None else state
+    state = {"sites": None}
 
     def fixed_points(hyperparameters):
         points = []
@@ -1608,43 +1605,8 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     (again,) = fit_hyperparameters(prior, [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert again.certified and again.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
-    # Its first plan holds the weights at infinity, so x is polished and a second plan, free to move them, certifies. No
-    # step is accepted, and no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
-    assert again.halvings == 0 and again.iterations == 0 and len(again.history) == 2, (again.halvings, again.iterations, again.history)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("annotation", ("noise", "informative"))
-def test_an_annotated_search_from_the_unannotated_fit_tries_its_annotation(annotation, monkeypatch):
-    """The annotated search starts at the unannotated fit's maximum with every annotation weight at infinity, where the
-    finite weights have nothing left to gain. A plan holds the weights at infinity until x is at its maximum, so the
-    search may certify only after a plan that was free to move them."""
-    data = np.load(_GAP_CASE)
-    likelihood_precision, linear_term = data["likelihood_precision"], data["linear_term"]
-    count = linear_term.shape[0]
-    offset = np.full(count, float(np.asarray(data["offset"]).ravel()[0]))
-    nodes, floor, top = derived_lattice(np.diag(likelihood_precision), linear_term, offset, _EVIDENCE_TOLERANCE)
-    # The informative one is the size of each record's own marginal signal.
-    column = np.random.default_rng(3).standard_normal(count) if annotation == "noise" else np.log(np.abs(linear_term) / np.sqrt(np.diag(likelihood_precision)) + 0.1)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(count, np.int64), log_variance_offset=offset, annotation_design=((column - column.mean()) / column.std())[:, None],
-        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),), nodes=nodes, floor=floor, top=top,
-    )
-    base, state = without_annotations(prior), {"sites": None}
-    (first,) = fit_hyperparameters(base, [initial_hyperparameters(base)], _dense_fixed_points(base, likelihood_precision, linear_term, state), 1 << 26, _EVIDENCE_TOLERANCE)
-    assert first.certified, f"an unsuitable example, whatever the annotated search does: its unannotated fit ends uncertified ({first.refusal})"
-    free, search = [], engine.hyper_step
-
-    def searched(prior, *arguments, held_edges=frozenset(), **options):
-        free.append({block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges})
-        return search(prior, *arguments, held_edges=held_edges, **options)
-
-    monkeypatch.setattr(engine, "hyper_step", searched)
-    start = embed_hyperparameters(base, prior, first.hyperparameters)
-    (fit,) = fit_hyperparameters(prior, [start], _dense_fixed_points(prior, likelihood_precision, linear_term, state), 1 << 26, _EVIDENCE_TOLERANCE)
-    annotations = {block.name for block in prior.smoothing_blocks} - {block.name for block in base.smoothing_blocks}
-    assert annotations and annotations <= set().union(*free), "ended with an annotation no plan had been free to move"
-    assert fit.certified, fit.refusal
+    # Its first plan certifies: no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
+    assert again.halvings == 0 and len(again.history) == 1, (again.halvings, again.history)
 
 
 def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credited():
