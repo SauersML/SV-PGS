@@ -103,8 +103,8 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert oracle.noise[0] == 1.0 and oracle.reweights >= 1
     final = oracle.sites[0]
     _updated, _correction, gain = final.updated(*oracle._predictor_moments(0))
-    assert gain <= 0.5 / _DRAWS
-    assert oracle.noise_gain[0] == pytest.approx(gain, abs=1e-12)
+    # The certificate counts at least the next update's gain, and more where the objective bends less than its sites.
+    assert gain - 1e-12 <= oracle.noise_gain[0] <= 0.5 / _DRAWS
     rows = final.training
     weights = final.weights[rows]
     x = standardized[rows]

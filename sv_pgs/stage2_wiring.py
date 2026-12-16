@@ -57,7 +57,7 @@ from sv_pgs.genotype_statistics import (
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    BY_CLASS_ANNOTATIONS, LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
+    LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
@@ -335,7 +335,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
 
 
 def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> _ModelFit:
-    """A binary training set with no genetic column to fit: the covariates alone on the Bernoulli bound
+    """A binary training set with no genetic column to fit: the covariates alone
     (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
     intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
     remaining gain as the likelihood's pending one."""
@@ -573,7 +573,6 @@ def _fit_group(
     models: I64Array,
     trait_type: TraitType = TraitType.QUANTITATIVE,
     annotated_prior: bool = True,
-    length_by_class: bool = False,
     restart: RestartStore | None = None,
     group: str = "group",
     store_key: str | None = None,
@@ -594,12 +593,8 @@ def _fit_group(
     compute; each such model's refusals say why.
 
     A binary model (0/1 targets) is a group of its own, fitted on its quadratic sites (``binary_likelihood``): after the
-    separation check, Stage 0 runs on its start's equal-weight problem (every weight 1/4, response 4 kappa, noise 4), where
-    the lattice and the EB start are exact, and the dual solver starts in that metric with its sites at the training prevalence.
-
-    With ``length_by_class`` (the hierarchical length-by-type prior) each variant class whose lengths vary bends the
-    shared length smooth by its own learned deviation (``annotation_design``'s ``by_class``, ``BY_CLASS_ANNOTATIONS``);
-    without it every class shares one length curve, the prior of the runs so far.
+    separation check, Stage 0 runs on the sites at the training prevalence p (``BernoulliSites.start``: every weight
+    p (1 - p), so the lattice and the EB start are exact there), and the dual solver starts from the same sites.
 
     ``seeds`` (one per model, in group order, None for a model without one) are earlier fits these models start from
     (``warm_seeds``): a fit whose every model has a start begins at them, as a lattice continuation does (their
@@ -707,8 +702,6 @@ def _fit_group(
         table.annotation_legends,
         class_index=class_index.astype(np.int64),
         exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
-        by_class=BY_CLASS_ANNOTATIONS if length_by_class else (),
-        class_labels=class_labels,
     )
     log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
     # These are the group's models: rows outside its training set have zero likelihood
@@ -888,8 +881,8 @@ def _fit_group(
                     scoring=scoring[model], noise=float(np.asarray(fit.noise_variance)[model]), hyperparameters=fit.hyperparameters[model],
                     certificate=certificate, prior_digest=digest,
                 )
-                # The learned length curves (per class where ``length_by_class`` gave the classes their own), the
-                # prior's answer to how a structural variant's effect variance grows with its length.
+                # The learned length curve, the prior's answer to how a structural variant's effect variance grows
+                # with its length.
                 for name in LOG_SCALE_ANNOTATIONS:
                     record = smooth_shift_record(
                         fitted_prior.scale_design, fitted_prior.annotation_groups,
@@ -1074,7 +1067,6 @@ def fit_models(
     draw_count: int,
     checkpoint_key: str | None = None,
     annotated_prior: bool = True,
-    length_by_class: bool = False,
     restart: RestartStore | None = None,
     identity: Mapping[str, str] | None = None,
     store_key: str | None = None,
@@ -1148,7 +1140,6 @@ def fit_models(
                         group,
                         trait_types[first],
                         annotated_prior,
-                        length_by_class,
                         restart,
                         group_dir.name,
                         store_key,

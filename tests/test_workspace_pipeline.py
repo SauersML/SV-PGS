@@ -1332,18 +1332,6 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_the_length_curves_per_class_reach_every_fit_call(fitting):
-    synthetic, client = fitting
-    default = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert not default.length_by_class
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True})
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
-    assert recorder.fit_calls and all(call.length_by_class for call in recorder.fit_calls)
-    with pytest.raises(ValueError, match='length_by_class'):
-        WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': 1})
-
-
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
     """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
     completed stops, and fits again only where told to (a start elsewhere can end at another mode). A request is seeded

@@ -134,9 +134,6 @@ class FitRequest:
     # store's annotations as learned smooths, beside the class densities, the frequency function and each record's
     # reliability); False, the simpler prior of the class densities, the frequency function and the reliability alone.
     annotated_prior: bool = True
-    # The hierarchical length-by-type prior: True gives each variant class its own learned deviation from the shared
-    # length smooth (``annotation_design``'s ``by_class``); False, one length curve shared by every class.
-    length_by_class: bool = False
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
     seeds: tuple[Seed | None, ...] | None = None
@@ -167,8 +164,6 @@ class FitRequest:
             set_field(self, "restart_dir", Path(self.restart_dir))
         if not isinstance(self.annotated_prior, bool):
             raise InputError("annotated_prior must be True or False.")
-        if not isinstance(self.length_by_class, bool):
-            raise InputError("length_by_class must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
             raise InputError("seed must be an integer.")
         if self.seed < 0:
@@ -279,7 +274,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
             covariates=request.covariates, targets=request.targets, training=request.training,
             draw_count=DRAW_COUNT, seed=request.seed,
         ),
-        "prior_form": f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else ""),
+        "prior_form": f"annotated_prior={request.annotated_prior}",
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
         identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
@@ -316,7 +311,6 @@ def fit(request: FitRequest) -> FittedModel:
         draw_count=DRAW_COUNT,
         checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
-        length_by_class=request.length_by_class,
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
         identity=identity,
         store_key=store_key,
