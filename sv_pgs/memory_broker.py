@@ -22,6 +22,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator
 
+import numpy as np
+
 from sv_pgs import gpu_guard
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 
@@ -35,6 +37,11 @@ is what its ``used_bytes`` counts."""
 def device_pool(device_id: int) -> str:
     """The pool name of CUDA device ``device_id``."""
     return f"device{int(device_id)}"
+
+
+def to_host(values: Any) -> np.ndarray:
+    """``values`` as a host array: a copy of a device's array, and a host array itself."""
+    return np.asarray(values.get() if hasattr(values, "get") else values)
 
 
 @dataclass(eq=False)

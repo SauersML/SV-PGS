@@ -121,7 +121,7 @@ from scipy.optimize import brentq
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import row_kernel
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, to_host
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -1105,11 +1105,6 @@ _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixt
 solve_key: contextvars.ContextVar[bytes | None] = contextvars.ContextVar("scale_mixture_ep_solve_key", default=None)
 
 
-def _host(values):
-    """A host array for ``values`` (a device array's copy, a host array itself)."""
-    return values.get() if hasattr(values, "get") else values
-
-
 def _device_budget(working_bytes: int) -> int:
     """The bytes a pass may allocate at once on the fit's device: ``working_bytes`` (sized for the host) bounded by
     what the current ledger's device pool can still grant (``memory_broker``: its remainder plus its idle caches), so
@@ -1251,7 +1246,7 @@ def _kernel_chunks(
 
     def form(rows: I64Array) -> _KernelRows:
         # On the fit's device (``device_scope``): the rows' kernel and every per-node quantity live there, and each
-        # consumer takes host copies of its row-wise results at its own boundary (``_host``).
+        # consumer takes host copies of its row-wise results at its own boundary (``to_host``).
         return _KernelRows(
             xp.asarray(scales[rows]), xp.asarray(prior.log_variance_grid), xp.asarray(cavity.precision[rows]), xp.asarray(cavity.shift[rows])
         )
@@ -1637,7 +1632,7 @@ def _data_value(
             array_module, prior.class_index, log_density, device_scales, prior.log_variance_grid, precision, shift, working_bytes, check=False,
         )
         # The value and the improper flag in one transfer (each read is a sync; this is a trial's evaluation).
-        total, flag = _host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
+        total, flag = to_host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
         engine_kernels._raise_if_improper(np.array([flag]))
         return float(total)
     if prior.scale_size:
@@ -2385,10 +2380,10 @@ def _variant_derivatives(prior: ScaleMixturePrior, coefficients: F64Array, cavit
                     by_mean.get(out=mean_by_density[destination], blocking=False)
                     by_second.get(out=second_by_density[destination], blocking=False)
                 else:
-                    fields[rows] = _host(values)
-                    mean_by_density[rows] = _host(by_mean)
-                    second_by_density[rows] = _host(by_second)
-                engine_kernels._raise_if_improper(_host(improper))
+                    fields[rows] = to_host(values)
+                    mean_by_density[rows] = to_host(by_mean)
+                    second_by_density[rows] = to_host(by_second)
+                engine_kernels._raise_if_improper(to_host(improper))
                 del values, by_mean, by_second, improper
     else:
         for class_position, rows in enumerate(prior.class_rows):
@@ -2511,7 +2506,7 @@ def _curvature_trace_gradient(
             # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with
             # N = Sigma_eta, and the kernel's derivatives are never formed.
             inner = np.diag(density_density)[None, :] - 2.0 * (weights @ density_density)
-            density_gradient[class_position] -= _host(np.sum(weights * (inner - np.sum(weights * inner, axis=1)[:, None]), axis=0))
+            density_gradient[class_position] -= to_host(np.sum(weights * (inner - np.sum(weights * inner, axis=1)[:, None]), axis=0))
             continue
         density_scale = xp.asarray(covariance_z[span, scale_span])
         first, second, third = terms.first, terms.second, terms.third
@@ -2535,8 +2530,8 @@ def _curvature_trace_gradient(
             + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
             + scale_scale * np.sum(weights * third, axis=1)
         )
-        density_gradient[class_position] -= _host(weighted_inner.sum(axis=0))
-        gradient_z[scale_span] -= _host(design.T @ scale_gradient)
+        density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
+        gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
     density = np.exp(class_log_density(prior, coefficients))
     for class_position, class_rows in enumerate(prior.class_rows):
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
@@ -2626,7 +2621,7 @@ def _directional_derivatives(
             modes = np.argmax(weights, axis=1)
             third_here = xp.zeros(directions.shape[1])
             fourth_here = xp.zeros(directions.shape[1])
-            for node in _host(np.unique(modes)).tolist():
+            for node in to_host(np.unique(modes)).tolist():
                 offset = steps - steps[node][None, :]
                 node_weights = weights[modes == node]
                 mean = node_weights @ offset
@@ -2638,7 +2633,7 @@ def _directional_derivatives(
                     node_weights @ offset**4 - 4.0 * mean * cubed + 6.0 * mean * mean * second - 3.0 * mean**4 - 3.0 * central_second**2, axis=0
                 )
             # One transfer per class for both cumulants (a read per node was a sync each).
-            both = _host(xp.stack([third_here, fourth_here]))
+            both = to_host(xp.stack([third_here, fourth_here]))
             third += both[0]
             fourth += both[1]
     if prior.scale_size:
@@ -2726,7 +2721,7 @@ def _scale_direction_block(
         xp.asarray(prior.scale_design[rows]) @ xp.asarray(scale_directions),
     )
     del terms
-    return _host(xp.stack(moments))
+    return to_host(xp.stack(moments))
 
 
 def _scale_direction_moments(xp: ModuleType, weights: F64Array, derivatives: tuple, steps: F64Array, scale_steps: F64Array) -> tuple:
@@ -2765,7 +2760,7 @@ def _scale_direction_moments(xp: ModuleType, weights: F64Array, derivatives: tup
     piece = max(1, 4 * weights.shape[0] * grid_size // (7 * grid_size + 34 * direction_count))
     third_here = xp.zeros(direction_count)
     fourth_here = xp.zeros(direction_count)
-    for node in _host(xp.unique(modes)).tolist():
+    for node in to_host(xp.unique(modes)).tolist():
         members = xp.flatnonzero(modes == node)
         offset = steps - steps[node][None, :]
         offset_square = offset * offset
@@ -2974,7 +2969,7 @@ def _moving_line_sum(
                 xp, xp.tile(xp.arange(count, dtype=xp.int64), size), class_density, scales, grid,
                 xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
             )
-            total += _host(log_normalizer.reshape(size, count).sum(axis=0))
+            total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
             continue
         out = np.empty((stop - start, count))
         if row_kernel(_moving_line_rows, (stop - start) * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[start:stop], slopes[start:stop], steps, grid, precision[start:stop],
@@ -3102,7 +3097,7 @@ def _lines(
         def piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start: int, stop: int) -> list:
             # One piece's addends to its class's sums, in the order the pass adds them: its peaks, then its logs.
             products = exponentials[start:stop] @ scaled
-            addends = [float(_host(peak[start:stop].sum()))]
+            addends = [float(to_host(peak[start:stop].sum()))]
             if xp is np:
                 # One log per running product, not per variant and step: the logs were 55% of a pass, 22
                 # ns each on the host [real, ENSG00000204859.13 on an EPYC 7702].
@@ -3121,7 +3116,7 @@ def _lines(
                     _log_sum_exp(kernel_rows[start + row_index] + device_density[step_index], axis=1)
                     - peak[start + row_index] - xp.asarray(density_peak)[step_index]
                 )
-            return [*addends, _host(logs.sum(axis=0))]
+            return [*addends, to_host(logs.sum(axis=0))]
 
         for key, members in groups.items():
             columns = [column for column in members if column in steps_of]

@@ -43,9 +43,9 @@ from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_cg, column_squares, mean_right_hand_side
+from sv_pgs.dual_solve import DualGaussian, DualModels, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, Lease, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
@@ -523,7 +523,7 @@ def _relative_solve(
                 if duals is None:
                     duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
                 duals[:, live] = last
-            solved, certified = np.asarray(_host(solved), dtype=np.float64), np.asarray(_host(certified), dtype=np.float64)
+            solved, certified = np.asarray(to_host(solved), dtype=np.float64), np.asarray(to_host(certified), dtype=np.float64)
             if not np.all(np.isfinite(certified)):
                 raise ValueError("a posterior solve has no certificate at float64's accuracy")
             lower, _upper = _norm_bounds(np.abs(np.sum(values[:, live] * solved, axis=0)), certified)
@@ -586,7 +586,7 @@ def _transposed_times(source: Any, samples: Any) -> F64Array:
     def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
         if "operand" not in shared:
             shared["operand"] = tile.sample_operand(shared["samples"], 0.5 * _EPSILON)
-        back[start:stop] = _host(tile.rmatmat(shared["operand"]))
+        back[start:stop] = to_host(tile.rmatmat(shared["operand"]))
 
     source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
     return back
@@ -765,7 +765,7 @@ class _FullDataMeanField:
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
         model_count = gaussian.model_count
         self.model_count = model_count
-        self.training = np.asarray(_host(gaussian.training), dtype=np.float64)
+        self.training = np.asarray(to_host(gaussian.training), dtype=np.float64)
         self.sample_count = int(self.training.shape[0])
         self.training_counts = np.asarray(gaussian.training_counts, dtype=np.int64)
         self._broker = current_broker()
@@ -783,8 +783,8 @@ class _FullDataMeanField:
         self.sites: list[BernoulliSites | None] = list(sites) if sites is not None else [None] * model_count
         if len(self.sites) != model_count:
             raise ValueError("sites needs one entry (None for a quantitative model) per model")
-        self._training_targets = np.asarray(_host(gaussian.targets), dtype=np.float64).copy()
-        self._training_squares = np.asarray(_host(gaussian.unit_squares), dtype=np.float64).copy()
+        self._training_targets = np.asarray(to_host(gaussian.targets), dtype=np.float64).copy()
+        self._training_squares = np.asarray(to_host(gaussian.unit_squares), dtype=np.float64).copy()
         # A binary model's column squares per sites key: (its sites, weakly, the squares, their cache lease or None outside
         # a ledger's scope); ``_group_squares``. Their leases go with the oracle.
         self._square_cache: dict[bytes, tuple] = {}
@@ -796,7 +796,7 @@ class _FullDataMeanField:
             if len(binary_columns) != sum(1 for key in gaussian.metric_key if key is not None):
                 raise ValueError("the dual solver's binary models must be this oracle's")
         self._install_metric()
-        factor = np.asarray(_host(self.models.covariate_factor), dtype=np.float64)
+        factor = np.asarray(to_host(self.models.covariate_factor), dtype=np.float64)
         self.covariate_rank = np.array([int(np.count_nonzero(np.any(factor[model] != 0.0, axis=0))) for model in range(model_count)], dtype=np.int64)
         self.residual_dimension = self.training_counts - self.covariate_rank
         if np.any(self.residual_dimension <= 0):
@@ -900,7 +900,7 @@ class _FullDataMeanField:
             return entry[1]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
-        held = np.asarray(_host(column_squares(self.gaussian.source, single, self.gaussian.count)), dtype=np.float64)[:, 0]
+        held = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count)), dtype=np.float64)[:, 0]
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -943,9 +943,9 @@ class _FullDataMeanField:
         # The projector alone (unit noise): Xp and y_P do not move with the noise, which the sweeps update.
         self.models = DualModels(xp.asarray(self.weights), xp.zeros((self.gaussian.source.variant_count, self.model_count)), self.gaussian.covariates, xp)
         self.member_squares = self.group_squares[self.ties.group]
-        projected = np.asarray(_host(self.models.complement(xp.asarray(self.root * self.targets), xp.arange(self.model_count))), dtype=np.float64)
+        projected = np.asarray(to_host(self.models.complement(xp.asarray(self.root * self.targets), xp.arange(self.model_count))), dtype=np.float64)
         self.projected_targets = [np.ascontiguousarray(projected[:, model]) for model in range(self.model_count)]
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
+        covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         self._bernoulli_offset = np.zeros(self.model_count)
         self._bernoulli_size = np.zeros(self.model_count)
         for model, model_sites in enumerate(self.sites):
@@ -1015,11 +1015,11 @@ class _FullDataMeanField:
                 del masked
                 explained += xp.square(projected) @ xp.asarray(group_variance[start + first:start + last])
                 del projected
-        explained = np.asarray(_host(explained), dtype=np.float64)
+        explained = np.asarray(to_host(explained), dtype=np.float64)
         self.passes += 1
         self.model_passes[model] += 1
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
+        covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
+        factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         whitened = covariates @ factor
         leverage = self.weights[:, model] * np.sum(whitened * whitened, axis=1)
         variance = np.where(rows, (explained + leverage) / (safe * safe), 0.0)
@@ -1185,7 +1185,7 @@ class _FullDataMeanField:
         dense = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
         masked = dense * xp.asarray(root[:, model])[:, None]
         projected = models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
-        return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
+        return np.asfortranarray(np.asarray(to_host(projected), dtype=np.float64))
 
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
@@ -1195,7 +1195,7 @@ class _FullDataMeanField:
         image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
         masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
-        return np.asarray(_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
+        return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
 
     def _group_back(self, samples: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp' u over the groups for u (n x r): (I - H) and the weights (the training mask, or W^1/2), then X' u."""
@@ -1252,11 +1252,11 @@ class _FullDataMeanField:
         def product(values: F64Array) -> F64Array:
             image = np.zeros((self.sample_count, values.shape[1]))
             for start, stop, tile in self.gaussian.source.blocks():
-                image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-            projected = weight * np.asarray(_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
+                image += np.asarray(to_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
+            projected = weight * np.asarray(to_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
             result = precision[:, None] * values
             for start, stop, tile in self.gaussian.source.blocks():
-                result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
+                result[start:stop] += np.asarray(to_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
             return result
 
         form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
@@ -1871,9 +1871,9 @@ class _FullDataMeanField:
         covariates' cross-products C'W X and the predictor variances)."""
         model_sites = self.sites[model]
         assert model_sites is not None
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
+        covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
+        factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
         mean, variance = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
@@ -1888,10 +1888,10 @@ class _FullDataMeanField:
         ``mean``: the mixture's); a binary model's in its metric, W = diag(omega) and y its working response z."""
         xp = self.gaussian.array_module
         grouped = self._group_values((self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))[:, None])
-        residual = self.weights[:, model] * (self.targets[:, model] - _host(_times(self.gaussian.source, grouped))[:, 0])
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
+        residual = self.weights[:, model] * (self.targets[:, model] - to_host(_times(self.gaussian.source, grouped))[:, 0])
+        covariates = np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
         right = xp.asarray((covariates.T @ residual)[:, None])
-        return np.asarray(_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
+        return np.asarray(to_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
 class _GramMeanField(_FullDataMeanField):
@@ -1960,7 +1960,7 @@ class _GramMeanField(_FullDataMeanField):
     def _band_product(self, grouped: F64Array) -> F64Array:
         values = np.asarray(grouped, dtype=np.float64)
         column = values.ndim == 1
-        image = np.asarray(_host(self.band.product(values[:, None] if column else values, self.gaussian.array_module)), dtype=np.float64)
+        image = np.asarray(to_host(self.band.product(values[:, None] if column else values, self.gaussian.array_module)), dtype=np.float64)
         return image[:, 0] if column else image
 
     def _exact_fields(self, model: int) -> tuple[F64Array, float]:
@@ -2468,7 +2468,7 @@ def _ridge_mean(
     left = models.sample_to_design(dual, xp.arange(columns))
     group_mean = np.zeros((ties.group_count, columns))
     for start, stop, tile in gaussian.source.blocks():
-        group_mean[start:stop] = _host(group_variance[start:stop] * tile.rmatmat(left))
+        group_mean[start:stop] = to_host(group_variance[start:stop] * tile.rmatmat(left))
     gaussian.count.note(columns, 0.0, "ridge-mean")
     mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
     return mean

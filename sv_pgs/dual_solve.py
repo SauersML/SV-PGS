@@ -46,7 +46,7 @@ import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs.marginal_variances import BlockGrams, BulkSolve, WindowCross
-from sv_pgs.memory_broker import HOST, current_broker, device_pool
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
 from sv_pgs.progress import log
 
 _DUAL_LIVE_COLUMN_ARRAYS = (
@@ -167,10 +167,6 @@ class StreamedDualSource:
         return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
-def _host(values: Any) -> np.ndarray:
-    return np.asarray(values.get() if hasattr(values, "get") else values)
-
-
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
     """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k).
 
@@ -227,7 +223,7 @@ class DualModels:
         per-column gathers of the weights and the factors."""
         if self.array_module is np:
             return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
-        models = np.asarray(_host(column_models))
+        models = to_host(column_models)
         if models.size and bool(np.all(models == models[0])):
             model = int(models[0])
             root = self.root_weights[:, model : model + 1]
@@ -393,7 +389,7 @@ def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.nda
         level = float(array_module.sum(array_module.where(chosen, 0.0, spikes))) / sample_count
         updated = spikes > 1.0 + level
         if bool(array_module.all(updated == chosen)):
-            return _host(array_module.flatnonzero(chosen))
+            return to_host(array_module.flatnonzero(chosen))
         chosen = updated
 
 
@@ -518,7 +514,7 @@ def certified_block_cg(
     compares false against every bound, so it would otherwise pass as certified.
     """
     array_module = source.array_module
-    host_models = _host(column_models)
+    host_models = to_host(column_models)
     solution = start.copy()
     requested = array_module.array(residual_bound, dtype=array_module.float64)
     bound = requested
@@ -540,11 +536,11 @@ def certified_block_cg(
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
         floor = np.finfo(np.float64).eps * (right_norms + (source.sample_count + source.variant_count) * operator_scale * array_module.linalg.norm(solution, axis=0))
         bound = array_module.maximum(requested, floor)
-        open_mask = _host(norms > bound)
+        open_mask = to_host(norms > bound)
         if restarts:
             # A column whose exact residual did not fall across a restart has reached the accuracy float64 attains
             # for it: that residual is the bound it meets, decided by the residual's own progress.
-            stalled = open_mask & _host(norms >= previous_norms)
+            stalled = open_mask & to_host(norms >= previous_norms)
             if stalled.any():
                 columns = array_module.asarray(np.flatnonzero(stalled))
                 requested[columns] = norms[columns]
@@ -606,7 +602,7 @@ def certified_block_cg(
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
-                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
+                live = columns[to_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
@@ -615,7 +611,7 @@ def certified_block_cg(
                 live_device = array_module.asarray(live)
                 remaining = array_module.take(residual, live, axis=1)
                 residual_norms[live_device] = array_module.sqrt(array_module.einsum("ij,ij->j", remaining, remaining))
-                still = live[_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
+                still = live[to_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
                 candidate = remaining if still.size == live.size else array_module.take(residual, still, axis=1)
@@ -741,7 +737,7 @@ class ResolvedBlock:
 
     @property
     def indefinite(self) -> bool:
-        return self.signs is not None and bool(np.any(_host(self.signs) < 0.0))
+        return self.signs is not None and bool(np.any(to_host(self.signs) < 0.0))
 
 
 def _unbounded_where_nan(array_module: Any, certificate: Any) -> Any:
@@ -949,7 +945,7 @@ class _WindowLayout:
                 pieces.append((rows[:, None] * total + columns[None, :]).ravel())
         if pieces:
             flat = np.concatenate(pieces)
-            gathered = _host(products.ravel()[array_module.asarray(flat)])
+            gathered = to_host(products.ravel()[array_module.asarray(flat)])
             cursor = 0
             for model, block, row_count, column_count in shapes:
                 size = row_count * column_count
@@ -1040,7 +1036,7 @@ class DualGaussian:
         self.offsets = array_module.asarray(offsets, dtype=array_module.float64)
         self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
-        self.training_counts = _host(self.training.sum(axis=0))
+        self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()
         # The likelihood's weights per unit noise: the training mask for a quantitative model, a binary model's
         # site weights on its training rows (``binary_likelihood``), set by ``reweight`` as its sites move.
@@ -1129,7 +1125,7 @@ class DualGaussian:
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
-            nonpositive = _host(array_module.flatnonzero(~positive[:, model]))
+            nonpositive = to_host(array_module.flatnonzero(~positive[:, model]))
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
             resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, int(self.training_counts[model]), array_module)).astype(np.int64)
         bulk_variances = variances.copy()
@@ -1204,13 +1200,13 @@ class DualGaussian:
                 resolved_means[model] = resolved_mean[:, 0]
             state: dict = {"designs": designs, "order": order, "offsets": offsets, "blocks": blocks_by_model, "resolved_mean": resolved_means}
             certificate = _unbounded_where_nan(array_module, certificate)
-            open_models = _host(certificate > target)
+            open_models = to_host(certificate > target)
             if not open_models.any():
                 break
             # A model whose certificate did not fall across a round is at the accuracy float64 allows it: it stops
             # tightening, and DualCertificate reports its certificate above the bound asked for.
             if previous_certificate is not None:
-                final_models |= previous_open & _host(certificate >= previous_certificate)
+                final_models |= previous_open & to_host(certificate >= previous_certificate)
             open_models &= ~final_models
             if not open_models.any():
                 break
@@ -1283,9 +1279,9 @@ class DualGaussian:
                 core = block.core
                 model_cross = WindowCross(positions=tuple(positions[model]), values=tuple(window_values[model]))
             self.bulk_solves.append(BulkSolve(
-                site_precision=_host(precision[:, model]),
+                site_precision=to_host(precision[:, model]),
                 resolved=resolved[model],
-                resolved_core=_host(core),
+                resolved_core=to_host(core),
                 resolved_cross=model_cross,
                 # No probes (the mean-field route, which never reads the variance map): no trace estimates, which
                 # ``marginal_variances._prepare`` refuses to use.
@@ -1355,9 +1351,9 @@ class DualGaussian:
                 error = error + resolved_correction_error(array_module, block, correction, shifted, image_norms)
             error = _unbounded_where_nan(array_module, error)
             if previous is not None:
-                final |= open_mask & _host(error >= previous)
+                final |= open_mask & to_host(error >= previous)
             # the certificate's bound scales with ||u||, so a column with no bulk image asks nothing of it
-            open_mask = _host((error > target) & (image_norms > 0.0)) & ~final
+            open_mask = to_host((error > target) & (image_norms > 0.0)) & ~final
             if not open_mask.any():
                 break
             previous = error
@@ -1434,13 +1430,13 @@ class DualGaussian:
                 exact = exact_resolved_certificate(array_module, block, values[resolved], result.solution, result.residual)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                final |= open_mask & _host(certificate >= previous)
-            open_mask = _host(certificate > target) & ~final
+                final |= open_mask & to_host(certificate >= previous)
+            open_mask = to_host(certificate > target) & ~final
             if not open_mask.any():
                 break
             previous = certificate
-            finite = _host(array_module.isfinite(certificate))
-            resolved_limited = open_mask & (_host(exact <= target) | ~finite) if block is not None else np.zeros_like(open_mask)
+            finite = to_host(array_module.isfinite(certificate))
+            resolved_limited = open_mask & (to_host(exact <= target) | ~finite) if block is not None else np.zeros_like(open_mask)
             if resolved_limited.any():
                 limited = array_module.asarray(np.flatnonzero(resolved_limited & finite))
                 if limited.size:
@@ -1473,7 +1469,7 @@ class DualGaussian:
     def residual_sum_of_squares(self) -> np.ndarray:
         """(M,): each model's training sum of (y - linear predictor)^2 at the current mean."""
         residual = self.targets - self.linear_predictor
-        return _host(self.array_module.sum(self.training * residual * residual, axis=0))
+        return to_host(self.array_module.sum(self.training * residual * residual, axis=0))
 
     def draws_from_noise(self, *, prior_noise: Any, sample_noise: Any, resolved_noise: dict, draw_models: np.ndarray, error_bound: Any) -> tuple[Any, Any]:
         """Posterior draws for given noise: the bulk by Matheron on S_S, L from its marginal (split_draw_duals).
@@ -1536,8 +1532,8 @@ class DualGaussian:
                 certificate[device_columns] = array_module.sqrt(bulk * bulk + spread * spread)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                final |= open_mask & _host(certificate >= previous)
-            open_mask = _host(certificate > target) & ~final
+                final |= open_mask & to_host(certificate >= previous)
+            open_mask = to_host(certificate > target) & ~final
             if not open_mask.any():
                 break
             previous = certificate

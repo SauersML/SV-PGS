@@ -11,6 +11,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.genotype_buffers import _HOST_PANEL
+from sv_pgs.memory_broker import to_host
 
 LAG_PROFILE_ROWS = _HOST_PANEL
 """The most rows of a block summed in one step of its lag profile (``lag_excess_rows``): Stage 0's projection panels
@@ -45,7 +46,7 @@ def lag_profile(parts: Any, width: int, array_module: Any = np) -> NDArray[np.fl
     excess = array_module.zeros(width)
     for part in parts:
         excess += part
-    excess = excess.get() if hasattr(excess, "get") else np.asarray(excess)
+    excess = to_host(excess)
     if width:
         excess[0] = 0.0
     return excess

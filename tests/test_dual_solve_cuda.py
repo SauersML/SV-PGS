@@ -6,6 +6,7 @@ import pytest
 
 from sv_pgs import dual_solve
 from sv_pgs.compute_budget import _try_import_cupy
+from sv_pgs.memory_broker import to_host
 from tests.oracles import DenseDualSource, exact_marginals, kernel_factor
 from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _grams, _problem, _solve_bound
 
@@ -21,10 +22,10 @@ def test_cuda_certified_solve_matches_the_host() -> None:
         models = dual_solve.DualModels(array_module.asarray(weights), array_module.asarray(variances), array_module.asarray(covariates), array_module)
         right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
         count = dual_solve.PassCount()
-        bound = array_module.asarray(_solve_bound(np.asarray(right.get() if hasattr(right, "get") else right)))
+        bound = array_module.asarray(_solve_bound(to_host(right)))
         result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
-        solution = result.solution.get() if hasattr(result.solution, "get") else result.solution
-        results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
+        solution = to_host(result.solution)
+        results.append((solution, to_host(bound)))
     (host, host_bound), (device, _device_bound) = results
     # Both are certified to their bound, so they agree within twice the bound per column.
     assert np.all(np.linalg.norm(host - device, axis=0) <= 2.0 * host_bound * (1.0 + genotypes.shape[0] * EPS))
@@ -85,8 +86,8 @@ def test_cuda_dual_gaussian_matches_the_host() -> None:
             site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
             error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS),
         )
-        assert bool(np.all(np.asarray(certificate.error_bound.get() if hasattr(certificate.error_bound, "get") else certificate.error_bound) <= np.sqrt(EPS)))
-        means.append(np.asarray(gaussian.mean.get() if hasattr(gaussian.mean, "get") else gaussian.mean))
+        assert bool(np.all(to_host(certificate.error_bound) <= np.sqrt(EPS)))
+        means.append(to_host(gaussian.mean))
     from tests.test_dual_solve import _dense_gaussian
 
     for model in range(MODEL_COUNT):
@@ -113,7 +114,7 @@ def test_cuda_posterior_and_information_solves_match_the_host() -> None:
                          error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
         solved, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
         back, coupling, _norms = gaussian.information_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, back, coupling)])
+        outputs.append([to_host(item) for item in (solved, back, coupling)])
     for host, device in zip(*outputs):
         scale = max(float(np.abs(host).max()), np.finfo(np.float64).tiny)
         # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
@@ -130,13 +131,13 @@ def test_cuda_rank_losing_covariates_match_the_host() -> None:
         models = dual_solve.DualModels(array_module.asarray(weights), array_module.asarray(variances), array_module.asarray(covariates), array_module)
         right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
         count = dual_solve.PassCount()
-        host_right = np.asarray(right.get() if hasattr(right, "get") else right)
+        host_right = to_host(right)
         assert np.all(np.isfinite(host_right))
         bound = array_module.asarray(_solve_bound(host_right))
         result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
-        solution = np.asarray(result.solution.get() if hasattr(result.solution, "get") else result.solution)
+        solution = to_host(result.solution)
         assert np.all(np.isfinite(solution))
-        results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
+        results.append((solution, to_host(bound)))
     (host, host_bound), (device, _device_bound) = results
     assert np.all(np.linalg.norm(host - device, axis=0) <= 2.0 * host_bound * (1.0 + genotypes.shape[0] * EPS))
 

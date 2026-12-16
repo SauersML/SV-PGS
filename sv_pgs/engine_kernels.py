@@ -17,6 +17,8 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from sv_pgs.memory_broker import to_host
+
 _SOURCE = r"""
 // One effect's terms at one node: r = 1/(1 + q), q r, v r and a = h^2 v r, with q = v P (an underflowing v gives r = 1, v r = 0).
 // ``scale_exp`` is e^(log u) and ``node_exp`` e^t.
@@ -435,7 +437,7 @@ def objective_statistics(
     for class_position, all_rows in enumerate(class_rows):
         # Device rows gather device inputs, since a host index array is uploaded again at every gather; host inputs take
         # host rows.
-        host_rows = np.asarray(all_rows.get() if hasattr(all_rows, "get") else all_rows)
+        host_rows = to_host(all_rows)
         device_rows = all_rows if hasattr(all_rows, "get") else cupy.asarray(host_rows)
 
         def gather(values: Any, start: int, stop: int) -> Any:

@@ -52,17 +52,13 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import promoted_product
 from sv_pgs.mean_field import tilted_law
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, transient_device_arrays
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
-
-
-def _host(values: Any) -> np.ndarray:
-    return values.get() if hasattr(values, "get") else np.asarray(values)
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
@@ -372,14 +368,14 @@ class GramBand:
         own = self.span(block)
         values = grouped[own][:, None]
         image, magnitude = self._times(within, values, xp, absolute=True)
-        total = float(_host(values[:, 0] @ image[:, 0]))
-        size = float(_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
+        total = float(to_host(values[:, 0] @ image[:, 0]))
+        size = float(to_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
         previous = self.cross(block - 1, xp)
         if previous is not None:
             before = grouped[self.span(block - 1)][:, None]
             image, magnitude = self._times(previous, values, xp, absolute=True)
-            total += 2.0 * float(_host(before[:, 0] @ image[:, 0]))
-            size += 2.0 * float(_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
+            total += 2.0 * float(to_host(before[:, 0] @ image[:, 0]))
+            size += 2.0 * float(to_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
         return total, size
 
     def _finish(self, divergence: float, weighted_variance: float, sizes: float, grouped: np.ndarray, quadratic: float, quadratic_size: float) -> SweepResult:

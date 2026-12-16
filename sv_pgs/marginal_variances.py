@@ -61,6 +61,7 @@ from scipy.stats import norm
 from scipy.stats import t as student_t
 
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
+from sv_pgs.memory_broker import current_broker, to_host
 
 
 @dataclass(frozen=True)
@@ -207,7 +208,7 @@ def _storage_allowance(whitened: Any, array_module: Any) -> float:
     Stored in float32 (LdGramStore), each entry is rounded once, |E_ij| <= u32 |B_ij|, so by Weyl's inequality every
     eigenvalue moves by at most |E|_2 <= |E|_F <= u32 |B|_F.
     """
-    return np.finfo(np.float32).eps / 2 * float(_to_host(array_module.linalg.norm(whitened)))
+    return np.finfo(np.float32).eps / 2 * float(to_host(array_module.linalg.norm(whitened)))
 
 
 def _whitened_window(
@@ -259,7 +260,7 @@ def _positive_cholesky(matrix: Any, array_module: Any) -> Any:
         lower = array_module.linalg.cholesky(matrix)
     except np.linalg.LinAlgError:
         return None
-    return lower if bool(_to_host(array_module.all(array_module.diagonal(lower) > 0.0))) else None
+    return lower if bool(to_host(array_module.all(array_module.diagonal(lower) > 0.0))) else None
 
 
 def _inconsistency(whitened: Any, own: slice, array_module: Any) -> str:
@@ -273,7 +274,7 @@ def _inconsistency(whitened: Any, own: slice, array_module: Any) -> str:
     reports = []
     for name, (start, stop) in pieces.items():
         piece = whitened[start:stop, start:stop]
-        smallest = float(_to_host(array_module.linalg.eigvalsh(piece))[0])
+        smallest = float(to_host(array_module.linalg.eigvalsh(piece))[0])
         reports.append(f"{name} {smallest:.3e} (allows {-_storage_allowance(piece, array_module):.3e})")
     return "; ".join(reports)
 
@@ -282,7 +283,7 @@ def sandwich_diagonal(covariance: NDArray[np.float64], gram: NDArray[np.float64]
     """diag(S R S) as sum_k (S R)_ik S_ki: one BLAS product and an elementwise sum, on ``array_module``'s device."""
     xp = array_module
     device_covariance = xp.asarray(covariance)
-    return _to_host(xp.sum((device_covariance @ xp.asarray(gram)) * device_covariance.T, axis=1))
+    return to_host(xp.sum((device_covariance @ xp.asarray(gram)) * device_covariance.T, axis=1))
 
 
 def _block_index(grams: BlockGrams) -> NDArray[np.int64]:
@@ -365,10 +366,10 @@ def _far_field_factored(whitened: Any, solve: BulkSolve, array_module: Any, star
     lower = factor(current)
     while True:
         inverse = _triangular_inverse(xp, lower, identity)
-        inverse_trace = float(_to_host(xp.sum(inverse * inverse)))
+        inverse_trace = float(to_host(xp.sum(inverse * inverse)))
         full = inverse.T @ inverse
         del inverse
-        inverse_square = float(_to_host(xp.sum(full * full)))
+        inverse_square = float(to_host(xp.sum(full * full)))
         del full
         spectral = (size - inverse_trace) / current
         spectral_square = (size - 2.0 * inverse_trace + inverse_square) / (current * current)
@@ -413,7 +414,7 @@ def _window_quadratic(
     # -u32 |B|_F (``_whitened_window``), and a float64 factorization adds |W| u64 |B|_F. B plus that allowance has a
     # Cholesky factor exactly when B is inside it; anything beyond means the within- and cross-block Grams are not the
     # Gram of one design (different rows, units, projection or block order): the map would be wrong, so refuse.
-    rounding = _storage_allowance(whitened, xp) + size * np.finfo(np.float64).eps / 2 * float(_to_host(xp.linalg.norm(whitened)))
+    rounding = _storage_allowance(whitened, xp) + size * np.finfo(np.float64).eps / 2 * float(to_host(xp.linalg.norm(whitened)))
     # B + rounding I is positive semidefinite exactly when B is inside the allowance; the Cholesky test needs it
     # definite, which the smallest positive float adds where the allowance is 0 (B = 0: every site resolved).
     shift = max(rounding, float(np.finfo(np.float64).tiny))
@@ -434,7 +435,7 @@ def _window_quadratic(
     solved = _cholesky_solve(xp, lower, right)  # (I + omega_F B)^-1 D^1/2 R[:, own]
     del lower
     quadratic = far_trace * device_gram[:, own] - far_trace**2 * (device_gram @ (root[:, None] * solved))
-    return _to_host(quadratic.T)
+    return to_host(quadratic.T)
 
 
 def window_working_bytes(grams: BlockGrams) -> int:
@@ -589,10 +590,6 @@ def refined_grams(grams: BlockGrams, width: int) -> BlockGrams:
     return BlockGrams(blocks=tuple(blocks), within=tuple(within), next_cross=tuple(next_cross), scale=grams.scale)
 
 
-def _to_host(values: Any) -> NDArray[np.float64]:
-    return values.get() if hasattr(values, "get") else np.asarray(values)
-
-
 def _cholesky_solve(xp: Any, lower: Any, right: Any) -> Any:
     """(L L')^-1 right by two triangular solves, on numpy or cupy."""
     if xp is np:
@@ -683,7 +680,6 @@ class _WindowTermsCache:
         if held is not None:
             return held
         terms = _block_terms(solve, grams, cross, bulk_variance, core_inverse, block, array_module)
-        from sv_pgs.memory_broker import current_broker  # noqa: PLC0415 - the ledger imports the budget, not this module
 
         broker = current_broker()
         if broker is None:

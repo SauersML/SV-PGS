@@ -38,7 +38,7 @@ from sv_pgs.device_plan import _current_device, moved
 from sv_pgs.gpu_guard import traced
 from sv_pgs.host_kernels import launch
 from sv_pgs.mean_field import tilted_laws
-from sv_pgs.memory_broker import device_pool
+from sv_pgs.memory_broker import device_pool, to_host
 
 PANEL = 32
 """Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
@@ -726,7 +726,7 @@ class PanelSweeps:
                 self._sweep_block(block, tile)
                 if count:
                     errors.append(self._shift_errors(block, tile, residuals, means))
-        checks = [("products are not those of its codes", np.max([_to_host(values) for values in errors], axis=0))] if errors else []
+        checks = [("products are not those of its codes", np.max([to_host(values) for values in errors], axis=0))] if errors else []
         if most is None:
             checks.append(("moments are not those of its shifts", self._moment_errors()))
         for wrong, worst in checks:
@@ -742,7 +742,7 @@ class PanelSweeps:
             with _cupy_device_context(xp, device.device_id):
                 for model in range(totals.shape[0]):
                     # Each model's own column summed alone, in one order whichever models share the sweep.
-                    totals[model] += _to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
+                    totals[model] += to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
         return self.residuals(), totals
 
     def _shift_errors(self, block: _BlockLayout, tile: Any, residuals: Any, means: Any) -> Any:
@@ -792,8 +792,8 @@ class PanelSweeps:
             with _cupy_device_context(self._xp, device.device_id):
                 at = self._xp.asarray(rows)
                 of_members = state.mean, state.variance, state.third, state.fourth, state.pieces, state.shift, state.squares, state.log_scale, device.classes
-                *found, shifts, squares, log_scale, classes = (_to_host(values[at]) for values in of_members)
-                log_density, grid, noise = (_to_host(values) for values in (state.log_density, state.grid, state.noise))
+                *found, shifts, squares, log_scale, classes = (to_host(values[at]) for values in of_members)
+                log_density, grid, noise = (to_host(values) for values in (state.log_density, state.grid, state.noise))
             for model in range(worst.shape[0]):
                 shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid
                 omega = square / noise[model]
@@ -860,7 +860,7 @@ class PanelSweeps:
 
     def residuals(self) -> np.ndarray:
         """Each model's residual after the last sweep, (M, n) on the host."""
-        return _to_host(self._residual)
+        return np.array(to_host(self._residual))  # a host sweep goes on writing to its own
 
     def moments(self) -> dict[str, np.ndarray]:
         """Each of ``MOMENTS`` after the last sweep, (members, M) on the host."""
@@ -869,9 +869,5 @@ class PanelSweeps:
         moments = {name: np.empty((count, self._residual.shape[0])) for name in MOMENTS}
         for device, state in zip(layout.devices, self._states):
             for name, values in moments.items():
-                values[device.members] = _to_host(getattr(state, name))
+                values[device.members] = to_host(getattr(state, name))
         return moments
-
-
-def _to_host(values: Any) -> np.ndarray:
-    return values.get() if hasattr(values, "get") else np.array(values)

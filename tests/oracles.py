@@ -16,8 +16,9 @@ from numpy.typing import NDArray
 from scipy.linalg import solve_triangular
 
 from sv_pgs.code_products import DIGIT_BITS
-from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, _host, sequential_map_reduce
+from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
 from sv_pgs.marginal_variances import BlockCertificate, BulkSolve, _certificate
+from sv_pgs.memory_broker import to_host
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
     Cavity,
@@ -104,14 +105,14 @@ def kernel_factor(gaussian: DualGaussian, model: int) -> KernelFactor:
     for start, stop, tile in gaussian.source.blocks():
         block = _design_block(gaussian, model, start, stop, tile)
         kernel += (block * variances[start:stop][None, :]) @ block.T
-    kernel = _host(kernel)
+    kernel = to_host(kernel)
     lower = np.linalg.cholesky(0.5 * (kernel + kernel.T))
     block = state["blocks"].get(model)
     if block is None:
         return KernelFactor(lower=lower, resolved_solves=np.zeros((lower.shape[0], 0)), resolved_core=np.zeros((0, 0)))
-    design = _host(block.design)
+    design = to_host(block.design)
     resolved_solves = np.linalg.solve(lower.T, np.linalg.solve(lower, design))
-    core = np.diag(_host(block.precision)) + design.T @ resolved_solves
+    core = np.diag(to_host(block.precision)) + design.T @ resolved_solves
     core = 0.5 * (core + core.T)
     np.linalg.cholesky(core)
     return KernelFactor(lower=lower, resolved_solves=resolved_solves, resolved_core=core)
@@ -123,11 +124,11 @@ def exact_marginals(gaussian: DualGaussian, model: int, factor: KernelFactor) ->
     Bulk sites take D_j - ``exact_block_information``, resolved sites diag(core^-1) (A^-1_LL = core^-1, Schur's
     complement of A's bulk block). The only error is float64 rounding.
     """
-    variances = _host(gaussian._state["models"].variances[:, model])
+    variances = to_host(gaussian._state["models"].variances[:, model])
     marginals = np.empty(gaussian.source.variant_count)
     for start, stop, tile in gaussian.source.blocks():
         block_variances = variances[start:stop]
-        information = exact_block_information(factor, block_variances, _host(_design_block(gaussian, model, start, stop, tile)))
+        information = exact_block_information(factor, block_variances, to_host(_design_block(gaussian, model, start, stop, tile)))
         marginals[start:stop] = block_variances - information
     resolved = gaussian._resolved[model]
     if resolved.size:

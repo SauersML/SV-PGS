@@ -186,7 +186,7 @@ def copied_band_store(
 def moment_starts_read_all(statistics: Any, prior: Any) -> list:
     """``full_data_fit.moment_starts`` as the package ran it before Stage 0 kept its Grams' sums: every within-block
     and adjacent Gram read again and squared on the fit's device (``scale_mixture_ep.device_scope``)."""
-    from sv_pgs.dual_solve import _host
+    from sv_pgs.memory_broker import to_host
     from sv_pgs.scale_mixture_ep import _DEVICE, moment_start
     from sv_pgs.tie_members import TieGroups
 
@@ -209,19 +209,19 @@ def moment_starts_read_all(statistics: Any, prior: Any) -> list:
         columns = np.asarray(block.reduced_columns, dtype=np.int64)
         gram = xp.asarray(read_block(ld, "within", block_index)).astype(xp.float64)
         score_square += np.sum(np.square(np.asarray(block.projected_score, dtype=np.float64)), axis=0)
-        diagonal = _host(xp.diag(gram))
+        diagonal = to_host(xp.diag(gram))
         gram_trace += float(diagonal.sum())
         weighted_diagonal += float(weights[columns] @ diagonal)
         gram *= gram
-        column_square[columns] += _host(gram.sum(axis=0))
-        gram_square += float(_host(gram.sum()))
+        column_square[columns] += to_host(gram.sum(axis=0))
+        gram_square += float(to_host(gram.sum()))
         del gram
         if ld.has_adjacent(block_index):
             cross_squares = xp.asarray(read_block(ld, "cross", block_index - 1)).astype(xp.float64)
             cross_squares *= cross_squares
-            column_square[previous_columns] += _host(cross_squares.sum(axis=1))
-            column_square[columns] += _host(cross_squares.sum(axis=0))
-            gram_square += 2.0 * float(_host(cross_squares.sum()))
+            column_square[previous_columns] += to_host(cross_squares.sum(axis=1))
+            column_square[columns] += to_host(cross_squares.sum(axis=0))
+            gram_square += 2.0 * float(to_host(cross_squares.sum()))
             del cross_squares
         previous_columns = columns
     return [
