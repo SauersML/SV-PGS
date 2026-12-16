@@ -74,8 +74,8 @@ After a change to the package only B, C and D are made again. A and E stay, so t
 
 ## Inside the prior's part
 
-On `sv_10_often` at .05 nearly the whole loss is the learned prior. A - B is split into four steps on the same traits, all with the exact posterior, so they
-add up:
+On `sv_10_often` at .05 nearly the whole loss is the learned prior. A - B is split into four steps on the same traits, all with the exact posterior, so
+they add up:
 
 | Step | From | To |
 |---|---|---|
@@ -105,7 +105,7 @@ for the SVs by themselves. None of the scores of this table.
 
 - `sv_10_often` at .05, 28 traits, at an earlier commit and with one density for all records: the whole loss is .0752 (standard error .0073). Of it C - D is
   .0716 (.0071) and A - C .0036 (.0019). The 22 traits whose fits all converged give .0782, .0745 and .0037. B wasn't known.
-- `binary_20`, five traits: the fit .252, and .306 with a prior whose variances were 3.1 times too small (`../prior_parts`).
+- `binary_20` at .05, five traits: A .3101, C .3063 and D .2515, so C - D is .0547 (.0166) and A - C .0038. The true prior was in log odds in both.
 
 ## What it can't show
 
