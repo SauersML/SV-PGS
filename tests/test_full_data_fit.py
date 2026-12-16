@@ -557,7 +557,7 @@ def test_a_kept_ep_fit_is_scored_at_its_own_posterior_after_a_refit_moved_the_so
 
     from sv_pgs import full_data_fit
 
-    def once(_prior, starts, oracle, _working_bytes, tolerance):
+    def once(_prior, starts, oracle, _working_bytes, tolerance, _courses):
         assert all(point is not None for point in oracle(list(starts)))
         ended = oracle if isinstance(oracle, full_data_fit._FullDataMeanField) else SimpleNamespace(best_hyperparameters=list(starts), unresolved=np.zeros(1))
         return full_data_fit._ended_fits(ended, tolerance)
