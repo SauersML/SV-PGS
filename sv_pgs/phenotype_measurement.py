@@ -854,6 +854,9 @@ class _Model:
         self.relative_tolerance = person_tolerance(occasions.person_count)
         # Everyone's last trapezoid rule, the start of the next E-step (None: none yet).
         self.grid: LevelGrid | None = None
+        # The level step solves in the design's orthonormal basis: age beside its square makes the design's own normal
+        # equations lose about twice the digits its columns do, differently on every processor.
+        self.basis, self.triangle = np.linalg.qr(occasions.design)
         # The coefficients that give a constant 1 when the design's columns span it (for PX-EM), else None.
         ones = np.ones(occasions.values.shape[0])
         constant = np.linalg.lstsq(occasions.design, ones, rcond=None)[0]
@@ -923,9 +926,9 @@ class _Model:
         into the design's constant, when its columns span one), it is an EM step of the original model that
         moves the levels' common offset at once; plain EM moves it only as fast as tau^2 shrinks.
         """
-        design = self.occasions.design
-        weighted = design * expectation.occasion_precision[:, None]
-        fixed_effects = np.linalg.solve(design.T @ weighted, weighted.T @ self.transformed - design.T @ expectation.occasion_shift)
+        weighted = self.basis * expectation.occasion_precision[:, None]
+        rotated = np.linalg.solve(self.basis.T @ weighted, weighted.T @ self.transformed - self.basis.T @ expectation.occasion_shift)
+        fixed_effects = scipy.linalg.solve_triangular(self.triangle, rotated)
         offset = float(np.mean(expectation.level_mean)) if self.constant is not None else 0.0
         if self.constant is not None:
             fixed_effects = fixed_effects + offset * self.constant
