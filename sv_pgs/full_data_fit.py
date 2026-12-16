@@ -1662,13 +1662,18 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return entry
 
-    def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
-        """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
-        describe another state: ``fit_full_data``)."""
+    def restore_best(
+        self, hyperparameters: Sequence[MixtureHyperparameters], judged: BoolArray, tolerance: float,
+    ) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
+        """Each model that is not ``judged`` back at its highest-ELBO refreshed state where that is above where the outer loop
+        ended by more than ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop
+        diagnostics describe another state: ``fit_full_data``). A ``judged`` model stands at the best place its search ranked by
+        V. The ELBO lacks V's price for a finite penalty weight, so it would put back a place the search left for a higher V.
+        """
         chosen = list(hyperparameters)
         restored = np.array([
-            self.best_state[model] is not None and self.best_elbo[model] > self.elbo[model] + tolerance for model in range(self.model_count)
+            not judged[model] and self.best_state[model] is not None and self.best_elbo[model] > self.elbo[model] + tolerance
+            for model in range(self.model_count)
         ], dtype=bool)
         for model in np.flatnonzero(restored):
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
@@ -2150,7 +2155,8 @@ def fit_empirical_bayes(
     start's equal-weight problem (``BernoulliSites.start``).
 
     The certificate is bound to the returned state. On the mean-field route a model whose best-ELBO state is returned
-    in place of where the outer loop ended (``restore_best``) has its outer-loop terms (remaining gain, Newton
+    in place of where the outer loop ended (``restore_best``: only where that loop had no V to rank its places by, or
+    spent its allowance) has its outer-loop terms (remaining gain, Newton
     decrement, prediction move) withheld as NaN and its outer criterion unmet, since they describe the state the loop
     ended at, and ``restored_best`` says so; the fixed-point terms (mean move, noise gain) are the returned mixture's,
     the largest over its components (each measured at its own fixed point); ``mixture_components`` counts them,
@@ -2269,7 +2275,8 @@ def fit_empirical_bayes(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    hyperparameters, restored = fixed_points.restore_best(hyperparameters, 0.5 / draw_count)
+    judged = np.array([fit.judged for fit in fits], dtype=bool) & ~allowance_spent
+    hyperparameters, restored = fixed_points.restore_best(hyperparameters, judged, 0.5 / draw_count)
     for model in np.flatnonzero(restored):
         refusals.append(
             f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "

@@ -4453,6 +4453,8 @@ class OuterFit:
     # How far, in nats, the loop's last certified state lies below an earlier one, both on this prior: that one's V less its
     # error, less this one's V and its error. 0 where the errors cover the difference, or there is no V at the end.
     fell: float = 0.0
+    # Whether the search ranked any place by V: ``hyperparameters`` is then the best of them, or one no lower for certain.
+    judged: bool = False
 
 
 @dataclass(frozen=True)
@@ -5576,6 +5578,7 @@ class _Search:
             hyperparameters=self.place.hyperparameters, step=self.last_step, newton_decrement=decrement, remaining_gain=float(remaining),
             prediction_move=move, prediction_tolerance=2.0 * self.tolerance, iterations=self.accepted, halvings=self.halvings,
             unresolved=self.unresolved, history=tuple(self.history), certified=not refusal, refusal=refusal, fell=fell,
+            judged=self.best is not None,
         )
 
     def _log_plan(self, plan: _Plan, state: _State, released: frozenset[int]) -> None:
