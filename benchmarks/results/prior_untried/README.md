@@ -43,6 +43,25 @@ criterion itself rejects the SVs' own density. The criterion over the whole rang
 **What was known before.** On 14 seeds of `sv_10_often` the default prior and one density give the same r2 to five decimals in most traits, and most of
 those fits name a weight that was never tried. No fit with the change had been made.
 
+## The second part: is one try in the middle enough?
+
+A weight at infinity is tried once, in the middle of its range, and only where the Laplace form of the criterion V is already above its value at infinity.
+On 16 traits of `sv_10_often` (seeds 0 to 15), fitted with the change, V is calculated for each weight that ended at infinity: at 17 places from one end of
+the range to the other, and at two beyond the upper end. The other weights and the fixed point are held. `range.tsv` will hold every value.
+
+| What is found | What follows |
+|---|---|
+| In more than one of ten weights V is higher somewhere than at infinity, by more than the fit's tolerance, and the middle misses it | a weight has to be tried where V is highest |
+| The middle is higher, but its Laplace form is not | the Laplace form may not decide whether a weight is tried |
+| V differs from its value at infinity at the upper end | the range ends too early |
+| None of these | the criterion itself prefers one density. Then the SVs' own density has to come from another kind of prior and not from the search |
+
+**Expected.** Take a weight l on one direction, with penalty l s x^2 / 2 and a log likelihood g x - a x^2 / 2, and let z^2 = g^2 / a. V is highest at
+l s = a / (z^2 - 1), if z^2 > 1, and is (z^2 - 1 - log z^2) / 2 above its value at infinity. The middle of the range is about l s = a, where V is higher
+than at infinity once z^2 > 2 log 2. So with one direction the middle misses at most .03 nats. The best place is above the middle where the signal is weak
+(z^2 < 2), as in a class with few records. Only a penalty on many unequal directions can hide more. We expect that the middle misses a gain in at most one of
+ten weights, and that V at the upper end is that at infinity.
+
 ## What this can't show
 
 - That these curves are learned as well as they could be. It only asks whether they are tried.
