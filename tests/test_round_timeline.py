@@ -111,7 +111,7 @@ def _run_log(skip: tuple[str, ...] = (), extra: tuple[str, ...] = (), reused: bo
         if name == "fit" and not reused:
             lines += [
                 _line(at, "stage2 wiring: group 1 of 1: models 0 on 300 training rows"),
-                *(_line(at, f"timing: {phase} 0.5 s") for phase in ("tree_digest", "stage0") if phase not in skip),
+                *(_line(at, f"timing: {phase} 0.5 s") for phase in ("tree_digest", "stage0", "far_field", "summary_band") if phase not in skip),
                 *(_line(at, "timing: mean_field_solve 0.2 s model=0 outcome=solved sweeps=7") for _ in range(2) if "mean_field_solve" not in skip),
                 *(_line(at, line) for line in ("timing: eb_iteration 0.3 s round=1", "timing: eb 0.4 s rounds=1") if "eb" not in skip),
                 *(_line(at, line) for line in extra),
@@ -148,7 +148,7 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     assert any("export failed" in problem for problem in _problems(failed))
     # A merge's fit finds every arm's models on disk and fits nothing; a fit that filtered an arm for the fitter and
     # logged no group skipped its work.
-    merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "stage0", "mean_field_solve", "eb"))]
+    merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "stage0", "far_field", "summary_band", "mean_field_solve", "eb"))]
     fit_at = next(index for index, line in enumerate(merged) if "step_fit " in line)
     merged.insert(fit_at, _line(30, "timing: fit_open 0.1 s load=0.1"))
     assert _problems(merged) == []
@@ -192,7 +192,7 @@ def test_the_signature_saves_and_reads_back_as_the_baseline(tmp_path: Path, caps
     out = capsys.readouterr().out
     assert "counts differ" in out and re.search(r"mean_field_solve\s+2\s+6\s+0\.4\s+2\s+14", out)
     broken = tmp_path / "broken.log"
-    broken.write_text("\n".join(_run_log(skip=("stage0",))) + "\n", encoding="utf-8")
+    broken.write_text("\n".join(_run_log(skip=("summary_band",))) + "\n", encoding="utf-8")
     assert round_timeline.main([str(broken)]) == 1
 
 

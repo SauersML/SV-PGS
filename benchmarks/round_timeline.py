@@ -16,7 +16,7 @@ interleaved, cannot be read this way). It prints:
 3. the problems: a driver run (``Timeline.drivers``) with a step missing between its first and its last, a step that
    failed, a phase no rule here knows, an engine phase outside the fit, a scoring batch outside the score step or a
    step's key line in another step, a reused step that did work beyond its key, a fitted group (a ``stage2 wiring:
-   group i of G`` line) without its own Stage 0 line or without a solve and an empirical
+   group i of G`` line) without its own Stage 0, far field and summary band line or without a solve and an empirical
    Bayes loop, a computed fit that filtered an arm for the fitter and fitted or resumed no group, and a computed score
    step with neither a scoring batch nor an arm's scores (a run joining arms scored in their own runs reads only the
    latter). A phase silently skipped is one of these: its work happened, or had to, and its line
@@ -64,8 +64,8 @@ ARM_PARTS = ("score", "effects")
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
 STATES = ("reused", "computed", "part", "failed")
-GROUP_PHASES = ("stage0",)
-"""The phases each fitted group runs once: its Stage 0 (``stage2_wiring``)."""
+GROUP_PHASES = ("stage0", "far_field", "summary_band")
+"""The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CANARY_PHASES = ("moment_starts", "annotation_design", "mode_mixture")
@@ -73,9 +73,9 @@ CANARY_PHASES = ("moment_starts", "annotation_design", "mode_mixture")
 CURVATURE_PHASES = ("dual_iterate", "response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
 iterate, the response's posterior solves and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "far_field", "summary_band", "resident_fill", "store_read", "mean_field_solve", "eb_iteration", "eb", "device_sweep", *CURVATURE_PHASES,
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "eb_iteration", "eb", "device_sweep", *CURVATURE_PHASES,
                  *CANARY_PHASES)
-"""The engine's phases, which belong inside the fit step; the far field's scale is measured for EP and for a fit pinned to the summary band, which alone has a band; the resident fill, the streamed store reads and the device
+"""The engine's phases, which belong inside the fit step; the resident fill, the streamed store reads and the device
 sweeps' busy shares are the device route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_filter")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's filter (``fit_filter``)."""

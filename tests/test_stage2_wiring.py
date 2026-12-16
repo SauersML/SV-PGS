@@ -476,7 +476,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     Each model alone is fitted on the sample route, the full-data likelihood both routes share and the reference route:
     alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
-    the group's sample-route fit. Both routes are pinned."""
+    the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
     from sv_pgs import stage2_wiring
 
     from sv_pgs import scale_mixture_ep
@@ -793,6 +793,7 @@ def test_a_model_is_converged_only_where_every_stage_of_its_fit_certified(tmp_pa
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
     stages: list[tuple[bool, int]] = []
+    tried: list[int] = []
 
     def stage(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
@@ -801,20 +802,22 @@ def test_a_model_is_converged_only_where_every_stage_of_its_fit_certified(tmp_pa
         fell = 0.0 if stages else 2.5
         if not stages:
             courses[0].tried.add(prior.smoothing_blocks[0].name)
+        tried.append(len(courses[0].tried))
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
             dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
             for model, fit in enumerate(full_data_fit._ended_fits(oracle, tolerance))
         ]
 
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
     assert bool(certificate.outer_criterion_met[0]) is (gives_up is None)
-    # The later stages, one on another lattice, keep what the first one tried and lost.
-    assert certificate.never_released[0] == certificate.penalty_weights[0] - 1 > 0 and certificate.fell[0] == 2.5
+    # The stage with annotations keeps what the first one tried; on another lattice every weight is a new one.
+    assert tried == [1, 1, 0] and certificate.never_released[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
     named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
     if gives_up is None:
         assert not named

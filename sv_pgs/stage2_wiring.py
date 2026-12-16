@@ -10,7 +10,7 @@ frequency function from the store's units and reliabilities (``imputation_reliab
 annotation groups (``annotation_design``), the dual Gaussian with a column per model, ``fit_empirical_bayes`` by the
 mean-field fixed points (``full_data_fit._FullDataMeanField``) and ``scoring_models``. Stage 0's pass keeps the training
 codes of every record it reads (``training_codes``): Stage 2's resident codes are filled from them, every device at once,
-before the fit's first pass, and the far field's columns are read from them, so no step after Stage 0 reads
+before the band's costs are measured, and the far field's columns are read from them, so no step after Stage 0 reads
 the store while they are held (a restarted fit's Stage 0, far field and codes are its restart units', which read none).
 Each model keeps its own hyperparameters, noise, lattice check, certificate and prior digest, as when fitted alone: a
 group shares the store's reads, never a hyperparameter, so there is no cross-trait pooling of the prior. A group's
@@ -537,11 +537,14 @@ def _stage0(
 
 
 def _band(
-    ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str,
-) -> BandStore:
-    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none: keyed by
-    the Stage 0 unit's build it is cut from (whose lag profiles set its extents), the samples, the test's level, kappa and
-    the version of what the band's builder makes. Only the band route makes one (``_fit_group``)."""
+    ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str, make: bool,
+) -> BandStore | None:
+    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none and
+    ``make`` asks (else None): keyed by the Stage 0 unit's build it is cut from (whose lag profiles set its extents),
+    the samples, the test's level, kappa and the version of what the band's builder makes. Only the band route makes one (``_fit_group``). The sample route prices
+    a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
+    so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
+    the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
         "source": unit_version("band"),
@@ -549,6 +552,8 @@ def _band(
     key = unit_key(named)
     found = restart.unit("band", key)
     if found is None:
+        if not make:
+            return None
         restart.explain("band", group, named)
         with restart.build("band", key, group=group, named=named) as directory:
             summary_band(ld, sample_count, directory, level, kappa).complete()
@@ -587,7 +592,7 @@ def _fit_group(
     scoring, noise, hyperparameters, certificate and prior digest. A model is the null genetic model where its training
     set has no genetic column to fit.
 
-    On the band route (``gram_space``; ``pass_costs`` never takes it, a caller can) no model's fit is lost to the route: a
+    On the band route (``gram_space``, where a pass over the band measures cheaper) no model's fit is lost to the route: a
     group whose joint fit has no certified start is fitted model by model on the same Stage 0, and a model whose band-route
     fit has no certified start, or would be quarantined (``model_acceptance``: its outer criterion unmet, a returned state
     unresolved, a quadrature check left open, ...), is fitted again alone on the sample route, the reference route both
@@ -744,20 +749,14 @@ def _fit_group(
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(restart, group, store_key), training_codes)
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
-    # fit's first pass is then a device pass.
+    # fit's first pass, the band's pass costs among them, is then a device pass.
     _fill_resident(source)
-    # The band is an accelerator, never a different likelihood. Every route
+    # Timing may select a band accelerator, never a different likelihood. Every route
     # retains DualGaussian and recomputes the omitted fields from the full sample operator.
     band = None
     kappa = 1.0
-    # The summary band is a quantitative mean-field fit's; EP runs over the samples, its windows cut at the LD extent read
-    # against the same kappa (``null_scale``). Nothing else reads kappa, so no other fit measures it.
-    on_band = False
-    if not binary and inference == "mean_field":
-        sample_cost, band_cost = pass_costs(None, source, source.array_module)
-        on_band = band_cost < sample_cost
-        log(f"stage2 wiring: {'band-accelerated full-data' if on_band else 'full-data'} route")
-    if on_band or (inference == "ep" and not binary):
+    if not binary:
+        started = time.perf_counter()
         # kappa first, on Stage 0's blocks (pairs beyond a block's neighbours): the extent test reads each block's LD
         # against kappa / n, and the band's far field is scaled by it.
         ld = statistics.ld
@@ -781,13 +780,38 @@ def _fit_group(
             log("stage2 wiring: far field: reused its restart unit")
         kappa, kappa_error, pairs = json.loads((far_unit[0] / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
-    if on_band:
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"])
+    if not binary and inference == "mean_field":
+        # The summary band is the mean-field route's; EP runs over the samples, its windows cut at the LD extent read
+        # against the same kappa (``null_scale``). The band route's band is read from its restart unit where an earlier
+        # run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
+        # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
+        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=False)
+        laid_out = band_store is None
+        if band_store is None:
+            band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
         band = GramBand(statistics, share, store=band_store)
         band.far_scale = kappa
+        sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
+        log(
+            f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
+            f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
+            f"{'band-accelerated full-data' if gram_seconds < sample_seconds else 'full-data'} route"
+        )
+        if not gram_seconds < sample_seconds:
+            band.release()
+            band = None
+        elif laid_out:
+            band.release()
+            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
+            discard(work_dir / "band")
+            band = GramBand(statistics, share, store=band_store)
+            band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
+    # Those whose last stage, always over the samples, met its criterion. A stage before it that gave up leaves the model
+    # unconverged, on either route, and is no reason to fit it again.
+    settled: set[int] = set()
     noted: dict[int, tuple[str, ...]] = {}
 
     def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
@@ -940,6 +964,7 @@ def _fit_group(
                 passed = [model for model in pending if model not in moving]
                 if passed:
                     finish(fit.search(passed), fit_prior, passed, {})
+                    settled.update(columns[model] for model in passed if fit.certified[model])
                 if not moving:
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
@@ -948,8 +973,10 @@ def _fit_group(
                 if any(checks[model].refine for model in moving):
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
                 try:
-                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
-                    refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters}))
+                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
+                    # penalty weight is another weight: nothing has tried it yet.
+                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                    refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError) as error:
                     # No fit on the checked lattice: these models keep the fit they have, and each certificate says the
                     # quadrature check that fit failed was never resolved, so the artifact never reads as a passed check.
@@ -1002,7 +1029,7 @@ def _fit_group(
         # fitted again alone on the sample route, the reference route both compute.
         band.release()
         for column in sorted(banded):
-            codes = _quarantine_codes(results[genetic[column]])
+            codes = [code for code in _quarantine_codes(results[genetic[column]]) if code != "outer_criterion_met" or column not in settled]
             if codes:
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
