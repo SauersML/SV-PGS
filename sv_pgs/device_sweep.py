@@ -12,11 +12,12 @@ mask, or a binary model's sqrt(omega); H the covariate projector):
 
 The columns are never formed in float64: the products read the int8 codes where each block's device holds them. One launch
 per panel (``panel_step``) moves the residual by the previous panel's steps, forms this panel's c_P from the moved residual
-in the same pass, and its last block to finish runs the panel's members. A sweep is a chain, each member's update reading
-the members before it, so its time is that chain's latency, not the codes' bandwidth: whatever does not feed the next
-member is formed outside it, over a whole piece at once (``node_terms`` before, ``node_moments`` after). The models of a
-round are independent problems, each with its own residual, mask, sites, noise and prior, one warp each, so batching them
-changes no model's arithmetic: one model's sweep is the same to the bit whichever others share its launches.
+in the same pass, and one of its blocks per model runs the panel's members, a lattice node on each thread. A sweep is a
+chain, each member's update reading the members before it, so its time is that chain's latency, not the codes' bandwidth:
+whatever does not feed the next member is formed outside it, over a whole piece at once (``node_terms`` before,
+``node_moments`` after). The models of a round are independent problems, each with its own residual, mask, sites, noise
+and prior, so batching them changes no model's arithmetic: one model's sweep is the same to the bit whichever others share
+its launches.
 
 The panel Grams depend on neither the prior nor the noise, so each is formed once per fit (``PanelGrams``). Every
 quantity is float64 and the arithmetic is the host kernel's: the node terms with their overflow limits
@@ -38,8 +39,7 @@ from sv_pgs.gpu_guard import traced
 from sv_pgs.memory_broker import device_pool
 
 PANEL = 32
-"""Columns per panel: the CUDA warp width. Each lane holds one member's c_j and a share of the lattice nodes, whose sums
-reduce by shuffles, with no shared-memory barrier."""
+"""Columns per panel: the CUDA warp width. Each lane holds one member's c_j, and a member's reaches the others in a shuffle."""
 PIECE_COLUMNS = 3
 """Per member: its KL term, ||x_j||^2 v_j, and the KL term's pieces' sizes (the ELBO and its rounding bound)."""
 MOMENTS = ("mean", "variance", "shift", "third", "fourth")
@@ -81,82 +81,76 @@ extern "C" __global__ void node_terms(
     }
 }
 
-// exp(base + h^2 c / 2 - peak) over a lane's nodes in place of ``weight`` (the bases), the peak the warp's; returns the lane's sum.
-__device__ __forceinline__ double tilted_weights(const double h, const double* held, double* weight, const int node_count, double* peak_out)
-{
-    const int lane = threadIdx.x % PANEL;
-    double peak = __longlong_as_double(0xfff0000000000000ULL);  // -inf: NVRTC has no INFINITY
-    #pragma unroll
-    for (int slot = 0; slot < NODES_PER_LANE; ++slot) {
-        if (lane + PANEL * slot < node_count) {
-            weight[slot] += 0.5 * h * h * held[slot];
-            peak = fmax(peak, weight[slot]);
-        }
-    }
-    for (int offset = PANEL / 2; offset > 0; offset >>= 1) peak = fmax(peak, __shfl_xor_sync(FULL_MASK, peak, offset));
-    double total = 0.0;
-    #pragma unroll
-    for (int slot = 0; slot < NODES_PER_LANE; ++slot) {
-        if (lane + PANEL * slot < node_count) {
-            weight[slot] = exp(weight[slot] - peak);
-            total += weight[slot];
-        }
-    }
-    *peak_out = peak;
-    return total;
-}
+// One (member, model)'s nodes lie one a thread over a team: the TEAM_WARPS warps from the block's first.
+#define TEAM (PANEL * TEAM_WARPS)
 
-// A lane's nodes of one (member, model)'s terms.
-__device__ __forceinline__ void load_nodes(const double* __restrict__ terms, double* held, const int node_count)
+struct Sum { __device__ __forceinline__ double operator()(const double a, const double b) const { return a + b; } };
+struct Max { __device__ __forceinline__ double operator()(const double a, const double b) const { return fmax(a, b); } };
+
+// Each of ``values`` reduced over the team, the same bits on every thread: by shuffles within a warp, then over the warps in
+// order through ``slots`` (COUNT * TEAM_WARPS shared doubles, which no thread reads again after the team's next barrier).
+template <int COUNT, class Reduce>
+__device__ __forceinline__ void over_team(double (&values)[COUNT], double* slots, const Reduce reduce)
 {
+    for (int offset = PANEL / 2; offset > 0; offset >>= 1) {
+        #pragma unroll
+        for (int i = 0; i < COUNT; ++i) values[i] = reduce(values[i], __shfl_xor_sync(FULL_MASK, values[i], offset));
+    }
+    if (TEAM_WARPS == 1) return;
+    if (threadIdx.x % PANEL == 0)
+        for (int i = 0; i < COUNT; ++i) slots[i * TEAM_WARPS + threadIdx.x / PANEL] = values[i];
+    __syncthreads();
     #pragma unroll
-    for (int slot = 0; slot < NODES_PER_LANE; ++slot) {
-        const int node = threadIdx.x % PANEL + PANEL * slot;
-        held[slot] = node < node_count ? terms[node] : 0.0;
+    for (int i = 0; i < COUNT; ++i) {
+        values[i] = slots[i * TEAM_WARPS];
+        #pragma unroll
+        for (int warp = 1; warp < TEAM_WARPS; ++warp) values[i] = reduce(values[i], slots[i * TEAM_WARPS + warp]);
     }
 }
 
-// One model's panel on one warp, its members in order, c_j on lane j. Member arrays are [member][model], from the panel's
-// first member and this model; the node terms [member][model][node] likewise. Each member's operands are loaded while the
-// member before it runs, so the chain never waits on memory.
+// This thread's node's weight exp(base + h^2 c / 2 - peak), ``peak`` the largest exponent over the team (0 past the nodes).
+__device__ __forceinline__ double tilted_weight(const double h, const double conditional, const double base, const bool node, double* slots, double* peak)
+{
+    double largest[1] = {node ? base + 0.5 * h * h * conditional : __longlong_as_double(0xfff0000000000000ULL)};  // -inf: NVRTC has no INFINITY
+    const double exponent = largest[0];
+    over_team(largest, slots, Max());
+    *peak = largest[0];
+    return node ? exp(exponent - largest[0]) : 0.0;
+}
+
+// One model's panel on a team, its members in order, c_j on lane j of every warp. Member arrays are [member][model], from the
+// panel's first member and this model; the node terms [member][model][node] likewise. Each member's operands are loaded
+// while the member before it runs, so the chain never waits on memory.
 __device__ __forceinline__ void panel_chain(
     double c, const int width, const int models, const double noise, const double* __restrict__ gram, const int gram_lead,
     const double* __restrict__ conditional, const double* __restrict__ base, const int node_count,
-    const double* __restrict__ squares, double* mean, double* shift, double* steps)
+    const double* __restrict__ squares, double* mean, double* shift, double* steps, double (*slots)[2 * TEAM_WARPS])
 {
     const int lane = threadIdx.x % PANEL;
     const long long stride = (long long)models * node_count;
-    double next_held[NODES_PER_LANE], next_weight[NODES_PER_LANE], held[NODES_PER_LANE], weight[NODES_PER_LANE];
-    double next_square = 0.0, next_mean = 0.0, next_gram = 0.0;
+    const bool node = threadIdx.x < node_count;
+    const double inverse_noise = 1.0 / noise;
+    double next_conditional = 0.0, next_base = 0.0, next_square = 0.0, next_mean = 0.0, next_gram = 0.0;
     for (int member = -1; member < width; ++member) {
-        const double square = next_square, old_mean = next_mean, gram_entry = next_gram;
-        #pragma unroll
-        for (int slot = 0; slot < NODES_PER_LANE; ++slot) {
-            held[slot] = next_held[slot];
-            weight[slot] = next_weight[slot];
-        }
+        const double held = next_conditional, log_weight = next_base, square = next_square, old_mean = next_mean, gram_entry = next_gram;
         if (member + 1 < width) {
-            load_nodes(conditional + (member + 1) * stride, next_held, node_count);
-            load_nodes(base + (member + 1) * stride, next_weight, node_count);
+            if (node) {
+                next_conditional = conditional[(member + 1) * stride + threadIdx.x];
+                next_base = base[(member + 1) * stride + threadIdx.x];
+            }
             next_square = squares[(member + 1) * models];
             next_mean = mean[(member + 1) * models];
-            next_gram = lane < width ? gram[(long long)lane * gram_lead + member + 1] : 0.0;
+            if (lane < width) next_gram = gram[(long long)lane * gram_lead + member + 1];
         }
         if (member < 0) continue;
-        const double h = (__shfl_sync(FULL_MASK, c, member) + square * old_mean) / noise;
+        const double h = (__shfl_sync(FULL_MASK, c, member) + square * old_mean) * inverse_noise;
         double peak;
-        double total = tilted_weights(h, held, weight, node_count, &peak);
-        double first = 0.0;
-        #pragma unroll
-        for (int slot = 0; slot < NODES_PER_LANE; ++slot)
-            if (lane + PANEL * slot < node_count) first += weight[slot] * h * held[slot];
-        for (int offset = PANEL / 2; offset > 0; offset >>= 1) {
-            total += __shfl_xor_sync(FULL_MASK, total, offset);
-            first += __shfl_xor_sync(FULL_MASK, first, offset);
-        }
-        const double new_mean = first / total;
+        const double weight = tilted_weight(h, held, log_weight, node, slots[0], &peak);
+        double sums[2] = {weight, weight * held};
+        over_team(sums, slots[1], Sum());
+        const double new_mean = h * (sums[1] / sums[0]);
         const double step = new_mean - old_mean;
-        if (lane == 0) {
+        if (threadIdx.x == 0) {
             mean[member * models] = new_mean;
             shift[member * models] = h;
             steps[member] = step;
@@ -166,49 +160,35 @@ __device__ __forceinline__ void panel_chain(
     }
 }
 
-// Each (member, model)'s variance, third and fourth central moments and ELBO pieces from the shift and mean its chain left,
-// one warp each, for every member of a piece.
+// Each (member, model)'s variance, third and fourth central moments and ELBO pieces from the shift and mean its chain left, a
+// block each, for every member of a piece.
 extern "C" __global__ void node_moments(
     const double* __restrict__ conditional, const double* __restrict__ base, const double* __restrict__ squares, const double* __restrict__ noise,
-    const long long first, const int width, const int models, const int node_count,
-    const double* __restrict__ mean, const double* __restrict__ shift,
+    const long long first, const int models, const int node_count, const double* __restrict__ mean, const double* __restrict__ shift,
     double* __restrict__ variance, double* __restrict__ third, double* __restrict__ fourth, double* __restrict__ pieces)
 {
-    const int lane = threadIdx.x % PANEL;
-    const long long local = ((long long)blockIdx.x * blockDim.x + threadIdx.x) / PANEL;
-    if (local >= (long long)width * models) return;
-    const long long at = first * models + local;
-    double held[NODES_PER_LANE], weight[NODES_PER_LANE];
-    load_nodes(conditional + local * node_count, held, node_count);
-    load_nodes(base + local * node_count, weight, node_count);
+    __shared__ double slots[2][4 * TEAM_WARPS];
+    const bool node = threadIdx.x < node_count;
+    const long long at = first * models + blockIdx.x, own = (long long)blockIdx.x * node_count + threadIdx.x;
+    const double held = node ? conditional[own] : 0.0;
     const double h = shift[at], member_mean = mean[at];
     double peak;
-    double total = tilted_weights(h, held, weight, node_count, &peak);
-    for (int offset = PANEL / 2; offset > 0; offset >>= 1) total += __shfl_xor_sync(FULL_MASK, total, offset);
-    double second = 0.0, third_sum = 0.0, fourth_sum = 0.0;
-    #pragma unroll
-    for (int slot = 0; slot < NODES_PER_LANE; ++slot) {
-        if (lane + PANEL * slot < node_count) {
-            const double node_weight = weight[slot] / total;
-            const double distance = h * held[slot] - member_mean;
-            const double square = distance * distance;
-            second += node_weight * (held[slot] + square);
-            third_sum += node_weight * (square * distance + 3.0 * held[slot] * distance);
-            fourth_sum += node_weight * (square * square + 6.0 * held[slot] * square + 3.0 * held[slot] * held[slot]);
-        }
-    }
-    for (int offset = PANEL / 2; offset > 0; offset >>= 1) {
-        second += __shfl_xor_sync(FULL_MASK, second, offset);
-        third_sum += __shfl_xor_sync(FULL_MASK, third_sum, offset);
-        fourth_sum += __shfl_xor_sync(FULL_MASK, fourth_sum, offset);
-    }
-    if (lane) return;
+    const double weight = tilted_weight(h, held, node ? base[own] : 0.0, node, slots[0], &peak);
+    const double distance = h * held - member_mean;
+    const double square = distance * distance;
+    double sums[4] = {
+        weight, weight * (held + square), weight * (square * distance + 3.0 * held * distance),
+        weight * (square * square + 6.0 * held * square + 3.0 * held * held),
+    };
+    over_team(sums, slots[1], Sum());
+    if (threadIdx.x) return;
+    const double second = sums[1] / sums[0];
     variance[at] = second;
-    third[at] = third_sum;
-    fourth[at] = fourth_sum;
-    const double log_normalizer = peak + log(total);
+    third[at] = sums[2] / sums[0];
+    fourth[at] = sums[3] / sums[0];
+    const double log_normalizer = peak + log(sums[0]);
     const double pull = h * member_mean;
-    const double shrink = 0.5 * (squares[at] / noise[at % models]) * (member_mean * member_mean + second);
+    const double shrink = 0.5 * (squares[at] / noise[blockIdx.x % models]) * (member_mean * member_mean + second);
     pieces[3 * at] = pull - shrink - log_normalizer;
     pieces[3 * at + 1] = squares[at] * second;
     pieces[3 * at + 2] = fabs(pull) + shrink + fabs(log_normalizer);
@@ -220,8 +200,9 @@ extern "C" __global__ void given_panel(
     const double* __restrict__ conditional, const double* __restrict__ base, const int node_count, const double* __restrict__ squares,
     double* mean, double* shift, double* steps)
 {
-    const int lane = threadIdx.x;
-    panel_chain(lane < width ? projection[lane] : 0.0, width, 1, noise, gram, gram_lead, conditional, base, node_count, squares, mean, shift, steps);
+    __shared__ double slots[2][2 * TEAM_WARPS];
+    const int lane = threadIdx.x % PANEL;
+    panel_chain(lane < width ? projection[lane] : 0.0, width, 1, noise, gram, gram_lead, conditional, base, node_count, squares, mean, shift, steps, slots);
 }
 
 // One panel of every model's sweep, one sample per thread:
@@ -233,9 +214,10 @@ extern "C" __global__ void given_panel(
 //      added in order, with the sum of the weights beside them; each warp first copies the panel's codes at its
 //      samples to shared memory, one coalesced row per member, read there by every model (lane j reading member j's
 //      row from the codes themselves touches 32 rows at once, 32 sectors per load, again for each model);
-//   3. the block that takes the last ticket completes c_j = s_j (sum_i c_ji w_i - mu_j sum_i w_i) / sigma_j from
-//      every block's partial sums, and runs the panel's members (``panel_chain``, one warp per model), writing the
-//      steps and u = A s for the next launch.
+//   3. block m (and m + the blocks, where the models are more) waits until every block has arrived with its partial sums,
+//      ``arrived`` of them since the counter was zero, completes model m's c_j = s_j (sum_i c_ji w_i - mu_j sum_i w_i) /
+//      sigma_j and runs the panel's members (``panel_chain``), writing the steps and u = A s for the next launch. The
+//      waiting blocks are at most the models, and no block waits for one that waits, so every block gets its turn.
 // Members are positions in the device's layout: ``rows`` their code rows in the tile, ``signs`` their tie signs;
 // member arrays are [position][model] and sample arrays [model][sample].
 extern "C" __global__ void panel_step(
@@ -244,13 +226,13 @@ extern "C" __global__ void panel_step(
     const long long applied, const int applied_width, const long long projected, const int projected_width,
     const double* __restrict__ covariates, const int covariate_count, const double* __restrict__ masks,
     double* residuals, const int models, const int sample_count, double* steps, double* covariate_steps,
-    double* partials, double* partial_totals, unsigned int* counter,
+    double* partials, double* partial_totals, unsigned int* counter, const unsigned int arrived,
     const double* __restrict__ conditional, const double* __restrict__ base, const long long node_first, const int node_count,
     const double* __restrict__ squares, const double* __restrict__ noise, const double* __restrict__ grams,
     const double* __restrict__ couplings, const long long panel, double* mean, double* shift)
 {
     extern __shared__ double shared[];
-    __shared__ unsigned int ticket;
+    __shared__ double slots[2][2 * TEAM_WARPS];
     __shared__ long long applied_rows[PANEL];
     __shared__ long long projected_rows[PANEL];
     const int threads = blockDim.x;
@@ -338,27 +320,28 @@ extern "C" __global__ void panel_step(
     if (projected_width == 0) return;
     __threadfence();
     __syncthreads();
-    if (threadIdx.x == 0) ticket = atomicAdd(counter, 1u);
-    __syncthreads();
-    if (ticket != gridDim.x - 1) return;
-    if (threadIdx.x == 0) *counter = 0u;
-    for (int model = warp; model < models; model += warps) {
-        double total = 0.0;
-        for (int block = 0; block < (int)gridDim.x; ++block) total += __ldcg(partial_totals + (long long)model * gridDim.x + block);
-        double c = 0.0;
-        if (lane < projected_width) {
-            double product = 0.0;
-            for (int block = 0; block < (int)gridDim.x; ++block) product += __ldcg(partials + ((long long)model * gridDim.x + block) * PANEL + lane);
-            c = signs[projected + lane] * (product - code_means[projected_rows[lane]] * total) / code_scales[projected_rows[lane]];
+    if (threadIdx.x == 0) atomicAdd(counter, 1u);
+    if (threadIdx.x >= TEAM) return;
+    for (int model = blockIdx.x; model < models; model += gridDim.x) {
+        if (threadIdx.x == 0) while (atomicAdd(counter, 0u) != arrived) {}
+        __threadfence();
+        __syncthreads();
+        double product = 0.0, total = 0.0;
+        for (int block = 0; block < (int)gridDim.x; ++block) {
+            const long long from = (long long)model * gridDim.x + block;
+            product += __ldcg(partials + from * PANEL + lane);
+            total += __ldcg(partial_totals + from);
         }
+        double c = 0.0;
+        if (lane < projected_width) c = signs[projected + lane] * (product - code_means[projected_rows[lane]] * total) / code_scales[projected_rows[lane]];
         const double* coupling = couplings + (panel * models + model) * (long long)covariate_count * PANEL;
         const long long at = projected * models + model, terms = (node_first * models + model) * (long long)node_count;
         double* step_out = steps + (long long)model * PANEL;
         panel_chain(c, projected_width, models, noise[model], grams + (panel * models + model) * (long long)(PANEL * PANEL), PANEL,
-                    conditional + terms, base + terms, node_count, squares + at, mean + at, shift + at, step_out);
-        __syncwarp();
+                    conditional + terms, base + terms, node_count, squares + at, mean + at, shift + at, step_out, slots);
+        __syncthreads();
         // u = A s, the covariates' share of the panel's move, for the next launch
-        for (int covariate = lane; covariate < covariate_count; covariate += PANEL) {
+        for (int covariate = threadIdx.x; covariate < covariate_count; covariate += TEAM) {
             double moved = 0.0;
             for (int member = 0; member < projected_width; ++member) moved += coupling[(long long)covariate * PANEL + member] * step_out[member];
             covariate_steps[(long long)model * covariate_count + covariate] = moved;
@@ -369,16 +352,16 @@ extern "C" __global__ void panel_step(
 
 
 @functools.cache
-def _kernels(cupy: Any, lane_nodes: int) -> dict[str, Any]:
-    """The kernels, each compiled per device at its first use there; a lane holds ``lane_nodes`` nodes in registers."""
-    options = ("--std=c++11", f"-DPANEL={PANEL}", f"-DNODES_PER_LANE={lane_nodes}")
+def _kernels(cupy: Any, team_warps: int) -> dict[str, Any]:
+    """The kernels for a team of ``team_warps`` warps, each compiled per device at its first use there."""
+    options = ("--std=c++11", f"-DPANEL={PANEL}", f"-DTEAM_WARPS={team_warps}")
     return {name: cupy.RawKernel(_SOURCE, name, options=options) for name in ("node_terms", "panel_step", "node_moments", "given_panel")}
 
 
 def _block_threads(kernel: Any) -> int:
     """The most threads a block of ``kernel`` takes on the current device (its registers per thread against the
-    multiprocessor's file: an H100 refused 1,024 for the panel step), in whole warps."""
-    return max(PANEL, min(MAX_THREADS, int(kernel.max_threads_per_block)) // PANEL * PANEL)
+    multiprocessor's file), in whole warps."""
+    return min(MAX_THREADS, int(kernel.max_threads_per_block)) // PANEL * PANEL
 
 
 def _panel_step_shared_bytes(threads: int) -> int:
@@ -390,23 +373,27 @@ def _panel_step_shared_bytes(threads: int) -> int:
 
 
 class CudaPanelKernels:
-    """The sweep's kernels (``_SOURCE``) on the current CUDA device, for a lattice of ``node_count`` nodes."""
+    """The sweep's kernels (``_SOURCE``) on the current CUDA device, for a lattice of ``node_count`` nodes, one a thread."""
 
     def __init__(self, cupy: Any, node_count: int) -> None:
         self.cupy = cupy
-        self._kernels = _kernels(cupy, -(-int(node_count) // PANEL))
+        warps = -(-int(node_count) // PANEL)
+        self._team = warps * PANEL
+        self._kernels = _kernels(cupy, warps)
 
     def threads(self, sample_count: int) -> int:
         """A panel step's block: a share of the samples per multiprocessor (one block on each, every one busy, and as
-        few partial sums for the chain to add as the device allows), in whole warps, within the kernel's own limit
-        and the shared memory a block of it may take (48 KB less its static arrays unless raised: 1,024 threads would
-        need 50 KB). It depends on the samples alone, so a model's partial sums are over the same blocks of samples
-        whichever models share its launches."""
+        few partial sums for the chain to add as the device allows), in whole warps, at least a chain's team, within the
+        kernel's own limit and the shared memory a block of it may take (48 KB less its static arrays unless raised:
+        1,024 threads would need 50 KB). It depends on the samples and the nodes alone, so a model's partial sums are over
+        the same blocks of samples whichever models share its launches."""
         step = self._kernels["panel_step"]
         share = -(-int(sample_count) // int(self.cupy.cuda.Device().attributes["MultiProcessorCount"]))
-        threads = min(_block_threads(step), max(PANEL, -(-share // PANEL) * PANEL))
+        threads = min(_block_threads(step), max(self._team, -(-share // PANEL) * PANEL))
         while threads > PANEL and _panel_step_shared_bytes(threads) > int(step.max_dynamic_shared_size_bytes):
             threads -= PANEL
+        if threads < self._team:
+            raise ValueError(f"a lattice's {self._team} threads do not fit this device's blocks of {threads}")
         return threads
 
     def node_terms(self, arguments: tuple, total: int) -> None:
@@ -422,13 +409,11 @@ class CudaPanelKernels:
         self._kernels["panel_step"]((blocks,), (threads,), arguments, shared_mem=_panel_step_shared_bytes(threads))
 
     def node_moments(self, arguments: tuple, total: int) -> None:
-        """``total`` (member, model) moments, one a warp."""
-        kernel = self._kernels["node_moments"]
-        threads = _block_threads(kernel)
-        kernel((-(-int(total) * PANEL // threads),), (threads,), arguments)
+        """``total`` (member, model) moments, one a block."""
+        self._kernels["node_moments"]((int(total),), (self._team,), arguments)
 
     def given_panel(self, arguments: tuple) -> None:
-        self._kernels["given_panel"]((1,), (PANEL,), arguments)
+        self._kernels["given_panel"]((1,), (self._team,), arguments)
 
 
 class PanelGrams:
@@ -639,6 +624,8 @@ class PanelSweeps:
         for device, held in zip(layout.devices, self._held):
             with _cupy_device_context(xp, device.device_id):
                 held["noise"] = xp.asarray(np.ascontiguousarray(noise))
+                held["counter"].fill(0)
+        arrived = [0] * len(self._held)
         for block, (start, _stop, tile, device_id) in zip(layout.blocks, tiles, strict=True):
             device, held = layout.devices[block.device], self._held[block.device]
             if int(device_id) != device.device_id or int(start) != block.start:
@@ -651,7 +638,7 @@ class PanelSweeps:
                 fixed = (codes, np.int64(codes.shape[1]), xp.ascontiguousarray(tile.means), xp.ascontiguousarray(tile.scales), device.rows, device.signs)
                 moving = (
                     device.covariates_t, np.int32(covariates), held["masks"], residual, np.int32(models), np.int32(samples),
-                    held["steps"], held["covariate_steps"], held["partials"], held["partial_totals"], held["counter"], held["conditional"], held["base"],
+                    held["steps"], held["covariate_steps"], held["partials"], held["partial_totals"], held["counter"],
                 )
                 applied, applied_width = 0, 0
                 for first, last in block.pieces:
@@ -670,30 +657,31 @@ class PanelSweeps:
                         parts.append(self._grams.get((*key, np.ascontiguousarray(piece, dtype=np.int64).tobytes()), build, pool=pool))
                     piece_grams, piece_couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*parts))
                     del parts
-                    span = (np.int64(offset), np.int32(width), np.int32(models), np.int32(nodes))
                     kernels.node_terms(
-                        (held["log_scale"], held["squares"], device.classes, held["log_density"], held["grid"], held["noise"], *span, np.int32(class_count),
-                         held["conditional"], held["base"]),
+                        (held["log_scale"], held["squares"], device.classes, held["log_density"], held["grid"], held["noise"], np.int64(offset), np.int32(width),
+                         np.int32(models), np.int32(nodes), np.int32(class_count), held["conditional"], held["base"]),
                         width * models * nodes,
                     )
                     chain = (np.int32(nodes), held["squares"], held["noise"], piece_grams, piece_couplings)
                     for panel_first in range(0, width, PANEL):
                         projected, projected_width = offset + panel_first, min(PANEL, width - panel_first)
+                        arrived[block.device] += held["blocks"]
                         kernels.panel_step(held["blocks"], held["threads"], (
                             *fixed, np.int64(applied), np.int32(applied_width), np.int64(projected), np.int32(projected_width), *moving,
-                            np.int64(panel_first), *chain, np.int64(panel_first // PANEL), held["mean"], held["shift"],
+                            np.uint32(arrived[block.device]), held["conditional"], held["base"], np.int64(panel_first), *chain,
+                            np.int64(panel_first // PANEL), held["mean"], held["shift"],
                         ))
                         applied, applied_width = projected, projected_width
                     kernels.node_moments(
-                        (held["conditional"], held["base"], held["squares"], held["noise"], *span, held["mean"], held["shift"], held["variance"],
-                         held["third"], held["fourth"], held["pieces"]),
+                        (held["conditional"], held["base"], held["squares"], held["noise"], np.int64(offset), np.int32(models), np.int32(nodes),
+                         held["mean"], held["shift"], held["variance"], held["third"], held["fourth"], held["pieces"]),
                         width * models,
                     )
                 if applied_width:
                     # The block's last panel's move: no panel follows on these codes (the next block's first launch projects).
                     kernels.panel_step(held["blocks"], held["threads"], (
-                        *fixed, np.int64(applied), np.int32(applied_width), np.int64(0), np.int32(0), *moving, np.int64(0), *chain, np.int64(0),
-                        held["mean"], held["shift"],
+                        *fixed, np.int64(applied), np.int32(applied_width), np.int64(0), np.int32(0), *moving, np.uint32(0), held["conditional"],
+                        held["base"], np.int64(0), *chain, np.int64(0), held["mean"], held["shift"],
                     ))
         totals = np.zeros((models, PIECE_COLUMNS))
         for device, held in zip(layout.devices, self._held):

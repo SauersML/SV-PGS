@@ -34,7 +34,7 @@ class HostPanelKernels:
 
     def panel_step(self, blocks: int, threads: int, arguments: tuple) -> None:
         (codes, _stride, code_means, code_scales, rows, signs, applied, applied_width, projected, projected_width, covariates, covariate_count,
-         masks, residuals, models, count, steps, covariate_steps, partials, partial_totals, _counter, conditional, base, node_first, _nodes, squares,
+         masks, residuals, models, count, steps, covariate_steps, partials, partial_totals, _counter, _arrived, conditional, base, node_first, _nodes, squares,
          noise, grams, couplings, panel, mean, shift) = arguments
         if applied_width:
             members = slice(int(applied), int(applied + applied_width))
@@ -70,8 +70,8 @@ class HostPanelKernels:
             covariate_steps[model] = couplings[int(panel), model, :, :projected_width] @ steps[model, :projected_width]
 
     def node_moments(self, arguments: tuple, total: int) -> None:
-        conditional, base, squares, noise, first, width, models, _nodes, mean, shift, variance, third, fourth, pieces = arguments
-        for member in range(width):
+        conditional, base, squares, noise, first, models, _nodes, mean, shift, variance, third, fourth, pieces = arguments
+        for member in range(total // int(models)):
             for model in range(models):
                 at = int(first) + member, model
                 held, h = conditional[member, model], shift[at]

@@ -529,10 +529,9 @@ class GramBand:
             pieces = cupy.empty((count, PIECE_COLUMNS))
             moved = cupy.zeros(own.stop - own.start)
             conditional, base = cupy.empty((count, int(node_count))), cupy.empty((count, int(node_count)))
-            span = (np.int64(0), np.int32(count), np.int32(1), node_count)
             kernels.node_terms(
-                (cupy.asarray(scales[members]), member_squares, cupy.asarray(class_index[members]), log_density_device, grid_device, noise_device, *span,
-                 class_count, conditional, base),
+                (cupy.asarray(scales[members]), member_squares, cupy.asarray(class_index[members]), log_density_device, grid_device, noise_device,
+                 np.int64(0), np.int32(count), np.int32(1), node_count, class_count, conditional, base),
                 count * int(node_count),
             )
             for first in range(0, members.shape[0], PANEL):
@@ -553,7 +552,9 @@ class GramBand:
                 cupyx.scatter_add(moved, rows, signed_step)
                 del gram_rows
             kernels.node_moments(
-                (conditional, base, member_squares, noise_device, *span, state[0], state[2], state[1], state[3], state[4], pieces), count,
+                (conditional, base, member_squares, noise_device, np.int64(0), np.int32(1), node_count, state[0], state[2], state[1], state[3], state[4],
+                 pieces),
+                count,
             )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = cupy.asnumpy(piece)
