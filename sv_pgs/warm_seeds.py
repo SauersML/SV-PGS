@@ -227,7 +227,7 @@ def seeds_from_model(
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
+    # nothing of its fit ended unresolved, its mode search included (``FitCertificate.budget_unresolved``), and
     # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
     # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
     counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
