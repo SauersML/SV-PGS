@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
-import types
 
 import numpy as np
 import pytest
@@ -291,7 +290,6 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
 
     kernels, checked, errors_of = _Faulty(fault, size), [], PanelSweeps._shift_errors
     monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: self._panel_sweeps(requests, kernels))
-    monkeypatch.setattr(_FullDataMeanField, "_sweep", lambda self, model, prior: self._panel_sweeps({model: prior}, kernels)[model])
     monkeypatch.setattr(PanelSweeps, "_shift_errors", lambda self, *state: checked.append(state[-1].shape[0]) or errors_of(self, *state))
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
@@ -381,7 +379,7 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypa
     """On the batched route (its numpy reference), the group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
     whose second call adds the cold solves under the carried ones' pass budgets, is the one-at-a-time call's."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, _GramMeanField
+    from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
     kernels = HostPanelKernels(2 * PANEL)
@@ -389,16 +387,12 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypa
     def batched_sweeps(self, requests):
         return self._panel_sweeps(requests, kernels)
 
-    def one_sweep(self, model, hyperparameters):
-        return self._panel_sweeps({model: hyperparameters}, kernels)[model]
-
     monkeypatch.setattr(_FullDataMeanField, "_sweeps", batched_sweeps)
-    monkeypatch.setattr(_FullDataMeanField, "_sweep", one_sweep)
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     together, apart = oracle_of([0, 1]), oracle_of([0, 1])
     assert together._solve_models([0, 1], list(starts), [None, None]) == [None, None]
     for model in range(2):
-        apart._solve_model(model, starts[model])
+        assert apart._solve_models([model], starts, [None]) == [None]
 
     def same(left, right):
         for name in MOMENTS:
@@ -414,7 +408,8 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypa
 
     # Whole calls: the second, at moved hyperparameters, solves from the carried state and from the start.
     together, apart = oracle_of([0, 1]), oracle_of([0, 1])
-    apart._solve_models = types.MethodType(_GramMeanField._solve_models, apart)
+    solve = apart._solve_models
+    apart._solve_models = lambda models, prior, budgets: [solve([model], prior, [budget])[0] for model, budget in zip(models, budgets)]
     moved = [MixtureHyperparameters(coefficients=start.coefficients * 0.9, log_smoothing=start.log_smoothing.copy()) for start in starts]
     for hyperparameters in (list(starts), moved):
         points = together(hyperparameters), apart(hyperparameters)

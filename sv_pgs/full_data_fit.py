@@ -2168,8 +2168,7 @@ class _FullDataMeanField:
     # the sweeps
 
     def _sweep(self, model: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
-        if self.gaussian.array_module is not np:
-            return self._panel_sweeps({model: hyperparameters})[model]
+        """One sweep of ``model`` on the host: (divergence, weighted variance, residual square, sizes)."""
         prior = self.prior
         log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
         scales = log_scale(prior, hyperparameters.coefficients)
@@ -2308,42 +2307,15 @@ class _FullDataMeanField:
         floor = noise_floor(self.member_squares[:, model], smallest, float(self.residual_dimension[model]), float(self.noise[model]))
         return SweepBudget(ceiling=elbo_ceiling(float(self.residual_dimension[model]), floor), tolerance=0.5 / self.draw_count)
 
-    def _solve_model(self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None = None) -> None:
-        """Sweeps at the current noise, the noise moving to its stationary value between them, until the sweeps'
-        measured remainder (the geometric extrapolation of the last two gains) plus the noise's
-        pending gain is within the tolerance, or the solve's derived work budget (``SweepBudget``) is spent, which
-        raises ``FloatingPointError`` (the trial is refused, counted in ``unresolved``, and never reported solved).
-        ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent."""
-        solve = self._solve_steps(model, hyperparameters, pass_budget)
-        swept = None
-        try:
-            while True:
-                solve.send(swept)
-                swept = self._sweep(model, hyperparameters)
-        except StopIteration:
-            return
-        finally:
-            self._fetch_moments()
-
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
     ) -> list[BaseException | None]:
-        """``_solve_model`` for each of ``models`` (their pass budgets in ``budgets``, in the same order; ``hyperparameters``
-        every model's), side by side: at each round every solve still running asks for its next sweep, and the round's
-        sweeps run as one (``_sweeps``: on a device, one pass over the store for all of them, the AoU groups' three
-        models in each launch). A solve reads and moves only its model's columns, residual, sites and noise, and its pass
-        budget counts its model's passes, so each model reaches the state it reaches alone, in as many sweeps; one model's
-        solve is ``_solve_model`` itself. Returns each model's outcome: None where it ended solved, else what it raised
-        (``_PassBudget``, or a refusal's FloatingPointError or ZeroDivisionError). A device's residuals are checked
-        (``_check_residuals``)."""
-        if len(models) == 1:
-            outcome: BaseException | None = None
-            try:
-                self._solve_model(models[0], hyperparameters[models[0]], pass_budget=budgets[0])
-            except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
-                outcome = error
-            self._check_residuals(models)
-            return [outcome]
+        """The solve (``_solve_steps``) of each of ``models`` (their pass budgets in ``budgets``, in the same order;
+        ``hyperparameters`` every model's), side by side: at each round every solve still running asks for its next sweep,
+        and the round's sweeps run as one (``_sweeps``). A solve reads and moves only its model's columns, residual, sites
+        and noise, and its pass budget counts its model's passes, so each model reaches the state it reaches alone, in as
+        many sweeps. Returns each model's outcome: None where it ended solved, else what it raised (``_PassBudget``, or a
+        refusal's FloatingPointError or ZeroDivisionError). A device's residuals are checked (``_check_residuals``)."""
         outcomes: dict[int, BaseException | None] = {}
         solves = {model: self._solve_steps(model, hyperparameters[model], budget) for model, budget in zip(models, budgets)}
         swept: dict[int, Any] = {model: None for model in models}
@@ -2373,9 +2345,14 @@ class _FullDataMeanField:
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
     ) -> Generator[None, tuple[float, float, float, float], None]:
-        """``_solve_model``'s solve as a generator: it yields where it needs its model's next sweep at the current noise
-        and is sent the sweep's (divergence, weighted variance, residual square, sizes), so that one round's sweeps of
-        several models can run as one (``_solve_models``)."""
+        """One model's solve: sweeps at the current noise, the noise moving to its stationary value between them, until the
+        sweeps' measured remainder (the geometric extrapolation of the last two gains) plus the noise's pending gain is
+        within the tolerance, or the solve's derived work budget (``SweepBudget``) is spent, which raises
+        ``FloatingPointError`` (the trial is refused, counted in ``unresolved``, and never reported solved).
+        ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
+
+        A generator: it yields where it needs its model's next sweep and is sent the sweep's (divergence, weighted
+        variance, residual square, sizes), so that one round's sweeps of several models can run as one."""
         tolerance = 0.5 / self.draw_count
         elbo: float | None = None
         gain: float | None = None
@@ -2920,6 +2897,10 @@ class _GramMeanField(_FullDataMeanField):
         # rounding enters the ELBO's bound with the KL pieces' (``_elbo``'s count of summands covers its sums).
         return result.divergence, result.weighted_variance, residual_square, result.sizes + size / (2.0 * noise)
 
+    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
+        """The band's own sweep (``_sweep``), on a device too."""
+        return {model: self._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
+
     def _solve_models(
         self, models: Sequence[int], hyperparameters: Sequence[MixtureHyperparameters], budgets: Sequence[int | None],
     ) -> list[BaseException | None]:
@@ -2928,14 +2909,20 @@ class _GramMeanField(_FullDataMeanField):
         outcomes: list[BaseException | None] = []
         for model, pass_budget in zip(models, budgets):
             try:
-                self._solve_model(model, hyperparameters[model], pass_budget)
+                self._solve_model(model, hyperparameters, pass_budget)
             except (_PassBudget, FloatingPointError, ZeroDivisionError) as error:
                 outcomes.append(error)
                 continue
             outcomes.append(None)
         return outcomes
 
-    def _solve_model(self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None = None) -> None:
+    def _solve_round(self, model: int, hyperparameters: Sequence[MixtureHyperparameters], pass_budget: int | None) -> None:
+        """One round's sweeps to their fixed point at the far field held; what stopped them short of it is raised."""
+        (outcome,) = super()._solve_models([model], hyperparameters, [pass_budget])
+        if outcome is not None:
+            raise outcome
+
+    def _solve_model(self, model: int, hyperparameters: Sequence[MixtureHyperparameters], pass_budget: int | None) -> None:
         tolerance = 0.5 / self.draw_count
         fields, residual_square = self._exact_fields(model)
         pending: float | None = None
@@ -2978,7 +2965,7 @@ class _GramMeanField(_FullDataMeanField):
                     self._restore_state(start, model)
                     self._proximal[model] = (proximal, start_grouped)
                     try:
-                        super()._solve_model(model, hyperparameters, pass_budget)
+                        self._solve_round(model, hyperparameters, pass_budget)
                     finally:
                         self._proximal[model] = (0.0, None)
                     fields, residual_square = self._exact_fields(model)
@@ -3000,7 +2987,7 @@ class _GramMeanField(_FullDataMeanField):
                     break
                 start, start_fields, start_grouped = self._state(model), fields, grouped
             self._far[:, model], self._far_reference[:, model] = far, grouped
-            super()._solve_model(model, hyperparameters, pass_budget)
+            self._solve_round(model, hyperparameters, pass_budget)
             self.refinements += 1
             fields, residual_square = self._exact_fields(model)
             rounds += 1
