@@ -801,7 +801,7 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
 
     # A changed phenotype set re-runs the steps that read it and keeps the store.
     fewer = WorkspaceConfig.from_mapping({**synthetic.raw, "traits": []})
-    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
+    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET, refit=True)
     assert _completed_at(run, "store") == finished["store"] and _completed_at(run, "samples") == finished["samples"]
     assert json.loads((run / "cohort" / "cohort.json").read_text())["trait_names"] == ["atrial_fibrillation"]
     assert any(path.name.startswith("phenotypes.superseded-") for path in run.iterdir())
@@ -2731,7 +2731,7 @@ def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_
     assert {"store", "cohort", "measurement"} <= set(reused)
     before = {step: _completed_at(run, step) for step in reused}
     recorder = _Recorder()
-    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET)
+    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET, refit=True)
     assert {step: _completed_at(run, step) for step in reused} == before and recorder.fit_calls
 
 

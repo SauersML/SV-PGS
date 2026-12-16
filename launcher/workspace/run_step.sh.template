@@ -245,7 +245,7 @@ progressor=$!
 # not started.
 drive() {
   [ -z "$stuck" ] || return 3
-  "$RUN/venv/bin/sv-pgs" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${refit[@]+"${refit[@]}"} ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} "$@" \
+  "$RUN/venv/bin/sv-pgs" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} ${refit[@]+"${refit[@]}"} "$@" \
     2> >(tee -a "$RUN/driver.log" >&2) &
   driver=$!
   # The pusher gave up between the check above and here: the trap saw no driver to stop.
