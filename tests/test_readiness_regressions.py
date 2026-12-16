@@ -8,7 +8,7 @@ import pytest
 from all_of_us.effects import variant_effects
 from all_of_us.run import genotype_file_fingerprint
 from sv_pgs.content_identity import file_digest
-from sv_pgs.draw_laws import DenseDraws
+from tests.oracles import normal_law
 
 
 
@@ -26,13 +26,10 @@ def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restor
 
 
 def test_effect_uncertainty_is_centered_on_the_known_mean():
-    draws = np.random.default_rng(1).normal(1, .01, (1, 64))
     model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]),
-                            coefficients=np.array([1.]), posterior_draws=DenseDraws(draws))
+                            coefficients=np.array([1.]), posterior_draws=normal_law(np.array([1.02]), np.array([.01]), 64))
     effects = variant_effects(model, np.array([127]), 1 << 20)
-    expected = np.sqrt(np.mean((draws - 1) ** 2))
-    assert expected > 0
-    np.testing.assert_allclose(effects.standard_deviation, [expected])
+    np.testing.assert_allclose(effects.standard_deviation, [np.hypot(.01, .02)])
 
 
 def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles():
@@ -118,11 +115,3 @@ def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     variance, positive = law.marginal_summary(0, 1, center)
     np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
     np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
-
-
-def test_exact_zero_draws_are_neither_positive_nor_negative_effects():
-    model = SimpleNamespace(store_rows=np.array([0]), signed_scales=np.array([127.]), coefficients=np.array([0.]),
-                            posterior_draws=DenseDraws(np.array([[0., 0., -1., 1.]])))
-    effects = variant_effects(model, np.array([127]), 1 << 20)
-    assert effects.probability_positive[0] == .25
-    assert effects.probability_negative[0] == .25

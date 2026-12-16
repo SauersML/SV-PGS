@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 from scipy.linalg import solve_triangular
 
 from sv_pgs.code_products import DIGIT_BITS
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, _host, sequential_map_reduce
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
@@ -190,6 +191,16 @@ def quadrature_majorant_ratio(
             log_strip = log_density[class_position] - 0.25 * np.log1p(ratio * ratio) + 0.5 * shift_square * variance * ratio / (1.0 + ratio * ratio)
             total += float(np.sum(np.exp(np.maximum(_log_sum_exp(log_strip, axis=1) - _log_sum_exp(log_real, axis=1), 0.0))))
     return total
+
+
+def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> ProductMixtureDraws:
+    """A model's draw law where each member's effect is normal with this ``mean`` and standard ``deviation``: one
+    component, whose lattice is the one node at which the prior alone has that variance."""
+    members = mean.shape[0]
+    return ProductMixtureDraws(
+        class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
+        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones(1), key=(1, 2), draw_count=draw_count,
+    )
 
 
 def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:

@@ -43,6 +43,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
@@ -272,7 +273,10 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         signed_means=np.zeros(0),
         signed_scales=np.zeros(0),
         coefficients=np.zeros(0),
-        posterior_draws=np.zeros((0, draw_count)),
+        posterior_draws=ProductMixtureDraws(
+            class_index=np.zeros(0, dtype=np.int64), log_scale=np.zeros(0), log_density=np.zeros((0, 1)), log_variance_grid=np.zeros(1),
+            shift=np.zeros((1, 0)), omega=np.zeros((1, 0)), weights=np.ones(1), key=(0, 0), draw_count=draw_count,
+        ),
         alpha=covariate_fit.alpha,
         trait_type=TraitType.QUANTITATIVE,
         predictive_intercept_shift=0.0,

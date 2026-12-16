@@ -295,14 +295,14 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
 
 def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
     """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
-    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    sites (``sites``); the log says why another starts no fit."""
     found: dict[str, Mapping[str, Any]] = {}
     for pattern in patterns:
         for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
             try:
                 metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                    raise ValueError("another store's sites, or no mean-field model")
+                if metadata["provenance"]["sites_digest"] != sites:
+                    raise ValueError("another store's sites")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
                 continue

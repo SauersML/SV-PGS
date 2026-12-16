@@ -87,7 +87,7 @@ from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
-from tests.oracles import fit_at_exponent
+from tests.oracles import fit_at_exponent, normal_law
 from tests.test_store_converter import recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
@@ -524,7 +524,7 @@ class _Recorder:
             coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
             standardized = (signed[active] - means[active, None]) / scales[active, None]
             effects = standardized @ (target - design @ coefficients) / rows.sum() / len(active)
-            draws = effects[:, None] + np.random.default_rng(model).normal(0.0, 1e-3, (len(active), 4))
+            draws = normal_law(effects, np.full(len(active), 1e-3), 4)
             alpha = np.zeros(1 + covariates.shape[1])
             if trait_type != TraitType.BINARY:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
