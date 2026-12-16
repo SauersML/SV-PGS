@@ -115,7 +115,7 @@ from sv_pgs.cohort import (
     read_predicted_ancestry,
     resolve_cohort_rows,
 )
-from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
+from sv_pgs.artifact import NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
@@ -3540,7 +3540,7 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                 raise ValueError(f"model record {record_path} names different models from its directory.")
             # The artifact is the source of the verdict.
             # Refresh it in cohort order so a swapped record cannot quarantine the wrong trait or certify a bad fit.
-            record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
+            record.update(models=list(fitted.model_names), acceptance=acceptance(fitted.certificate, fitted.refusals),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
             record.update(_endings(fitted), fit_key=key)
@@ -3554,7 +3554,7 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
 def _endings(fitted: Any) -> dict[str, list[Any]]:
     """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
     criterion, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "open_stages", "penalty_weights", "never_tried")}
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
 def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
@@ -3698,7 +3698,7 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
         "arms": {
             arm: {
                 "models": sum(len(record["models"]) for record in by_trait.values()),
-                "outer_criterion_met": sum(sum(record[CERTIFICATE_STATUS]) for record in by_trait.values()),
+                "outer_criterion_met": sum(sum(record["outer_criterion_met"]) for record in by_trait.values()),
                 "refusals": sum(len(record["refusals"]) for record in by_trait.values()),
                 "uncertified": [trait_name for trait_name, record in by_trait.items() if not record["acceptance"]["accepted"]],
             }
@@ -3811,7 +3811,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                             "refusals": [str(refusal) for refusal in fitted.refusals],
                             # model_acceptance's verdict, recorded when the fit ends so the summary names an uncertified
                             # trait at once and the score step leaves out an unscorable one before reading the store.
-                            "acceptance": acceptance(fitted),
+                            "acceptance": acceptance(fitted.certificate, fitted.refusals),
                         },
                     )
                 _remove_own(work, directory)

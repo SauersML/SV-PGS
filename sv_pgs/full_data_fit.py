@@ -261,8 +261,8 @@ class FitCertificate:
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming. None where a route does not record it.
-    outer_criterion_met: BoolArray | None = None
+    # has to know that rule to avoid overclaiming.
+    outer_criterion_met: BoolArray
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
@@ -272,28 +272,26 @@ class FitCertificate:
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
     # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
     # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
-    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``: a model
-    # saved without this term settled under the earlier first-quiet-order rule, which is no settled search now);
-    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``). None where a route
-    # does not record them, which an artifact refuses.
-    restored_best: BoolArray | None = None
-    budget_unresolved: I64Array | None = None
-    mixture_components: I64Array | None = None
-    mixture_settled: BoolArray | None = None
-    state_digest: np.ndarray | None = None
+    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``);
+    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
+    restored_best: BoolArray
+    budget_unresolved: I64Array
+    mixture_components: I64Array
+    mixture_settled: BoolArray
+    state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
     # nats, a stage ended below an earlier place of its own, 0 where none did.
-    open_stages: I64Array | None = None
-    penalty_weights: I64Array | None = None
-    never_tried: I64Array | None = None
-    refused_releases: I64Array | None = None
-    fell: F64Array | None = None
+    open_stages: I64Array
+    penalty_weights: I64Array
+    never_tried: I64Array
+    refused_releases: I64Array
+    fell: F64Array
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
-    far_field: F64Array | None = None
+    far_field: F64Array
 
 
 @dataclass(frozen=True)

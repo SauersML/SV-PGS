@@ -30,7 +30,6 @@ import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -444,8 +443,7 @@ def _quarantine_codes(fit: _ModelFit) -> list[str]:
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    decision = acceptance(SimpleNamespace(certificate=terms, refusals=certificate.refusals, model_names=("model",), scoring=(fit.scoring,)))
-    return [issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
 
 
 def stage2_source(
@@ -855,7 +853,7 @@ def _fit_group(
                 )
             else:
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
-        elif continuation and all(entry.components is not None and entry.component_noises is not None for entry in starting):
+        elif continuation:
             # The seeds' mode mixtures start this fit's (``full_data_fit.MixtureStart``), a shorter one padded with its first.
             counts = np.array([entry.components.shape[0] for entry in starting], dtype=np.int64)
             continuation["mixture_start"] = MixtureStart(

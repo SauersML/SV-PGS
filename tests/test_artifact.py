@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from sv_pgs.artifact import (
-    CERTIFICATE_STATUS,
     MODEL_FORMAT,
     FittedModel,
     NonFinitePredictions,
@@ -38,8 +37,7 @@ from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
-from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.model_acceptance import ENDING_TERMS
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
@@ -90,11 +88,11 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             MixtureHyperparameters(coefficients=generator.normal(size=9), log_smoothing=generator.normal(size=3)) for _model in range(2)
         ),
         certificate={
+            **{name: np.zeros(2) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)},
             "remaining_gain": np.array([0.01, 0.02]),
             "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
             "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
@@ -168,28 +166,20 @@ def test_a_product_mixture_law_is_saved_as_its_parameters_and_draws_the_same_num
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
     """I12: the leading dimension alone let an empty mapping, a mapping without the fit's status, and an object array
-    all pass. The status term is the one ``full_data_fit.FitCertificate`` records for every route."""
+    all pass."""
     model = _model(np.random.default_rng(9), store_root)
-    assert CERTIFICATE_STATUS in {field.name for field in dataclasses.fields(FitCertificate)}
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        replace(model, certificate={})
-    for missing in (CERTIFICATE_STATUS, *ENDING_TERMS):
-        with pytest.raises(ValueError, match=missing):
-            replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing})
+    for missing in ("outer_criterion_met", *ENDING_TERMS):
+        with pytest.raises(KeyError, match=missing):
+            save_model(tmp_path / "model", replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing}))
+    with pytest.raises(KeyError, match="outer_criterion_met"):
+        save_model(tmp_path / "model", replace(model, certificate={}))
+    assert not (tmp_path / "model").exists()
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
     padded = replace(model, certificate=model.certificate | {"stationarity_steps": np.array([[0.5, np.nan], [0.25, 0.125]])})
     save_model(tmp_path / "model", padded)
     assert np.isnan(load_model(tmp_path / "model").certificate["stationarity_steps"][0, 1])
-
-
-def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_record() -> None:
-    """I12: ``certified`` defaulted to None and reached ``int(None)``; a term a route leaves unrecorded is now named."""
-    certificate = _certificate(2, np.random.default_rng(11))
-    assert certificate_parts(certificate, 2).terms[CERTIFICATE_STATUS].shape == (2,)
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        certificate_parts(replace(certificate, **{CERTIFICATE_STATUS: None}), 2)
 
 
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
@@ -204,9 +194,9 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
     metadata_path = tmp_path / "model" / "model.json"
     metadata = json.loads(metadata_path.read_text())
-    metadata["format"] = "svpgs-model v0"
+    metadata["format"] = "svpgs-model v3"
     metadata_path.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError, match="is not a"):
+    with pytest.raises(InputError, match="fit it again with this version"):
         load_model(tmp_path / "model")
     metadata["format"] = MODEL_FORMAT
     metadata["arrays"] = metadata["arrays"][1:]
