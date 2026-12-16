@@ -13,17 +13,15 @@ import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.test_dosage_store import _two_half_dosage, _write_store
-from tests.test_full_data_fit import _BLOCK_CAP, _TRAINING, _store
-from tests.test_full_data_fit import _budget as _fit_budget
-from tests.test_stage2_wiring import _budget as _wiring_budget
+from tests.budgets import cpu_budget, cuda_budget, pin_route
+from tests.test_dosage_store import _two_half_dosage
+from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
 
 cupy = _try_import_cupy()
@@ -145,17 +143,17 @@ def test_a_tile_the_codes_cannot_take_turns_them_off_and_never_fails_stage0(caps
 def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_codes(tmp_path: Path) -> None:
     """Stage 0 read through ``CodeTee`` is Stage 0 read from the store (its statistics and LD Grams bit for bit), and
     the codes then hold every candidate's codes on the training samples, gapped candidates included."""
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = np.arange(0, _TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(0, TRAINING, dtype=np.int64)
+    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
     # Gapped candidates: every seventh record left out.
     candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
     codes = TrainingCodes(candidates, training)
     tee = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "tee",
     )
     plain = compute_genotype_statistics(
-        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
+        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "plain",
     )
     for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
         np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
@@ -173,7 +171,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
 def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
     """On the host every read's tiles are the kept codes themselves, neither read from the store nor copied, and each block's
     products are a store read's bit for bit, on every sample or on a training subset."""
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    write_store(tmp_path / "store", _two_half_dosage(), codec)
     store = DosageStore.open(tmp_path / "store")
     sample_indices = np.arange(0, store.n_samples, 2, dtype=np.int64) if selected else None
     streamed = _products(_source(store, "cpu", sample_indices, None), 3)
@@ -189,7 +187,7 @@ def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_p
 def test_a_read_on_the_host_holds_the_codes_to_its_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The codes are a cache of the host ledger: a read's tiles are views of them, so they stay until it ends, finished or given up,
     and evicted after it, later reads are the store's with every product unchanged."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     store = DosageStore.open(tmp_path / "store")
     streamed = _products(_source(store, "cpu", None, None), 4)
     with memory_scope(_budget("cpu")) as broker:
@@ -216,7 +214,7 @@ def test_a_read_on_the_host_holds_the_codes_to_its_end(tmp_path: Path, capsys: p
 def test_codes_that_are_not_the_source_s_are_never_read(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Codes of other samples serve no source; codes that hold only some of a source's records (a Stage 0 that read
     only part of the store) serve none of its reads, which are the store's."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "raw")
+    write_store(tmp_path / "store", _two_half_dosage(), "raw")
     store = DosageStore.open(tmp_path / "store")
     selected = np.arange(0, store.n_samples, 2, dtype=np.int64)
     streamed = _products(_source(store, "cpu", selected, None), 5)
@@ -233,13 +231,13 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     pairs, bit for bit."""
     from sv_pgs.gram_space import far_field_scale
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING, dtype=np.int64)
-    covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(TRAINING, dtype=np.int64)
+    covariates = np.column_stack([np.ones(TRAINING), covariate[training]])
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     starts = np.asarray(ld.block_boundaries, dtype=np.int64)
@@ -259,11 +257,10 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
     from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring
     from sv_pgs.artifact import save_model
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
+    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
-    samples = store.n_samples
-    held_out = np.arange(samples) >= samples * 4 // 5
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     # The phase of the group's fit each store read was made in.
     phase = ["stage0"]
     reads: list[str] = []
@@ -308,18 +305,11 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
 
     def fitted(name: str, codes: Callable[..., TrainingCodes]):
         monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
-        work_dir = tmp_path / name
-        work_dir.mkdir()
         trajectory.clear()
         reads.clear()
-        model = fit_model.fit(fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("c",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(~held_out, targets, np.nan)[:, None], training=~held_out[:, None],
-            model_names=("trait/fold4",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=_wiring_budget(), work_dir=work_dir, seed=5,
-        ))
+        model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / name, seed=5))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _models(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
+        return list(trajectory), _models(tmp_path / name), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
     plain = fitted("plain", no_room)
     assert plain[3]
@@ -370,7 +360,7 @@ def test_the_sharded_fill_runs_every_device_s_read_at_once_on_its_own_thread() -
 
 def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On the host, which holds no resident codes, ``fill`` reads nothing and says so."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "raw")
+    write_store(tmp_path / "store", _two_half_dosage(), "raw")
     store = DosageStore.open(tmp_path / "store")
     source = _source(store, "cpu", None, None)
     monkeypatch.setattr(store, "read_codes", _no_read)
@@ -384,7 +374,7 @@ def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest
 def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
     """``fill`` from the kept codes reads nothing from the store and leaves the device's resident codes byte for byte
     the store read's (padding included), so every later read's products are the same bits."""
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    write_store(tmp_path / "store", _two_half_dosage(), codec)
     store = DosageStore.open(tmp_path / "store")
     sample_indices = np.arange(0, store.n_samples, 2, dtype=np.int64) if selected else None
     from_store = _source(store, "cuda", sample_indices, None)
@@ -404,7 +394,7 @@ def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Pa
 def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path: Path) -> None:
     """On a device too, codes evicted between two blocks of the fill leave the blocks left to the store: the resident
     set is still filled whole, and the image of a later read is the store-filled set's."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     store = DosageStore.open(tmp_path / "store")
     rng = np.random.default_rng(7)
     rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]
@@ -432,21 +422,17 @@ def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
     without a read of the store, and every block's products are the store-read source's."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.stage2_wiring import stage2_source
 
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING, dtype=np.int64)
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.arange(TRAINING, dtype=np.int64)
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, np.column_stack([np.ones(_TRAINING), covariate[training]]), targets[training, None],
-        _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        CodeTee(store, candidates, codes), training, np.column_stack([np.ones(TRAINING), covariate[training]]), targets[training, None],
+        cpu_budget(), BLOCK_CAP, tmp_path / "ld",
     )
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0, 1), device_names=("test", "test"), device_bytes=(1 << 33, 1 << 33),
-        device_compute_capabilities=((8, 0), (8, 0)), host_bytes=1 << 31, cpu_threads=2,
-    )
+    budget = cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)
     from_store = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training)
     assert from_store.fill()
     generator = np.random.default_rng(8)
@@ -467,7 +453,7 @@ def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_res
     """One path for a device's codes: a fresh fit's fill takes them from Stage 0's kept codes and keeps each block as its
     restart unit (``_iter_prepared``), with no store read; a restarted fit, whose Stage 0 is its unit's and keeps no codes,
     fills from those units, again with no store read; and both resident sets are a store fill's, byte for byte."""
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     store = DosageStore.open(tmp_path / "store")
     from_store = _source(store, "cuda", None, None)
     assert from_store.fill()

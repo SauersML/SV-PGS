@@ -17,8 +17,10 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
+    AnnotationGroup,
     Cavity,
     CurvatureCorrection,
+    FixedPoint,
     GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -30,6 +32,7 @@ from sv_pgs.scale_mixture_ep import (
     _total_curvature_columns,
     class_log_density,
     log_scale,
+    scale_mixture_prior,
     tilted_moments,
 )
 
@@ -116,6 +119,34 @@ def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
     """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
     cavities do not move with the prior, so B equals the fixed-cavity curvature."""
     return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+
+def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
+    """The exact fixed point of independent effects: each one's cavity is its own likelihood whatever the prior, so q is the
+    tilted law itself."""
+    moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
+    return FixedPoint(
+        cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+        precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+        effective_effects=float(np.sum(cavity.precision * moments.variance)),
+    )
+
+
+def annotated_problem(seed: int, effect: float = 1.0) -> tuple[ScaleMixturePrior, Cavity]:
+    """One class, ten nodes and one annotation column whose effect on the log variances is ``effect``."""
+    generator = np.random.default_rng(seed)
+    variant_count = 80
+    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
+    position = generator.uniform(-1.0, 1.0, variant_count)
+    offset = np.log(generator.uniform(0.2, 1.0, variant_count))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=offset, annotation_design=position[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = generator.uniform(50.0, 400.0, variant_count)
+    effects = np.where(generator.random(variant_count) < 0.4, generator.normal(0.0, 0.25, variant_count), 0.0) * np.exp(0.5 * effect * position)
+    shift = precision * (effects + generator.standard_normal(variant_count) / np.sqrt(precision))
+    return prior, Cavity(precision=precision, shift=shift)
 
 
 def dense_mean_field(
