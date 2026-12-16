@@ -3,9 +3,9 @@
     python -m benchmarks.fetch FOLDER              # all of them, about 0.5 GB
     python -m benchmarks.fetch FOLDER ped repeats  # some, by the names in FILES
 
-No login is needed. A file that is there already is checked and not fetched again. Every file is tried; one that is gone,
-or is no longer the same at its source, is named at the end, and the command fails. The gene expression has a command of
-its own, ``bench_real.fetch_mage``.
+No login is needed. The first time takes a while; it took us 14 minutes. A file that is there already is checked and not
+fetched again. Every file is tried; one that is gone, or is no longer the same at its source, is named at the end, and
+the command fails. The gene expression has a command of its own, ``bench_real.fetch_mage``.
 """
 from __future__ import annotations
 
