@@ -270,11 +270,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
             log_variance_offset=None, budget=_budget(), work_dir=tmp_path / route, seed=3,
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert acceptance(models["samples"])["accepted"]
-    # The band's stage without annotations gives up here. That marks the model, and its fit, which went on from there, stands.
-    fatal = {issue["code"] for issue in acceptance(models["band"])["issues"] if issue["severity"] == "fatal"}
-    assert fatal <= {"outer_criterion_met"} and models["band"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert bool(fatal) == any("without annotations" in reason and "ended uncertified" in reason for reason in models["band"].refusals)
+    assert all(acceptance(models[route])["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)

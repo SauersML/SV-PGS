@@ -28,16 +28,18 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("penalty_weights", "never_tried", "refused_releases", "fell")
+ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell")
 
 
 def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
-    """What stands with the word "converged" for model ``index``: a stage's criterion looks only at the penalty weights its
-    plans were free to move, from the place it reached (``full_data_fit.FitCertificate``'s last terms)."""
-    weights, untried, refused, fell = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
+    """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
+    looks only at the penalty weights its plans were free to move, from the place it reached
+    (``full_data_fit.FitCertificate``'s last terms)."""
+    open_stages, weights, untried, refused, fell = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
     if np.isnan(weights):
         return ["its fit did not record which penalty weights it never tried"]
     return [note for said, note in (
+        (open_stages, f"stages of its fit that ended without meeting their criterion: {open_stages}"),
         (untried, f"{untried} of {weights} penalty weights were never tried"),
         (refused, f"{refused} of {weights} penalty weights were released and put back"),
         (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),

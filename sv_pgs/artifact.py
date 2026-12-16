@@ -238,8 +238,8 @@ class FittedModel:
 
     @property
     def converged(self) -> BoolArray:
-        """Per model, whether every stage of its fit met its own stopping criterion. Where False, a stage stopped at a limit,
-        and the model is the best state the fit reached from there."""
+        """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
+        model is the best state it reached."""
         return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
 
     def warn_endings(self) -> None:

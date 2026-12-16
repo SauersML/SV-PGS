@@ -128,13 +128,14 @@ Points to know:
   `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
   `genetic_variance` is an estimate from 64 random draws of the effects, which alone leaves it uncertain by about 18%,
   and by more where a few large effects make up the score.
-  `converged` says, per model, whether every stage of its fit reached its own stopping criterion, which does not include
-  the numerical error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not
-  its solution, and both variances are NaN, so no interval can be made from them; `fit` and `score` both print a warning
-  with the reason and the stage. Where it is true, the fit converged at the place it reached, which need not be the best
-  one. Each part of the prior, such as an annotation, starts switched off, and its penalty weight can release it.
-  `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release: it says nothing about
-  these parts, and the same warning gives the count. A try is one look at the middle of a weight's range, not a search over
+  `converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical
+  error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution,
+  and both variances are NaN, so no interval can be made from them; `fit` and `score` both print a warning with the
+  reason. Where it is true, the fit converged at the place it reached, which need not be the best one, and the same
+  warning gives what that leaves open. A fit runs in stages, each from where the one before ended, and an earlier stage
+  can have given up. Each part of the prior, such as an annotation, starts switched off, and its penalty weight can
+  release it. `never_tried` counts those of a model's `penalty_weights` that the fit never tried to release: it says
+  nothing about these parts. A try is one look at the middle of a weight's range, not a search over
   it, so a part that was tried and stayed off can still have something to add.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 

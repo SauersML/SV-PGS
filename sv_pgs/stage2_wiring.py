@@ -299,6 +299,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         mixture_components=np.zeros(1, dtype=np.int64),
         mixture_settled=np.zeros(1, dtype=bool),
         state_digest=state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])])[None, :],
+        open_stages=np.zeros(1, dtype=np.int64),
         penalty_weights=np.zeros(1, dtype=np.int64),
         never_tried=np.zeros(1, dtype=np.int64),
         refused_releases=np.zeros(1, dtype=np.int64),
@@ -770,9 +771,6 @@ def _fit_group(
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
-    # Those whose last stage, always over the samples, met its criterion. A stage before it that gave up leaves the model
-    # unconverged, on either route, and is no reason to fit it again.
-    settled: set[int] = set()
     noted: dict[int, tuple[str, ...]] = {}
 
     def fitted(columns: list[int], on_band: bool, notes: tuple[str, ...]) -> None:
@@ -914,7 +912,6 @@ def _fit_group(
                 passed = [model for model in pending if model not in moving]
                 if passed:
                     finish(fit.search(passed), fit_prior, passed, {})
-                    settled.update(columns[model] for model in passed if fit.certified[model])
                 if not moving:
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
@@ -992,7 +989,7 @@ def _fit_group(
         # fitted again alone on the sample route, the reference route both compute.
         band.release()
         for column in sorted(banded):
-            codes = [code for code in _quarantine_codes(results[genetic[column]]) if code != "outer_criterion_met" or column not in settled]
+            codes = _quarantine_codes(results[genetic[column]])
             if codes:
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:

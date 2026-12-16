@@ -8,7 +8,7 @@ from sv_pgs.content_identity import file_digest
 from sv_pgs.draw_laws import DenseDraws
 from sv_pgs.workspace_pipeline import genotype_file_fingerprint, variant_effects
 
-ENDED = dict.fromkeys(("penalty_weights", "never_tried", "refused_releases", "fell"), np.zeros(1))
+ENDED = dict.fromkeys(("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell"), np.zeros(1))
 
 
 def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restored(tmp_path):

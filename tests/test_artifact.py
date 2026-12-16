@@ -96,7 +96,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
             "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
-            "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
         refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
@@ -488,7 +488,10 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
     # "Converged" never stands alone where the fit left something untried.
-    assert f"{model.model_names[0]} converged at the place it reached; 2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back" in caplog.messages
+    assert (
+        f"{model.model_names[0]} converged at the place it reached; stages of its fit that ended without meeting their criterion: 1; "
+        "2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back"
+    ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 

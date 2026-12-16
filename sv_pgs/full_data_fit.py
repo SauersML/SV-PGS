@@ -283,9 +283,8 @@ class FitCertificate:
     outer_history: tuple[tuple[float, ...], ...]
     refreshes: int
     passes: int
-    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``) in every stage of the fit
-    # (``scale_mixture_ep.Course.open``): its remaining gain is within the tolerance and its certifying step's prediction
-    # move within its own.
+    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``) in the last stage of the fit: its
+    # remaining gain is within the tolerance and its certifying step's prediction move within its own.
     #
     # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
@@ -311,10 +310,12 @@ class FitCertificate:
     mixture_components: I64Array | None = None
     mixture_settled: BoolArray | None = None
     state_digest: np.ndarray | None = None
-    # What a met criterion does not say, per model (``scale_mixture_ep.Course``): the number of its prior's penalty weights;
+    # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
+    # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
     # nats, a stage ended below an earlier place of its own, 0 where none did.
+    open_stages: I64Array | None = None
     penalty_weights: I64Array | None = None
     never_tried: I64Array | None = None
     refused_releases: I64Array | None = None
@@ -3071,14 +3072,17 @@ def fit_empirical_bayes(
     restored = np.zeros(model_count, dtype=bool)
     refusals = list(fixed_points.refusals)
     for model in np.flatnonzero(allowance_spent):
-        courses[model].open.append(
-            f"the empirical Bayes up to {stage(prior)} spent its allowance of {EB_PASSES} sweeps without certifying, and every later "
-            "trial was refused (``full_data_fit.EB_PASSES``)"
+        refusals.append(
+            f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
+            "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
     if mean_field is not None:
         hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
         for model in np.flatnonzero(restored):
-            courses[model].open.append(f"{stage(prior)} returned its best-ELBO state, not the one its outer loop ended at")
+            refusals.append(
+                f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
+                "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
+            )
         # The search's oracles sweep in other orders, over other panels.
         mean_field._panel_grams.clear()
     for model, (course, fit) in enumerate(zip(courses, fits)):
@@ -3203,12 +3207,13 @@ def _searched_fit(
             outer_history=tuple(fit.history for fit in fits),
             refreshes=fixed_points.refreshes,
             passes=fixed_points.passes,
-            outer_criterion_met=np.array([not course.open for course in courses]) & (unresolved == 0),
+            outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0),
             restored_best=restored,
             budget_unresolved=unresolved,
             mixture_components=component_count,
             mixture_settled=np.zeros(model_count, dtype=bool) if mean_field is None else np.asarray(mixture.settled, dtype=bool),
             state_digest=digests,
+            open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
             never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),

@@ -813,10 +813,9 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 
 
 @pytest.mark.parametrize("gives_up", [None, 0, 1])
-def test_a_model_is_converged_only_where_every_stage_of_its_fit_certified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
+def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify and none is run again, but the model is not converged, its reasons name the stage and its scores have no
-    variances."""
+    ones certify, none is run again and the model is converged; its certificate counts the stage and its reasons name it."""
     from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
@@ -844,7 +843,7 @@ def test_a_model_is_converged_only_where_every_stage_of_its_fit_certified(tmp_pa
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
-    assert bool(certificate.outer_criterion_met[0]) is (gives_up is None)
+    assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
     # The stage with annotations keeps what the first one tried; on another lattice every weight is a new one.
     assert tried == [1, 1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
     named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]

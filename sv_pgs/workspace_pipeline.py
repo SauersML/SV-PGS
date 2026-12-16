@@ -3552,8 +3552,9 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
 
 
 def _endings(fitted: Any) -> dict[str, list[Any]]:
-    """Per model of a trait's fit, whether it converged and, beside that, its penalty weights and how many were never tried."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "penalty_weights", "never_tried")}
+    """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
+    criterion, its penalty weights and how many were never tried."""
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "open_stages", "penalty_weights", "never_tried")}
 
 
 def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified: float) -> tuple:
