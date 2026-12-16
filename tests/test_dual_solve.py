@@ -302,6 +302,16 @@ def test_a_bound_below_float64_resolution_is_met_at_its_floor() -> None:
     assert np.all(result.residual_norm <= result.residual_bound)
 
 
+def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
+    # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual never meets it.
+    genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
+    models.variances[7] *= 1e13
+    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
+    bound = _solve_bound(right)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, dual_solve.PassCount(), relaxed=True)
+    assert np.all(result.residual_norm <= result.residual_bound) and np.all(result.residual_bound >= bound)
+
+
 def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() -> None:
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(15)
     source = DenseDualSource(genotypes, bounds)
@@ -624,6 +634,35 @@ def test_solves_sharing_z_l_refine_it_only_where_it_limits_the_certificate() -> 
         rounding = np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS * scale * bound / relative
         assert np.all(np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error)) <= certificate + rounding)
     assert refinements() == after_first
+
+
+def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None:
+    # Correlated columns and flat sites, the factor solved to 1e-2 and an answer asked to 1e-5. The error Z_L leaves in the
+    # resolved rows is Z_L's: charged to the solve's own residual, it left Z_L as it was and every column 500 times off.
+    rng = np.random.default_rng(1)
+    sample_count, variant_count = 400, 1200
+    raw = np.zeros((sample_count, variant_count))
+    state = rng.standard_normal(sample_count)
+    for column in range(variant_count):
+        state = 0.95 * state + np.sqrt(1.0 - 0.95**2) * rng.standard_normal(sample_count)
+        raw[:, column] = state
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + 100) for start in range(0, variant_count, 100)]
+    precision = variant_count * np.exp(rng.standard_normal((variant_count, 1)))
+    precision[rng.choice(variant_count, 15, replace=False)] = -5.0
+    right = rng.standard_normal((variant_count, 6))
+    posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    exact = np.linalg.solve(posterior_precision, right)
+    scale = np.sqrt(np.sum(exact * right, axis=0))
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams(bounds, False), probe_count=0, seed=1,
+    )
+    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=1e-2, indefinite_core=True)
+    solved, certificate = gaussian.posterior_solve(right, 0, 1e-5 * scale)
+    assert np.all(certificate <= 1e-5 * scale)
+    error = solved - exact
+    assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + variant_count * np.linalg.cond(posterior_precision) * EPS * scale)
 
 
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:

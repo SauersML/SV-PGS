@@ -458,7 +458,8 @@ def certified_block_cg(
     A column is done when its exact residual meets ||b - S z|| <= residual_bound; ``SolveResult.residual_bound`` says which
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
     lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
-    residual did not fall across a restart stops at that residual. That progress is what bounds the loop. A residual that is
+    residual did not fall across a restart stops at that residual. That progress bounds the restarts, and a cycle ends after
+    n iterations, which exact arithmetic never exceeds: past them only rounding keeps its residual up. A residual that is
     not finite raises: NaN is below no bound and above none, so it would pass as certified.
 
     ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
@@ -525,7 +526,7 @@ def certified_block_cg(
             if block.shape[1]:
                 directions[model] = (columns, block)
         cycle_iterations = 0
-        while directions:
+        while directions and cycle_iterations < source.sample_count:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
             stacked = array_module.concatenate([directions[model][1] for model in order], axis=1)
@@ -813,17 +814,13 @@ def split_columns(array_module: Any, block: ResolvedBlock, shift: Any, duals: An
     return resolved_mean, mean_duals, array_module.sqrt(bulk_norms * bulk_norms + quadratic)
 
 
-def exact_resolved_certificate(array_module: Any, block: ResolvedBlock, shift: Any, duals: Any, residual: Any) -> Any:
-    """split_columns' certificate as it would be with Z_L exact (R_L = 0): the part the bulk residual alone sets.
+def exact_resolved_certificate(array_module: Any, block: ResolvedBlock, residual: Any) -> Any:
+    """split_columns' certificate as it would be with Z_L exact: sqrt(||r_b||^2 + ||L^-1 Z_hat'r_b||^2), what the bulk residual alone sets.
 
-    With R_L = 0 the bulk residual is the solve's own, the core is exact (delta = 0) and the cross term
-    vanishes, so the certificate is sqrt(||r_b||^2 + ||L^-1 (r_L + Z_hat'r_b)||^2). What split_columns adds
-    above it is Z_L's.
+    With R_L = 0 the core is exact, so mu_L solves its own row and the stationarity residual vanishes. What the computed
+    one holds above rounding is Z_L's error, as is all that split_columns adds, and only a better Z_L lowers it.
     """
-    resolved_mean = _core_solve(array_module, block, shift + block.design.T @ duals)
-    mean_duals = duals - block.duals @ resolved_mean
-    stationarity = shift + block.design.T @ mean_duals - block.precision[:, None] * resolved_mean
-    projected = array_module.linalg.solve(block.factor, stationarity + block.duals.T @ residual)
+    projected = array_module.linalg.solve(block.factor, block.duals.T @ residual)
     return array_module.sqrt(array_module.sum(residual * residual, axis=0) + array_module.sum(projected * projected, axis=0))
 
 
@@ -1139,9 +1136,10 @@ class DualGaussian:
             resolved_means = {}
             for model, block in blocks.items():
                 column = slice(model, model + 1)
-                split = (array_module, block, resolved_sites.shift[model][:, None], solved.solution[:, column], solved.residual[:, column])
-                resolved_mean, duals[:, column], certificate[column] = split_columns(*split)
-                exact[column] = exact_resolved_certificate(*split)
+                resolved_mean, duals[:, column], certificate[column] = split_columns(
+                    array_module, block, resolved_sites.shift[model][:, None], solved.solution[:, column], solved.residual[:, column]
+                )
+                exact[column] = exact_resolved_certificate(array_module, block, solved.residual[:, column])
                 resolved_means[model] = resolved_mean[:, 0]
             return certificate, exact, (duals, resolved_means)
 
@@ -1388,18 +1386,18 @@ class DualGaussian:
                 residual -= (block.design - block.residual) @ resolved_values
             return residual
 
-        def certify(result: SolveResult) -> tuple[Any, Any, None]:
+        def certify(result: SolveResult) -> tuple[Any, Any, Any]:
+            if solution is None:  # a zero start that met every bound
+                exact_residual(result.solution)
             block = state["blocks"].get(model)
             if block is None:
-                return result.residual_norm, result.residual_norm, None
-            split = (array_module, block, values[resolved], result.solution, result.residual)
-            return split_columns(*split)[2], exact_resolved_certificate(*split), None
+                return result.residual_norm, result.residual_norm, solution
+            certificate = split_columns(array_module, block, values[resolved], result.solution, result.residual)[2]
+            return certificate, exact_resolved_certificate(array_module, block, result.residual), solution
 
-        result, certificate, _ = self._certified(rhs, start, column_models, target, certify, "posterior", exact_residual=exact_residual)
+        result, certificate, answer = self._certified(rhs, start, column_models, target, certify, "posterior", exact_residual=exact_residual)
         self.last_posterior_duals = result.solution
-        if solution is None:  # a zero start that met every bound
-            exact_residual(result.solution)
-        return solution, certificate
+        return answer, certificate
 
     def residual_sum_of_squares(self) -> np.ndarray:
         """(M,): each model's training sum of (y - linear predictor)^2 at the current mean."""
