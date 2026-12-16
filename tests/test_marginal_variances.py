@@ -7,6 +7,9 @@ variances are wrong and to leave the others alone.
 """
 from __future__ import annotations
 
+import gc
+import weakref
+
 import numpy as np
 import pytest
 from scipy.stats import norm
@@ -145,6 +148,23 @@ def test_the_window_terms_cache_is_keyed_on_every_gram_part_a_window_reads():
         marginal_variances_module._WINDOW_TERMS.clear()
     assert not np.allclose(windowed, expected, rtol=1e-6, atol=0.0)
     np.testing.assert_array_equal(cut, expected)
+
+
+def test_the_window_terms_go_with_their_solve():
+    """The cache is the module's own, so it must not keep a finished fit's Grams, which are maps of files on disk."""
+    generator = np.random.default_rng(8)
+    sample_count, variant_count = 300, 80
+    columns = _genotypes(generator, sample_count, variant_count, 0.9)
+    variance = np.full(variant_count, 0.5 / variant_count)
+    solve = _solve(columns, 1.0 / variance, _resolved(variance, sample_count))
+    grams = _grams(columns, tuple(np.arange(start, start + 40) for start in range(0, variant_count, 40)))
+    marginal_variances(solve, grams)
+    gram = weakref.ref(grams.within[0])
+    del grams
+    assert gram() is not None
+    del solve
+    gc.collect()
+    assert gram() is None
 
 
 def test_certificate_flags_only_the_wrong_block():

@@ -228,14 +228,24 @@ class RestartStore:
                             _remove(inner)
 
 
+def remove_tree(directory: Path) -> None:
+    """Remove ``directory``, after the reference cycles that can hold memory maps of its files are collected.
+
+    NFS keeps a removed file, and with it the directory, for as long as something maps it. Nothing needs the directory
+    any more, so what cannot be removed is named and left, and ends no fit."""
+    gc.collect()
+    left: list[str] = []
+    shutil.rmtree(directory, onexc=lambda _call, path, error: left.append(f"{path} ({error})"))
+    if left:
+        log(f"could not remove {directory}, which is no longer needed; still there: {left[0]}")
+
+
 def _remove(path: Path) -> None:
-    """Hide ``path`` first (a rename: no reader sees it half removed), then remove it, after the cycles that can hold
-    memory maps of its files are collected (``stage2_wiring._remove_group_scratch``)."""
+    """Hide ``path`` first (a rename: no reader sees it half removed), then remove it."""
     aside = path.with_name(f".released.{path.name.lstrip('.')}.{uuid.uuid4().hex}") if not path.name.startswith(".released.") else path
     os.rename(path, aside)
-    gc.collect()
     if aside.is_dir():
-        shutil.rmtree(aside)
+        remove_tree(aside)
     else:
         aside.unlink()
 
