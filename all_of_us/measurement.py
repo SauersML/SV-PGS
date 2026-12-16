@@ -121,8 +121,7 @@ def rewrite_recalibrated_store(
                     np.load(fill_directory / f"{chromosome}.npy"), codec=codec, budget=budget,
                 )
     # A resumed step writes over the copy that an interrupted attempt left.
-    if (source_root / IDENTITY_FILE).exists():
-        shutil.copy2(source_root / IDENTITY_FILE, target_root / IDENTITY_FILE)
+    shutil.copy2(source_root / IDENTITY_FILE, target_root / IDENTITY_FILE)
     shutil.copytree(source_root / "variants", target_root / "variants", dirs_exist_ok=True)
     shutil.copytree(source_root / "loci", target_root / "loci", dirs_exist_ok=True)
     write_store_manifest(
