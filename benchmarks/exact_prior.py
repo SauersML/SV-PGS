@@ -5,8 +5,9 @@ density with a separate scale for structural variants, and the engine's own prio
 
 1. With the true density given: posterior means, variances, the score's accuracy and the evidence of the mean-field
    bound and of EP, against Gibbs sampling (``benchmarks.gibbs``).
-2. With the density learned (``fit_hyperparameters``): the gradient of the exact evidence at each optimum, the exact
-   optimum by Newton steps on that gradient, and what each says about the heritability and the classes.
+2. With the density learned, within one log-normal per class (``LogNormalFamily``): the optimum of the bound, of the bound
+   with its linear-response term and of EP's evidence, against the exact evidence's optimum by Newton steps on its Monte
+   Carlo gradient, and what each optimum loses in exact evidence and in accuracy.
 
     uv run --with msprime python -m benchmarks.exact_prior --people 100000 --heritability 0.007 --truth sparse
 """
@@ -17,13 +18,14 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+from scipy.optimize import minimize
 from threadpoolctl import threadpool_limits
 
 from benchmarks.block_fit import BYTES, BlockPoints
 from benchmarks.exact_blocks import TEST_PEOPLE, simulated_blocks
 from benchmarks.gibbs import log_evidence, sample
-from sv_pgs.empirical_bayes import _edge_basis, _state, fit_hyperparameters
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, class_log_density, derived_lattice, initial_hyperparameters, log_scale, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, class_log_density, derived_lattice, log_scale, prior_second_moment, scale_mixture_prior
+from sv_pgs.tilted_moments import _data_objective
 
 ENRICHMENT = 10.0
 DRAWS = 100  # the engine's resolution is 1 / (2 DRAWS) nats
@@ -115,21 +117,14 @@ class Problem:
                                    range(len(self.grams))))
         return sum(value for value, _error in found), float(np.sqrt(sum(error**2 for _value, error in found)))
 
-    def exact_gradient(self, hyperparameters, sweeps: int, seed: int, chains: int = 4, starts=None) -> tuple[np.ndarray, np.ndarray]:
-        """d log Z / dx less the penalty's, per chain (chains x coefficients), and the posterior means (chains x records)."""
-        found = self.exact(hyperparameters, sweeps, seed, chains, starts)
-        density = np.exp(class_log_density(self.prior, hyperparameters.coefficients))
-        sizes = np.bincount(self.class_index)
-        rows = []
-        for chain in range(chains):
-            by_class = sum(block[chain].responsibility[0] for block in found) - sizes[:, None] * density
-            slopes = np.concatenate([block[chain].slope[0] for block in found])
-            rows.append(self.prior.coefficient_map.T @ np.concatenate([by_class.ravel(), self.prior.scale_design.T @ slopes]))
-        pull = np.zeros(self.prior.coefficient_size)
-        for block, weight in zip(self.prior.smoothing_blocks, hyperparameters.log_smoothing):
-            if np.isfinite(weight):
-                pull[block.coordinates] += np.exp(weight) * block.factor.T @ (block.factor @ hyperparameters.coefficients[block.coordinates])
-        return np.array(rows) - pull, np.array([np.concatenate([block[chain].mean[0] for block in found]) for chain in range(chains)])
+    def exact_gradient(self, family: "LogNormalFamily", parameters, sweeps: int, seed: int, chains: int = 4) -> tuple[np.ndarray, np.ndarray]:
+        """d log Z / d parameters per chain (chains x parameters), and the exact posterior mean of every effect."""
+        values = family.hyperparameters(parameters)
+        found = self.exact(values, sweeps, seed, chains)
+        density = np.exp(class_log_density(self.prior, values.coefficients))
+        sizes = np.bincount(self.class_index)[:, None]
+        rows = [family.pull_back(parameters, sum(block[chain].responsibility[0] for block in found) - sizes * density) for chain in range(chains)]
+        return np.array(rows), np.concatenate([np.mean([chain.mean[0] for chain in block], axis=0) for block in found])
 
     def accuracy(self, mean) -> str:
         cross = own = genetic = 0.0
@@ -160,10 +155,8 @@ def fixed_prior(problem: Problem, sweeps: int, with_evidence: bool) -> None:
             continue
         line = f"{inference:5s} evidence {points.evidence:.3f}"
         if inference == "bound":
-            omega = points.squares / points.noise
-            response = [np.linalg.slogdet(gram / points.noise + np.diag(1.0 / points.variance[span] - omega[span])) for gram, span in zip(points.grams, points.spans)]
-            corrected = points.evidence - 0.5 * float(np.sum(np.log(points.variance))) - 0.5 * sum(value for _sign, value in response)
-            line += f", with the linear response {corrected:.3f} ({sum(sign <= 0 for sign, _value in response)} blocks indefinite)"
+            correction, indefinite = linear_response(points)
+            line += f", with the linear response {points.evidence + correction:.3f} ({indefinite} blocks indefinite)"
         fields[inference] = points
         print(line, f"after {points.iterations} iterations, {time.time() - started:.0f} s;", problem.accuracy(points.mean), flush=True)
     found = problem.exact(values, sweeps, 1, starts=fields["bound"].mean)
@@ -189,49 +182,118 @@ def fixed_prior(problem: Problem, sweeps: int, with_evidence: bool) -> None:
         print(f"exact evidence {value:.3f} +- {error:.3f} over the null model's; {', '.join(f'{name} {points.evidence:.3f}' for name, points in fields.items())}; {time.time() - started:.0f} s", flush=True)
 
 
+class LogNormalFamily:
+    """Per class a normal density in the log variance: the engine's prior where every roughness weight is infinite, without
+    pooling. Parameters: (location, log width) of each class. Few enough that every evidence's own optimum can be found
+    without the engine's outer loop."""
+
+    def __init__(self, problem: Problem) -> None:
+        self.prior, self.nodes = problem.prior, problem.prior.log_variance_grid
+        spacing = self.nodes[1] - self.nodes[0]
+        self.inverse = np.linalg.pinv(self.prior.coefficient_map)
+        self.bounds = [(self.nodes[0], self.nodes[-1]), (np.log(0.7 * spacing), np.log(self.nodes[-1] - self.nodes[0]))] * self.prior.class_count
+
+    def hyperparameters(self, parameters) -> MixtureHyperparameters:
+        location, width = parameters[0::2, None], np.exp(parameters[1::2, None])
+        rows = -0.5 * ((self.nodes[None, :] - location) / width) ** 2
+        return MixtureHyperparameters(coefficients=self.inverse @ (rows - rows.mean(axis=1, keepdims=True)).ravel(), log_smoothing=np.full(len(self.prior.smoothing_blocks), np.inf))
+
+    def pull_back(self, parameters, by_density: np.ndarray) -> np.ndarray:
+        """The gradient in the parameters from the one in the classes' log densities (classes x nodes)."""
+        location, width = parameters[0::2, None], np.exp(parameters[1::2, None])
+        distance = (self.nodes[None, :] - location) / width
+        return np.column_stack([np.sum(by_density * distance / width, axis=1), np.sum(by_density * distance**2, axis=1)]).ravel()
+
+
+class Evidence:
+    """One approximation's evidence as a function of the family's parameters, warm from the last call."""
+
+    def __init__(self, problem: Problem, family: LogNormalFamily, name: str) -> None:
+        self.problem, self.family, self.name = problem, family, name
+        self.points, self.calls = problem.points("ep" if name == "ep" else "bound"), 0
+
+    def value(self, parameters) -> float:
+        self.calls += 1
+        values = self.family.hyperparameters(parameters)
+        (point,) = self.points([values])
+        if point is None:
+            raise ArithmeticError(self.points.log[-1])
+        self.cavity = point.cavity
+        return self.points.evidence + (linear_response(self.points)[0] if self.name == "corrected" else 0.0)
+
+    def with_gradient(self, parameters) -> tuple[float, np.ndarray]:
+        value = self.value(parameters)
+        if self.name == "corrected":
+            step = 0.02
+            moves = step * np.eye(parameters.shape[0])
+            return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
+        gradient = _data_objective(self.family.prior, self.family.hyperparameters(parameters).coefficients, self.cavity, BYTES).gradient
+        return value, self.family.pull_back(parameters, gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1))
+
+    def maximize(self, start) -> np.ndarray:
+        def negative(parameters):
+            value, gradient = self.with_gradient(parameters)
+            return -value, -gradient
+
+        return minimize(negative, start, jac=True, method="L-BFGS-B", bounds=self.family.bounds, options={"ftol": 1e-10, "gtol": 1e-2, "maxiter": 60}).x
+
+
+def linear_response(points: BlockPoints) -> tuple[float, int]:
+    """1/2 (sum log 1/v - log|R|), what the bound leaves out where the posterior is Gaussian, and how many blocks' R are
+    not positive definite (they count as nothing)."""
+    total, indefinite = 0.0, 0
+    omega = points.squares / points.noise
+    for sign, value, span in points.blocks(lambda b: (*np.linalg.slogdet(
+            points.grams[b] / points.noise + np.diag(1.0 / points.variance[points.spans[b]] - omega[points.spans[b]])), points.spans[b])):
+        if sign > 0:
+            total -= 0.5 * float(np.sum(np.log(points.variance[span]))) + 0.5 * value
+        else:
+            indefinite += 1
+    return total, indefinite
+
+
 def learned_prior(problem: Problem, sweeps: int, newton_steps: int) -> None:
-    fits = {}
-    squares = np.concatenate([np.diag(gram) for gram in problem.grams])
-    start = initial_hyperparameters(problem.prior, 0.5 * (1.0 - problem.noise) * problem.people / float(squares.sum()))
-    for inference in ("bound", "ep"):
-        started, points = time.time(), problem.points(inference)
-        (outer,) = fit_hyperparameters(problem.prior, [start], points, BYTES, 0.5 / DRAWS)
-        fits[inference] = points, outer
-        print(f"== {inference} learned in {time.time() - started:.0f} s, {points.iterations} iterations, {'converged' if outer.certified else outer.refusal}: "
-              f"{problem.shares(outer.hyperparameters)}; {problem.accuracy(points.mean)}; log weights {np.round(outer.hyperparameters.log_smoothing, 1)}", flush=True)
-    for name, (_points, outer) in fits.items():
-        toward_exact(problem, name, outer.hyperparameters, sweeps, newton_steps)
-
-
-def toward_exact(problem: Problem, name: str, values: MixtureHyperparameters, sweeps: int, newton_steps: int) -> None:
-    """The exact evidence's gradient at a fitted optimum, under its own penalty weights, and Newton steps on it to the exact
-    optimum. EP's curvature there is the metric: it only sets the steps' length and the unit of what is left (nats)."""
-    points = problem.points("ep")
-    (point,) = points([values])
-    if point is None:
-        print(f"{name}: no EP fixed point at its optimum: {points.log}", flush=True)
-        return
-    basis = _edge_basis(problem.prior, np.isinf(values.log_smoothing))
-    curvature = _state(problem.prior, values, point, BYTES, 0.5 / DRAWS).curvature.on(basis)
-    for block, weight in zip(problem.prior.smoothing_blocks, values.log_smoothing):
-        if np.isfinite(weight):
-            rows = np.exp(0.5 * weight) * block.factor @ basis[block.coordinates]
-            curvature += rows.T @ rows
-    eigenvalues, vectors = np.linalg.eigh(curvature)
-    kept = eigenvalues > 1e-8 * eigenvalues[-1]
-    inverse = (vectors[:, kept] / eigenvalues[kept]) @ vectors[:, kept].T
-    print(f"== from the {name} optimum: {basis.shape[1]} free coefficients, {int(np.sum(~kept))} of them without curvature", flush=True)
-    current = values
-    for step in range(newton_steps + 1):
-        started = time.time()
-        rows, means = problem.exact_gradient(current, sweeps * 2 ** min(step, 2), 101 + step)
-        projected = rows @ basis
-        centre = projected.mean(axis=0)
-        gain = 0.5 * float(centre @ inverse @ centre)
-        noise = 0.5 * float(np.trace(inverse @ np.cov(projected.T))) / rows.shape[0]
-        print(f"exact evidence left after {step} Newton steps: {gain:.3g} nats, of which Monte Carlo {noise:.2g}; {problem.shares(current)}; "
-              f"exact posterior mean there: {problem.accuracy(means.mean(axis=0))} ({time.time() - started:.0f} s)", flush=True)
-        current = MixtureHyperparameters(coefficients=current.coefficients + basis @ (inverse @ centre), log_smoothing=current.log_smoothing)
+    family = LogNormalFamily(problem)
+    lower, upper = np.array(family.bounds).T
+    centre = np.log(np.full(2, (1.0 - problem.noise) / problem.class_index.shape[0]))
+    start = np.column_stack([centre - 0.5, np.zeros(2)]).ravel()
+    optima, last = {}, start
+    for name in ("bound", "corrected", "ep"):
+        started, evidence = time.time(), Evidence(problem, family, name)
+        try:
+            optima[name] = last = evidence.maximize(last)
+            evidence.value(last)
+        except (ArithmeticError, np.linalg.LinAlgError) as error:
+            print(f"== {name}: no optimum, {error} ({time.time() - started:.0f} s)", flush=True)
+            continue
+        print(f"== {name} learned in {time.time() - started:.0f} s and {evidence.calls} fixed points: location and log width per class {np.round(last, 2)}, "
+              f"{problem.shares(family.hyperparameters(last))}; its own posterior mean: {problem.accuracy(evidence.points.mean)}", flush=True)
+    # Newton on the exact gradient, in the curvature of the best approximation that has an optimum.
+    guide = "ep" if "ep" in optima else "corrected"
+    evidence, current, step = Evidence(problem, family, guide), optima[guide], 0.05
+    columns = [(evidence.with_gradient(current + move)[1] - evidence.with_gradient(current - move)[1]) / (2.0 * step) for move in step * np.eye(4)]
+    values, vectors = np.linalg.eigh(-0.5 * (np.array(columns) + np.array(columns).T))
+    inverse = (vectors / np.maximum(np.abs(values), 0.1)) @ vectors.T
+    print(f"{guide}'s curvature at its optimum: eigenvalues {values.round(2)}", flush=True)
+    for index in range(newton_steps + 1):
+        rows, mean = problem.exact_gradient(family, current, sweeps * (1 + index), 101 + index)
+        gradient = rows.mean(axis=0)
+        free = ~(((current <= lower) & (gradient < 0.0)) | ((current >= upper) & (gradient > 0.0)))
+        own = np.linalg.inv(np.linalg.inv(inverse)[np.ix_(free, free)]) if free.any() else np.zeros((0, 0))
+        noise = 0.5 * float(np.trace(own @ np.atleast_2d(np.cov(rows[:, free].T)))) / rows.shape[0]
+        print(f"exact, Newton step {index}: {0.5 * float(gradient[free] @ own @ gradient[free]):.3g} nats left, of which Monte Carlo {noise:.2g}; parameters {current.round(2)}, "
+              f"{problem.shares(family.hyperparameters(current))}; exact posterior mean: {problem.accuracy(mean)}", flush=True)
+        if index < newton_steps:
+            move = np.zeros(4)
+            move[free] = own @ gradient[free]
+            current = np.clip(current + np.clip(move, -1.0, 1.0), lower, upper)
+    nodes, weights = np.polynomial.legendre.leggauss(5)
+    for name, optimum in optima.items():
+        slopes = [problem.exact_gradient(family, current + 0.5 * (node + 1.0) * (optimum - current), sweeps, 501 + index)[0] @ (optimum - current) for index, node in enumerate(nodes)]
+        change = 0.5 * float(weights @ [slope.mean() for slope in slopes])
+        error = 0.5 * float(np.sqrt(weights**2 @ [slope.var(ddof=1) / slope.shape[0] for slope in slopes]))
+        _rows, mean = problem.exact_gradient(family, optimum, sweeps, 601)
+        print(f"exact log evidence at the {name} optimum, less that at the exact one: {change:.2f} +- {error:.2f}; exact posterior mean there: {problem.accuracy(mean)}", flush=True)
 
 
 def main() -> None:
