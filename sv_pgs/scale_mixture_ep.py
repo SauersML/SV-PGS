@@ -5263,6 +5263,8 @@ def fit_hyperparameters(
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
     def leave_open(model: int, blocks: frozenset[int], predicted: float) -> None:
+        if predicted <= 0.0:
+            return
         unjudged[model] += predicted
         log(
             f"eb outer: model {model} the move of blocks {sorted(blocks)} to or from their edge has no certified value: "
