@@ -96,7 +96,7 @@ class _StoredHalfCodes:
 
 
 def rewrite_recalibrated_store(
-    source_root: Path, target_root: Path, scales: F64Array, groups: Sequence[I64Array], fill_directory: Path, codec: Codec, budget: ComputeBudget
+    source_root: Path, target_root: Path, scales: F64Array, groups: Sequence[I64Array], fill_directory: Path, codec: Codec, threads: int
 ) -> None:
     """The store again with every imputed half's codes recalibrated to D* (scales[record, group]).
 
@@ -118,11 +118,10 @@ def rewrite_recalibrated_store(
                 assemble_half(
                     target_root, half_index, chromosome, [_StoredHalfCodes(half, start, stop - start)], groups[half_index],
                     scales[start:stop, :half_groups] if measurement == "imputed_dosage" else None,
-                    np.load(fill_directory / f"{chromosome}.npy"), codec=codec, budget=budget,
+                    np.load(fill_directory / f"{chromosome}.npy"), codec=codec, threads=threads,
                 )
     # A resumed step writes over the copy that an interrupted attempt left.
-    if (source_root / IDENTITY_FILE).exists():
-        shutil.copy2(source_root / IDENTITY_FILE, target_root / IDENTITY_FILE)
+    shutil.copy2(source_root / IDENTITY_FILE, target_root / IDENTITY_FILE)
     shutil.copytree(source_root / "variants", target_root / "variants", dirs_exist_ok=True)
     shutil.copytree(source_root / "loci", target_root / "loci", dirs_exist_ok=True)
     write_store_manifest(
@@ -186,7 +185,7 @@ def measurement_step(run: Run, directory: Path) -> dict[str, Any]:
     pooled.save(directory / MEASUREMENT_MODEL_FILE)
     write_json(directory / "certificate.json", certificates)
     if calibrated:
-        rewrite_recalibrated_store(source_root, directory / "store", scales, samples.groups, store_directory / "fill", run.config.codec, run.budget)
+        rewrite_recalibrated_store(source_root, directory / "store", scales, samples.groups, store_directory / "fill", run.config.codec, run.budget.cpu_threads)
     return {
         "store": "measurement/store" if calibrated else "store/store",
         "recalibrated": bool(calibrated),

@@ -87,8 +87,7 @@ from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
-from tests.oracles import fit_at_exponent
-from tests.test_store_converter import recalibrated_codes
+from tests.oracles import fit_at_exponent, recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
 # (POS, REF, ALT, n_paths, n_paths_total, SVLEN) per popped record, the same layout on each chromosome.
