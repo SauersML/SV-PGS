@@ -1022,6 +1022,30 @@ def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark
     assert covariates == {"1": (0, math.log1p(3)), "2": (1, math.log1p(2))}
 
 
+def test_a_code_counts_in_its_own_vocabulary_only_and_a_disease_code_where_it_is_standard(cdr: _Cdr):
+    """Another vocabulary's concepts carry the same codes, and SNOMED keeps a retired one: what is filed under them counts as nothing."""
+    foreign, retired = 10**9, 2 * 10**9
+    cdr.insert("concept", [(row[0] + foreign, *row[1:3], "Nebraska Lexicon", *row[4:]) for row in CONCEPTS + SYNTHETIC_CONCEPTS])
+    cdr.insert("concept_ancestor", [(above + foreign, below + foreign, *levels) for above, below, *levels in CONCEPT_ANCESTORS + SYNTHETIC_CONCEPT_ANCESTORS])
+    cdr.insert("concept", [(201826 + retired, "Type 2 diabetes mellitus", "Condition", "SNOMED", "Clinical Finding", None, "44054006")])
+    cdr.insert("concept_ancestor", [(201826 + retired, 201826 + retired, 0, 0)])
+    _observed_with_early_ehr(cdr, 1, 1950, FEMALE)
+    for date in ("2015-01-01", "2016-01-01"):
+        for concept_id in (201826 + foreign, 201820 + foreign, 201254 + foreign, 201826 + retired):
+            cdr.condition(1, concept_id, date)
+        cdr.drug(1, 91000002 + foreign, date)
+        cdr.procedure(1, 91000006 + foreign, date)
+        cdr.measurement(1, date, 104.0, concept_id=3028437 + foreign)
+    cdr.measurement(1, "2017-06-01", 5.5, concept_id=3004410, unit_concept_id=8554)
+
+    diabetes = cdr.disease_rows(resolve_disease_definition("t2d"))["1"]
+    assert (diabetes["phenotype_occurrence_count"], diabetes["case_medication_dates"]) == (0, 0)
+    assert not (diabetes["has_control_exclusion_code"] or diabetes["has_ambiguous_code"] or diabetes["has_control_exclusion_medication"])
+    assert cdr.disease_rows(resolve_disease_definition("cataract"))["1"]["case_procedure_dates"] == 0
+    assert "1" not in cdr.measurement_people(resolve_measurement_definition("ldl_cholesterol"))
+    np.testing.assert_array_equal(cdr.measurement_people(resolve_measurement_definition("hba1c"))["1"].values, [5.5])
+
+
 def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     """BigQuery refuses a subquery that reads an outer query's table unless it can turn it into a join ("Correlated
     subqueries that reference other tables are not supported"); DuckDB, which runs these tests, takes it, so every
