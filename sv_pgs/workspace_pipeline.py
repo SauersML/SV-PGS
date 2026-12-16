@@ -5148,6 +5148,15 @@ def _shown(count: int, cases: int | None) -> bool:
     return cases is None or min(cases, count - cases) >= MINIMUM_REPORTED_PARTICIPANTS
 
 
+def _shown_counts(count: int, cases: int | None, hidden: str | None) -> tuple[tuple[str, str], bool]:
+    """A cell's rows and a disease's cases as the report writes them, and whether its values may stand beside them.
+    ``hidden`` is what ``_partition_hidden`` hides of the cell so that no count of 1 to 20 follows from the total less
+    the other cells' counts, None where it hides nothing."""
+    if hidden is not None:
+        return _hidden_counts(count, cases is not None, hidden), False
+    return (reportable_count(count), _cases_text(count, cases)), _shown(count, cases)
+
+
 def _cases_text(count: int, cases: int | None) -> str:
     """A disease cell's case count as the report writes it: shown only where neither it nor the controls it implies
     (the shown total less it) is 1 to 20; empty for a quantitative trait."""
@@ -5685,7 +5694,9 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
     w'z / sqrt(w'Rw), one-sided, with the frozen weights and R the correlation of the traits' family-summed influences
     (``held_out_comparison.panel_z``, ``influence_correlation``); the per-trait p-values are Hommel-adjusted across the
     panel. A trait whose statistic is undefined on the fold (one outcome class, no variance), or that the score step left
-    out as unscorable, leaves the panel, and the summary names it."""
+    out as unscorable, leaves the panel, and the summary names it. A trait's row shows what ``accuracy.tsv`` shows of its
+    primary fold: where the fold is hidden there, beside a small fold (``_partition_hidden``), its counts are hidden here
+    and its test's values are blank, though the panel's z still counts it."""
     panel = run.config.panel
     assert panel is not None
     weights = dict(panel.weights)
@@ -5702,7 +5713,9 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
         genetic = scores.held_out_genetic[:, rows, trait]
         frozen = scores.held_out_calibrated_logits[:, rows, trait]
         covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
-        row: list[Any] = [name, reportable_count(rows.shape[0]), _cases_text(rows.shape[0], cases), metric, "", "", "", "", "", f"{weights[name]:.6g}"]
+        hidden = _partition_hidden(_cells(cohort, trait, run.config.fold_count), targets, binary)
+        counts, shown = _shown_counts(rows.shape[0], cases, hidden.get(("fold", str(panel.primary_fold))))
+        row: list[Any] = [name, *counts, metric, "", "", "", "", "", f"{weights[name]:.6g}"]
         if name in quarantined:
             row[3] = "quarantined"
             table.append(row)
@@ -5715,7 +5728,7 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
                 influence = np.zeros(cohort.targets.shape[0])
                 influence[rows] = _primary_influence(metric, targets[rows], linear, genetic, frozen, covariates)
                 tested.append((name, comparison.z_score, influence))
-                if _shown(rows.shape[0], cases):
+                if shown:
                     row[4:8] = [f"{comparison.estimate:.6g}", f"{comparison.standard_error:.6g}", f"{comparison.z_score:.6g}", f"{stats.norm.sf(comparison.z_score):.6g}"]
         table.append(row)
     names = [entry[0] for entry in tested]
@@ -5795,13 +5808,8 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         cells = _cells(cohort, trait, fold_count)
         hidden = _partition_hidden(cells, targets, binary)
         for cell, level, held in cells:
-            count = held.count
             cases = int(sum(int(targets[rows].sum()) for rows in held.folds)) if binary else None
-            counts = (reportable_count(count), _cases_text(count, cases))
-            shown = _shown(count, cases)
-            if (cell, level) in hidden:
-                # Hidden with its family's other small levels, so that no count of 1 to 20 follows from "all" less them.
-                counts, shown = _hidden_counts(count, binary, hidden[(cell, level)]), False
+            counts, shown = _shown_counts(held.count, cases, hidden.get((cell, level)))
             scored = _scored_folds(held, targets, binary) if shown else []
             proper = _proper_folds([rows for rows in held.folds if rows.shape[0]], scored, targets, binary) if shown else []
 
