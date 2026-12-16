@@ -203,7 +203,7 @@ class GcsRemote:
 
     def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
         """A broken read resumes as ``download``'s does. No checksum covers a range, so the caller checks the whole
-        file's (``_hash_pieces``)."""
+        file's (``_check_pieces``)."""
         from google.cloud.storage.retry import DEFAULT_RETRY
 
         with open(path, "r+b") as handle:
@@ -331,10 +331,10 @@ def _piece_bytes(total: int, workers: int) -> int:
     return max(transfer_manager.TM_DEFAULT_CHUNK_SIZE, total // max(workers, 1) ** 2)
 
 
-def _hash_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int, Future]]) -> str:
-    """The SHA-256 of the file at ``path``, read back a piece at a time as each piece's download ends, in file order, and
-    its CRC32C checked against ``version``'s."""
-    digest, checksum = hashlib.sha256(), google_crc32c.Checksum()
+def _check_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int, Future]], hashed: bool) -> str | None:
+    """The file at ``path`` read back a piece at a time as each piece's download ends, in file order, and its CRC32C checked
+    against ``version``'s; its SHA-256 where ``hashed``."""
+    digest, checksum = hashlib.sha256() if hashed else None, google_crc32c.Checksum()
     with open(path, "rb", buffering=0) as handle:
         for start, stop, written in pieces:
             written.result()
@@ -343,18 +343,19 @@ def _hash_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int, 
                 chunk = handle.read(min(stop - start, shutil.COPY_BUFSIZE))
                 if not chunk:
                     raise OSError(f"{path} ended at {start} of its {version.size} bytes; restore again.")
-                digest.update(chunk)
                 checksum.update(chunk)
+                if digest is not None:
+                    digest.update(chunk)
                 start += len(chunk)
     if checksum.digest() != version.crc32c:
         raise OSError(f"{path}'s restored bytes do not match its object's CRC32C; restore again.")
-    return digest.hexdigest()
+    return None if digest is None else digest.hexdigest()
 
 
-def _download(objects: Sequence[tuple[Remote, str, Path, int]]) -> list[str | None]:
+def _download(objects: Sequence[tuple[Remote, str, Path, int]], hashed: bool) -> list[str | None]:
     """Write each (mirror, object name, local path, listed size) object, all in one pool, and return each file's SHA-256 in the
-    same order. A file over one piece (``_piece_bytes``) is read in ranges of one generation, largest file first. The first
-    failure ends the rest."""
+    same order, None for a file read in ranges where not ``hashed``. A file over one piece (``_piece_bytes``) is read in
+    ranges of one generation, largest file first. The first failure ends the rest."""
     if not objects:
         return []
     piece = _piece_bytes(sum(size for *_object, size in objects), _cpus())
@@ -382,7 +383,7 @@ def _download(objects: Sequence[tuple[Remote, str, Path, int]]) -> list[str | No
                 stop = min(start + piece, versions[index].size)
                 pieces[index].append((start, stop, pool.submit(remote.download_range, name, path, start, stop, versions[index].generation)))
             for index, version in versions.items():
-                digests[index] = hashers.submit(_hash_pieces, objects[index][2], version, pieces[index])
+                digests[index] = hashers.submit(_check_pieces, objects[index][2], version, pieces[index], hashed)
             for ended in wait(digests.values(), return_when=FIRST_EXCEPTION).done:
                 ended.result()
         except BaseException:
@@ -700,7 +701,7 @@ def restore(
             held = {f"{name}/{file}": names[f"{name}/{file}"] for file in chosen}
         planned.append((name, aside, source, marker, held))
         objects.extend((source.remote, entry, aside / entry.removeprefix(f"{name}/"), size) for entry, size in held.items())
-    digests = dict(zip((path for _remote, _name, path, _size in objects), _download(objects)))
+    digests = dict(zip((path for _remote, _name, path, _size in objects), _download(objects, hashed=True)))
     for name, aside, source, marker, held in planned:
         if marker is not None and source.remote.read(f"{name}/{COMPLETE_FILE}") != marker:
             raise RuntimeError(f"{name} changed on {source.place} while it was restored; restore again.")
@@ -869,7 +870,7 @@ def _restore_restart(run_directory: Path, remote: Remote, names: Mapping[str, in
         objects.extend((remote, prefix + name, aside / name, held[name]) for name in files)
     if not pending:
         return
-    _download(objects)
+    _download(objects, hashed=False)
     for aside, target, record, content, prefix in pending:
         if record["files"] is not None and any((aside / name).stat().st_size != size for name, size in record["files"].items()):
             LOGGER.info("run mirror: restart unit %s changed on the mirror while it was restored; it is made again", prefix)
@@ -920,7 +921,7 @@ def _adopt_unit(partner: Remote, held: Mapping[str, int], prefix: str, target: P
     aside = target.with_name(f".{target.name}.adopting")
     if aside.exists():
         shutil.rmtree(aside)
-    _download([(partner, entry, aside / entry.removeprefix(prefix), held[entry]) for entry in entries])
+    _download([(partner, entry, aside / entry.removeprefix(prefix), held[entry]) for entry in entries], hashed=False)
     if target.exists():
         shutil.rmtree(target)
     os.rename(aside, target)

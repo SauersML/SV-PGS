@@ -572,6 +572,12 @@ def test_a_piece_whose_bytes_differ_from_the_object_stops_the_restore_before_any
     with pytest.raises(OSError, match="CRC32C"):
         restore(tmp_path / "restored", Damaging(mirror))
     assert not (tmp_path / "restored" / "store").exists()
+    # A restart unit's files and an adopted model's are checked alike, without the SHA-256 that nothing reads.
+    (name, size), = [(name, size) for name, size in DirectoryRemote(mirror).sizes("store/").items() if "/chr1/" in name and size > 100]
+    with pytest.raises(OSError, match="CRC32C"):
+        run_mirror._download([(Damaging(mirror), name, tmp_path / "unit", size)], hashed=False)
+    assert run_mirror._download([(DirectoryRemote(mirror), name, tmp_path / "unit", size)], hashed=False) == [None]
+    assert (tmp_path / "unit").read_bytes() == (mirror / name).read_bytes()
 
 
 def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_must_fill_its_range(tmp_path: Path) -> None:
