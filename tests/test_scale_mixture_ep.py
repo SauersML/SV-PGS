@@ -124,14 +124,6 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
     return prior, cavity
 
 
-_FLAT_REASON = (
-    "not solved yet: at these weights the search ends with a block's weight far down its range "
-    "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
-    "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
-    "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
 def _hyperparameters(prior, seed: int, log_smoothing: float | None = None) -> MixtureHyperparameters:
     """The start density with a random perturbation of every coefficient, and random or given penalty weights."""
     generator = np.random.default_rng(seed)
@@ -1258,7 +1250,7 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0), measured=lambda value, accuracy: (value, 0.0)):
+def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0), measured=lambda value, accuracy: (value, 0.0), course=None):
     """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place, the
     blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
     moves to and the gain it promises. V is
@@ -1266,7 +1258,7 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
     decrement and the curvature of x's objective after so many solves, and how far V still moves on x's way to its maximum if that is
     more: x is at its maximum everywhere unless it says otherwise.
     ``moves`` are how far a second solve moves q's mean from the first solve's, the second's and so on, the last of them from
-    every later one's as well. ``measured`` gives V and its error as they come out at an accuracy asked for, at a place and at a
+    every later one's as well. ``course`` is told what the fit tried. ``measured`` gives V and its error as they come out at an accuracy asked for, at a place and at a
     plan's weights alike. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
@@ -1315,7 +1307,7 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
     monkeypatch.setattr(engine._Search, "_evidence_change", lambda *arguments: 0.0)
     monkeypatch.setattr(engine, "_newton_b", newton)
     monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course or engine.Course()])
     return start, fit, solved
 
 
@@ -1328,7 +1320,7 @@ def test_a_refused_move_of_a_weight_leaves_open_only_what_nothing_judged(monkeyp
     fixed point, its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left;
     a promised loss takes nothing off. Where the move was measured and lost, the place without it is planned anew, and
     nothing is left."""
-    moved = lambda hyperparameters: hyperparameters.log_smoothing[0] != weight
+    moved, course = lambda hyperparameters: hyperparameters.log_smoothing[0] != weight, engine.Course()
 
     def propose(place, held_edges, held_finite, one_release):
         if moved(place) or 0 in (held_edges if np.isinf(weight) else held_finite):
@@ -1337,7 +1329,8 @@ def test_a_refused_move_of_a_weight_leaves_open_only_what_nothing_judged(monkeyp
         weights[0] = 0.0 if np.isinf(weight) else np.inf
         return replace(place, log_smoothing=weights), promised
 
-    start, fit, solved = _scripted_fit(monkeypatch, weight, lambda hyperparameters: there if moved(hyperparameters) else 0.0, propose)
+    start, fit, solved = _scripted_fit(monkeypatch, weight, lambda hyperparameters: there if moved(hyperparameters) else 0.0, propose, course=course)
+    assert len(course.tried) == start.log_smoothing.size and len(course.refused) == np.isinf(weight)
     assert sum(map(moved, solved)) == 1 and not moved(fit.hyperparameters)
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     assert fit.remaining_gain == left and fit.certified == (left == 0.0) and bool(fit.refusal) == (left > 0.0)
@@ -3267,50 +3260,6 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
-
-
-@pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
-@pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
-def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
-    """The plan frees one penalty weight, or moves it to its edge, and nothing else has a gain. The move has no fixed
-    point, so its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left. A
-    promised loss takes nothing off."""
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    first = 0.0 if edge else np.inf
-    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), first))
-    size, moved = start.coefficients.size, []
-
-    def fixed_points(hyperparameters):
-        moved.append(hyperparameters[0].log_smoothing[0] != first)
-        return [None if moved[-1] else FixedPoint(
-            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
-            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
-        )]
-
-    def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
-        moves = 0 not in (held_finite if edge else held_edges)
-        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
-        return engine.HyperStep(
-            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=promised if moves else 0.0, evidence_error=0.0,
-            smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
-        )
-
-    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
-    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: engine._State(
-        value=0.0, error=0.0, decrement=0.0, polished=True, offset=0.0,
-    ))
-    monkeypatch.setattr(engine, "hyper_step", step)
-    monkeypatch.setattr(engine._Search, "_evidence_change", lambda *arguments: 0.0)
-    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
-        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
-        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
-    ))
-    course, names = engine.Course(), [block.name for block in prior.smoothing_blocks]
-    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course])
-    assert course.tried == set(names) and course.refused == (set() if edge else {names[0]})
-    assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
-    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
-    assert fit.remaining_gain == left and fit.certified == (left == 0.0)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
