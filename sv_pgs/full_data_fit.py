@@ -694,6 +694,8 @@ class _FullDataMeanField:
     _siblings: dict = {}
     # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
     solver_band: GramBand | None = None
+    device_factor: bool = True
+    """Whether ``solver_band``'s factor goes to the fit's device: until one did not fit there."""
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -1216,37 +1218,54 @@ class _FullDataMeanField:
 
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
-        their groups' sums, and the groups' form over the samples."""
+        their groups' sums, and the groups' form over the samples. The factor and the solves' blocks are on the fit's device where its
+        ledger holds them, else on the host."""
+        given = right, split, omega, noise, model, metric, tolerance
+        if self.gaussian.array_module is not np and self.device_factor:
+            try:
+                return self._inverse_form_on(self.gaussian.array_module, *given)
+            except MemoryError as error:
+                self.device_factor = False
+                log(f"mean-field oracle: the band's factor and its solves go to the host, the device does not hold them: {error}")
+        return self._inverse_form_on(np, *given)
+
+    def _inverse_form_on(
+        self, side: Any, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float,
+    ) -> F64Array:
+        """``_inverse_form`` with the factor and the blocks on ``side``, numpy or the device's module."""
         started, read_before = time.perf_counter(), self.solver_band.read_bytes
         grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
-        factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
+        factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega, side)
         factored = time.perf_counter()
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
 
-        def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
-            def call(values: F64Array) -> F64Array:
+        def timed(entry: int, work: Callable[[Any], Any]) -> Callable[[Any], Any]:
+            def call(values: Any) -> Any:
                 began = time.perf_counter()
                 result = work(values)
+                if side is not np:
+                    side.cuda.get_current_stream().synchronize()
                 spent[entry] += time.perf_counter() - began
                 return result
 
             return call
 
-        def product(values: F64Array) -> F64Array:
-            if self._broker is not None:
-                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
+        def product(direction: Any) -> Any:
+            if self._broker is not None and side is np:  # a device's ledger counts its arrays itself
+                leases.append(self._broker.reserve(HOST, 2 * direction.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
+            values = _host(direction)
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
-            return precision[:, None] * values + _transposed_times(source, projected) / noise
+            return side.asarray(precision[:, None] * values + _transposed_times(source, projected) / noise)
 
         try:
-            form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
+            form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), side.asarray(grouped), tolerance, side)
         finally:
             for lease in leases:
                 lease.release()
