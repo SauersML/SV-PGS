@@ -84,16 +84,16 @@ curvature B + S, with the cavities re-solved (``_total_curvature_columns``). The
 ascends one function, V(rho), with x its inner solve: the weights and x move
 jointly to the maximum of V's local model (``hyper_step`` on the anchored
 objective), accepted on V's realized gain above the tolerance, and x alone by
-Newton on B + S at fixed weights, globalized by the natural monotonicity
-test. It never moves by the fixed-cavity maximizer: that EM step solves
+Newton on B + S at fixed weights, each step taken where E - P at the next fixed
+point rises, or does not fall and the two gradients along it say it rises. It never moves by the fixed-cavity maximizer: that EM step solves
 with A + S, and it overshoots where (A + S)^-1 (B + S) exceeds 2.
 
 Every derivative is computed in z = (eta_1, ..., eta_C, theta), where each variant's log Z_j depends on its
 class's eta_c and its own log u_j, and carried to x by the linear map M.
 
-Noise. A quantitative trait's residual variance takes the stationarity form of its type-II ML with q held,
-sigma^2' = (RSS + sigma^2 gamma) / (n - k), with gamma = p - sum_j tau_j Sigma_jj and the covariates' flat prior
-removing k. Its fixed point is the MacKay form RSS / (n - k - gamma), which is undefined where gamma >= n - k.
+Noise. A quantitative trait's residual variance maximizes the evidence bound with q held:
+sigma^2 = (|r|^2 + sum_j |x_j|^2 v_j) / (n - k), with r the residual at q's mean, v_j q's variances and the
+covariates' flat prior removing k.
 """
 
 from __future__ import annotations
@@ -1807,8 +1807,7 @@ def _maximize_coefficients(
     objective's rounding inside the radius, a value-only trial would compare two values at their rounding (on
     gene 1's release trials, whose penalized directions carry a data curvature 1e-9 of the penalty's scale, the
     loop once accepted rounding-level gains and doubled its radius without end): such a step is judged on the
-    gradient instead, taken where its decrement in the current metric falls, as the outer loop judges its inner
-    steps, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
+    gradient instead, taken where its decrement in the current metric falls, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
 
     It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
@@ -1848,8 +1847,8 @@ def _maximize_coefficients(
         step = _trust_region_step(-hessian, gradient, radius, spectrum)
         predicted = float(gradient @ step) + 0.5 * float(step @ hessian @ step)
         if predicted <= rounding:
-            # The value cannot resolve this step; the gradient can. It is judged as the outer loop judges its inner
-            # steps: taken where the decrement in the current metric falls (a strict maximum), or where the trapezoid
+            # The value cannot resolve this step; the gradient can. The step is taken where the decrement in the
+            # current metric falls (a strict maximum), or where the trapezoid
             # gain of the two gradients is positive (a saddle), and the maximization ends otherwise. A step below x's
             # own resolution cannot be told from the point it leaves (the decrements of both sit at their rounding),
             # so it ends the maximization too; and so does a decrement whose ratio to the last one does not fall:

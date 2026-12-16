@@ -131,7 +131,6 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     # sites is m only to its solve's bound, so it is not the reference here).
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
-    assert fit.member_mean is not None
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
@@ -499,7 +498,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # refresh is solved, none refused.
     assert not certificate.refusals
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
-    assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
+    assert fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
     scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
