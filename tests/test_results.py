@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import math
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +34,23 @@ def test_every_table_in_the_repository_is_what_the_fits_give() -> None:
         assert path.read_text(encoding="utf-8") == text, f"{path.name} in {path.parent.name}: run python -m benchmarks.summarize"
         if path.name == "summary.tsv":
             assert sum(file.stat().st_size for file in path.parent.iterdir()) <= LARGEST_FOLDER
+
+
+def test_every_fit_s_commit_can_still_be_fetched() -> None:
+    def git(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(["git", *arguments], cwd=summarize.REPOSITORY, capture_output=True, text=True)
+
+    if git("rev-parse", "--is-shallow-repository").stdout.strip() != "false":
+        pytest.skip("this checkout has no history")
+    tables = [path for name in ("fits.tsv", "repeated.tsv") for path in (summarize.REPOSITORY / "benchmarks" / "results").glob(f"*/{name}")]
+    commits = {row["commit"]: path for path in tables for row in summarize.read_table(path, ("commit",)) if row["commit"]}
+    elsewhere = {commit: path for commit, path in commits.items() if git("merge-base", "--is-ancestor", commit, "HEAD").returncode}
+    unknown = [commit for commit in elsewhere if git("cat-file", "-e", f"{commit}^{{commit}}").returncode]
+    for commit, path in elsewhere.items():
+        tagged = git("for-each-ref", f"--contains={commit}", "refs/tags/experiment").stdout
+        assert commit in unknown or tagged, f"{commit} in {path.parent.name}/{path.name} is neither in main nor under a tag experiment/..."
+    if unknown:
+        pytest.skip(f"this checkout lacks {', '.join(unknown)}: git fetch origin 'refs/tags/experiment/*:refs/tags/experiment/*'")
 
 
 def test_a_comparison_pairs_by_seed_and_names_what_it_leaves_out(tmp_path: Path) -> None:
@@ -118,12 +136,16 @@ def test_the_overview_takes_each_question_and_answer_from_its_readme(tmp_path: P
     page = tmp_path / "benchmarks" / "README.md"
     folder = tmp_path / "benchmarks" / "results" / "gain"
     _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
-    (folder / "README.md").write_text("# Do SVs help?\n\n**Answer:** Yes, by\n.1.\n\nMore.\n")
+    (folder / "README.md").write_text("# Do SVs help?\n\n**Answer.** Yes, by\n.1.\n\nMore.\n")
     page.write_text("Before.\n" + "old\n".join(summarize.OVERVIEW) + "After.\n")
     made = summarize.made_files(tmp_path)
     assert "| Do SVs help? | Yes, by .1. | [`gain`](results/gain) |" in made[page]
     assert made[page].startswith("Before.\n") and made[page].endswith("After.\n") and "old" not in made[page]
     assert made[folder / "summary.tsv"].splitlines()[1].startswith("sv_10\t0.05\tall\t1000\tall\tall\tr2\twith\t1\t0.5\t")
-    (folder / "README.md").write_text("# Do SVs help?\n\nYes.\n")
+    (folder / "README.md").write_text("# Do SVs help?\n\nRunning.\n")
+    (folder / "fits.tsv").unlink()
+    made = summarize.made_files(tmp_path)
+    assert "| Do SVs help? | Not known yet. |" in made[page] and list(made) == [page]
+    (folder / "README.md").write_text("Do SVs help?\n")
     with pytest.raises(ValueError, match="gain/README.md"):
         summarize.made_files(tmp_path)

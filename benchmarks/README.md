@@ -8,6 +8,7 @@ docstring says what it measures, which arguments it takes and which packages it 
 |---|---|---|
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
+| How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
 | How accurate is SV-PGS beside LDpred2-auto where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
@@ -23,6 +24,8 @@ again. `results/README.md` explains the files.
 <!-- results: made by benchmarks/summarize.py -->
 | Question | Answer | Folder |
 |---|---|---|
+| How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
+| Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 <!-- end of results -->
 
 ## Where things are

@@ -5,7 +5,7 @@ simulated or public data. Fits that failed and predictions that were wrong are i
 
 | File | What it holds |
 |---|---|
-| `README.md` | The question as its title. A paragraph that begins with `**Answer:**`, one to three sentences with the uncertainty. Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
+| `README.md` | The question as its title. A paragraph that begins with `**Answer.**`, one to three sentences with the uncertainty; without it the overview says "Not known yet". Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
 | `fits.tsv` | One row for each fit and group of people it was scored in. Nothing is averaged. |
 | `compare.tsv` | Which methods are compared: `first` less `second`, in `measure`, a column of `fits.tsv`. If `per` names another one, the difference is also given per unit of it. |
 | `summary.tsv` | Made from the files above. Never edit it. |
@@ -33,7 +33,7 @@ The file is tab-separated. An unknown value stays empty. An experiment can add c
 | `slope` | The slope of that value on the score; 1 is right. |
 | `converged` | `yes` or `no`; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
-| `commit` | The commit of SV-PGS that made the fit. |
+| `commit` | The commit of SV-PGS that made the fit. One that isn't in main has a tag: `git fetch origin tag experiment/FOLDER/COMMIT`, with its first eight digits. |
 | `tool` | The version of another method's program. |
 | `python`, `processor` | What it ran on. |
 | `note` | Why a fit has no number, for example `out of memory`. |

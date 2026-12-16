@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import math
+import re
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from importlib import import_module
@@ -135,14 +136,14 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
 
 
 def overview(folders: Sequence[Path]) -> str:
-    """A row for each experiment: its README's title, the paragraph that begins with **Answer:**, and its folder."""
+    """A row for each experiment: its README's title, the paragraph that begins with **Answer.**, and its folder."""
     lines = ["| Question | Answer | Folder |", "|---|---|---|"]
     for folder in folders:
-        title, *paragraphs = (folder / "README.md").read_text(encoding="utf-8").split("\n\n")
-        answers = [paragraph.removeprefix("**Answer:**") for paragraph in paragraphs if paragraph.startswith("**Answer:**")]
-        if not title.startswith("# ") or len(answers) != 1:
-            raise ValueError(f"{folder.name}/README.md needs its question as the title and one paragraph that begins with **Answer:**")
-        lines.append(f"| {title[2:].strip()} | {' '.join(answers[0].split())} | [`{folder.name}`](results/{folder.name}) |")
+        page = (folder / "README.md").read_text(encoding="utf-8")
+        title, answers = re.match(r"# (.+)", page), re.findall(r"^\*\*Answer[.:]\*\*(.+?)(?:\n\n|\Z)", page, re.MULTILINE | re.DOTALL)
+        if not title or len(answers) > 1:
+            raise ValueError(f"{folder.name}/README.md needs its question as the title and at most one paragraph that begins with **Answer.**")
+        lines.append(f"| {title[1].strip()} | {' '.join(answers[0].split()) if answers else 'Not known yet.'} | [`{folder.name}`](results/{folder.name}) |")
     return "\n".join(lines) + "\n"
 
 
@@ -152,7 +153,7 @@ def made_files(repository: Path) -> dict[Path, str]:
     made = {}
     for folder in folders:
         own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}
-        if "summary.tsv" not in own:
+        if "summary.tsv" not in own and (folder / "fits.tsv").exists():
             own["summary.tsv"] = table_text(SUMMARY, summary_rows(folder))
         made |= {folder / name: text for name, text in own.items()}
     page = repository / "benchmarks" / "README.md"
