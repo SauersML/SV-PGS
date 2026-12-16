@@ -1025,6 +1025,9 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
             self.residual = list(-self.mean.T)
             return self
 
+        def _fitted_square(self, move, model):
+            return float(move @ move)
+
         def _move_square(self, move, residual_move, model):
             np.testing.assert_array_equal(residual_move, -move)
             return float(move @ move)
