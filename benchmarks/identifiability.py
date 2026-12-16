@@ -7,7 +7,9 @@ class's mean variance over the noise: at h2 0.3 spread over 100,000 records and 
 genome of 10 million variants at h2 0.5 about 0.01.
 
 The engine reports no uncertainty for its learned prior. The interval tested here is the one its own evidence implies: the
-curvature of the penalized evidence at the learned penalty weights, carried to the log of a class's mean variance.
+curvature of the penalized evidence at the learned penalty weights, carried to the log of a class's mean variance. It takes
+those weights as known, so it can cover too little through their own uncertainty as well as through the prior's shape. Where
+the evidence is flat in a direction that a class feels, the interval is infinite: it covers, says nothing, and is counted.
 Beside it stands the standard error at equal effects and no penalty, sqrt(2 / records) (1 + 1 / signal).
 
     uv run python -m benchmarks.identifiability
@@ -89,19 +91,20 @@ def one(job) -> dict:
 
 
 def table(rows: list[dict]) -> str:
-    lines = ["| effects | signal | enrichment | records | learned over true mean variance: median (10% to 90%) | within a factor 2 | claimed SE of its log, median | SE at equal effects | 95% interval covers (SE) | posterior over realized sum of squares: median (10% to 90%) |", "|---|---|---|---|---|---|---|---|---|---|"]
+    lines = ["| effects | signal | enrichment | records | learned over true mean variance: median (10% to 90%) | within a factor 2 | claimed SE of its log, median | SE at equal effects | 95% interval covers (SE) | intervals without an end, coverage of the others | posterior over realized sum of squares: median (10% to 90%) |", "|---|---|---|---|---|---|---|---|---|---|---|"]
     for setting in sorted({(row["effects"], -row["signal"], row["enrichment"]) for row in rows}):
         of = [row for row in rows if (row["effects"], -row["signal"], row["enrichment"]) == setting]
         ratios, errors = np.array([row["log_ratio"] for row in of]), np.array([row["error"] for row in of])
         realized, posterior = np.array([row["realized"] for row in of]), np.array([row["posterior"] for row in of])
         for kind, records in enumerate(RECORDS):
             low, middle, high = np.exp(np.quantile(ratios[:, kind], [0.1, 0.5, 0.9]))
-            covered = float(np.mean(np.abs(ratios[:, kind]) <= 1.96 * errors[:, kind]))
+            inside, ended = np.abs(ratios[:, kind]) <= 1.96 * errors[:, kind], np.isfinite(errors[:, kind])
+            covered = float(np.mean(inside))
             signal = -setting[1] * (setting[2] if kind else 1.0)
             some = realized[:, kind] > 0  # a small sparse class can have no effect at all
             share = np.quantile(posterior[some, kind] / realized[some, kind], [0.1, 0.5, 0.9]) if some.any() else np.full(3, np.nan)
             lines.append(f"| {setting[0]} | {signal:g} | {setting[2]:g} | {records:,} | {middle:.2f} ({low:.2f} to {high:.2f}) | {np.mean(np.abs(ratios[:, kind]) <= np.log(2.0)):.0%} | {np.median(errors[:, kind]):.2f} "
-                         f"| {np.sqrt(2.0 / records) * (1.0 + 1.0 / signal):.2f} | {covered:.0%} ({np.sqrt(max(covered * (1 - covered), 1 / len(of)) / len(of)):.0%}) | {share[1]:.2f} ({share[0]:.2f} to {share[2]:.2f}) |")
+                         f"| {np.sqrt(2.0 / records) * (1.0 + 1.0 / signal):.2f} | {covered:.0%} ({np.sqrt(max(covered * (1 - covered), 1 / len(of)) / len(of)):.0%}) | {np.sum(~ended)}, {f'{np.mean(inside[ended]):.0%}' if ended.any() else 'none'} | {share[1]:.2f} ({share[0]:.2f} to {share[2]:.2f}) |")
         lines.append(f"  {len(of)} traits, {sum(not row['certified'] for row in of)} fits not certified, {np.median([row['seconds'] for row in of]):.0f} s each")
     return "\n".join(lines)
 
