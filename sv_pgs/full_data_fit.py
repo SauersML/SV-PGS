@@ -154,7 +154,7 @@ def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixtureP
     is read here (reading them all again took about 4 minutes of a whole-genome arm's disk at every fit: 150-169 GB of
     LD store [real] at 700 MiB/s), and G_jj is the stored float32 diagonal, which n R_jj rounds back to exactly
     (``GramBand``). Each sum is taken as and in the order the start took it when it read the Grams (that version is
-    ``benchmarks/stage0_bench.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree)."""
+    ``tests/stage0_support.py``'s, and ``tests/test_stage0_sums.py`` checks the two agree)."""
     ld = statistics.ld
     # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
     ties = TieGroups.from_tie_map(statistics.tie_map)
