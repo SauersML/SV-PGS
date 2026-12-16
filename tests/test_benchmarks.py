@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, rivals, simulate
+from benchmarks import compare_commits, contest, methods, rivals, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -445,6 +445,18 @@ def test_a_scenario_is_won_against_every_method_that_ran_properly_and_lost_to_on
     verdicts = {line.split("\t")[0]: line.split("\t") for line in contest.tables(tmp_path)["verdicts.tsv"].splitlines()[1:]}
     assert {scenario: (line[2], line[6], line[7]) for scenario, line in verdicts.items()} == {
         "sparse": ("ridge", "ahead", ""), "classes": ("ldpred2", "behind", ""), "wrong": ("ridge", "ahead", "ldpred2"), "annotated": ("ridge", "behind", "ldpred2")}
+
+
+def test_a_fits_time_is_split_over_its_finished_rounds():
+    phases = ("stage0 40.0 s", "curvature_form 30.0 s factor=12.0 columns=3", "eb_iteration 50.0 s round=1 solve=15.0 other=35.0", "eb_iteration 10.4 s round=2 solve=8.0 other=2.4",
+              "curvature_form 99.0 s factor=98.0 columns=3")  # the third round never ended
+    log = "\n".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak {2048 + minute} MB | 900 MB] timing: {phase}" for minute, phase in enumerate(phases))
+    assert speed.timed(log) == {
+        "searches": "0", "rounds": "2", "seconds_stage0": "40", "seconds_rounds": "60", "seconds_curvature": "30", "seconds_factor": "12", "seconds_means": "23", "seconds_rest": "7",
+        "seconds_after": "60", "seconds_whole": "280", "round_seconds": "50,10", "peak_gb": "2.0",
+    }
+    empty = speed.timed("nothing was logged")
+    assert empty["seconds_stage0"] == empty["seconds_after"] == empty["seconds_whole"] == empty["peak_gb"] == ""
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

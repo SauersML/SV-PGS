@@ -23,7 +23,8 @@ error 0.06, 14 traits).
 
 **Files.**
 - `fits.tsv` has a row per fit and group of people scored, `svs.tsv` one per causal SV and group. Both come from the fits.
-- `compare.tsv` says which fits are compared. `summary.tsv`, `recovered.tsv` and `groups.tsv` are made from the others.
+- `compare.tsv` says which fits are compared. `summary.tsv`, `recovered.tsv`, `groups.tsv` and
+  `learned.tsv` are made from the others; the last one says whether what is learned of an SV holds in other ancestries.
 - The columns are explained in `benchmarks/prior_study/sv_gain.py`.
 
 **Again,** from a clean checkout of the commit in `fits.tsv`. `COHORT` is the cohort `wide`, `FITS` and `TAGS` are folders of your own.

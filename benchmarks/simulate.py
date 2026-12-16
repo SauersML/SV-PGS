@@ -3,8 +3,9 @@
 msprime draws the haplotypes of three populations under the out-of-Africa history of Gutenkunst et al. 2009 with
 recombination hotspots, so allele frequencies and linkage disequilibrium decay as in people. Some sites become indels,
 tandem repeats and structural variants with lengths and annotations. A method sees dosages, not genotypes: each
-haplotype's allele is known with probability r^2 and is otherwise the population's allele frequency, which gives a
-calibrated dosage of exactly that r^2 (lower for repeats, structural variants and rare alleles).
+haplotype's allele is known with probability r^2 and is otherwise the whole cohort's allele frequency, which gives a
+dosage of that r^2 that is calibrated in the cohort (not in each population); r^2 is lower for repeats, structural
+variants and rare alleles.
 
 A trait has causal records of every class; the structural ones are enriched and larger. The binary trait is a
 liability above a threshold. Everything is a function of the size and the seed.
@@ -12,6 +13,7 @@ liability above a threshold. Everything is a function of the size and the seed.
 from __future__ import annotations
 
 import json
+import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -39,17 +41,22 @@ class Size:
     megabases: float
     causal: int
     heritability: float
+    early_migration: bool = True  # between Africans and the others' ancestors; "100k" was first drawn without it
 
 
 SIZES = {
     "tiny": Size(training=400, test=200, records=600, chromosomes=2, megabases=0.5, causal=10, heritability=0.5),
+    "cis": Size(training=600, test=1_000, records=5_000, chromosomes=1, megabases=2.0, causal=5, heritability=0.2),  # one gene's window
     "small": Size(training=2_000, test=2_000, records=10_000, chromosomes=2, megabases=5.0, causal=60, heritability=0.5),
     "medium": Size(training=10_000, test=4_000, records=100_000, chromosomes=5, megabases=15.0, causal=500, heritability=0.5),
     "large": Size(training=40_000, test=5_000, records=300_000, chromosomes=10, megabases=20.0, causal=2_000, heritability=0.5),
+    # speed.py: 100,000 people take 40 GB of memory and 10 minutes to simulate; 2,000 people have the same records a megabase.
+    "2k": Size(training=2_000, test=500, records=4_000, chromosomes=1, megabases=1.4, causal=40, heritability=0.05),
+    "100k": Size(training=100_000, test=10_000, records=100_000, chromosomes=1, megabases=35.0, causal=1_000, heritability=0.05, early_migration=False),
 }
 
 
-def demography():
+def demography(early_migration: bool = True):
     """Gutenkunst et al. 2009, 25 years a generation."""
     import msprime
 
@@ -65,6 +72,8 @@ def demography():
     model.set_symmetric_migration_rate(["YRI", "CHB"], 1.9e-5)
     model.set_symmetric_migration_rate(["YRI", "CEU"], 3e-5)
     model.add_population_split(time=out_of_africa, derived=["CEU", "CHB"], ancestral="OOA")
+    if early_migration:
+        model.add_symmetric_migration_rate_change(time=out_of_africa, populations=["YRI", "OOA"], rate=25e-5)
     model.add_population_split(time=5_600, derived=["YRI", "OOA"], ancestral="AMH")
     model.add_population_split(time=8_800, derived=["AMH"], ancestral="ANC")
     return model
@@ -83,14 +92,14 @@ def recombination_map(length: int, rng: np.random.Generator):
     return msprime.RateMap(position=edges.astype(float), rate=morgans / width)
 
 
-def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int):
+def chromosome(people: dict[str, int], length: int, wanted: int, order: np.ndarray, seed: int, early_migration: bool):
     """``wanted`` sites of one chromosome: positions, map positions in cM and haplotypes [sites, 2 * people], whose
     people are reordered by ``order``. At least half of the sites have a minor allele frequency of 1% or more."""
     import msprime
 
     rng = np.random.default_rng(seed)
     rates = recombination_map(length, rng)
-    trees = msprime.sim_ancestry(people, demography=demography(), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
+    trees = msprime.sim_ancestry(people, demography=demography(early_migration), recombination_rate=rates, random_seed=int(rng.integers(1, 2**31)))
     trees = msprime.sim_mutations(trees, rate=1.25e-8, model=msprime.BinaryMutationModel(), random_seed=int(rng.integers(1, 2**31)))
     haplotypes = trees.num_samples
     counts = trees.sample_count_stat([trees.samples()], lambda count: count, 1, windows="sites", polarised=True, span_normalise=False, strict=False)[:, 0]
@@ -162,7 +171,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     wanted = np.diff(np.linspace(0, size.records, size.chromosomes + 1).astype(int))
     first = 0
     for index in range(size.chromosomes):
-        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)))
+        position, centimorgans, alleles = chromosome(counts, int(size.megabases * 1e6), int(wanted[index]), order, int(rng.integers(2**31)), size.early_migration)
         frequency = alleles.mean(axis=1)
         table = records_of(position, frequency, rng)
         kind, weight = table["kind"], CAUSAL_WEIGHT[table["kind"]] * np.where(table["in_exon"], 5.0, 1.0)
@@ -197,3 +206,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
                "structural_share_of_genetic_variance": float(np.cov(scale * structural, centred)[0, 1] / centred.var())}
     (out / "summary.json").write_text(json.dumps(summary, indent=1))
     return summary
+
+
+if __name__ == "__main__":  # SIZE SEED OUT
+    simulate(SIZES[sys.argv[1]], int(sys.argv[2]), Path(sys.argv[3]))
