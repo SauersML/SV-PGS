@@ -1208,12 +1208,14 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
     assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)
 
-    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions.
-    coarse = curvature_correction(prior, coefficients, cavity, posterior, _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions. The
+    # dense answer is exact whatever error it is asked for; this one errs by just that.
+    erring = GaussianPosterior(cavity_response=lambda mean, second, error: tuple((1.0 + error) * part for part in posterior.cavity_response(mean, second, error)))
+    coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
     coarse.on(view.coefficient_map)
     far = float(np.max(np.abs(coarse.on(mapping) - whole)))
     fine = coarse.tightened(1e-12)
-    assert solved(fine) == solved(lazy) and fine.resolution < 1e-10 < coarse.resolution <= 0.1
+    assert solved(fine) == solved(lazy) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
     assert coarse.tightened(coarse.resolution) is coarse
 
     def unanswered(_directions, _relative_tolerance):
