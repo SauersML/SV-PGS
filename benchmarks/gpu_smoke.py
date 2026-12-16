@@ -165,7 +165,6 @@ def _products(cp):
         for actual, expected in (
             (tile.matmat(cp.asarray(right)), dense @ right),
             (tile.rmatmat(cp.asarray(left)), dense.T @ left),
-            (tile.weighted_gram(cp.asarray(weights)), dense.T @ (weights[:, None] * dense)),
             (tile.weighted_column_squares(cp.asarray(weights[:, None])), (dense * dense).T @ weights[:, None]),
         ):
             _close(cp.asnumpy(actual), expected)

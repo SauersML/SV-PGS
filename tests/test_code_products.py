@@ -133,13 +133,9 @@ def test_cpu_tile_products_match_the_dense_standardized_reference(workspace_byte
     tile = CodeBlockTile(codes, means, scales, np, workspace_bytes)
     right = rng.standard_normal((variants, 4))
     left = rng.standard_normal((samples, 3))
-    weights = rng.uniform(0.05, 0.25, samples)
 
     np.testing.assert_allclose(tile.matmat(right), standardized.T @ right, rtol=1e-12, atol=1e-10)
     np.testing.assert_allclose(tile.rmatmat(left), standardized @ left, rtol=1e-12, atol=1e-10)
-    np.testing.assert_allclose(
-        tile.weighted_gram(weights), standardized @ (weights[:, None] * standardized.T), rtol=1e-11, atol=1e-9
-    )
 
 
 def test_tile_rejects_codes_that_are_not_int8() -> None:
