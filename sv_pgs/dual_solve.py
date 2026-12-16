@@ -1084,7 +1084,11 @@ class DualGaussian:
         own q) there is no mean to solve, and nothing is read: a model's first ``posterior_solve`` at these sites solves
         its Z_L with its own columns, so sites no response asks about cost no read. The mean, its image, the covariates'
         coefficients, the linear predictor and the refresh's ``BulkSolve`` per model are then unset, so nothing reads a
-        mean of other sites. MemoryError where the ledger cannot hold the sites that must be eliminated.
+        mean of other sites.
+
+        How many sites are eliminated depends on the memory the ledger can still grant, which the models share evenly: a fit
+        beside other work can differ from one alone, within its solves' certificates. MemoryError where the ledger cannot
+        hold the sites that must be eliminated.
         """
         self.indefinite_core = bool(indefinite_core)
         array_module = self.array_module
@@ -1111,7 +1115,7 @@ class DualGaussian:
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
             # The model's columns of this solve, or the one column of a later solve where this one has none.
             columns = max(nonpositive[model].size + solved_columns // self.model_count, 1)
-            chosen = resolved_spikes(candidate, columns, room, int(self.training_counts[model]), array_module)
+            chosen = resolved_spikes(candidate, columns, room // (self.model_count - model), int(self.training_counts[model]), array_module)
             room -= chosen.size
             resolved[model] = np.union1d(nonpositive[model], chosen).astype(np.int64)
         bulk_variances = variances.copy()
