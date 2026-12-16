@@ -809,7 +809,8 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
 
 def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
-    each model's weights remain a probability vector over its own modes."""
+    each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
+    store: comparing quantitative modes reads none."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -830,6 +831,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     assert all(point is not None for point in main(list(starts)))
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
+    monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
     assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
     for model in range(2):
@@ -863,6 +865,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
             self.mean = np.zeros((1, self.model_count))
+            self.residual = list(-self.mean.T)
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
@@ -882,13 +885,12 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
                 return None
             self.mean[0] = means
             self.shift = self.mean.copy()
+            self.residual = list(-self.mean.T)
             return self
 
-        def _fitted_square(self, move, model):
+        def _move_square(self, move, residual_move, model):
+            np.testing.assert_array_equal(residual_move, -move)
             return float(move @ move)
-
-        def _iterate(self, *arguments):
-            pass
 
     mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
     assert calls == [(order, [0, 1]) for order in range(1, len(orders) + 1)]
@@ -932,6 +934,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
             self.mean = np.zeros((1, self.model_count)) if start_mean is None else start_mean.copy()
+            self.residual = self._cold_residual = list(-self.mean.T)
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
@@ -952,13 +955,12 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
                     return None
                 self.mean[0, 0], self.elbo[0] = mean, elbo
             self.shift = self.mean.copy()
+            self.residual = list(-self.mean.T)
             return self
 
-        def _fitted_square(self, move, model):
+        def _move_square(self, move, residual_move, model):
+            np.testing.assert_array_equal(residual_move, -move)
             return float(move @ move)
-
-        def _iterate(self, *arguments):
-            pass
 
     start = MixtureStart(
         means=tuple(np.array([[entry, 0.0]]) for entry, _mean, _elbo in components),
@@ -1012,8 +1014,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
 def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The mode mixture's ridge start and orders are solved and never factored by the dual solver
     (``_FullDataMeanField._solved``), since nothing of the mixture reads a factor: factoring the dual solver at an order's
-    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit, and the
-    mixture makes no factor of its own."""
+    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -1033,12 +1034,11 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
-    main, plain = mixture()
+    _main, plain = mixture()
     assert not factored
 
     def factoring(self, hyperparameters, solving):
-        # The ridge start and an order every model joins, factored as an oracle's call factors it (the main fixed
-        # point's own call is factored once, as before).
+        # An order every model joins, factored as an oracle's call factors it.
         entry = solved(self, hyperparameters, solving)
         if entry is not None and self is not mains[-1] and len(solving) == self.model_count:
             iterate(self, self.site_precision, self.site_shift, self.noise)
