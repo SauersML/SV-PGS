@@ -156,6 +156,14 @@ def stage0_lattice(
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
 
 
+def _members_by_block(ties: TieGroups, blocks: Sequence[I64Array]) -> tuple[I64Array, ...]:
+    """Each block's members in their order, for ``blocks`` that partition the groups."""
+    block_of_group = np.full(ties.group_count, -1)  # a group in no block, which bincount refuses
+    block_of_group[np.concatenate(blocks)] = np.repeat(np.arange(len(blocks)), [block.shape[0] for block in blocks])
+    block = block_of_group[ties.group]
+    return tuple(np.split(np.argsort(block, kind="stable"), np.cumsum(np.bincount(block, minlength=len(blocks)))[:-1]))
+
+
 def block_grams(
     statistics: GenotypeSufficientStatistics, noise: float = 1.0, working_bytes: int | None = None, array_module: Any = np,
     level: float | None = None, null_scale: float = 1.0,
@@ -827,7 +835,7 @@ class _FullDataFixedPoints:
         self.ties = TieGroups.from_tie_map(statistics.tie_map)
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
-        self.member_blocks = tuple(np.flatnonzero(np.isin(self.ties.group, block)) for block in self.grams.blocks)
+        self.member_blocks = _members_by_block(self.ties, self.grams.blocks)
         sites = [moment_matched_prior_sites(prior, start) for start in starts]
         self.site_precision = np.column_stack([precision for precision, _shift in sites])
         self.site_shift = np.column_stack([shift for _precision, shift in sites])
@@ -1700,8 +1708,7 @@ class _FullDataMeanField:
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
         self.grams = block_grams(statistics)
-        # Each block's members in their order, and each member's group column within its block.
-        self.member_blocks = tuple(np.flatnonzero(np.isin(self.ties.group, block)) for block in self.grams.blocks)
+        self.member_blocks = _members_by_block(self.ties, self._sweep_blocks())
         if order_seed is not None:
             # A mixture component's sweep order (``fit_full_data``): each block's members in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
@@ -2147,6 +2154,10 @@ class _FullDataMeanField:
         return self.sign[:, None] * back[self.ties.group]
 
     # what the fixed point reads of the design: the sample-space route's by tile passes (``_GramMeanField``: the band's)
+
+    def _sweep_blocks(self) -> Sequence[I64Array]:
+        """The groups of each block a sweep visits in turn."""
+        return self.grams.blocks
 
     def _start_residual(self, model: int) -> F64Array:
         """The residual at zero means: y_P."""
@@ -2930,16 +2941,10 @@ class _GramMeanField(_FullDataMeanField):
         self._last_rounding = 0.0
         self.refinements = 0
         super().__init__(gaussian, statistics, prior, draw_count, working_bytes, seed, noise, order_seed=order_seed, start_mean=start_mean, sites=sites)
-        # The sweep's blocks are the band's (its parts: the summary band re-cuts Stage 0's blocks), each part's members in
-        # their order, or in a mixture component's random order within the part.
-        part = np.searchsorted(self.band.starts, self.ties.group, side="right") - 1
-        order = np.argsort(part, kind="stable")
-        bounds = np.searchsorted(part[order], np.arange(self.band.block_count + 1))
-        blocks = [order[bounds[index]:bounds[index + 1]] for index in range(self.band.block_count)]
-        if order_seed is not None:
-            generator = np.random.default_rng([seed, order_seed])
-            blocks = [generator.permutation(members) for members in blocks]
-        self.member_blocks = tuple(blocks)
+
+    def _sweep_blocks(self) -> Sequence[I64Array]:
+        # The band's parts: the summary band re-cuts Stage 0's blocks.
+        return np.split(np.arange(self.band.group_count), np.asarray(self.band.starts)[1:self.band.block_count])
 
     def _grouped(self, values: F64Array) -> F64Array:
         return self._group_values(np.asarray(values, dtype=np.float64))
