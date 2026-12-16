@@ -189,7 +189,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
-    assert arm == "exact_gaussian" or names and record["stages"]
+    assert arm == "exact_gaussian" or (names and record["stages"])
 
 
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
@@ -197,11 +197,11 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     from types import SimpleNamespace
 
     class Fit:
-        certified, refusal, unresolved = False, "", 1
+        certified, refusal, unresolved, step = False, "", 1, SimpleNamespace(evidence=-3.0)
 
     made = []
 
-    def learn(_prior, plans):
+    def learn(_prior, plans, _oracle):
         def plan(model, held):
             arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
         for model, held in plans:
@@ -213,17 +213,19 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_full_data", lambda **_arguments: None)
+    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), _held=[(None, None, SimpleNamespace(evidence_offset=1.0)), None])
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
-        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])])
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])])
+        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
         arms.stage2_wiring.fit_full_data(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_full_data()
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])])
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
+    np.testing.assert_equal((stages[0].bounds, stages[0].evidences), ([-5.0, -6.0], [-2.0, np.nan]))
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
