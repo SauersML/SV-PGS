@@ -19,7 +19,10 @@ Both devices return fp64-accurate products.
   digit product exactly (``INT32_EXACT_DIGIT_ROWS`` rows per chunk keep int32 exact), and
   recombining the digits in fp64 leaves only the operand's quantization: at most
   ``2^-(7 m - 2)`` of its column maximum per entry.
-* CPU: the codes are converted to float64 per sample chunk (exact) and multiplied by DGEMM.
+* CPU: every worker converts the codes to float64 (exact) a few rows at a time, into a buffer that stays in its
+  first-level cache, and multiplies them there with every column. Codes written out whole took longer than the
+  products with few columns did, and BLAS's threads, which go on waiting for work after a product, held up the
+  package's own parallel kernels. Only the Gram ``X_b^T W X_b`` is a DGEMM.
 
 One Stage 2 read multiplies every block by the same sample-side operand ``L``, so
 ``CodeBlockTile.sample_operand(L, relative_error)`` prepares it once (its digits on CUDA, its padded copy on the
@@ -73,6 +76,8 @@ INT32_EXACT_DIGIT_ROWS = (2**31 - 1) // (SIGNED_CODE_OFFSET * _DIGIT_HALF)
 """Largest sample count whose int32 sum of ``s_i d_i`` (|d| <= 64) cannot overflow (264,208)."""
 
 _FLOAT64_BYTES = 8
+_FIRST_LEVEL_CACHE_BYTES = 1 << 15
+"""The first-level data cache of an x86-64 server core; some hold more."""
 _INT32_BYTES = 4
 
 
@@ -160,29 +165,109 @@ def _split_digits_cpu(values, scale, digits, digit_count):
                 integer = (integer - low) >> DIGIT_BITS
 
 
+_LANE_SUMS = {"reassoc", "contract", "nsz"}
+"""What the host kernels' inner loops may do: sum in vector lanes and fuse a product with its sum. NaN and infinity keep
+their meaning."""
+
+
+@numba.njit(cache=True, nogil=True)
+def _convert(codes, low, start, stop, square, converted):
+    """converted [v, i] = codes [low + v, start + i] as fp64 (squared where asked), through int32, which every vector unit
+    converts. Each row is a slice of the whole array: numba knows it as contiguous only then."""
+    for variant in range(converted.shape[0]):
+        source, target = codes[low + variant, start:stop], converted[variant]
+        for sample in range(source.shape[0]):
+            code = np.int32(source[sample])
+            target[sample] = np.float64(np.int32(code * code) if square else code)
+
+
+@numba.njit(cache=True, nogil=True, fastmath=_LANE_SUMS)
+def _four_products(converted, values):
+    """The sums over samples of ``values`` with each of the four converted rows."""
+    first, second, third, fourth = converted[0], converted[1], converted[2], converted[3]
+    a = b = c = d = 0.0
+    for sample in range(values.shape[0]):
+        value = values[sample]
+        a += first[sample] * value
+        b += second[sample] * value
+        c += third[sample] * value
+        d += fourth[sample] * value
+    return a, b, c, d
+
+
+@numba.njit(cache=True, nogil=True, fastmath=_LANE_SUMS)
+def _add_four(converted, weights, total):
+    """``total`` += the four converted rows, each times its entry of ``weights``."""
+    first, second, third, fourth = converted[0], converted[1], converted[2], converted[3]
+    a, b, c, d = weights[0], weights[1], weights[2], weights[3]
+    for sample in range(total.shape[0]):
+        total[sample] += first[sample] * a + second[sample] * b + third[sample] * c + fourth[sample] * d
+
+
 @numba.njit(parallel=True, cache=True, nogil=True)
-def _fp64_codes_rows(codes, start, stop, square, out):
-    """out [p_b, stop - start] = codes[:, start:stop] as fp64 (squared where asked), one variant per worker."""
+def _times_samples(codes, values, square, chunk, out):
+    """out [p_b, K] = codes [p_b, n] (squared where asked) @ values' for values [K, n]. ``INT8_GEMM_ALIGNMENT`` variants
+    share a conversion; each variant's sum runs over the chunks in order, whatever the number of workers."""
+    groups, workers = codes.shape[0] // INT8_GEMM_ALIGNMENT, numba.get_num_threads()
+    for worker in numba.prange(workers):
+        converted = np.empty((INT8_GEMM_ALIGNMENT, chunk))
+        groups_below, groups_through = groups * worker // workers, groups * (worker + 1) // workers
+        out[groups_below * INT8_GEMM_ALIGNMENT : groups_through * INT8_GEMM_ALIGNMENT] = 0.0
+        for start in range(0, codes.shape[1], chunk):
+            stop = min(start + chunk, codes.shape[1])
+            for group in range(groups_below, groups_through):
+                low = group * INT8_GEMM_ALIGNMENT
+                _convert(codes, low, start, stop, square, converted)
+                for column in range(values.shape[0]):
+                    products = _four_products(converted, values[column, start:stop])
+                    for row in range(INT8_GEMM_ALIGNMENT):
+                        out[low + row, column] += products[row]
+
+
+@numba.njit(parallel=True, cache=True, nogil=True)
+def _add_centered_times_variants(codes, means, values, chunk, image):
+    """image [n, K] += (codes - means)' values for codes [padded p_b, at least n] and values [padded p_b, K], one chunk
+    of samples after the other on each worker."""
+    samples, columns = image.shape
+    offset = np.zeros(columns)
+    for variant in range(means.shape[0]):
+        for column in range(columns):
+            offset[column] += means[variant] * values[variant, column]
+    chunks, workers = (samples + chunk - 1) // chunk, numba.get_num_threads()
+    for worker in numba.prange(workers):
+        converted, total = np.empty((INT8_GEMM_ALIGNMENT, chunk)), np.empty((columns, chunk))
+        for index in range(chunks * worker // workers, chunks * (worker + 1) // workers):
+            start = index * chunk
+            stop = min(start + chunk, samples)
+            total[:] = 0.0
+            for low in range(0, codes.shape[0], INT8_GEMM_ALIGNMENT):
+                _convert(codes, low, start, stop, False, converted)
+                for column in range(columns):
+                    _add_four(converted, values[low : low + INT8_GEMM_ALIGNMENT, column], total[column, : stop - start])
+            for sample in range(stop - start):
+                for column in range(columns):
+                    image[start + sample, column] += total[column, sample] - offset[column]
+
+
+@numba.njit(parallel=True, cache=True, nogil=True)
+def _fp64_codes_rows(codes, start, stop, out):
+    """out [p_b, stop - start] = codes[:, start:stop] as fp64, one variant per worker."""
     for variant in numba.prange(codes.shape[0]):
         for sample in range(stop - start):
-            value = np.float64(codes[variant, start + sample])
-            out[variant, sample] = value * value if square else value
+            out[variant, sample] = np.float64(codes[variant, start + sample])
 
 
-def _fp64_codes(codes: np.ndarray, start: int, stop: int, square: bool = False) -> np.ndarray:
-    """``codes[:, start:stop].astype(np.float64)`` (C order; ``np.square`` of it when ``square``) converted by every
+def _fp64_codes(codes: np.ndarray, start: int, stop: int) -> np.ndarray:
+    """``codes[:, start:stop].astype(np.float64)`` (C order) converted by every
     worker: numpy's conversion runs on one core and held a 16-core fit's code products to one (bench-sim chr22,
     40,000 training samples: a CG iteration 54 s). The values and the layout are the same, so every GEMM is the
     same call: ``.T`` of the result is the layout of ``codes[:, start:stop].T.astype(np.float64)``."""
     # A single worker gains nothing from the parallel kernel. Avoid initializing LLVM and its thread pool
     # in that case: their process-level allocations do not belong to the code tile's working-memory plan.
     if numba.config.NUMBA_NUM_THREADS == 1 or numba.get_num_threads() == 1:
-        out = codes[:, start:stop].astype(np.float64, order="C")
-        if square:
-            np.square(out, out=out)
-        return out
+        return codes[:, start:stop].astype(np.float64, order="C")
     out = np.empty((int(codes.shape[0]), stop - start), dtype=np.float64)
-    launch(_fp64_codes_rows, codes, start, stop, square, out)
+    launch(_fp64_codes_rows, codes, start, stop, out)
     return out
 
 
@@ -350,7 +435,7 @@ class SampleOperand:
 
     Built by ``CodeBlockTile.sample_operand``. On CUDA it holds the balanced digits of ``L`` (one
     set per int32-exact span of samples, which the read's memory plan holds whole) and on the CPU
-    the zero-padded ``L``; both hold the column sums ``1' L``. ``nbytes`` counts what it holds.
+    the zero-padded ``L'`` [K, n], each column contiguous; both hold the column sums ``1' L``. ``nbytes`` counts what it holds.
     """
 
     def __init__(
@@ -472,6 +557,10 @@ class CodeBlockTile:
     def matmat(self, right: Any) -> Any:
         """X_b @ right for right of shape (p_b, K); returns (n, K)."""
         xp = self._array_module
+        if xp is np:
+            image = np.zeros((self._sample_count, int(right.shape[1])))
+            self.accumulate_matmat(right, image, _FLOAT64_ROUNDING)
+            return image
         scaled = xp.asarray(right, dtype=xp.float64) / self._scales[:, None]
         return self._codes_transposed_times(scaled) - (self._means @ scaled)[None, :]
 
@@ -491,21 +580,17 @@ class CodeBlockTile:
         """
         xp = self._array_module
         scaled = xp.asarray(right, dtype=xp.float64) / self._scales[:, None]
-        offset = self._means @ scaled
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(scaled.shape[1])
         if image.shape != (self._sample_count, columns) or image.dtype != xp.float64 or not image.flags.c_contiguous:
             raise ValueError(f"image must be C-contiguous float64 [{self._sample_count}, {columns}]")
         padded = self._padded_rows(scaled, variants)
         if xp is np:
-            # the chunks of _codes_transposed_times, so every GEMM call and hence every value matches
-            fixed = _FLOAT64_BYTES * variants * columns + _FLOAT64_BYTES * samples * columns
-            chunk = self._sample_chunk(fixed, _FLOAT64_BYTES * (variants + columns), samples)
-            for start in range(0, min(samples, self._sample_count), chunk):
-                stop = min(start + chunk, samples)
-                rows = min(stop, self._sample_count) - start
-                image[start : start + rows] += (_fp64_codes(self._codes, start, stop).T @ padded)[:rows] - offset[None, :]
+            # fixed: the operand and the image, which is matmat's own output; per sample and column: each worker's sum
+            chunk = self._worker_chunk(_FLOAT64_BYTES * variants * columns + image.nbytes, columns)
+            launch(_add_centered_times_variants, self._codes, self._means, padded, chunk, image)
             return
+        offset = self._means @ scaled
         if variants > INT32_EXACT_DIGIT_ROWS:
             raise ValueError(f"an LD block of {variants} variants exceeds the int32-exact depth {INT32_EXACT_DIGIT_ROWS}")
         if self._scale_spread is None:
@@ -576,10 +661,12 @@ class CodeBlockTile:
         samples = int(self._codes.shape[1])
         if values.ndim != 2 or values.shape[0] != self._sample_count:
             raise ValueError(f"left must be [{self._sample_count}, K]")
-        padded = self._padded_rows(values, samples)
         column_sums = values.sum(axis=0)
         if xp is np:
-            return SampleOperand(column_sums, padded, [], samples, OPERAND_DIGITS)
+            columns_first = np.zeros((int(values.shape[1]), samples), dtype=np.float64)
+            columns_first[:, : self._sample_count] = values.T
+            return SampleOperand(column_sums, columns_first, [], samples, OPERAND_DIGITS)
+        padded = self._padded_rows(values, samples)
         digit_count = operand_digits_for(values, relative_error, xp)
         span = INT32_EXACT_DIGIT_ROWS // INT8_GEMM_ALIGNMENT * INT8_GEMM_ALIGNMENT
         chunks = [
@@ -648,6 +735,13 @@ class CodeBlockTile:
             )
         return chunk
 
+    def _worker_chunk(self, fixed_bytes: int, sums: int) -> int:
+        """Samples per chunk of a host kernel: ``INT8_GEMM_ALIGNMENT`` converted rows and one column fit the first-level
+        cache, and every worker's converted rows and ``sums`` columns of its own the workspace."""
+        rows = INT8_GEMM_ALIGNMENT + sums
+        cached = _FIRST_LEVEL_CACHE_BYTES // (_FLOAT64_BYTES * (INT8_GEMM_ALIGNMENT + 1))
+        return self._sample_chunk(fixed_bytes, numba.get_num_threads() * _FLOAT64_BYTES * rows, cached)
+
     def _padded_rows(self, operand: Any, rows: int) -> Any:
         """``operand`` [r, K] float64 with zero rows appended up to ``rows``."""
         xp = self._array_module
@@ -679,7 +773,10 @@ class CodeBlockTile:
         sum) and the digit split of one sample chunk."""
         xp = self._array_module
         columns = int(operand.shape[1])
-        if xp is not np and columns > 1:
+        if xp is np:
+            prepared = self.sample_operand(operand, _FLOAT64_ROUNDING)
+            return self._host_codes_times(prepared, False, prepared.nbytes)
+        if columns > 1:
             variants, samples = (int(extent) for extent in self._codes.shape)
             per_column = (
                 2 * _FLOAT64_BYTES * samples
@@ -697,21 +794,12 @@ class CodeBlockTile:
         return self._codes_times_block(operand)
 
     def _codes_times_block(self, operand: Any) -> Any:
-        """S @ operand for operand [n, K] float64, every column at once; returns [p_b, K] float64."""
+        """S @ operand for operand [n, K] float64, every column at once, on a device; returns [p_b, K] float64."""
         xp = self._array_module
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(operand.shape[1])
         padded = self._padded_rows(operand, samples)
-        total = xp.zeros((variants, columns), dtype=xp.float64)
         operand_bytes = _FLOAT64_BYTES * columns * samples
-        if xp is np:
-            # fixed: the operand, the total and one GEMM result; per sample: its fp64 codes
-            fixed = operand_bytes + 2 * _FLOAT64_BYTES * variants * columns
-            chunk = self._sample_chunk(fixed, _FLOAT64_BYTES * variants, samples)
-            for start in range(0, samples, chunk):
-                stop = min(start + chunk, samples)
-                total += _fp64_codes(self._codes, start, stop) @ padded[start:stop]
-            return total[: self._variant_count]
         # fixed: the operand, the total, the integer products and two fp64 recombination terms;
         # per sample: the digit split of its operand row
         fixed = operand_bytes + variants * columns * (3 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
@@ -765,17 +853,12 @@ class CodeBlockTile:
         if fixed_bytes > self._workspace_bytes:
             raise MemoryError(f"a workspace of {self._workspace_bytes} bytes cannot hold a product's fixed buffers ({fixed_bytes} bytes)")
 
-    def _operand_codes_times(self, operand: SampleOperand, converted: Any) -> Any:
-        """sum over samples of converted(start, stop), the fp64 codes of a sample chunk, @ operand, on the CPU; [p_b, K]."""
-        variants, samples = (int(extent) for extent in self._codes.shape)
-        columns = operand.columns
-        # fixed: the total and one GEMM result; per sample: its converted fp64 codes
-        chunk = self._sample_chunk(2 * _FLOAT64_BYTES * variants * columns, _FLOAT64_BYTES * variants, samples)
-        total = np.zeros((variants, columns), dtype=np.float64)
-        for start in range(0, samples, chunk):
-            stop = min(start + chunk, samples)
-            total += converted(start, stop) @ operand.padded[start:stop]
-        return total
+    def _host_codes_times(self, operand: SampleOperand, square: bool, held_bytes: int = 0) -> Any:
+        """S @ L, or (S * S) @ L where ``square``, on the CPU; [p_b, K]. ``held_bytes``: what the operand takes of the
+        workspace where it was made for this product alone."""
+        total = np.empty((int(self._codes.shape[0]), operand.columns), dtype=np.float64)
+        launch(_times_samples, self._codes, operand.padded, square, self._worker_chunk(held_bytes + total.nbytes, 0), total)
+        return total[: self._variant_count]
 
     def _check_operand(self, operand: SampleOperand) -> None:
         if operand.padded_samples != int(self._codes.shape[1]):
@@ -785,7 +868,7 @@ class CodeBlockTile:
         """S @ L for the read's prepared L; returns [p_b, K] float64."""
         self._check_operand(operand)
         if self._array_module is np:
-            return self._operand_codes_times(operand, lambda start, stop: _fp64_codes(self._codes, start, stop))[: self._variant_count]
+            return self._host_codes_times(operand, False)
         variants = int(self._codes.shape[0])
         # fixed: the total, the integer products and two fp64 recombination terms
         self._require_workspace(variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
@@ -796,7 +879,7 @@ class CodeBlockTile:
         self._check_operand(operand)
         xp = self._array_module
         if xp is np:
-            return self._operand_codes_times(operand, lambda start, stop: _fp64_codes(self._codes, start, stop, square=True))[: self._variant_count]
+            return self._host_codes_times(operand, True)
         variants = int(self._codes.shape[0])
         # fixed: the int16 squares, their two int8 halves, the total, the integer products and two
         # fp64 recombination terms
@@ -813,21 +896,12 @@ class CodeBlockTile:
         )[: self._variant_count]
 
     def _codes_transposed_times(self, operand: Any) -> Any:
-        """S^T @ operand for operand [p_b, K] float64; returns [n, K] float64."""
+        """S^T @ operand for operand [p_b, K] float64, on a device; returns [n, K] float64."""
         xp = self._array_module
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(operand.shape[1])
         padded = self._padded_rows(operand, variants)
         output_bytes = _FLOAT64_BYTES * samples * columns
-        if xp is np:
-            # fixed: the operand and the output; per sample: its fp64 codes and GEMM result row
-            fixed = _FLOAT64_BYTES * variants * columns + output_bytes
-            chunk = self._sample_chunk(fixed, _FLOAT64_BYTES * (variants + columns), samples)
-            out = np.empty((samples, columns), dtype=np.float64)
-            for start in range(0, samples, chunk):
-                stop = min(start + chunk, samples)
-                out[start:stop] = _fp64_codes(self._codes, start, stop).T @ padded
-            return out[: self._sample_count]
         if variants > INT32_EXACT_DIGIT_ROWS:
             raise ValueError(f"an LD block of {variants} variants exceeds the int32-exact depth {INT32_EXACT_DIGIT_ROWS}")
         # The reduction runs over variants, which the variant-major codes do not hold contiguously,
