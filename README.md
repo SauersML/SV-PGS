@@ -128,10 +128,10 @@ Points to know:
   `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
   `genetic_variance` is an estimate from 64 random draws of the effects, which alone leaves it uncertain by about 18%,
   and by more where a few large effects make up the score.
-  `converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical
-  error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution;
-  `fit` and `score` both print a warning with the reason. A fit with annotations runs in two stages, and solves that
-  its first stage left unfinished do not count towards `converged`.
+  `converged` says, per model, whether every stage of its fit reached its own stopping criterion, which does not include
+  the numerical error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not
+  its solution, and both variances are NaN, so no interval can be made from them; `fit` and `score` both print a warning
+  with the reason and the stage.
 - **Models saved before `model.json` had `noise_variance_of`.** Their `predictive_variance` is wrong for a quantitative
   trait whose fit found several modes. `uv run python tools/correct_noise.py MODEL CORRECTED` writes a corrected copy.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
