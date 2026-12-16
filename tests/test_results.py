@@ -94,7 +94,7 @@ def test_a_folder_s_own_tables_stand_beside_the_summary_or_instead_of_it(tmp_pat
     folder = tmp_path / "benchmarks" / "results" / "speed"
     _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
     (folder / "README.md").write_text("# How fast?\n\n**Answer:** Fast.\n")
-    (tmp_path / "benchmarks" / "README.md").write_text("".join(summarize.OVERVIEW))
+    (tmp_path / "benchmarks" / "README.md").write_text("<!-- results -->\n<!-- /results -->\n")
     monkeypatch.setitem(summarize.OWN_TABLES, "speed", "speed")
     for own in ({"parts.tsv": "part\n"}, {"summary.tsv": "own\n"}):
         monkeypatch.setattr(summarize, "import_module", lambda name, own=own: SimpleNamespace(tables=lambda _folder: dict(own)))
@@ -132,12 +132,24 @@ def test_a_missing_column_or_field_is_named(tmp_path: Path) -> None:
         summarize.read_table(tmp_path / "fits.tsv", ("scenario",))
 
 
+def test_the_page_on_svs_shows_each_case_that_has_pairs(tmp_path: Path) -> None:
+    own = {"people": 10000, "share": "", "strength_per_causal": 2.0}
+    fits = [_fit(seed, method, r2, variants=variants, sv_share=share, **own) for seed, share in ((0, 0.2), (1, 0.5))
+            for method, variants, r2 in (("one_density", "all", 0.6), ("one_density", "without SVs", 0.5 - share), ("full", "all", 0.6), ("full", "without SVs", 0.5))]
+    fits += [_fit(2, "one_density", 0.9, sv_share=0.3, **own), {**fits[0], "seed": 3, "scenario": "sv_10_often"}]
+    fits[2]["converged"] = "no"
+    _write(tmp_path, "fits.tsv", (*summarize.FITS, "sv_share", "strength_per_causal"), fits)
+    _header, _line, *cases = summarize.gain_table(tmp_path).splitlines()
+    # Differences .3 and .6 at shares .2 and .5: .9 / .7, and 1.2 or 1.5 without one of them.
+    assert cases == ["| 1% of the SVs causal | 40,000 people | 2 | 0.35 | 0.150 | +0.450 (0.150) | +1.29 (0.15) | +0.100 (0.000), 1 of 4 fits not converged |"]
+
+
 def test_the_overview_takes_each_question_and_answer_from_its_readme(tmp_path: Path) -> None:
     page = tmp_path / "benchmarks" / "README.md"
     folder = tmp_path / "benchmarks" / "results" / "gain"
     _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
     (folder / "README.md").write_text("# Do SVs help?\n\n**Answer.** Yes, by\n.1.\n\nMore.\n")
-    page.write_text("Before.\n" + "old\n".join(summarize.OVERVIEW) + "After.\n")
+    page.write_text("Before.\n<!-- results -->\nold\n<!-- /results -->\nAfter.\n")
     made = summarize.made_files(tmp_path)
     assert "| Do SVs help? | Yes, by .1. | [`gain`](results/gain) |" in made[page]
     assert made[page].startswith("Before.\n") and made[page].endswith("After.\n") and "old" not in made[page]

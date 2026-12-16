@@ -1,4 +1,5 @@
-"""Makes every ``summary.tsv`` in ``benchmarks/results`` and the overview in ``benchmarks/README.md`` from the fits' rows.
+"""Makes every ``summary.tsv`` in ``benchmarks/results``, the overview in ``benchmarks/README.md`` and the table in
+``docs/when_svs_help.md`` from the fits' rows.
 
     python -m benchmarks.summarize
 
@@ -28,7 +29,22 @@ REPEATED = ", repeated"
 OWN_TABLES: dict[str, str] = {}
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-OVERVIEW = "<!-- results: made by benchmarks/summarize.py -->\n", "<!-- end of results -->\n"
+EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
+GAIN_CASES = {
+    "1% of the SVs causal": ("sv_10", "0.05", "all", "10000", "all"),
+    "10% of the SVs causal": ("sv_10_often", "0.05", "all", "10000", "all"),
+    "10% of the SVs causal, 30,000 people": ("sv_10_often", "0.05", "all", "30000", "all"),
+    "1% of the SVs causal, 99,999 people, signals as weak as in a real trait": ("sv_10", "0.0008", "all", "99999", "all"),
+    f"{EUROPEANS}Europeans": ("sv_10_often", "0.05", "EUR", "10000", "EUR"),
+    f"{EUROPEANS}East Asians": ("sv_10_often", "0.05", "EUR", "10000", "EAS"),
+    f"{EUROPEANS}South Asians": ("sv_10_often", "0.05", "EUR", "10000", "SAS"),
+    f"{EUROPEANS}admixed Americans": ("sv_10_often", "0.05", "EUR", "10000", "AMR_admixed"),
+    f"{EUROPEANS}admixed Africans": ("sv_10_often", "0.05", "EUR", "10000", "AFR_admixed"),
+}
+"""The rows of the table in ``docs/when_svs_help.md``: the ``CELL`` of each case."""
+GENOME = 10_000 / 0.5
+"""People x variance per causal record, times this: the people a study of the whole genome needs to know as much about each
+causal variant, of a trait with 10,000 of them and heritability 0.5."""
 
 Row = dict[str, str]
 
@@ -135,6 +151,29 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
         yield dict(zip(CELL, cell)) | {"fits": "all", "measure": measure, "what": what, "seeds": 0, "predicted": value, "why": "not measured"}
 
 
+def gain_table(folder: Path) -> str:
+    """What SVs add in each of ``GAIN_CASES`` that has fits, on the traits that a method was fitted to with and without them."""
+    fits = read_fits(folder, ("sv_share", "strength_per_causal"))
+    lines = ["| Case | Like a genome with | Traits | Share of the genetic variance in SVs | $r^2$ without SVs | Gain (standard error) | Gain per share (standard error) | Gain with one density per class |",
+             "|---|---|---|---|---|---|---|---|"]
+    for case, cell in GAIN_CASES.items():
+        gains = {}
+        for method in ("one_density", "full"):
+            more, less = (fits.get(cell, {}).get(name, {}) for name in (method, f"{method}, without SVs"))
+            pairs = [(more[seed], less[seed]) for seed in more if seed in less and more[seed]["r2"] and less[seed]["r2"]]
+            gains[method] = pairs, [float(one["r2"]) - float(other["r2"]) for one, other in pairs]
+        (pairs, differences), (full_pairs, full_differences) = gains.values()
+        if not pairs:
+            continue
+        shares = [float(one["sv_share"]) for one, _other in pairs]
+        people = float(f"{GENOME * fmean(float(one['strength_per_causal']) for one, _other in pairs):.2g}")
+        unsettled = sum(row["converged"] == "no" for pair in full_pairs for row in pair)
+        full = "{:+.3f} ({:.3f})".format(*mean_error(full_differences)) + f", {unsettled} of {2 * len(full_pairs)} fits not converged" if full_pairs else "not fitted"
+        lines.append(f"| {case} | {people:,.0f} people | {len(pairs)} | {fmean(shares):.2f} | {fmean(float(other['r2']) for _one, other in pairs):.3f} | "
+                     "{:+.3f} ({:.3f}) | {:+.2f} ({:.2f}) | ".format(*mean_error(differences), *pooled_ratio(differences, shares)) + f"{full} |")
+    return "\n".join(lines) + "\n"
+
+
 def overview(folders: Sequence[Path]) -> str:
     """A row for each experiment: its README's title, the paragraph that begins with **Answer.**, and its folder."""
     lines = ["| Question | Answer | Folder |", "|---|---|---|"]
@@ -147,6 +186,12 @@ def overview(folders: Sequence[Path]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def filled(page: Path, mark: str, table: str) -> str:
+    """The page's text with ``table`` between ``<!-- mark -->`` and ``<!-- /mark -->``."""
+    before, rest = page.read_text(encoding="utf-8").split(f"<!-- {mark} -->\n")
+    return f"{before}<!-- {mark} -->\n{table}<!-- /{mark} -->\n" + rest.split(f"<!-- /{mark} -->\n")[1]
+
+
 def made_files(repository: Path) -> dict[Path, str]:
     """Every file this script makes, with its text."""
     folders = sorted(path for path in (repository / "benchmarks" / "results").iterdir() if path.is_dir())
@@ -156,9 +201,10 @@ def made_files(repository: Path) -> dict[Path, str]:
         if "summary.tsv" not in own and (folder / "fits.tsv").exists():
             own["summary.tsv"] = table_text(SUMMARY, summary_rows(folder))
         made |= {folder / name: text for name, text in own.items()}
-    page = repository / "benchmarks" / "README.md"
-    before, rest = page.read_text(encoding="utf-8").split(OVERVIEW[0])
-    return {**made, page: before + OVERVIEW[0] + overview(folders) + OVERVIEW[1] + rest.split(OVERVIEW[1])[1]}
+    page, gain = repository / "benchmarks" / "README.md", repository / "docs" / "when_svs_help.md"
+    if any((folder / "fits.tsv").exists() for folder in folders if folder.name == "sv_gain"):
+        made[gain] = filled(gain, "sv_gain", gain_table(repository / "benchmarks" / "results" / "sv_gain"))
+    return made | {page: filled(page, "results", overview(folders))}
 
 
 def main() -> None:
