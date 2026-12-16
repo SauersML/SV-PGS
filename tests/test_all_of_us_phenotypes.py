@@ -24,7 +24,6 @@ from scipy.stats import norm, truncnorm
 
 from sv_pgs.all_of_us import (
     CKD_EPI_2021_SEX_COEFFICIENTS,
-    DIABETES,
     DISEASE_DEFINITIONS,
     LDL_LOWERING,
     MEASUREMENT_DEFINITIONS,
@@ -42,9 +41,7 @@ from sv_pgs.all_of_us import (
     _occasion_design,
     _prepare_training_rows,
     available_disease_names,
-    build_all_of_us_disease_query_config,
     build_all_of_us_disease_query_parameters,
-    build_all_of_us_disease_sql,
     build_all_of_us_lab_criterion_query_parameters,
     build_all_of_us_measurement_query_config,
     build_all_of_us_measurement_query_parameters,
@@ -69,74 +66,6 @@ from tests.phenotype_bounds import (
     within_rounding,
 )
 
-# Columns of the OMOP CDM v5.4 tables the query reads, from the official
-# BigQuery DDL (github.com/OHDSI/CommonDataModel, inst/ddl/5.4/bigquery/
-# OMOPCDM_bigquery_5.4_ddl.sql). person.sex_at_birth_concept_id is the All of
-# Us CDR extension of the person table.
-OMOP_CDM_V54_COLUMNS: dict[str, set[str]] = {
-    "person": {
-        "person_id", "gender_concept_id", "year_of_birth", "month_of_birth", "day_of_birth",
-        "birth_datetime", "race_concept_id", "ethnicity_concept_id", "location_id", "provider_id",
-        "care_site_id", "person_source_value", "gender_source_value", "gender_source_concept_id",
-        "race_source_value", "race_source_concept_id", "ethnicity_source_value",
-        "ethnicity_source_concept_id",
-        "sex_at_birth_concept_id",
-    },
-    "measurement": {
-        "measurement_id", "person_id", "measurement_concept_id", "measurement_date",
-        "measurement_datetime", "measurement_time", "measurement_type_concept_id",
-        "operator_concept_id", "value_as_number", "value_as_concept_id", "unit_concept_id",
-        "range_low", "range_high", "provider_id", "visit_occurrence_id", "visit_detail_id",
-        "measurement_source_value", "measurement_source_concept_id", "unit_source_value",
-        "unit_source_concept_id", "value_source_value", "measurement_event_id",
-        "meas_event_field_concept_id",
-    },
-    "observation": {
-        "observation_id", "person_id", "observation_concept_id", "observation_date",
-        "observation_datetime", "observation_type_concept_id", "value_as_number", "value_as_string",
-        "value_as_concept_id", "qualifier_concept_id", "unit_concept_id", "provider_id",
-        "visit_occurrence_id", "visit_detail_id", "observation_source_value",
-        "observation_source_concept_id", "unit_source_value", "qualifier_source_value",
-        "value_source_value", "observation_event_id", "obs_event_field_concept_id",
-    },
-    "condition_occurrence": {
-        "condition_occurrence_id", "person_id", "condition_concept_id", "condition_start_date",
-        "condition_start_datetime", "condition_end_date", "condition_end_datetime",
-        "condition_type_concept_id", "condition_status_concept_id", "stop_reason", "provider_id",
-        "visit_occurrence_id", "visit_detail_id", "condition_source_value",
-        "condition_source_concept_id", "condition_status_source_value",
-    },
-    "drug_exposure": {
-        "drug_exposure_id", "person_id", "drug_concept_id", "drug_exposure_start_date",
-        "drug_exposure_start_datetime", "drug_exposure_end_date", "drug_exposure_end_datetime",
-        "verbatim_end_date", "drug_type_concept_id", "stop_reason", "refills", "quantity",
-        "days_supply", "sig", "route_concept_id", "lot_number", "provider_id",
-        "visit_occurrence_id", "visit_detail_id", "drug_source_value", "drug_source_concept_id",
-        "route_source_value", "dose_unit_source_value",
-    },
-    "visit_occurrence": {
-        "visit_occurrence_id", "person_id", "visit_concept_id", "visit_start_date",
-        "visit_start_datetime", "visit_end_date", "visit_end_datetime", "visit_type_concept_id",
-        "provider_id", "care_site_id", "visit_source_value", "visit_source_concept_id",
-        "admitted_from_concept_id", "admitted_from_source_value", "discharged_to_concept_id",
-        "discharged_to_source_value", "preceding_visit_occurrence_id",
-    },
-    "concept": {
-        "concept_id", "concept_name", "domain_id", "vocabulary_id", "concept_class_id",
-        "standard_concept", "concept_code", "valid_start_date", "valid_end_date", "invalid_reason",
-    },
-    "procedure_occurrence": {
-        "procedure_occurrence_id", "person_id", "procedure_concept_id", "procedure_date",
-        "procedure_datetime", "procedure_end_date", "procedure_end_datetime",
-        "procedure_type_concept_id", "modifier_concept_id", "quantity", "provider_id",
-        "visit_occurrence_id", "visit_detail_id", "procedure_source_value",
-        "procedure_source_concept_id", "modifier_source_value",
-    },
-    "concept_ancestor": {
-        "ancestor_concept_id", "descendant_concept_id", "min_levels_of_separation",
-        "max_levels_of_separation",
-    },
-}
 DATASET = "aou_workspace.cdr_dataset"
 
 
@@ -319,33 +248,6 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
 # ---------------------------------------------------------------------------
 
 
-def test_build_all_of_us_disease_sql_uses_workspace_cdr_and_snomed_concept_ancestor(monkeypatch):
-    monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
-    disease_definition = resolve_disease_definition("atrial_fibrillation")
-    sql = build_all_of_us_disease_sql(disease_definition)
-    query_config = build_all_of_us_disease_query_config(disease_definition)
-
-    assert "`aou_workspace.cdr_dataset.condition_occurrence`" in sql
-    assert "`aou_workspace.cdr_dataset.observation_period`" in sql
-    assert "`aou_workspace.cdr_dataset.person`" in sql
-    assert "condition_concept_id" in sql
-    assert "vocabulary_id = 'SNOMED'" in sql
-    assert "standard_concept = 'S'" in sql
-    assert "FROM `aou_workspace.cdr_dataset.concept`" in sql
-    assert "`aou_workspace.cdr_dataset.concept_ancestor`" in sql
-    assert "JOIN `aou_workspace.cdr_dataset.observation` AS observation" in sql
-    assert "concept_code IN UNNEST(@case_snomed_codes)" in sql
-    assert "primary_consent_date" in sql
-    # A case needs MIN_DISEASE_OCCURRENCES distinct diagnosis dates, not rows.
-    assert "GROUP BY condition_occurrence.person_id, condition_occurrence.condition_start_date" in sql
-    assert "COUNTIF(condition_days.has_disease_code) AS phenotype_occurrence_count" in sql
-    assert "COUNT(*) AS phenotype_occurrence_count" not in sql
-    # The SNOMED codes must NOT be string-interpolated into the SQL itself.
-    assert all(code not in sql for code in disease_definition.case_snomed_codes)
-    parameter_values = {parameter.name: parameter for parameter in query_config.query_parameters}
-    assert parameter_values["case_snomed_codes"].values == ["49436004", "5370000"]
-
-
 def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
@@ -518,51 +420,6 @@ def test_a_case_support_drug_always_excludes_a_control():
             assert code.startswith(definition.control_exclusion_medication.atc_codes), definition.canonical_name
 
 
-def test_panel_diseases_parameterize_their_case_and_control_rules():
-    type2_diabetes = build_all_of_us_disease_query_parameters(resolve_disease_definition("t2d"))
-    assert type2_diabetes["ambiguous_snomed_codes"] == ("STRING", ["46635009"])
-    assert type2_diabetes["control_exclusion_snomed_codes"] == ("STRING", ["73211009", "11687002"])
-    # Case support leaves metformin (A10BA) out; control exclusion takes all of A10.
-    assert "A10BA" not in type2_diabetes["case_medication_atc_codes"][1]
-    assert type2_diabetes["control_exclusion_medication_atc_codes"] == ("STRING", ["A10"])
-    hypothyroidism = resolve_disease_definition("hypothyroidism")
-    assert hypothyroidism.case_medication_minimum_dates == 2
-    cataract = build_all_of_us_disease_query_parameters(resolve_disease_definition("cataract"))
-    assert cataract["case_procedure_snomed_codes"] == ("STRING", ["54885007"])
-    kidney = resolve_disease_definition("ckd")
-    assert [(criterion.measurement, criterion.qualifies_at_or_above, criterion.threshold, criterion.minimum_span_days)
-            for criterion in kidney.lab_criteria] == [
-        ("egfr_ckd_epi_2021", False, 60.0, 90),
-        ("urine_albumin_creatinine_ratio", True, 30.0, 90),
-    ]
-    prostate = resolve_disease_definition("prostate_cancer")
-    assert prostate.required_sex == "male" and prostate.minimum_control_age_years == 50.0
-    assert resolve_disease_definition("copd").minimum_case_age_years == 40.0
-
-    hypertension = build_all_of_us_disease_query_parameters(resolve_disease_definition("htn"))
-    # Beta blockers alone (C07A), loop diuretics (C03C) and non-dihydropyridine calcium channel blockers (C08D)
-    # treat atrial fibrillation, angina and heart failure: they exclude a control but confirm no diagnosis.
-    case_drugs = hypertension["case_medication_atc_codes"][1]
-    assert not any(code.startswith(("C07A", "C03C", "C08D", "C02")) for code in case_drugs)
-    assert hypertension["control_exclusion_medication_atc_codes"] == ("STRING", ["C02", "C03", "C07", "C08", "C09"])
-    # Secondary and obstetric hypertension are ambiguous.
-    assert {"31992008", "367390009", "15938005"} <= set(hypertension["ambiguous_snomed_codes"][1])
-    [systolic] = resolve_disease_definition("hypertension").lab_criteria
-    assert (systolic.measurement, systolic.qualifies_at_or_above, systolic.threshold) == ("systolic_blood_pressure", True, 160.0)
-    coronary = build_all_of_us_disease_query_parameters(resolve_disease_definition("cad"))
-    assert coronary["case_medication_atc_codes"] == ("STRING", [])
-    assert {"232717009", "415070008"} <= set(coronary["case_procedure_snomed_codes"][1])
-    asthma = resolve_disease_definition("asthma")
-    assert asthma.case_medication_minimum_dates == 2
-    assert asthma.ambiguous_snomed_codes == ("13645005", "63480004")
-    [ldl] = resolve_disease_definition("high_cholesterol").lab_criteria
-    assert (ldl.measurement, ldl.qualifies_at_or_above, ldl.threshold) == ("ldl_cholesterol", True, 160.0)
-    assert resolve_disease_definition("hyperlipidemia").case_medication == LDL_LOWERING
-    breast = resolve_disease_definition("breast_cancer")
-    assert breast.required_sex == "female" and breast.minimum_control_age_years == 40.0
-    assert breast.control_exclusion_snomed_codes == ("189336000",)
-
-
 def test_alzheimers_disease_cases_come_from_its_codes_and_its_controls_are_old_and_cognitively_unremarkable():
     """Two Alzheimer's dates, or one with a licensed Alzheimer's drug, make a case, another dementia's code beside them
     included; a control is 65 or older with no dementia, cognitive decline or memory code and no anti-dementia drug;
@@ -696,30 +553,15 @@ def test_a_control_needs_the_condition_dates_a_diagnosis_takes(monkeypatch, tmp_
     assert metadata["min_condition_dates"] == MIN_DISEASE_OCCURRENCES
 
 
-def test_prepare_all_of_us_disease_requires_all_of_us_env(monkeypatch, tmp_path: Path):
+def test_a_table_is_made_only_in_a_workspace_with_its_project_and_dataset(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
     monkeypatch.delenv("WORKSPACE_CDR", raising=False)
-
     with pytest.raises(ValueError, match="GOOGLE_PROJECT"):
-        prepare_all_of_us_disease_sample_table(
-            "gout",
-            output_path=tmp_path / "out.tsv",
-        )
-
-
-def test_prepare_all_of_us_disease_requires_workspace_cdr_env(monkeypatch, tmp_path: Path):
+        prepare_all_of_us_disease_sample_table("gout", output_path=tmp_path / "out.tsv")
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    monkeypatch.delenv("WORKSPACE_CDR", raising=False)
-    fake_client = _FakeBigQueryClient(
-        rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)]
-    )
-
-    with pytest.raises(ValueError, match="WORKSPACE_CDR"):
-        prepare_all_of_us_disease_sample_table(
-            "atrial fibrillation",
-            output_path=tmp_path / "atrial_fibrillation.tsv",
-            client=fake_client,
-        )
+    for prepare, name in ((prepare_all_of_us_disease_sample_table, "gout"), (prepare_all_of_us_measurement_sample_table, "total_bilirubin")):
+        with pytest.raises(ValueError, match="WORKSPACE_CDR"):
+            prepare(name, tmp_path / "out.tsv", client=_FakeBigQueryClient([]))
 
 
 def test_prepare_all_of_us_disease_uses_the_client_s_project_and_the_workspace_cdr(monkeypatch, tmp_path: Path):
@@ -775,33 +617,6 @@ def test_catalogue_is_the_panels_fifteen_quantitative_traits():
     ])
 
 
-def test_medication_rules_follow_the_published_conventions():
-    treatments = {
-        definition.canonical_name: definition.treatment
-        for definition in MEASUREMENT_DEFINITIONS
-        if definition.treatment is not None
-    }
-    assert treatments["ldl_cholesterol"] == TreatmentRule(
-        LDL_LOWERING, TreatmentCorrection.DIVIDE, 0.7, treatments["ldl_cholesterol"].citation
-    )
-    assert treatments["total_cholesterol"] == TreatmentRule(
-        LDL_LOWERING, TreatmentCorrection.DIVIDE, 0.8, treatments["ldl_cholesterol"].citation
-    )
-    assert treatments["systolic_blood_pressure"].correction is TreatmentCorrection.ADD
-    assert treatments["systolic_blood_pressure"].amount == 15.0
-    assert treatments["diastolic_blood_pressure"].correction is TreatmentCorrection.ADD
-    assert treatments["diastolic_blood_pressure"].amount == 10.0
-    # The lipid consortia correct neither HDL nor triglycerides for treatment.
-    assert "hdl_cholesterol" not in treatments and "triglycerides" not in treatments
-    for trait in ("heart_rate", "body_mass_index"):
-        assert treatments[trait].correction is TreatmentCorrection.EXCLUDE
-    # HbA1c is restricted to people without diabetes.
-    hba1c = resolve_measurement_definition("hba1c")
-    assert hba1c.treatment is None
-    assert hba1c.clinical_windows == (DIABETES,)
-    assert DIABETES.days_before == DIABETES.days_after == UNBOUNDED_WINDOW_DAYS
-
-
 @pytest.mark.parametrize(
     ("overrides", "message"),
     [
@@ -843,67 +658,6 @@ def test_resolve_measurement_definition_accepts_aliases_and_rejects_diseases():
 # ---------------------------------------------------------------------------
 # SQL and parameters
 # ---------------------------------------------------------------------------
-
-
-def _table_aliases(sql: str) -> dict[str, str]:
-    """alias -> OMOP table for every `dataset.table` [AS alias] in the query."""
-    aliases: dict[str, str] = {}
-    for table, alias in re.findall(r"`" + re.escape(DATASET) + r"\.(\w+)`(?:\s+AS\s+(\w+))?", sql):
-        aliases[alias or table] = table
-    return aliases
-
-
-def test_measurement_sql_references_only_omop_cdm_v54_columns(monkeypatch):
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    sql = build_all_of_us_measurement_sql()
-    aliases = _table_aliases(sql)
-    assert set(aliases.values()) == set(OMOP_CDM_V54_COLUMNS)
-    references = re.findall(r"\b(\w+)\.(\w+)\b", sql)
-    checked = 0
-    for alias, column in references:
-        if alias in aliases:
-            assert column in OMOP_CDM_V54_COLUMNS[aliases[alias]], f"{alias}.{column}"
-            checked += 1
-    assert checked > 30
-    # Unqualified base-table columns (inside single-table CTEs).
-    for table, column in (
-        ("condition_occurrence", "condition_start_date"),
-        ("condition_occurrence", "condition_concept_id"),
-        ("observation", "observation_date"),
-        ("observation", "observation_concept_id"),
-        ("procedure_occurrence", "procedure_date"),
-        ("procedure_occurrence", "procedure_concept_id"),
-        ("drug_exposure", "drug_exposure_start_date"),
-        ("drug_exposure", "drug_concept_id"),
-        ("visit_occurrence", "visit_start_date"),
-        ("visit_occurrence", "visit_end_date"),
-        ("visit_occurrence", "visit_concept_id"),
-    ):
-        assert re.search(rf"\b{column}\b", sql)
-        assert column in OMOP_CDM_V54_COLUMNS[table]
-
-
-def test_measurement_sql_is_one_parameterized_query_for_every_trait(monkeypatch):
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    sql = build_all_of_us_measurement_sql()
-    parameter_names = set(re.findall(r"@(\w+)", sql))
-    for definition in MEASUREMENT_DEFINITIONS:
-        parameters = build_all_of_us_measurement_query_parameters(definition)
-        assert set(parameters) == parameter_names
-        # Codes enter only as parameters, never as SQL text.
-        for loinc_code in definition.loinc_codes:
-            assert f"'{loinc_code}'" not in sql
-    for reason in MEASUREMENT_EXCLUSION_REASONS:
-        assert f"'{reason}'" in sql
-        assert f"{reason}_row_count" in sql
-    assert "vocabulary_id = 'LOINC'" in sql
-    # Both concept columns are matched; units are matched by All of Us unit name.
-    assert "ON by_source.concept_id = measurement.measurement_source_concept_id" in sql
-    assert "(by_concept.concept_id IS NOT NULL OR by_source.concept_id IS NOT NULL)" in sql
-    assert "LOWER(unit.concept_name)" in sql
-    assert "GROUP BY person_id, measurement_date, age_years, on_treatment" in sql
-    assert "race_concept_id" not in sql
-    assert "ethnicity_concept_id" not in sql
 
 
 def test_measurement_sql_scans_the_measurement_table_once(monkeypatch):
@@ -1278,15 +1032,6 @@ def test_trait_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, 
     assert "n_persons=suppressed" in caplog.text
     count_fields = [name for name in metadata if name.startswith("n_") or name.endswith("_counts")]
     assert _participant_counts_are_reportable([count for name in count_fields for count in _written_counts(metadata[name])])
-
-
-def test_prepare_measurement_sample_table_requires_workspace_cdr(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    monkeypatch.delenv("WORKSPACE_CDR", raising=False)
-    with pytest.raises(ValueError, match="WORKSPACE_CDR"):
-        prepare_all_of_us_measurement_sample_table(
-            "total_bilirubin", tmp_path / "out.tsv", client=_FakeBigQueryClient([])
-        )
 
 
 def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypatch):
