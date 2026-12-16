@@ -19,6 +19,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.memory_broker import HOST, current_broker, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.stage0_support import mosaic_codes
@@ -202,11 +203,14 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         sweeps["eb" if self.pass_allowance is not None else "mixture"] += 1
         return sweep(self, model, hyperparameters)
 
-    initialize = _FullDataMeanField.__init__
+    class Orders(full_data_fit._OrderSearch):
+        def __init__(self, main, models, orders, seed):
+            searches[0] += len(orders)
+            super().__init__(main, models, orders, seed)
 
-    def made(self, *arguments, **keywords):
-        searches[0] += "order_seed" in keywords
-        initialize(self, *arguments, **keywords)
+        def _sweeps(self, requests):
+            sweeps["mixture"] += len(requests)
+            return super()._sweeps(requests)
 
     ridge_mean = full_data_fit._ridge_mean
 
@@ -215,7 +219,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         return ridge_mean(*arguments, **keywords)
 
     monkeypatch.setattr(_FullDataMeanField, "_sweep", counted)
-    monkeypatch.setattr(_FullDataMeanField, "__init__", made)
+    monkeypatch.setattr(full_data_fit, "_OrderSearch", Orders)
     monkeypatch.setattr(full_data_fit, "_ridge_mean", ridge)
     cold = fit()
     cold_sweeps, cold_searches = dict(sweeps), searches[0]
@@ -885,34 +889,74 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
     each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
     store: comparing quantitative modes reads none."""
+    from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    initialize, solved = _FullDataMeanField.__init__, _FullDataMeanField._solved
-    orders: list[int] = []
-    solving: list[list[int]] = []
+    searched: list[tuple[list[int], list[int]]] = []
 
-    def recording(self, *arguments, **keywords):
-        if keywords.get("order_seed") is not None:
-            orders.append(int(keywords["order_seed"]))
-        initialize(self, *arguments, **keywords)
-
-    def counted(self, hyperparameters, models):
-        solving.append(list(models))
-        return solved(self, hyperparameters, models)
+    class Orders(full_data_fit._OrderSearch):
+        def __init__(self, main, models, orders, seed):
+            searched.append((list(models), list(orders)))
+            super().__init__(main, models, orders, seed)
 
     main = oracle_of([0, 1])
     assert all(point is not None for point in main(list(starts)))
-    monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
-    monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
+    monkeypatch.setattr(full_data_fit, "_OrderSearch", Orders)
+    monkeypatch.setattr(_FullDataMeanField, "_solved", lambda *arguments: pytest.fail("an order was solved on its own"))
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
-    assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
+    assert searched == [([0, 1], list(range(1, _DRAWS + 1)))]
     for model in range(2):
         count = int(mixture.counts[model])
         np.testing.assert_allclose(mixture.weights[:count, model].sum(), 1.0, rtol=1e-12)
         assert np.all(mixture.weights[count:, model] == 0.0)
         assert np.all(np.isfinite(mixture.mean[:, model]))
+
+
+def test_orders_side_by_side_end_where_each_ends_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every order of two traits' searches ends at the fixed point that it reaches with its own reads of the genotypes, after as many
+    sweeps, also where the memory holds one order at a time; the reads are the slowest order's, not the sum. A Gram that is off by
+    a thousandth shows."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import _FullDataMeanField, _OrderSearch
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    main = oracle_of([0, 1])
+    assert all(point is not None for point in main(list(starts)))
+    orders = [1, 2, 3]
+    search = _OrderSearch(main, [0, 1], orders, 13)
+    assert search.solved(starts) == list(range(6)) and search.passes == int(search.model_passes.max())
+    alone = [_FullDataMeanField(main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, main.noise.copy(), order_seed=order) for order in orders]
+    for place, oracle in enumerate(alone):
+        assert oracle._solved(list(starts), [0, 1]) == [0, 1]
+        for model in (0, 1):
+            found, expected = search.component(2 * place + model), full_data_fit._component(oracle, model)
+            for name in ("mean", "residual", "shift", "omega", "elbo", "noise"):
+                values = np.asarray(getattr(expected, name))
+                np.testing.assert_allclose(getattr(found, name), values, rtol=0.0, atol=1e-5 * np.max(np.abs(values)), err_msg=name)
+            assert int(search.model_passes[2 * place + model]) == int(oracle.model_passes[model])
+    # An order's own path: other orders pass through other states.
+    first = [_OrderSearch(main, [0, 1], [order], 13) for order in orders[:2]]
+    for one in first:
+        one._sweeps(dict(enumerate(starts)))
+    assert np.max(np.abs(first[0].mean - first[1].mean)) > 1e-3 * np.max(np.abs(first[0].mean))
+    whole = full_data_fit._mode_mixture(main, main.gaussian, statistics, prior, 3, 1 << 22, 13, tuple(starts))
+    # As many bytes for an order as the ledger has at all: one order at a time.
+    batches: list[int] = []
+    solved = _OrderSearch.solved
+    monkeypatch.setattr(_OrderSearch, "solved", lambda self, hyperparameters: batches.append(self.model_count // 2) or solved(self, hyperparameters))
+    monkeypatch.setattr(_OrderSearch, "order_bytes", staticmethod(lambda main, models: current_broker().reclaimable(HOST) // 2 + 1))
+    with memory_scope(_budget()):
+        single = full_data_fit._mode_mixture(main, main.gaussian, statistics, prior, 3, 1 << 22, 13, tuple(starts))
+    assert batches == [1, 1, 1]
+    np.testing.assert_array_equal(whole.mean, single.mean)
+    np.testing.assert_array_equal(whole.weights, single.weights)
+    # The same comparison finds a wrong Gram: its fixed point is the same, the way there is not.
+    main.grams = replace(main.grams, within=tuple(0.999 * np.asarray(gram) for gram in main.grams.within))
+    wrong = _OrderSearch(main, [0, 1], [1], 13)
+    wrong._sweeps(dict(enumerate(starts)))
+    assert np.max(np.abs(wrong.mean - first[0].mean)) > 1e-5 * np.max(np.abs(first[0].mean))
 
 
 @pytest.mark.parametrize(("orders", "settled"), [
@@ -935,6 +979,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     class Oracle:
         model_count = 2
         _siblings = {}
+        _orders_share_reads = False
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -1004,6 +1049,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
     class Oracle:
         model_count = 2
         _siblings = {}
+        _orders_share_reads = False
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
