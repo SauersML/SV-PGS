@@ -188,6 +188,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     arms.main()
     record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
+    assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or names and record["stages"]
 
 

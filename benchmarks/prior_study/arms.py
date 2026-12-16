@@ -397,6 +397,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
         results.append({
             "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
             "prior_variance": None if prior is None else prior_second_moment(prior, fitted.hyperparameters[index]),
+            "posterior_squares": posterior_squares(scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)),
             "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
                 "arm": arm, "band": band, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
@@ -415,6 +416,12 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             },
         })
     return results
+
+
+def posterior_squares(mean: np.ndarray, draws: np.ndarray) -> np.ndarray:
+    """Each record's E[effect^2 | data]. Over a class they sum to its effects' true sum of squares where the prior is right;
+    the learned prior's own variance need not, as the data say little about the density beyond the largest effect."""
+    return np.square(mean) + draws.var(axis=1, ddof=1)
 
 
 def engine_scores(scoring, cohort: Cohort) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -460,6 +467,7 @@ def fit_exact(cohort: Cohort, folders: list[Path]) -> list[dict]:
     return [
         {
             "folder": folder, "rows": np.arange(count), "genotype_variance": genotype_variance, "prior_variance": fitted.variance[index] * genotype_variance,
+            "posterior_squares": posterior_squares(fitted.effects[:, index, 0], fitted.effects[:, index, 1:]) * genotype_variance,
             "scores": (mean[:, index], mean[:, index] - half[:, index], mean[:, index] + half[:, index]),
             "meta": {
                 "arm": "exact_gaussian", "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
@@ -527,7 +535,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
     effects[truth["causal"]] = truth["per_allele"]
     variances = {
         "true": genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class],
-        "learned": learned, "realized": genotype_variance * np.square(effects[rows]),
+        "learned": learned, "realized": genotype_variance * np.square(effects[rows]), "posterior": result["posterior_squares"],
     }
     record["variance"] = {name: float(values.sum()) for name, values in variances.items()}
     record["class"] = {}
