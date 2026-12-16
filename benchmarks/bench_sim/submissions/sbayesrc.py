@@ -24,7 +24,7 @@ the eigen step LDstep3, the merge LDstep4 and sbayesrc() are the package's):
   the structure the PCs remove from the phenotype).
 - Annotations (sbayesrc.py): an intercept, in_gene, in_exon, log_tss_distance, in_repeat, log_sv_length and the
   INDEL / TR / SV class indicators, the public per-record annotations the benchmark provides, less any constant on the
-  fitted records (annotation_table). sbayesrc_annotfree.py runs the same fit with no annotation file.
+  fitted records (annotation_table).
 
 Quantitative traits (a binary one is fitted as its 0/1 values). Needs R with SBayesRC (module R/4.4.2-openblas-rocky8;
 R_LIBS_USER listing the library SBayesRC is installed in, then the compete library).
