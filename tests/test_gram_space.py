@@ -152,7 +152,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     sample_seconds, gram_seconds = pass_costs(band, source, np)
     assert sample_seconds > 0.0 and gram_seconds > 0.0
     fits = [
-        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
+        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic

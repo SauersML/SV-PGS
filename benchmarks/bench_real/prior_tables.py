@@ -23,8 +23,8 @@ Inputs: these files, relative to the run directory (the run config's ``run_direc
 
 Outputs: ``--out`` (default ``<run>/prior_tables``) gets the four tables, each through
 ``workspace_pipeline.check_exportable``; a table it refuses is removed and its rule printed. Nothing else is written,
-and stdout names the tables, the models read and how many held a prior (every model of the full-data fit's default,
-mean-field inference does; a dense law, from its EP inference, has none and adds no line), never a record. No step
+and stdout names the tables, the models read and how many held a prior (every model of the full-data fit
+does; dense draws have none and add no line), never a record. No step
 runner, step key or run config is read, so a run made by older code works as long as this tree's
 ``artifact.load_model`` and ``DosageStore`` read its model and store. The tables' columns are this tree's: a run whose
 effects step predates the posterior enrichment's interval in ``prior_by_length.tsv`` gets it here.
