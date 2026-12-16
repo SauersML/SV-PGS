@@ -5435,27 +5435,29 @@ class _Search:
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
         was at its maximum already. ``remaining`` is the gain the plan before it left."""
-        tried, nearest = False, np.inf
+        tried, nearest, growing = False, np.inf, False
         while True:
             newton, state = self._quadratic(), self.place.state
             tail = _geometric_tail(self.gains)
             if to_maximum and state is not None and newton.definite and max(newton.decrement, tail) <= self.polish_tolerance:
                 # x's objective has nothing left to gain. The steps go on while V's determinants still move with x and each
-                # step brings them closer; past that the fixed points resolve x no further.
+                # step brings them closer; past that the fixed points resolve x no further. A step the radius cut short
+                # says nothing about that while the radius grows: it at least doubles, so Newton's whole step comes soon.
                 settled = state.unsettled <= self.polish_tolerance
-                if settled or not state.unsettled < nearest:
+                if settled or not (growing or state.unsettled < nearest):
                     self._at_maximum(replace(state, tail=tail, at_resolution=state.at_resolution or not settled))
                     return tried
-                nearest = state.unsettled
+                nearest = min(nearest, state.unsettled)
             if self.radius is None:
                 self.radius = _cauchy_radius(newton)
             if not self.radius > 0.0:
                 raise self._ends(np.inf, newton.decrement, f"trust radius {self.radius:.3g}, no inner step to take")
             if to_maximum and state is not None:
                 self.place = replace(self.place, state=replace(state, polished=False))
-            tried = True
+            tried, radius = True, self.radius
             if not ((yield from self._inner_step(newton, remaining, to_maximum)) and to_maximum):
                 return True
+            growing = self.radius > radius
 
     def _inner_step(self, newton: _NewtonB, remaining: float, to_maximum: bool) -> _Trials[bool]:
         """One accepted step of x inside the trust radius, which halves at every refusal. False where the walk ended first:

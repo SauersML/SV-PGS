@@ -1400,7 +1400,8 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
     blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
     moves to and the gain it promises. V is
     ``value`` of the hyperparameters, None where they have no fixed point, known to x's decrement. ``climb`` gives that
-    decrement and the curvature of x's objective after so many solves: x is at its maximum everywhere unless it says otherwise.
+    decrement and the curvature of x's objective after so many solves, and how far V still moves on x's way to its maximum if that is
+    more: x is at its maximum everywhere unless it says otherwise.
     ``moves`` are how far a second solve moves q's mean from the first solve's, the second's and so on, the last of them from
     every later one's as well. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
@@ -1417,10 +1418,10 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
         )]
 
     def outer_state(_prior, hyperparameters, *arguments):
-        decrement, _curvature = climb(len(solved))
+        decrement, _curvature, *unsettled = climb(len(solved))
         return engine._State(
             value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
-            error=decrement, decrement=decrement, offset=0.0,
+            error=decrement + sum(unsettled), decrement=decrement, offset=0.0, unsettled=sum(unsettled),
         )
 
     def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, one_release, **options):
@@ -1431,7 +1432,7 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
         )
 
     def newton(view, weights, coefficients, *arguments):
-        decrement, curvature = climb(len(solved))
+        decrement, curvature, *_unsettled = climb(len(solved))
         return engine._NewtonB(
             view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.full(size, np.sqrt(2.0 * decrement * curvature / size)),
             total=curvature * np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.full(size, curvature), definite=True, decrement=decrement,
@@ -1489,6 +1490,16 @@ def test_a_place_solved_further_is_polished_again(monkeypatch):
     short = [np.allclose(asked.coefficients, start.coefficients, rtol=0.0, atol=1e-8) for asked in solved]
     assert short[:4] == [True, True, True, False]
     assert fit.certified and not np.allclose(fit.hyperparameters.coefficients, start.coefficients)
+
+
+def test_a_step_the_radius_cut_short_does_not_end_a_polish(monkeypatch):
+    """x has next to nothing left to gain, but V moves by a whole nat on the rest of its way, and only Newton's whole step gets
+    there. The first radius is an eighth of that step: the steps it cuts short bring V no closer, and the polish goes on."""
+    decrement = 1e-4
+    monkeypatch.setattr(engine, "_cauchy_radius", lambda newton: np.sqrt(2.0 * decrement) / 8.0)
+    climb = lambda solves: (decrement, 1.0, 1.0 if solves < 5 else 0.0)
+    _start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), climb=climb)
+    assert len(solved) >= 5 and fit.certified, fit.refusal
 
 
 def test_a_polished_place_knows_v_within_the_tolerance():
