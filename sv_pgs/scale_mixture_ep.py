@@ -5110,6 +5110,13 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
+    def unasked(model: int) -> bool:
+        """Whether this state's plans hold a weight at infinity only because x is not polished (``plan``). They have found nothing about
+        it, so what they say is left to gain is no certificate."""
+        state = states[model]
+        infinite = frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
+        return state is not None and not state.polished and bool(infinite - frozenset().union(*refused_releases[model]))
+
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
         planned = weight_tolerances[model]
@@ -5230,6 +5237,10 @@ def fit_hyperparameters(
             # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
             return inner(model, step, remaining, True)
+        if remaining <= tolerance and unasked(model):
+            # x's own part of what is left is within the tolerance: planned once more, with every edge free.
+            states[model] = replace(state, polished=True)
+            return None
         entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
         if not released or entry.certifying:
             return entry
@@ -5444,6 +5455,9 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
+                        if entry.fraction == 1.0 and measured <= tolerance and unasked(model):
+                            states[model], pending[model] = replace(state, polished=True), None
+                            continue
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
