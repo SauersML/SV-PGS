@@ -175,8 +175,8 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
-    """On the host every read takes its blocks from the kept codes, never the store, and each block's products are a
-    store read's bit for bit, on every sample or on a training subset."""
+    """On the host every read's tiles are the kept codes themselves, neither read from the store nor copied, and each block's
+    products are a store read's bit for bit, on every sample or on a training subset."""
     _write_store(tmp_path / "store", _two_half_dosage(), codec)
     store = DosageStore.open(tmp_path / "store")
     sample_indices = np.arange(0, store.n_samples, 2, dtype=np.int64) if selected else None
@@ -184,14 +184,15 @@ def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_p
     columns = np.arange(store.n_samples, dtype=np.int64) if sample_indices is None else sample_indices
     source = _source(store, "cpu", sample_indices, _kept(store, columns))
     monkeypatch.setattr(store, "read_codes", _no_read)
+    monkeypatch.setattr(TrainingCodes, "copy_rows", _no_read)
     for _read in range(2):
         assert _identical(_products(source, 3), streamed)
     store.close()
 
 
-def test_codes_evicted_mid_read_leave_the_blocks_left_to_the_store(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """The codes are a cache of the host ledger: evicted between two blocks of a read, the blocks left are read from the
-    store, every product unchanged, and later reads are the store's."""
+def test_a_read_on_the_host_holds_the_codes_to_its_end(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The codes are a cache of the host ledger: a read's tiles are views of them, so they stay until it ends, finished or given up,
+    and evicted after it, later reads are the store's with every product unchanged."""
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     store = DosageStore.open(tmp_path / "store")
     streamed = _products(_source(store, "cpu", None, None), 4)
@@ -204,10 +205,13 @@ def test_codes_evicted_mid_read_leave_the_blocks_left_to_the_store(tmp_path: Pat
         for block_index, tile in source.iter_tiles():
             right = generator.standard_normal((tile.variant_count, 2))
             found.append((_bits(tile.rmatmat(left)), _bits(tile.matmat(right))))
-            if block_index == 0:
-                broker.evict_idle(HOST)
-                assert codes.off is not None
+            assert broker.evict_idle(HOST) == 0 and codes.off is None
         assert _identical(found, streamed)
+        given_up = source.iter_tiles()
+        next(given_up)
+        assert broker.evict_idle(HOST) == 0
+        given_up.close()
+        assert broker.evict_idle(HOST) == 1 and codes.off is not None
         assert _identical(_products(source, 4), streamed)
     assert capsys.readouterr().err.count("training codes: off: the ledger evicted them") == 1
     store.close()

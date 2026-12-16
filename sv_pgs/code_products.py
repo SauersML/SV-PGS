@@ -391,6 +391,16 @@ class CodeBlockTile:
         )
         return tile
 
+    @classmethod
+    def from_rows(cls, codes: np.ndarray, rows: np.ndarray, means: np.ndarray, scales: np.ndarray) -> CodeBlockTile:
+        """A host tile whose variant j is row ``rows[j]`` of the signed codes ``codes`` [records, samples], which its products read
+        where they lie: the caller keeps them while the tile lives. It has no ``aligned_codes`` of its own."""
+        tile = cls.__new__(cls)
+        tile._array_module, tile._variant_count, tile._sample_count = np, int(rows.shape[0]), int(codes.shape[1])
+        tile._means, tile._scales = means, scales
+        tile._host = HostCodes(codes, codes.shape[1], means, scales, rows)
+        return tile
+
     def _hold(
         self, aligned_codes: Any, variant_count: int, sample_count: int, means: Any, scales: Any, scale_spread: float | None,
         array_module: ModuleType, workspace_bytes: int, sample_major: tuple[Any, int] | None = None,
@@ -539,11 +549,11 @@ class CodeBlockTile:
         """
         xp = self._array_module
         values = xp.asarray(left, dtype=xp.float64)
-        samples = int(self._codes.shape[1])
         if values.ndim != 2 or values.shape[0] != self._sample_count:
             raise ValueError(f"left must be [{self._sample_count}, K]")
         if self._host is not None:
             return np.ascontiguousarray(values)
+        samples = int(self._codes.shape[1])
         padded = self._padded_rows(values, samples)
         column_sums = values.sum(axis=0)
         digit_count = operand_digits_for(values, relative_error, xp)

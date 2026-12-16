@@ -7,13 +7,15 @@ One Stage 2 read visits every LD block once. A block's rows, on this source's sa
 the same layout, so the read of block b + 2, the upload of block b + 1 and the products of block b overlap.
 
 Where Stage 0's pass kept its training codes (``training_codes.TrainingCodes``: every record Stage 2 reads, as the
-signed codes these slots hold), a read copies its blocks from them instead: the same bytes, so the same tiles and
-products. On a device a block's restart unit (``_iter_prepared``), where every block has one, comes first: a
-restarted fit's Stage 0 is its unit's, which reads no tile, so it keeps no codes.
+signed codes these slots hold), a read takes its blocks from them instead: the same bytes, so the same tiles and
+products. The host's tiles are views of them; a device's slot is filled from a copy. On a device a block's restart unit
+(``_iter_prepared``), where every block has one, comes first: a restarted fit's Stage 0 is its unit's, which reads no
+tile, so it keeps no codes.
 """
 
 from __future__ import annotations
 
+import contextlib
 import time
 import weakref
 from concurrent.futures import Future, wait
@@ -329,7 +331,15 @@ class StoreGenotypeBlockSource:
         yield from (self._iter_host_tiles(first_block) if self._cupy is None else self._iter_device_tiles(first_block))
 
     def _iter_host_tiles(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        count = len(self._block_rows)
+        """The blocks from ``first_block`` on over the codes Stage 0's pass kept, which stay for the whole read, else from the store."""
+        count, codes = len(self._block_rows), self._codes
+        with contextlib.nullcontext() if codes is None else codes.in_use():
+            positions = self._kept()
+            if codes is not None and positions is not None:
+                for block_index in range(first_block, count):
+                    offset = slice(int(self._offsets[block_index]), int(self._offsets[block_index + 1]))
+                    yield block_index, CodeBlockTile.from_rows(codes.codes, positions[block_index], self._means[offset], self._scales[offset])
+                return
         reads = self._load(first_block, self._signed)
         try:
             for block_index in range(first_block, count):

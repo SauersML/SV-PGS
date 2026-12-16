@@ -9,7 +9,7 @@ and the far field's columns one record at a time (``gram_space.far_field_scale``
 reads to ``TrainingCodes``, which keeps its training columns (candidates x training samples, int8 on the host: each
 record's row is the resident set's row of it), and Stage 2's reads take their tiles from them while they are held: on a
 device a host copy and an upload per block, every device at once (``device_plan.ShardedDualSource.fill``), so the
-resident set fills in the time of its upload; on the host a copy per block.
+resident set fills in the time of its upload; the host's products read them where they lie.
 
 The codes are the store's own. Stage 0's tile holds each record's codes c as the store decodes them, and the kept code
 is c - SIGNED_CODE_OFFSET narrowed to int8 as the device's gather (``store_block_source``'s kernel) and the host's
@@ -19,7 +19,8 @@ product, solve and fit made from it (tests/test_training_codes.py).
 Memory. The codes are a cache of the host ledger (``memory_broker``): admitted before Stage 0 from what the host has
 left, candidates x training samples bytes (17-44 GB at the whole genome's ~1.0 million HapMap3 records and 17,000-44,000
 training samples, more with the structural variants), evicted whenever a mandatory lease needs the room, after which
-every read is the store's as before (a read in progress takes the blocks it has not reached from the store).
+every read is the store's as before (a device's read in progress takes the blocks it has not reached from the store, and the
+host's, whose tiles are these codes, holds them to its end).
 ``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
 on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
 the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
@@ -58,7 +59,7 @@ def _signed_columns(tile, columns, offset, out):
 
 @numba.njit(parallel=True, cache=True, nogil=True)
 def _take_rows(codes, positions, out):
-    """The first of out[k] = codes[positions[k]], every worker copying: on the host each pass takes its blocks so."""
+    """The first of out[k] = codes[positions[k]], every worker copying."""
     for k in numba.prange(positions.shape[0]):
         out[k, : codes.shape[1]] = codes[positions[k]]
 

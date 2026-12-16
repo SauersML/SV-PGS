@@ -104,15 +104,18 @@ def _nearest(values, places):
 
 def _block(rng, variants, samples):
     """Rare and common variants of both orientations, and rows at the ends of int8: every code, constant rows of either
-    homozygote, one carrier among them, and codes alternating between the two ends."""
+    homozygote, one carrier among them, and codes alternating between the two ends. They lie scattered among other rows, in a
+    wider array whose rows start at no whole word."""
     frequency = np.exp(rng.uniform(np.log(0.002), np.log(0.998), size=(variants, 1)))
     alleles = (rng.random((variants, samples)) < frequency).astype(np.int16) + (rng.random((variants, samples)) < frequency)
     codes = (127 * alleles - 127).astype(np.int8)
     ends = [rng.integers(-127, 128, samples), np.full(samples, 127), np.full(samples, -127), np.where(np.arange(samples) == samples // 2, -127, 127), np.where(np.arange(samples) % 2, 127, -127)]
     for row, values in zip(range(variants), ends):
         codes[row] = values
-    scales = codes.std(axis=1)
-    return HostCodes(codes, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
+    scales, place = codes.std(axis=1), rng.permutation(variants + 3)[:variants]
+    held = rng.integers(-127, 128, (variants + 3, samples + 5), dtype=np.int8)
+    held[place, :samples] = codes
+    return HostCodes(held, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0), place)
 
 
 def _operand(rng, rows, columns):
@@ -138,10 +141,11 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     rng = np.random.default_rng([columns, *shape])
     variants, samples = shape
     block = _block(rng, variants, samples)
-    codes, means, scales = block.codes.astype(object), _exact(block.means), block.scales
+    held = block.codes[block.place, :samples]
+    codes, means, scales = held.astype(object), _exact(block.means), block.scales
     unit = np.finfo(np.float64).eps / 2
     # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it
-    size = (np.abs(block.codes.astype(np.float64)) + 127.0 + np.abs(block.means)[:, None]) / scales[:, None]
+    size = (np.abs(held.astype(np.float64)) + 127.0 + np.abs(block.means)[:, None]) / scales[:, None]
 
     left = _operand(rng, samples, columns)
     fixed = _exact(left)

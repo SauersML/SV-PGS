@@ -127,9 +127,9 @@ def _task_rows(count: int, most: int) -> int:
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _count_carriers(codes, flipped, samples, out):
+def _count_carriers(codes, place, flipped, samples, out):
     for variant in numba.prange(out.shape[0]):
-        row, zero, count = codes[variant, :samples], 127 if flipped[variant] else -127, 0
+        row, zero, count = codes[place[variant], :samples], 127 if flipped[variant] else -127, 0
         for i in range(samples):
             count += row[i] != zero
         out[variant] = count
@@ -137,7 +137,7 @@ def _count_carriers(codes, flipped, samples, out):
 
 @numba.njit(nogil=True, cache=True)
 def _carriers(codes, words, flipped, row, start, stop, value, index):
-    """The nonzero u of variant ``row`` at samples start..stop and where they are; returns their count. A word that holds
+    """The nonzero u of the variant in ``row`` of the codes at samples start..stop and where they are; returns their count. A word that holds
     only the commoner homozygote is passed over whole."""
     zero = np.uint64(0x7F7F7F7F7F7F7F7F) if flipped else np.uint64(0x8181818181818181)
     sign, count, first = -1 if flipped else 1, 0, start
@@ -189,7 +189,7 @@ def _convert(codes, sign, shift, squared, out):
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _back(codes, words, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
+def _back(codes, words, place, flipped, minor, scale, listed, left, sums, squared, rows, span, out):
     """out = X'left, or (X * X)'left where ``squared``."""
     variants, (samples, columns) = minor.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
@@ -206,11 +206,11 @@ def _back(codes, words, flipped, minor, scale, listed, left, sums, squared, rows
             at = 0
             for variant in range(first, last):
                 if listed[variant]:
-                    count = _carriers(codes, words, flipped[variant], variant, start, stop, value, index)
+                    count = _carriers(codes, words, flipped[variant], place[variant], start, stop, value, index)
                     _combine(value, index, count, left, total, variant - first)
                 else:
                     shift = 127.0 - minor[variant] if squared else 127.0
-                    _convert(codes[variant, start:stop], -1.0 if flipped[variant] else 1.0, shift, squared, block[at])
+                    _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, shift, squared, block[at])
                     at += 1
             if dense:
                 np.dot(block, left[start:stop], part)
@@ -228,7 +228,7 @@ def _back(codes, words, flipped, minor, scale, listed, left, sums, squared, rows
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _forward(codes, words, flipped, listed, dense, scaled, offset, rows, span, image):
+def _forward(codes, words, place, flipped, listed, dense, scaled, offset, rows, span, image):
     """image += U'scaled - offset; ``listed`` and ``dense`` name the variants of each kind."""
     samples, columns = image.shape
     for task in numba.prange(-(-samples // rows)):
@@ -242,13 +242,13 @@ def _forward(codes, words, flipped, listed, dense, scaled, offset, rows, span, i
             block = buffer[: count * height].reshape((count, height))
             for r in range(count):
                 variant = dense[first + r]
-                _convert(codes[variant, start:stop], -1.0 if flipped[variant] else 1.0, 127.0, False, block[r])
+                _convert(codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, 127.0, False, block[r])
                 operand[r] = scaled[variant]
             np.dot(block.T, operand[:count], part)
             total += part
         value, index = np.empty(height + 1), np.empty(height + 1, np.int64)
         for variant in listed:
-            count = _carriers(codes, words, flipped[variant], variant, start, stop, value, index)
+            count = _carriers(codes, words, flipped[variant], place[variant], start, stop, value, index)
             _scatter(value, index, count, start, scaled[variant], total)
         for i in range(height):
             for k in range(columns):
@@ -279,7 +279,7 @@ def _dot4(codes, sign, a, b, c, d):
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _back_few(codes, flipped, minor, scale, left, sums, rows, span, out):
+def _back_few(codes, place, flipped, minor, scale, left, sums, rows, span, out):
     """out = X'left' for the first columns of ``left`` [2 or 4, samples], a contiguous row a column."""
     variants, (width, samples) = out.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
@@ -289,7 +289,7 @@ def _back_few(codes, flipped, minor, scale, left, sums, rows, span, out):
         for start in range(0, samples, span):
             stop = min(samples, start + span)
             for variant in range(first, last):
-                row, sign, part = codes[variant, start:stop], -1.0 if flipped[variant] else 1.0, total[variant - first]
+                row, sign, part = codes[place[variant], start:stop], -1.0 if flipped[variant] else 1.0, total[variant - first]
                 if width == 2:
                     s, t = _dot2(row, sign, left[0, start:stop], left[1, start:stop])
                     part[0] += s
@@ -313,16 +313,17 @@ def _add4(out, p, q, r, s, a, b, c, d, shift):
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _forward_few(codes, signed, shift, offset, rows, image):
+def _forward_few(codes, place, signed, shift, offset, rows, image):
     """image += U'scaled - offset for ``signed`` [K, variants, padded to fours] = +-scaled' and ``shift`` = 127 (each four's scaled' summed)."""
-    (samples, columns), final = image.shape, codes.shape[0] - 1
+    (samples, columns), final = image.shape, place.shape[0] - 1
     for task in numba.prange(-(-samples // rows)):
         start = np.int64(task) * rows
         stop = min(samples, start + rows)
         total = np.zeros((columns, stop - start))
         for four in range(shift.shape[1]):
             v = _FEW * four
-            p, q, r, s = codes[v, start:stop], codes[min(v + 1, final), start:stop], codes[min(v + 2, final), start:stop], codes[min(v + 3, final), start:stop]
+            p, q = codes[place[v], start:stop], codes[place[min(v + 1, final)], start:stop]
+            r, s = codes[place[min(v + 2, final)], start:stop], codes[place[min(v + 3, final)], start:stop]
             for k in range(columns):
                 _add4(total[k], p, q, r, s, signed[k, v], signed[k, v + 1], signed[k, v + 2], signed[k, v + 3], shift[k, four])
         for i in range(stop - start):
@@ -331,17 +332,17 @@ def _forward_few(codes, signed, shift, offset, rows, image):
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _standardize(codes, variants, means, scales, out):
-    """out[r] = the standardized genotypes of variant variants[r]."""
-    for r in numba.prange(variants.shape[0]):
-        row, target = codes[variants[r]], out[r]
-        mean, scale = means[variants[r]], scales[variants[r]]
+def _standardize(codes, place, means, scales, out):
+    """out[r] = the standardized genotypes of the variant in row place[r] of the codes."""
+    for r in numba.prange(place.shape[0]):
+        row, target, mean, scale = codes[place[r]], out[r], means[r], scales[r]
         for i in range(out.shape[1]):
             target[i] = (np.float64(row[i]) - mean) / scale
 
 
 class HostCodes:
-    """Products with one block's standardized genotypes x = (s - mean) / scale on the host, from its int8 codes s [p, n].
+    """Products with one block's standardized genotypes x = (s - mean) / scale on the host, from its int8 codes s [p, n]: the first
+    ``samples`` columns of ``codes``, in the rows ``place`` (its first p where not given), read where they lie.
 
     Each variant is counted from its commoner homozygote: u = 127 + s where the mean is at most 0, else 127 - s, in
     [0, 254]. Then x = (u - m) / d with m = 127 - |mean| and d = +-scale. The centring subtracts m, which is small for a
@@ -355,8 +356,15 @@ class HostCodes:
     The transients of a product are a few such blocks a worker.
     """
 
-    def __init__(self, codes: NDArray[np.int8], samples: int, means: NDArray[np.float64], scales: NDArray[np.float64]) -> None:
+    def __init__(
+        self, codes: NDArray[np.int8], samples: int, means: NDArray[np.float64], scales: NDArray[np.float64], place: NDArray[np.int64] | None = None,
+    ) -> None:
         self.codes, self.samples = np.ascontiguousarray(codes), int(samples)
+        self.place = np.arange(means.shape[0], dtype=np.int64) if place is None else np.ascontiguousarray(place, dtype=np.int64)
+        # the kernels check no bounds
+        if self.place.shape != means.shape or self.samples > self.codes.shape[1] or np.any((self.place < 0) | (self.place >= self.codes.shape[0])):
+            raise ValueError(f"{means.shape[0]} variants of {self.samples} samples need a row each of the {self.codes.shape} codes")
+        self.size = self.place.size * self.samples
         self.means, self.scales = means, scales
         self.flipped = means > 0.0
         self.minor, self.signed_scales = 127.0 - np.abs(means), np.where(self.flipped, -scales, scales)
@@ -366,8 +374,8 @@ class HostCodes:
     def carriers(self) -> NDArray[np.int64]:
         """Each variant's samples other than the commoner homozygotes."""
         carriers = np.empty(self.means.shape[0], dtype=np.int64)
-        with workers_for(self.codes.size):
-            launch(_count_carriers, self.codes, self.flipped, self.samples, carriers)
+        with workers_for(self.size):
+            launch(_count_carriers, self.codes, self.place, self.flipped, self.samples, carriers)
         return carriers
 
     def _listed(self, columns: int) -> NDArray[np.bool_]:
@@ -393,9 +401,9 @@ class HostCodes:
         rows = np.zeros((2 if columns <= 2 else _FEW, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
-        with workers_for(self.codes.size * columns):
+        with workers_for(self.size * columns):
             launch(
-                _back_few, self.codes, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
+                _back_few, self.codes, self.place, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
             )
         return out
 
@@ -411,9 +419,9 @@ class HostCodes:
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         side = _block_side()
-        with workers_for(self.codes.size * operand.shape[1]):
+        with workers_for(self.size * operand.shape[1]):
             _launch_blas(
-                _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
+                _back, self.codes, self.words, self.place, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
             )
         return out
 
@@ -431,15 +439,15 @@ class HostCodes:
             offset = (self.minor * held).sum(axis=1)
             shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FEW, _FEW).sum(axis=2)
             held[:, self.flipped] *= -1.0
-            with workers_for(self.codes.size * columns):
-                launch(_forward_few, self.codes, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
+            with workers_for(self.size * columns):
+                launch(_forward_few, self.codes, self.place, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
             return
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
         offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
-        with workers_for(self.codes.size * columns):
+        with workers_for(self.size * columns):
             rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
             _launch_blas(
-                _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
+                _forward, self.codes, self.words, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
             )
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
@@ -449,7 +457,7 @@ class HostCodes:
             raise IndexError(f"variants must lie in [0, {self.means.shape[0]})")
         out = np.empty((index.shape[0], self.samples))
         with workers_for(out.size):
-            launch(_standardize, self.codes, index, self.means, self.scales, out)
+            launch(_standardize, self.codes, self.place[index], self.means[index], self.scales[index], out)
         return out.T
 
 
