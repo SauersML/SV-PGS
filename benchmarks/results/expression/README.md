@@ -10,8 +10,9 @@ are those within 1 Mb of its transcription start. Each gene is held out in about
 MAGE's 66 covariates (`benchmarks/expression.py`). Each gene is fitted twice with one commit of SV-PGS: with all records, and without the SVs.
 Repeats and small indels are in both.
 
-**Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md`. They are fitted in an order
-fixed by a hash of their names, so whatever is finished is a fair sample.
+**Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
+out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
+said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
 
 **Answer.** Not known yet.
 
@@ -32,10 +33,34 @@ over that of the covariates alone. The contest's r2 is given beside it.
 
 ## What was expected
 
-`predicted.tsv`. For most genes nothing should change, and more than half of the whole gain should come from fewer than twenty genes.
+`predicted.tsv`. For most genes nothing should change, and more than half of the whole gain of all 369 should come
+from fewer than twenty genes.
 
 ## What so few people can't show
 
 - Whether one single gene gains 0.02: with 145 held-out people the standard error is about that large.
 - Anything about SVs under 1% frequency, with fewer than 12 copies to learn from. An average gain of 0.001 may stay inside the interval too.
 - Other tissues, imputed SVs, or traits made of thousands of small effects.
+
+## How to repeat it
+
+```
+PANEL=DATA/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz
+PED=DATA/20130606_g1k_3202_samples_ped_population.txt
+alias run='uv run --with msprime python -m'
+run benchmarks.fetch DATA
+run benchmarks.bench_real.fetch_mage MAGE
+run benchmarks.expression --mage MAGE --vcf $PANEL --ped $PED --repeats DATA/simpleRepeat.txt.gz --refseq DATA/ncbiRefSeqCurated.txt.gz --chrom chr22 --out COHORTS
+run benchmarks.expression_tagging --svs benchmarks/results/expression/svs.tsv --cohorts COHORTS --mage MAGE --vcf $PANEL --ped $PED
+```
+
+The first two fetch the public files and check them against the ones used here. The last writes `svs.tsv`: every SV near one of the 419 genes, with
+its kind, length, frequency and how well the other records predict it.
+
+```
+run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
+run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped $PED
+```
+
+The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
+(one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).

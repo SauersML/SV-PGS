@@ -60,11 +60,12 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
 )
 @pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
 @pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
-def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
+@pytest.mark.parametrize("seed", [2, 3, 4])
+def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float, seed: int) -> None:
     """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
     residual block it made every later step amplify rounding, and the solve never ended. Nor did it over five orders of magnitude and
     more, where rounding hides the tolerance."""
-    generator = np.random.default_rng(2)
+    generator = np.random.default_rng(seed)
     count = spectrum.size
     basis = np.linalg.qr(generator.standard_normal((count, count)))[0]
     noise = generator.standard_normal((count, count))
@@ -90,6 +91,16 @@ def test_a_singular_precision_has_no_form() -> None:
         inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
 
 
+def test_the_factor_solves_a_block_without_columns() -> None:
+    """The second pass over a new block has none left where the columns add no direction to the blocks before."""
+    eye = np.eye(3, dtype=np.float32)
+    band = GramBand.from_arrays(
+        within=[eye, eye], cross=[np.full((3, 3), 0.2, dtype=np.float32)], scores=np.zeros(6), target_square=1.0, sample_count=9, residual_dimension=9.0,
+        working_bytes=1 << 20,
+    )
+    assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
+
+
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
     band = GramBand.from_arrays(within=[np.eye(3, dtype=np.float32)], cross=[], scores=np.zeros(3), target_square=1.0, sample_count=9, residual_dimension=9.0, working_bytes=1 << 20)
     for bad in (np.nan, -1.0):
@@ -113,11 +124,16 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     (point,) = banded([starts[0]])
     correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
     form, asked = correction._form, []
-    correction._form = lambda directions: asked.append(directions.shape[1]) or form(directions)
+    correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
     np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
-    assert asked == [2, prior.coefficient_map.shape[1]]
+    every, request = prior.coefficient_map.shape[1], correction.resolution
+    assert asked == [(2, request), (every, request)]
+    # Asked for less error it is solved once more, on what it had; asked for no less, not at all.
+    finer = correction.tightened(0.01 * request)
+    assert asked[2:] == [(every, 0.01 * request)] and finer.resolution == 0.01 * request and correction.tightened(request) is correction
+    np.testing.assert_allclose(finer.on(prior.coefficient_map), whole, atol=1e-6 * np.linalg.norm(whole))
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
