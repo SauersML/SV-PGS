@@ -400,7 +400,7 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
 
 
 def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
     command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
@@ -418,6 +418,7 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     with pytest.raises(RuntimeError, match="stopped"):
         main(command)
     assert not (tmp_path / "model").exists()
+    assert f"goes on from {tmp_path / '.model.work'}" in capsys.readouterr().err
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
