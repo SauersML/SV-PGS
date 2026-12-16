@@ -20,7 +20,8 @@ import numpy as np
 from benchmarks.bench_sim.submissions.svpgs_full import BLOCK_ROWS, _array_module, cached_store, task_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, posterior_predictive_probability
+from sv_pgs.binary_likelihood import posterior_predictive_probability
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import device_scope

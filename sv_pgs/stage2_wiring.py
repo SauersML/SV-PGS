@@ -38,13 +38,13 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
-from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.fast_scoring import ScoringModel, predictive_intercept_shift
+from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_full_data, scoring_models, stage0_lattice, state_digest
 from sv_pgs.marginal_variances import certificate_level

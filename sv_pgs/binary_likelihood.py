@@ -8,7 +8,7 @@ prior, the effects beta under the learned prior), P(y_i = 1 | eta_i) = sigmoid(e
     L(q) = sum_i l_i(m_i, s_i) - KL(q(beta) || p(beta)) + H(q(alpha | beta)),
     l_i(m, s) = E log p(y_i | eta) = y_i m - E log(1 + e^eta),   eta ~ N(m, s),
 
-by the trapezoid rule of ``fast_scoring.normal_expectation``. It is the evidence lower bound where eta_i is Gaussian
+by the trapezoid rule of ``normal_expectation``. It is the evidence lower bound where eta_i is Gaussian
 under q, as it is for a Gaussian q and, by the central limit theorem, for a product over many small effects; one
 dominant non-Gaussian effect makes it an approximation. The predictive P(y_i = 1) = E sigmoid(eta_i) uses the same law.
 
@@ -40,17 +40,19 @@ log(s_1 / s_0) for the sampling fractions s_y (Anderson 1972, Biometrika 59:19; 
 from __future__ import annotations
 
 import hashlib
+import math
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple, Sequence
 
 import numpy as np
-from scipy.optimize import linprog
-from scipy.special import logit
+from scipy import stats
+from scipy.optimize import brentq, linprog
+from scipy.special import expit, logit
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.fast_scoring import normal_expectation, predictive_intercept_shift
 
 _EPSILON = float(np.finfo(np.float64).eps)
+_INVERSE_ROOT_TWO_PI = 1.0 / math.sqrt(2.0 * math.pi)
 
 
 class SeparatedLabels(ValueError):
@@ -87,6 +89,102 @@ def assert_no_separation(covariates: F64Array, labels: F64Array) -> None:
             f"the covariates (quasi-)separate the labels along direction {direction.tolist()};"
             " restrict the cohort to the at-risk group or drop the separating covariate."
         )
+
+
+_TRUNCATION = float(stats.norm.isf(0.5 * _EPSILON))
+"""|z| beyond which the standard normal holds eps of mass in its two tails."""
+_WIDEST_STRIP = math.sqrt(2.0 * math.log(2.0 / _EPSILON))
+"""The strip half-width a at which the step 2 pi a / ln(1 + 2 e^(a^2/2) / eps) is widest."""
+
+
+def _trapezoid_rule(variance: F64Array) -> tuple[F64Array, I64Array]:
+    """Step h and half-width K (nodes k h for |k| <= K) of the trapezoid rule for E[sigmoid(eta + sqrt(v) Z)].
+
+    In z the integrand f(z) = sigmoid(eta + sqrt(v) z) phi(z) is analytic in |Im z| < pi / sqrt(v), since
+    sigmoid's poles sit at Im w = +-pi. On |Im z| <= a with a <= pi / (2 sqrt(v)), Re e^-w >= 0 gives
+    |sigmoid| <= 1, and the integral of |phi(x + i y)| over x is e^(y^2/2), so M = e^(a^2/2). The infinite
+    trapezoid sum with step h then errs by at most 2 M / (e^(2 pi a / h) - 1) (Trefethen and Weideman 2014,
+    Theorem 5.1), which is eps at h = 2 pi a / ln(1 + 2 e^(a^2/2) / eps). The strip is
+    a = min(pi / (2 sqrt(v)), _WIDEST_STRIP). Every omitted node k > K has h phi(k h) below the integral
+    of phi over the step before it, and sigmoid <= 1, so the nodes beyond K h >= _TRUNCATION omit at most
+    eps. The result is within 2 eps plus the rounding of its sum of the exact predictive.
+    """
+    with np.errstate(divide="ignore"):
+        strip = np.minimum(np.pi / (2.0 * np.sqrt(variance)), _WIDEST_STRIP)
+    step = 2.0 * np.pi * strip / np.log1p(2.0 * np.exp(0.5 * strip * strip) / _EPSILON)
+    return step, np.ceil(_TRUNCATION / step).astype(np.int64)
+
+
+def normal_expectation(function: Callable[[F64Array], F64Array], mean: F64Array, variance: F64Array) -> F64Array:
+    """E f(mean + sqrt(variance) Z) per entry [functions, entries], ``function`` mapping an array of entries to its
+    values [functions, entries], by the a-priori trapezoid rule of ``_trapezoid_rule``.
+
+    The rule's error is eps relative to |f|'s bound on its strip: 1 for sigmoid and its derivative, and
+    |Re eta| + log 2 + pi / 2 for log(1 + e^eta). Entries are processed in order of their node count, so the work is
+    the total node count and the memory is linear in the entries whatever their variances."""
+    step, half_width = _trapezoid_rule(variance)
+    order = np.argsort(half_width, kind="stable")
+    half_width, step, center, spread = half_width[order], step[order], mean[order], np.sqrt(variance[order])
+    total = step * _INVERSE_ROOT_TWO_PI * function(center)
+    for node in range(1, int(half_width[-1]) + 1 if half_width.size else 0):
+        active = slice(int(np.searchsorted(half_width, node)), None)
+        offset = node * step[active]
+        weight = step[active] * _INVERSE_ROOT_TWO_PI * np.exp(-0.5 * offset * offset)
+        shift = spread[active] * offset
+        total[:, active] += weight * (function(center[active] + shift) + function(center[active] - shift))
+    result = np.empty_like(total)
+    result[:, order] = total
+    return result
+
+
+def posterior_predictive_probability(
+    linear_predictor: F64Array,
+    predictor_variance: F64Array,
+    intercept_shift: float,
+) -> F64Array:
+    """P(y = 1) = E[sigmoid(eta + c + sqrt(v) Z)] (``normal_expectation``)."""
+    eta = np.asarray(linear_predictor, dtype=np.float64) + float(intercept_shift)
+    variance = np.asarray(predictor_variance, dtype=np.float64)
+    if eta.shape != variance.shape:
+        raise ValueError("linear_predictor and predictor_variance must have the same shape.")
+    if not np.all(np.isfinite(variance)) or np.any(variance < 0.0):
+        raise ValueError("predictor_variance must be finite and non-negative.")
+    probability = normal_expectation(lambda values: expit(values)[None], eta.ravel(), variance.ravel())[0]
+    if not np.all(np.isfinite(probability)):
+        raise ValueError("the posterior predictive is not finite: the linear predictor holds NaN.")
+    return probability.reshape(eta.shape)
+
+
+def predictive_intercept_shift(
+    linear_predictor: F64Array,
+    predictor_variance: F64Array,
+    targets: F64Array,
+) -> float:
+    """The shift c with mean_i P(y_i = 1) = prevalence on the given training samples.
+
+    The mean predictive rises strictly with c from 0 to 1, so the root is unique;
+    any fixed subsample of the training set estimates c with an error that shrinks
+    with its size.
+    """
+    outcome = np.asarray(targets, dtype=np.float64)
+    if not np.all((outcome == 0.0) | (outcome == 1.0)):
+        raise ValueError("targets must be 0/1.")
+    prevalence = float(np.mean(outcome))
+    if not 0.0 < prevalence < 1.0:
+        raise ValueError("the training targets need both cases and controls.")
+
+    def excess(shift: float) -> float:
+        return float(np.mean(posterior_predictive_probability(linear_predictor, predictor_variance, shift))) - prevalence
+
+    # sigmoid' <= 1/4, so a shift resolved to 4 eps min(p, 1 - p) leaves the mean predictive
+    # within fp64 resolution of the prevalence; rtol is the smallest brentq accepts.
+    eps = float(np.finfo(np.float64).eps)
+    lower, upper = -1.0, 1.0
+    while excess(lower) > 0.0:
+        lower *= 2.0
+    while excess(upper) < 0.0:
+        upper *= 2.0
+    return float(brentq(excess, lower, upper, xtol=4.0 * eps * min(prevalence, 1.0 - prevalence), rtol=4.0 * eps))
 
 
 def _logistic_terms(eta: F64Array) -> F64Array:
