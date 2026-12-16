@@ -325,7 +325,8 @@ def test_build_all_of_us_disease_sql_uses_workspace_cdr_and_snomed_concept_ances
     assert "standard_concept = 'S'" in sql
     assert "FROM `aou_workspace.cdr_dataset.concept`" in sql
     assert "`aou_workspace.cdr_dataset.concept_ancestor`" in sql
-    assert "JOIN `aou_workspace.cdr_dataset.observation` AS observation" in sql
+    # Nothing it returns comes from the observation table, one of the largest.
+    assert "cdr_dataset.observation`" not in sql
     assert "concept_code IN UNNEST(@case_snomed_codes)" in sql
     # A case needs MIN_DISEASE_OCCURRENCES distinct diagnosis dates, not rows.
     assert "GROUP BY condition_occurrence.person_id, condition_occurrence.condition_start_date" in sql
