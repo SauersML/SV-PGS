@@ -3301,40 +3301,39 @@ def _correction_slopes(
     return slopes, errors
 
 
-def _correction_curvature(
+def _weights_curvature(
     view: ScaleMixturePrior, weights: F64Array, base: _Evidence, open_: I64Array, cavity: Cavity, correction: CurvatureCorrection,
     working_bytes: int, tolerance: float, resolved: float,
 ) -> tuple[F64Array, F64Array, float, tuple[F64Array, _Evidence] | None]:
-    """-d2/drho2 of V's corrections over the weights ``open_``, each entry's error, the error the corrections reached when asked for
-    ``tolerance``, and the highest V met.
+    """-d2V/drho2 over the weights ``open_``, each entry's error, the error the corrections reached when asked for ``tolerance``,
+    and the highest V met.
 
-    The corrections depend on the weights through x too, and x(rho) bends, so x is maximized again at every place. (On the
-    first-order path x + h dx/drho, which gives the slope, a second difference lacks the corrections' x-slope times d2x/drho2.)
-    With each value known to e, the difference D(h) = (c(h) - 2 c(0) + c(-h)) / h^2 errs by 4 e / h^2 and by its truncation, which is a
-    third of what D(2 h) and D(h) differ by, to within 5 e / h^2 and terms in h^4. Charged are 17 e / (3 h^2) and the whole of that
-    difference, which leaves room for those terms. No bound on the corrections' derivatives is known: the Laplace part's scale s only
-    chooses the step, h = (48 e / s)^(1/4), where 4 e / h^2 meets h^2 s / 12, and 2 h stays within one unit of rho. Two weights' mixed
-    difference is half of what the one along both together exceeds their own by; it has the same error. h halves while a place has no
-    certified maximum; the error is infinite where that never ends.
+    V is taken with x maximized at every place: the corrections depend on the weights through x too, and x(rho) bends. (On the
+    first-order path x + h dx/drho, which gives the slope, a second difference lacks the corrections' x-slope times d2x/drho2.) The
+    Laplace part is the central difference of its exact gradient, which with each gradient known to E errs by E / h; the corrections'
+    part is their second difference, which with each value known to e errs by 4 e / h^2. Two weights' mixed difference is half of what
+    the one along both together exceeds their own by, with the same error.
 
-    At the step that suits a slope, the error e of the integrals alone put -.6 to -.2 in place of +.13 at one maximum of V
-    [sim-only, 60 effects], and no fit there was certified.
+    The rest of the error is truncation. It is a third of what the results at h and 2 h differ by, to within half of E / h and
+    5 e / (3 h^2) and terms in h^4. Charged are 3 E / (2 h) + 17 e / (3 h^2) and the whole of that difference, which leaves room for
+    those terms. No bound on V's derivatives is used: the one there is, the scale s = (edf + penalty size) / 2, is a hundred times
+    what they are where a density's weight is small [sim-only: s = 36 against changes of .001 to .1]. h begins at half a unit of rho
+    and halves while the error falls, until the noise at the next h would outweigh what the truncation loses. A place without a
+    certified maximum has no result; where no two lengths have one, the error is infinite.
     """
     count = open_.shape[0]
     units = np.eye(weights.shape[0])[open_]
-    largest = float(np.max(np.maximum(0.5 * (base.effective_degrees + base.penalty_sizes), _EPSILON * base.magnitude)[open_]))
-    # x's own error moves the corrections, as it does the Laplace gradient (``_laplace_gradient_error``).
-    rough = largest * float(np.sqrt(2.0 * max(base.inner_decrement, 0.0))) + _EPSILON * base.magnitude
     limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights))))
     highest: tuple[F64Array, _Evidence] | None = None
-    unknown = np.zeros((count, count)), np.full((count, count), np.inf)
+    best = np.zeros((count, count)), np.full((count, count), np.inf)
     centre = _corrected(view, weights, base, cavity, correction, working_bytes, tolerance)
     if centre is None:
-        return *unknown, np.inf, None
-    reached = centre.error - base.error
+        return *best, np.inf, None
+    reached, slope_error = centre.error - base.error, _laplace_gradient_error(base)[open_]
 
-    def second(direction: F64Array, length: float) -> float | None:
-        nonlocal highest, reached
+    def across(direction: F64Array, length: float) -> tuple[float, F64Array] | None:
+        """The corrections' second difference along ``direction``, and the Laplace gradient's difference over the two places."""
+        nonlocal highest, reached, slope_error
         ends = []
         for move in (length * direction, -length * direction):
             laplace = _evidence(view, weights + move, base.coefficients + base.responses @ move, cavity, correction, working_bytes, resolved)
@@ -3342,31 +3341,42 @@ def _correction_curvature(
             if laplace is None or place is None:
                 return None
             reached = max(reached, place.error - laplace.error)
+            slope_error = np.maximum(slope_error, _laplace_gradient_error(laplace)[open_])
             if highest is None or place.value - place.error > highest[1].value - highest[1].error:
                 highest = weights + move, place
-            ends.append(place.value - place.laplace_value)
-        return (ends[0] - 2.0 * (centre.value - centre.laplace_value) + ends[1]) / length**2
+            ends.append(place)
+        corrections = [end.value - end.laplace_value for end in (ends[0], centre, ends[1])]
+        return (corrections[0] - 2.0 * corrections[1] + corrections[2]) / length**2, (ends[0].gradient - ends[1].gradient)[open_] / (2.0 * length)
 
-    def differences(length: float) -> F64Array | None:
-        matrix = np.zeros((count, count))
+    def measured(length: float) -> F64Array | None:
+        slopes, seconds = np.zeros((count, count)), np.zeros((count, count))
         for first in range(count):
             for other in [first, *range(first)]:
-                along = second(units[first] if other == first else units[first] + units[other], length)
-                if along is None:
+                found = across(units[first] if other == first else units[first] + units[other], length)
+                if found is None:
                     return None
-                matrix[first, other] = matrix[other, first] = along if other == first else 0.5 * (along - matrix[first, first] - matrix[other, other])
-        return matrix
+                if other == first:
+                    seconds[first, first], slopes[:, first] = found
+                else:
+                    seconds[first, other] = seconds[other, first] = 0.5 * (found[0] - seconds[first, first] - seconds[other, other])
+        return -seconds - 0.5 * (slopes + slopes.T)
 
-    step = min(max(float((48.0 * (reached + rough) / largest) ** 0.25), limit), 0.5)
+    length, far = 1.0, None
     while True:
-        # The far places first: they are the ones that can leave the basin.
-        far = differences(2.0 * step)
-        near = None if far is None else differences(step)
-        if far is not None and near is not None:
-            return -near, 17.0 * (reached + rough) / (3.0 * step**2) + np.abs(near - far), reached, highest
-        if not step > limit:
-            return *unknown, reached, highest
-        step = max(0.5 * step, limit)
+        near = measured(length)
+        if near is not None and far is not None:
+            # x's own error moves the corrections too, as it does the Laplace gradient (``_laplace_gradient_error``).
+            noise = 17.0 * (reached + float(np.max(slope_error))) / (3.0 * length**2) + 0.75 * np.add.outer(slope_error, slope_error) / length
+            apart = np.abs(near - far)
+            if not np.max(noise + apart) < np.max(best[1]):
+                break
+            best = near, noise + apart
+            if np.max(apart) <= 4.0 * np.max(noise):
+                break
+        if not length > limit:
+            break
+        length, far = 0.5 * length, near
+    return *best, reached, highest
 
 
 def _corrected(
@@ -4010,7 +4020,7 @@ class _Stationarity:
 
     ``gradient`` is V's rho-gradient (the Laplace part's, exact, and the corrections' own slopes,
     ``_correction_slopes``) with its error ``error``; ``curvature`` the matrix -d2V/drho2 (forward differences of the
-    Laplace gradient, of steps ``steps``, plus the corrections' own, ``_correction_curvature``); ``folds`` is, per weight, the distance within which its basin ends on the side its gradient climbs to
+    Laplace gradient, of steps ``steps``, and on the weights without a fold V's own, ``_weights_curvature``); ``folds`` is, per weight, the distance within which its basin ends on the side its gradient climbs to
     (zero where it does not end); ``gain`` the remaining gain; ``better`` a side whose certified V is above the base's
     by more than the tolerance, both at their certified bounds (weights and evidence), when one was found.
     """
@@ -4065,15 +4075,16 @@ def _stationarity(
     as long as every slope's error falls. Where it exceeds it even with exact slopes (``floor``), the slopes are not
     what stops the certificate. It is never above ``tolerance``, which the search holds the gain to.
 
-    The gradient is the Laplace part's (exact) plus the corrections' own slopes (``_correction_slopes``). The curvature
-    is -dg/drho of the Laplace part by one forward difference per interior weight, taken on the side the gradient
-    climbs (where a fold would be), plus the corrections' second differences (``_correction_curvature``). With the Laplace gradient's error E and V's third derivative in
+    The gradient is the Laplace part's (exact) plus the corrections' own slopes (``_correction_slopes``). Whether a weight's
+    basin ends near it shows in one forward difference of the Laplace gradient, taken on the side the gradient
+    climbs. With the Laplace gradient's error E and V's third derivative in
     rho_i bounded by s_i = (edf_i + lambda_i ||R_i x||^2) / 2 (the logistic bound), a difference of
     step h errs by h s / 2 + 2 E / h, least at h = 2 sqrt(E / s). Where that side has no certified maximum within h, the basin ends
     there: the difference is taken on the other side, and the gain along that weight is at most (|g| + E) h, the
-    most V can climb before the fold. Elsewhere the gain is the most the Newton decrement 1/2 (g + d)'K^-1 (g + d)
-    reaches over the gradient's error box |d| <= E on the other interior weights, 1/2 g'K^-1 g + |K^-1 g|'E +
-    1/2 E'|K^-1|E. K is the least curvature the measured one allows: the symmetrized matrix less, on its diagonal, the row sums of
+    most V can climb before the fold. On the other interior weights the curvature is V's own (``_weights_curvature``), and
+    the gain is the most the Newton decrement 1/2 (g + d)'K^-1 (g + d)
+    reaches over the gradient's error box |d| <= E, 1/2 g'K^-1 g + |K^-1 g|'E +
+    1/2 E'|K^-1|E. K is the least curvature the measured one allows: that one less, on its diagonal, the row sums of
     its entries' errors, which no matrix within those errors falls below (Gershgorin). An indefinite K has no decrement
     (infinite gain), as an indefinite B + S has none for x. While only those errors stand between the measured curvature and a
     gain within the budget, the corrections are resolved further, as long as that halves them. A side whose certified V beats the base's by the tolerance, both at their
@@ -4098,7 +4109,7 @@ def _stationarity(
     scale = np.maximum(0.5 * (base.effective_degrees + base.penalty_sizes), _EPSILON * base.magnitude)
     laplace_error = scale * float(np.sqrt(2.0 * max(base.inner_decrement, 0.0))) + _EPSILON * base.magnitude
     limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights), initial=0.0)))
-    curvature, doubt = np.zeros((count, count)), np.zeros((count, count))
+    curvature = np.zeros((count, count))
     steps = np.zeros(count)
     folds = np.zeros(count)
     for position in np.flatnonzero(interior):
@@ -4131,13 +4142,11 @@ def _stationarity(
                 folds[position] = 0.0
                 step = max(0.5 * step, limit)
         curvature[:, position] = column
-        doubt[:, position] = 0.5 * step * scale[position] + 2.0 * laplace_error / step
         steps[position] = step
     folded = interior & (folds > 0.0)
     open_ = np.flatnonzero(interior & ~folded)
     inside, among = np.ix_(interior, interior), np.ix_(open_, open_)
-    laplace, doubt = np.zeros_like(curvature), 0.5 * (doubt + doubt.T)
-    laplace[inside] = 0.5 * (curvature[inside] + curvature[inside].T)
+    curvature[inside] = 0.5 * (curvature[inside] + curvature[inside].T)
 
     def terms(gradient: F64Array, fixed: F64Array, slopes: F64Array, curvature: F64Array) -> tuple[float, float, float, float, float]:
         """(alpha, beta, gamma, decrement, fold): the gain bound alpha + beta t + gamma t^2 for the gradient's error
@@ -4172,18 +4181,16 @@ def _stationarity(
     # E's part no slope target lowers (x_rho's own error and the rounding), and the slopes' part above it.
     fixed = np.where(interior, _laplace_gradient_error(base), 0.0)
     needed = min(budget, tolerance)
-    # No curvature is known before the corrections' part is in.
-    curvature, least, noise, asked = laplace, -np.eye(count), np.inf, tolerance
+    # No curvature is known on the open weights before V's own is in.
+    least, margin, noise, asked = -np.eye(count), np.zeros(count), np.inf, tolerance
     while open_.shape[0]:
-        second, uncertain, reached, highest = _correction_curvature(view, weights, base, open_, cavity, correction, working_bytes, asked, resolved)
+        measured, uncertain, reached, highest = _weights_curvature(view, weights, base, open_, cavity, correction, working_bytes, asked, resolved)
         if highest is not None and highest[1].value - highest[1].error > evidence.value + evidence.error + tolerance:
             return _Stationarity(gradient, error, curvature, steps, folds, np.inf, highest)
         worst, before = float(np.max(uncertain)), noise
         if worst < before:
-            curvature, noise = laplace.copy(), worst
-            curvature[among] += second
-            margin = np.zeros(count)
-            margin[open_] = np.sum(uncertain + doubt[among], axis=1)
+            curvature[among], noise = measured, worst
+            margin[open_] = np.sum(uncertain, axis=1)
             least = curvature - np.diag(margin)
         if asked == tolerance:
             fine = np.sqrt(0.5 * tolerance * np.maximum(np.abs(np.diag(curvature)), _EPSILON * scale) / max(int(np.count_nonzero(interior)), 1))
