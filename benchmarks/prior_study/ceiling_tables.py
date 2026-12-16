@@ -1,7 +1,7 @@
 """The tables of benchmarks/results/ceilings: from the output of ``ceiling`` and, beside it, from fits of the same traits by ``arms``.
 
     python -m benchmarks.prior_study.ceiling_tables --cohort <cohort/chr22> --ceilings <ceilings.jsonl>... --commit <their commit> \
-        --fits <arms' --out> --fits-commit <their commit> --out benchmarks/results/ceilings
+        --fits <arms' --out> --fits-svs <sv_gain's svs.tsv> --fits-commit <their commit> --out benchmarks/results/ceilings
     python -m benchmarks.prior_study.ceiling_tables --out benchmarks/results/ceilings
 
 - ``fits.tsv``: a row per score and group of held-out people. ``exact_with``, ``exact_without`` and ``exact_guessed`` are the best
@@ -9,8 +9,11 @@
   trait's genetic variance that its causal SVs explain, ``sv_share_beyond_snps`` what the other records don't predict of it.
 - ``svs.tsv``: a row per causal SV with its own genotype in the score: how much of its part beyond the other records the score
   holds, and what three forms give at its real effect. ``weight`` is that part's variance.
-- ``recovered.tsv``: ``svs.tsv`` pooled by strength, by tagging and by near copies, with jackknife errors over the seeds. The second
-  command makes it again from ``svs.tsv`` alone.
+- ``recovered.tsv``: ``svs.tsv`` pooled by strength, by tagging and by near copies, with jackknife errors over the seeds.
+- ``fitted.tsv``: the same SVs of the same traits where the package's fits are finished: what the exact posterior, a fit with one
+  density for all records and a fit with a density per class of variant recover, pooled by strength and tagging.
+
+The second command makes the last two again from ``svs.tsv`` alone.
 """
 from __future__ import annotations
 
@@ -28,8 +31,9 @@ SETTLED = 0.005
 FITS = ("scenario", "seed", "heritability", "trained", "people", "variants", "arm", "scored", "r2", "slope", "converged", "chains_differ_by", "sv_share",
         "sv_share_beyond_snps", "seconds", "fitted_together", "peak_memory_gb", "commit", "other_tool", "python", "processor")
 SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered",
-       "effect_held", "strength_alone", "one_causal_record", "averaged_neighbours")
-FORMS = SVS[-3:]
+       "effect_held", "one_density", "density_per_class", "strength_alone", "one_causal_record", "averaged_neighbours")
+FORMS, PACKAGE = SVS[-3:], {"one_density": "recovered_B", "density_per_class": "recovered_C"}
+SETTING = "scenario", "heritability", "trained", "people"
 SPLIT = 10.0, 4.0
 """The forms part for an SV of at least the first strength, less than the second of it beyond the SNPs, and with a near copy."""
 
@@ -107,12 +111,47 @@ def package(results: Path, commit: str, wanted: set[tuple]) -> list[dict]:
     return rows
 
 
+def package_svs(path: Path, svs: list[dict]) -> None:
+    """Add to the SVs what the package's fits recover of them, from ``sv_gain``'s table."""
+    found = {}
+    for row in read(path):
+        if row["scored"] == "all":
+            scenario, heritability = row["trait"].rsplit("_h", 1)
+            found[scenario, float(heritability), row["trained"], int(row["people"]), int(row["seed"]), int(row["record"])] = row
+    for sv in svs:
+        row = found.get((*(sv[name] for name in SETTING), sv["seed"], sv["record"]), {})
+        sv |= {name: float(row[column]) for name, column in PACKAGE.items() if row.get(column, "nan") != "nan"}
+
+
+def fitted(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
+    """Columns and rows of ``fitted.tsv`` from the rows of ``svs.tsv``. Every scenario of a setting counts together."""
+    columns = ("heritability", "trained", "people", "fit", "people_x_h2", "r2_from_snps", "svs", "seeds", "exact", "exact_se", "fitted", "fitted_se", "fitted_less_exact", "fitted_less_exact_se")
+    rows = []
+    for setting in sorted({tuple(sv[name] for name in SETTING[1:]) for sv in svs}):
+        for fit in PACKAGE:
+            chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING[1:]) == setting and sv[fit]]
+            if not chosen:
+                continue
+            strength, tagged, seed, weight, exact, own = (np.array([float(sv[name]) for sv in chosen]) for name in ("people_x_h2", "r2_from_snps", "seed", "weight", "recovered", fit))
+            counts = (weight > 0) & np.isfinite(exact) & np.isfinite(own)
+            by_strength, by_tagging = (np.searchsorted(GROUPS[name], value, side="right") for name, value in (("people_x_h2", strength), ("r2_from_snps", tagged)))
+            for at in (None, *range(len(GROUPS["people_x_h2"]) + 1)):
+                for near in (None, *range(len(GROUPS["r2_from_snps"]) + 1)):
+                    members = counts & (True if at is None else by_strength == at) & (True if near is None else by_tagging == near)
+                    if not members.any():
+                        continue
+                    pairs = [pooled_ratio((weight * value)[members], weight[members], seed[members]) for value in (exact, own, own - exact)]
+                    rows.append(dict(zip(columns, (*setting, fit, "all" if at is None else label(GROUPS["people_x_h2"], at), "all" if near is None else label(GROUPS["r2_from_snps"], near),
+                                                   int(members.sum()), np.unique(seed[members]).size, *(number for pair in pairs for number in pair)))))
+    return columns, rows
+
+
 def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
     """Columns and rows of ``recovered.tsv`` from the rows of ``svs.tsv``."""
-    columns = ("scenario", "heritability", "trained", "people", "group", "value", "svs", "seeds", "recovered", "se", *(f"{form}{end}" for form in FORMS for end in ("", "_off_by", "_off_by_se")))
+    columns = (*SETTING, "group", "value", "svs", "seeds", "recovered", "se", *(f"{form}{end}" for form in FORMS for end in ("", "_off_by", "_off_by_se")))
     rows = []
-    for setting in sorted({tuple(sv[name] for name in ("scenario", "heritability", "trained", "people")) for sv in svs}):
-        chosen = [sv for sv in svs if tuple(sv[name] for name in ("scenario", "heritability", "trained", "people")) == setting]
+    for setting in sorted({tuple(sv[name] for name in SETTING) for sv in svs}):
+        chosen = [sv for sv in svs if tuple(sv[name] for name in SETTING) == setting]
         value = {name: np.array([float(sv[name]) for sv in chosen]) for name in ("seed", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered", *FORMS)}
         strength, tagged = value["people_x_h2"] / (1.0 - float(setting[1])), value["r2_from_snps"]
         close, left = value["near_copies"] > 0, strength * (1.0 - tagged)
@@ -142,7 +181,7 @@ def label(edges: tuple[float, ...], at: int) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for name in ("cohort", "fits"):
+    for name in ("cohort", "fits", "fits-svs"):
         parser.add_argument(f"--{name}", type=Path)
     parser.add_argument("--ceilings", type=Path, nargs="+")
     for name in ("commit", "fits-commit"):
@@ -154,10 +193,13 @@ def main() -> None:
         fits, svs = ceilings(args.ceilings, args.cohort, args.commit, dict(zip(("python", "processor"), args.said or ())))
         if args.fits:
             fits += package(args.fits, args.fits_commit, {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")) for row in fits})
+        if args.fits_svs:
+            package_svs(args.fits_svs, svs)
         args.out.mkdir(parents=True, exist_ok=True)
         write(args.out / "fits.tsv", FITS, fits)
         write(args.out / "svs.tsv", SVS, svs)
-    write(args.out / "recovered.tsv", *recovered(read(args.out / "svs.tsv")))
+    for name, table in (("recovered.tsv", recovered), ("fitted.tsv", fitted)):
+        write(args.out / name, *table(read(args.out / "svs.tsv")))
 
 
 if __name__ == "__main__":

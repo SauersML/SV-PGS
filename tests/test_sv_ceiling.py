@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
-from benchmarks.prior_study.ceiling_tables import read, recovered, write
+from benchmarks.prior_study.ceiling_tables import fitted, read, recovered, write
 from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
 
@@ -79,10 +79,11 @@ def test_records_that_are_the_same_in_everybody_get_no_weight():
     np.testing.assert_allclose(weights[:2, :2], np.eye(2), atol=0.01)
 
 
-def test_the_recovered_table_is_that_of_the_svs(tmp_path):
+@pytest.mark.parametrize("table", [recovered, fitted])
+def test_the_pooled_tables_are_those_of_the_svs(table, tmp_path):
     results = Path(__file__).parents[1] / "benchmarks/results/ceilings"
-    write(tmp_path / "recovered.tsv", *recovered(read(results / "svs.tsv")))
-    assert (tmp_path / "recovered.tsv").read_text() == (results / "recovered.tsv").read_text()
+    write(tmp_path / "again.tsv", *table(read(results / "svs.tsv")))
+    assert (tmp_path / "again.tsv").read_text() == (results / f"{table.__name__}.tsv").read_text()
 
 
 def test_an_sv_with_hardly_anything_of_its_own_hardly_counts():
