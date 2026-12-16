@@ -1150,7 +1150,8 @@ def fit_models(
                         log_reliability,
                         budget,
                         group_dir,
-                        _seed(seed, *group.tolist()),
+                        # The same for every group: a model's fit depends on its own data, not on who is fitted beside it.
+                        seed,
                         draw_count,
                         group,
                         trait_types[first],
