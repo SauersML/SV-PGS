@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing
 import os
 import shutil
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -185,6 +187,99 @@ def test_an_interrupted_push_is_never_restored_and_a_restore_keeps_what_the_disk
     assert not (restored / "store").exists()
     assert (restored / "samples" / COMPLETE_FILE).read_text() == "local"
     assert not list(restored.glob("*.restoring"))
+
+
+class _Stalling(DirectoryRemote):
+    """A mirror that takes ``count`` files and then hangs."""
+
+    def __init__(self, root: Path, count: int, stalled) -> None:
+        super().__init__(root)
+        self._places, self._stalled = iter(range(count)), stalled
+        self._lock = threading.Lock()
+
+    def upload(self, path: Path, name: str) -> None:
+        with self._lock:
+            taken = next(self._places, None) is not None
+            if taken:
+                super().upload(path, name)
+        if not taken:
+            self._stalled.set()
+            threading.Event().wait()
+
+
+class _Recording(DirectoryRemote):
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        self.sent: list[str] = []
+
+    def upload(self, path: Path, name: str) -> None:
+        self.sent.append(name)
+        super().upload(path, name)
+
+
+def _push_until_it_hangs(run: Path, mirror: Path, count: int, stalled) -> None:
+    push(run, _Stalling(mirror, count, stalled))
+
+
+@pytest.mark.parametrize("unit", ["step", "chromosome", "restart"])
+def test_a_push_killed_in_the_middle_goes_on_where_it_stopped(tmp_path: Path, unit: str) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    shards = {f"store/dosage/half0/chr21/{shard}": bytes([shard]) * 100 for shard in range(9)}
+    if unit == "step":
+        prefix = "store"
+        for name, content in shards.items():
+            _write(run / prefix / name, content)
+        _write(run / prefix / COMPLETE_FILE, '{"key": "b"}')
+    elif unit == "chromosome":
+        prefix = "store.partial"
+        for name, content in {**shards, KEY_FILE: b"b", "chromosomes/chr21.json": b"{}"}.items():
+            _write(run / prefix / name, content)
+    else:
+        store = RestartStore(run / "restart" / "with_sv")
+        named = facts({"inputs": "stage0"})
+        with store.build("stage0", unit_key(named), group="model0", named=named) as directory:
+            for name, content in shards.items():
+                _write(directory / name, content)
+        prefix = f"restart/with_sv/stage0/{unit_key(named)}"
+    spawning = multiprocessing.get_context("spawn")
+    stalled = spawning.Event()
+    pushing = spawning.Process(target=_push_until_it_hangs, args=(run, mirror, 4, stalled))
+    pushing.start()
+    assert stalled.wait(300)
+    pushing.kill()
+    pushing.join()
+    arrived = {name for name in shards if (mirror / prefix / name).is_file()}
+    assert 0 < len(arrived) < len(shards)
+    restore(tmp_path / "between", DirectoryRemote(mirror))
+    assert not list((tmp_path / "between").rglob("dosage"))
+    # One of the four is another build's, as long as this one's.
+    foreign = min(arrived)
+    (mirror / prefix / foreign).write_bytes(b"x" * 100)
+    _write(mirror / prefix / "store" / "dropped", b"of another build")
+    remote = _Recording(mirror)
+    push(run, remote)
+    assert sorted(name for name in remote.sent if "/dosage/" in name) == sorted(f"{prefix}/{name}" for name in set(shards) - arrived | {foreign})
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
+    assert _tree(tmp_path / "restored" / prefix) == _tree(run / prefix)
+    again = _Recording(mirror)
+    push(run, again)
+    assert again.sent == []
+
+
+def test_a_step_made_again_under_another_key_sends_only_the_files_that_differ(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    for shard in range(3):
+        _write(run / "store" / "store" / str(shard), bytes([shard]) * 100)
+    _write(run / "store" / COMPLETE_FILE, '{"key": "b"}')
+    push(run, DirectoryRemote(mirror))
+    _write(run / "store" / "store" / "1", b"y" * 100)
+    (run / "store" / "store" / "2").unlink()
+    _write(run / "store" / COMPLETE_FILE, '{"key": "c"}')
+    remote = _Recording(mirror)
+    push(run, remote)
+    assert remote.sent == ["store/store/1"]
+    restore(tmp_path / "restored", DirectoryRemote(mirror))
+    assert _tree(tmp_path / "restored" / "store") == _tree(run / "store")
 
 
 class _FailingRemote(DirectoryRemote):

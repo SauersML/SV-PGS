@@ -72,7 +72,7 @@ import logging
 import multiprocessing
 import os
 import shutil
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
@@ -163,7 +163,8 @@ class Remote(Protocol):
 
     def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None: ...
 
-    def delete(self, names: Iterable[str]) -> None: ...
+    def delete(self, names: Iterable[str]) -> None:
+        """Remove the objects one after another, in the order given: a record named first is gone before the files it lists."""
 
 
 @dataclass(frozen=True)
@@ -484,6 +485,23 @@ def _transfer(pairs: list[tuple[Path, str]], move) -> list:
         return list(pool.map(lambda pair: move(*pair), pairs))
 
 
+def _crc32c(path: Path) -> bytes:
+    checksum = google_crc32c.Checksum()
+    with open(path, "rb", buffering=0) as handle:
+        while chunk := handle.read(shutil.COPY_BUFSIZE):
+            checksum.update(chunk)
+    return checksum.digest()
+
+
+def _lacking(remote: Remote, held: Mapping[str, int], pairs: list[tuple[Path, str]]) -> list[tuple[Path, str]]:
+    """The (local path, object name) pairs the mirror, which lists ``held``, does not hold with the local file's size and CRC32C.
+    An object is whole or absent, so a push that was cut off goes on where it stopped."""
+    def there(path: Path, name: str) -> bool:
+        return held.get(name) == path.stat().st_size and remote.version(name).crc32c == _crc32c(path)
+
+    return [pair for pair, found in zip(pairs, _transfer(pairs, there)) if not found]
+
+
 def _files(directory: Path) -> list[Path]:
     return sorted(path for path in directory.rglob("*") if path.is_file())
 
@@ -529,15 +547,18 @@ def _push_step(remote: Remote, final: Path, name: str, bases: Sequence[Base] = (
         # companions, but withdraw that marker while doing so, as for a partial's saved-model unit.
         remote.delete([f"{name}/{COMPLETE_FILE}"])
     else:
-        remote.delete(held)
+        record = f"{name}/{COMPLETE_FILE}"
+        others = held.keys() - {f"{name}/{path.relative_to(final).as_posix()}" for path in files}
+        remote.delete(sorted(others, key=lambda other: other != record))
     directories = sorted(path.relative_to(final).as_posix() for path in final.rglob("*") if path.is_dir() and (batches is None or not path.is_relative_to(batches)))
     remote.write(f"{name}{DIRECTORIES}", json.dumps(directories).encode())
-    _transfer([(path, f"{name}/{path.relative_to(final).as_posix()}") for path in files], remote.upload)
+    sent = _lacking(remote, held, [(path, f"{name}/{path.relative_to(final).as_posix()}") for path in files])
+    _transfer(sent, remote.upload)
     if marker.read_bytes() != content:
         raise FileNotFoundError(f"{final} was replaced while it was pushed.")
-    remote.upload(marker, f"{name}/{COMPLETE_FILE}")
+    remote.write(f"{name}/{COMPLETE_FILE}", content)
     remote.delete(remote.sizes(f"{name}{PARTIAL}/"))
-    LOGGER.info("run mirror: pushed %s, %d files, %.1f GB", name, len(files) + 1, sum(path.stat().st_size for path in files) / 1e9)
+    LOGGER.info("run mirror: pushed %s, %d files, %.1f GB", name, len(sent) + 1, sum(path.stat().st_size for path, _name in sent) / 1e9)
     return None
 
 
@@ -589,7 +610,7 @@ def _push_partial(remote: Remote, partial: Path, step: str) -> None:
                 continue
             if marker_name in held:
                 remote.delete([marker_name])
-            _transfer([(path, f"{name}/{path.relative_to(partial).as_posix()}") for path in files], remote.upload)
+            _transfer(_lacking(remote, held, [(path, f"{name}/{path.relative_to(partial).as_posix()}") for path in files]), remote.upload)
             if marker.read_bytes() != content:
                 raise FileNotFoundError(f"{marker} was replaced while it was pushed.")
             remote.write(marker_name, content)
@@ -612,7 +633,7 @@ def _push_partial(remote: Remote, partial: Path, step: str) -> None:
         # then publish this version's marker only after every companion is present (also repairs missing companions).
         if marker_name in held:
             remote.delete([marker_name])
-        _transfer([(path, f"{name}/{path.relative_to(partial).as_posix()}") for path in files], remote.upload)
+        _transfer(_lacking(remote, held, [(path, f"{name}/{path.relative_to(partial).as_posix()}") for path in files]), remote.upload)
         if model_record:
             remote.write(marker_name, content)
         else:
@@ -1039,8 +1060,9 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
                     content = (path / MANIFEST).read_bytes()
                     if MANIFEST in mirrored:
                         remote.delete([prefix + MANIFEST])
-                    for name in record["files"]:
-                        remote.upload_parts(path / name, prefix + name)
+                    there = {prefix + name: size for name, size in mirrored.items()}
+                    for file, name in _lacking(remote, there, [(path / name, prefix + name) for name in record["files"]]):
+                        remote.upload_parts(file, name)
                     remote.write(prefix + MANIFEST, content)
                     pushed += 1
                 receipt[prefix] = record["id"] if found is None else found[0]["id"]

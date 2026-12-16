@@ -461,11 +461,19 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 
 
-def test_an_overflowing_score_is_refused_by_its_own_error(store_root: Path) -> None:
+def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
     model = _model(np.random.default_rng(6), store_root)
     model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))
     with DosageStore.open(store_root) as store, np.errstate(over="ignore", invalid="ignore"), pytest.raises(NonFinitePredictions):
         predict_models([model], store, np.arange(2), np.full((2, len(model.covariate_names)), 1e200), _budget())
+    # Without covariates the predictor is the intercept, near 1e200; only its square, in the variance, overflows.
+    save_model(tmp_path / "model", model)
+    for size, message in ((1e200, "a prediction is not finite"), (0.0, "a variance is not finite")):
+        people = tmp_path / f"{size}.npz"
+        np.savez(people, sample_indices=np.arange(2), covariates=np.full((2, _COVARIATES), size), covariate_names=np.array(model.covariate_names))
+        with np.errstate(over="ignore", invalid="ignore"):
+            assert main(["score", str(tmp_path / "model"), str(store_root), str(people), str(tmp_path / "scores.npz")]) == 1
+        assert f"sv-pgs score: {message}" in capsys.readouterr().err and not (tmp_path / "scores.npz").exists()
 
 
 def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:

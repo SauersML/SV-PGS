@@ -33,7 +33,9 @@ uv run sv-pgs score model store people.npz scores.npz
 ```
 
 Neither command overwrites its output. The script below writes `store`, `cohort.npz` and `people.npz` for simulated
-people. It shows the formats; it is not a benchmark. On 8 CPU threads its fit took 85 seconds and its score 11.
+people. It shows the formats; it is not a benchmark. On 12 CPU threads its fit took 29 seconds with
+`OPENBLAS_NUM_THREADS=1` set and 68 to 76 seconds without it, with the same scores; scoring took 5 to 7 seconds. A
+larger fit (12,000 people, 8,000 records, 4 CPU threads) got further in the same time without it.
 
 ```python
 import numpy as np
@@ -124,6 +126,8 @@ Points to know:
 - **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
   `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
   `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
+  `genetic_variance` is an estimate from 64 random draws of the effects, which alone leaves it uncertain by about 18%,
+  and by more where a few large effects make up the score.
   `converged` says, per model, whether its fit reached its own stopping criterion, which does not include the numerical
   error of the steps it is made of. Where it is false, the scores are the best state the fit reached, not its solution;
   `fit` and `score` both print a warning with the reason. A fit with annotations runs in two stages, and solves that

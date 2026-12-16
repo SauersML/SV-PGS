@@ -65,7 +65,7 @@ from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.held_out_comparison import auc_components
+from sv_pgs.held_out_comparison import auc_components, residualized
 from sv_pgs.workspace_pipeline import (
     WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _partial_r2, _Run, _shown, arm_log_reliability, fit_filtered,
     workspace_bindings,
@@ -399,18 +399,19 @@ def candidate_scores(codes: np.ndarray, columns: np.ndarray, means: np.ndarray, 
 
 def choose(labels: np.ndarray, tuning: np.ndarray, target: np.ndarray, covariates: np.ndarray,
            methods: tuple[str, ...] = METHODS) -> tuple[dict[tuple[str, str], int], np.ndarray]:
-    """Per (arm, method), the candidate with the largest partial r^2 on the tuning rows (``tuning`` [rows, candidates]),
-    and every candidate's tuning partial r^2 (NaN for a constant or non-finite score). LDpred2-auto has one candidate
-    and no choice: it is kept wherever its score is finite."""
+    """Per (arm, method), the candidate with the largest partial r^2 on the tuning rows (``tuning`` [rows, candidates]), its
+    sign that of the correlation, so one that runs against the target comes last; and every candidate's tuning partial r^2
+    (NaN for a constant or non-finite score). LDpred2-auto has one candidate, kept wherever its score is finite."""
     r2 = np.array([_partial_r2(target, tuning[:, index], covariates) for index in range(tuning.shape[1])])
     finite = np.all(np.isfinite(tuning), axis=0)
+    signed = np.sign(residualized(target, covariates) @ tuning) * r2
     chosen = {}
     for arm in ARMS:
         for method in methods:
             members = np.flatnonzero([label.startswith(f"{arm}|{method}|") for label in labels.tolist()])
             usable = members[finite[members]] if method == "ldpred2_auto" else members[np.isfinite(r2[members])]
             if usable.size:
-                chosen[(arm, method)] = int(usable[0]) if method == "ldpred2_auto" else int(usable[np.argmax(r2[usable])])
+                chosen[(arm, method)] = int(usable[0]) if method == "ldpred2_auto" else int(usable[np.argmax(signed[usable])])
     return chosen, r2
 
 

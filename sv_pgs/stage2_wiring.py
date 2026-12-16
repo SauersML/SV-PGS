@@ -62,10 +62,9 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key,
+    REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key, unit_version,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
-from sv_pgs.step_code import unit_digests
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs import warm_seeds
@@ -485,8 +484,8 @@ def _stage0(
 ) -> tuple[Path, dict]:
     """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
     holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
-    devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
-    the source Stage 0's pass and the unit's codec reach, never the engine's, and the
+    devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU), the
+    versions of what Stage 0 makes and of the form it is saved in, and the
     block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
     chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
     chromosomes allow its cap, the largest such first: recomputed from the disk a restored unit already fills, the cap
@@ -496,10 +495,12 @@ def _stage0(
     gives the pass's tile source (``_fit_group``'s, which keeps their codes), which reads the same tiles."""
     named = facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
+        # The filters as version 1's keys name them; the line goes when Stage 0's version is raised.
+        "config": "ModelConfig(trait_type=<TraitType.BINARY: 'binary'>, minimum_scale=1e-06, minimum_minor_allele_frequency=0.0)",
         "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
-                                                 budget.cpu_threads if budget.device_kind == "cpu" else None)),
-        "source": unit_digests()["stage0"],
-        "codec": unit_digests()["statistics"],
+                         budget.cpu_threads if budget.device_kind == "cpu" else None)),
+        "source": unit_version("stage0"),
+        "codec": unit_version("statistics"),
     })
     usable = min(_cap_limits(store, candidates, training_columns, covariates.shape[1], budget))
     built = [
@@ -535,14 +536,13 @@ def _band(
 ) -> BandStore | None:
     """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none and
     ``make`` asks (else None): keyed by the Stage 0 unit's build it is cut from (whose lag profiles set its extents),
-    the samples, the test's level, kappa and the source of the band's builder and of the definitions it reaches, never
-    of the sweeps beside it in ``gram_space``. Only the band route makes one (``_fit_group``). The sample route prices
+    the samples, the test's level, kappa and the version of what the band's builder makes. Only the band route makes one (``_fit_group``). The sample route prices
     a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
     so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
     the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
-        "source": unit_digests()["band"],
+        "source": unit_version("band"),
     })
     key = unit_key(named)
     found = restart.unit("band", key)
@@ -625,9 +625,9 @@ def _fit_group(
 
     Its products are ``restart``'s units of ``group`` (``restart_store``; by default a store in ``work_dir``), each
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
-    targets, the devices and Stage 0's modules; its block cap a resource choice it records, reused
+    targets, the devices and Stage 0's version; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and producing definitions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
+    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
     caller that did not digest the store) keys this call's products to it alone.
 
     A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
@@ -766,7 +766,7 @@ def _fit_group(
         stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
         far_named = facts({
             "stage0": stage0_unit[1]["id"], "store": store_key, "training": training_columns, "covariates": covariates, "draws": draw_count,
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": unit_digests()["farfield"],
+            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": unit_version("farfield"),
         })
         far_unit = restart.unit("farfield", unit_key(far_named))
         if far_unit is None:
