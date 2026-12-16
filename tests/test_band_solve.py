@@ -91,6 +91,16 @@ def test_a_singular_precision_has_no_form() -> None:
         inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
 
 
+def test_the_factor_solves_a_block_without_columns() -> None:
+    """The second pass over a new block has none left where the columns add no direction to the blocks before."""
+    eye = np.eye(3, dtype=np.float32)
+    band = GramBand.from_arrays(
+        within=[eye, eye], cross=[np.full((3, 3), 0.2, dtype=np.float32)], scores=np.zeros(6), target_square=1.0, sample_count=9, residual_dimension=9.0,
+        working_bytes=1 << 20,
+    )
+    assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
+
+
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
     band = GramBand.from_arrays(within=[np.eye(3, dtype=np.float32)], cross=[], scores=np.zeros(3), target_square=1.0, sample_count=9, residual_dimension=9.0, working_bytes=1 << 20)
     for bad in (np.nan, -1.0):

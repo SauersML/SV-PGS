@@ -74,6 +74,8 @@ class BandFactor:
 
     def solve(self, right: F64Array) -> F64Array:
         """R_band^-1 right (groups x r)."""
+        if not right.shape[1]:  # BLAS takes no operand without columns
+            return np.zeros(right.shape)
         values = self.scale[:, None] * right
         spans = [self.band.span(block) for block in range(self.band.block_count)]
         for block, own in enumerate(spans):
