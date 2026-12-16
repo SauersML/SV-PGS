@@ -4,6 +4,7 @@ without reading the store, a read whose codes are evicted takes the blocks left 
 without them, bit for bit."""
 from __future__ import annotations
 
+import json
 import threading
 from pathlib import Path
 
@@ -21,7 +22,6 @@ from sv_pgs.restart_store import CodeCache, RestartStore
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from tests.test_dosage_store import _two_half_dosage, _write_store
-from tests.test_eb_monitor import _checkpoints, _same, _saved
 from tests.test_full_data_fit import _BLOCK_CAP, _TRAINING, _store
 from tests.test_full_data_fit import _budget as _fit_budget
 from tests.test_stage2_wiring import _budget as _wiring_budget
@@ -30,6 +30,35 @@ from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPAC
 cupy = _try_import_cupy()
 # Stage 0's tiles in these tests: a few consecutive candidates each, so a block's rows span several tiles.
 TILE_ROWS = 64
+
+
+def _saved(path: Path) -> tuple[dict, dict[str, np.ndarray]]:
+    """A saved model's metadata (less its arrays file's hash: the zip archive stamps each entry's write time) and
+    arrays."""
+    from sv_pgs.artifact import _ARRAYS, _METADATA
+
+    metadata = json.loads((path / _METADATA).read_text())
+    metadata.pop("arrays_sha256")
+    with np.load(path / _ARRAYS) as archive:
+        return metadata, {name: archive[name] for name in archive.files}
+
+
+def _checkpoints(work_dir: Path) -> dict[str, tuple[dict, dict[str, np.ndarray]]]:
+    """Each checkpoint under ``work_dir`` by its path there (its key's directory and model), with its metadata (less
+    the fit's elapsed seconds) and arrays."""
+    found = {}
+    for path in sorted((work_dir / "checkpoints").rglob("*.npz")):
+        with np.load(path) as archive:
+            metadata = json.loads(str(archive["metadata"]))
+            metadata.pop("elapsed_seconds")
+            found[path.relative_to(work_dir).as_posix()] = (metadata, {name: archive[name] for name in archive.files if name != "metadata"})
+    return found
+
+
+def _same(left: dict[str, np.ndarray], right: dict[str, np.ndarray]) -> None:
+    assert sorted(left) == sorted(right)
+    for name in left:
+        np.testing.assert_array_equal(left[name], right[name], err_msg=name)
 
 
 def _signed(codes: np.ndarray) -> np.ndarray:
@@ -127,7 +156,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
     codes = TrainingCodes(candidates, training)
     tee = compute_genotype_statistics(
-        CodeTee(store, candidates, [codes]), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
     )
     plain = compute_genotype_statistics(
         DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
@@ -210,7 +239,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, [codes]), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     starts = np.asarray(ld.block_boundaries, dtype=np.int64)
@@ -411,7 +440,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, [codes]), training, np.column_stack([np.ones(_TRAINING), covariate[training]]), targets[training, None],
+        CodeTee(store, candidates, codes), training, np.column_stack([np.ones(_TRAINING), covariate[training]]), targets[training, None],
         ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     budget = ComputeBudget(

@@ -45,7 +45,6 @@ from sv_pgs.config import ModelConfig, TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.eb_monitor import MONITOR_SWITCH, EbMonitor, EvaluationCodes, EvaluationRows, GroupEvaluation, monitor_on
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_full_data, scoring_models, stage0_lattice, state_digest
@@ -499,7 +498,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
 def _stage0(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array, config: ModelConfig,
     budget: ComputeBudget, work_dir: Path, restart: RestartStore, group: str, store_key: str,
-    tiles: Callable[[int], DosageStoreTileSource] | None = None,
+    tiles: Callable[[], DosageStoreTileSource] | None = None,
 ) -> tuple[Path, dict]:
     """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
     holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
@@ -511,7 +510,7 @@ def _stage0(
     fell and missed the unit at every restart. A unit cut at a cap this machine cannot hold is made again at this
     machine's, under its own key, which supersedes it here and, through the mirror, there (a whole mirrored unit is
     never replaced, so a rebuild under the same key would have been restored and refused at every restart). ``tiles``
-    gives the pass's tile source at the cap it cuts (the EB monitor's tee, ``_fit_group``), which reads the same tiles."""
+    gives the pass's tile source (``_fit_group``'s, which keeps their codes), which reads the same tiles."""
     named = facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
@@ -538,7 +537,7 @@ def _stage0(
     key = unit_key(named)
     with restart.build("stage0", key, group=group, named=named, values={"block_cap": block_cap}) as directory:
         statistics = compute_genotype_statistics(
-            DosageStoreTileSource(store, candidates) if tiles is None else tiles(block_cap), training_columns, covariates, targets,
+            DosageStoreTileSource(store, candidates) if tiles is None else tiles(), training_columns, covariates, targets,
             config, budget, block_cap, directory / "ld",
         )
         save_statistics(directory, statistics)
@@ -604,7 +603,6 @@ def _fit_group(
     group: str = "group",
     store_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
-    evaluation: GroupEvaluation | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
@@ -644,10 +642,6 @@ def _fit_group(
     seed's where it is none of them, each mapped onto the model's members (``warm_seeds.start_components``), then the
     ridge start and ``mode_orders`` random orders. A group any of whose models has no start component searches from the
     ridge start and the orders alone.
-
-    ``evaluation``, the group's evaluation rows, is the EB monitor's alone (``eb_monitor``): Stage 0's pass keeps their
-    codes as it reads, and the mean-field fit logs each outer-loop call's posterior mean scored on them. Nothing of the
-    fit reads it. A Stage 0 reused from its restart unit reads no tile, so the monitor then logs its calls unscored.
 
     Its products are ``restart``'s units of ``group`` (``restart_store``; by default a store in ``work_dir``), each
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
@@ -703,41 +697,30 @@ def _fit_group(
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
-    # Stage 2's codes and the EB monitor's codes of the evaluation rows, kept from Stage 0's own tiles (``training_codes``)
-    # where this job makes Stage 0 (``_stage0`` asks for its tiles at the cap it cuts them at): the resident codes and the
-    # far field then read nothing from the store. Stage 2's are admitted first, so the ledger evicts the monitor's first.
+    # Stage 2's codes, kept from Stage 0's own tiles (``training_codes``) where this job makes Stage 0 (``_stage0`` asks
+    # for its tiles): the resident codes and the far field then read nothing from the store.
     training_codes = None
-    evaluation_codes = None
 
-    def tiles(block_cap: int) -> DosageStoreTileSource:
-        nonlocal training_codes, evaluation_codes
+    def tiles() -> DosageStoreTileSource:
+        nonlocal training_codes
         if code_cache_on():
             try:
                 training_codes = TrainingCodes(candidates, training_columns)
+                return CodeTee(store, candidates, training_codes)
             except MemoryError as error:
                 log(f"training codes: not kept: {error}")
-        if evaluation is not None and evaluation.store_columns.size:
-            try:
-                evaluation_codes = EvaluationCodes(candidates, evaluation.store_columns, block_cap)
-            except MemoryError as error:
-                log(f"eb monitor: off: {error}")
-        keepers = [codes for codes in (training_codes, evaluation_codes) if codes is not None]
-        return CodeTee(store, candidates, keepers) if keepers else DosageStoreTileSource(store, candidates)
+        return DosageStoreTileSource(store, candidates)
 
     stage0_unit = _stage0(store, candidates, training_columns, covariates, store_targets, config, budget, work_dir, restart, group, store_key, tiles)
     statistics = load_statistics(stage0_unit[0])
     block_cap = statistics.boundaries.block_cap
     if np.asarray(statistics.active_rows).shape[0] == 0:
-        for codes in (training_codes, evaluation_codes):
-            if codes is not None:
-                codes.release()
+        if training_codes is not None:
+            training_codes.release()
         return without_genetic_column("every candidate record is monomorphic on these training rows")
     kept_rows = np.asarray(statistics.active_rows, dtype=np.int64)[np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)]
     # The prior is over every active row: tie members keep their own class and offset (tie_members).
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
-    monitor = None if evaluation is None else EbMonitor.start(
-        evaluation_codes, member_rows, np.asarray(statistics.means), np.asarray(statistics.scales), evaluation,
-    )
     codes_per_unit, member_reliability = store.variant_table.codes_per_unit[member_rows], log_reliability[member_rows]
     offsets, log_genotype_variance = standardized_terms(np.asarray(statistics.scales), codes_per_unit, member_reliability)
     classes, class_index = np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)
@@ -954,13 +937,10 @@ def _fit_group(
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
 
-        # The EB monitor's view of these models (their positions in the group).
-        watched = None if monitor is None else monitor.view([genetic[column] for column in columns])
-
         def solve(fit_prior: ScaleMixturePrior, **continuation) -> FullDataFit:
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, monitor=watched, mode_orders=mode_orders,
+                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, mode_orders=mode_orders,
                 **continuation,
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
@@ -974,7 +954,7 @@ def _fit_group(
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                     inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
-                    start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
+                    start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
                     mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
             return fit
@@ -1094,8 +1074,6 @@ def _fit_group(
                         f"the band route's fit would be quarantined ({', '.join(codes)}) and its sample-route refit had no certified start, so it stands: {error}",
                     )))
         band.release()
-    if monitor is not None:
-        monitor.close()
     if training_codes is not None:
         # Held to here: a device's resident set that a later peak evicts is filled again from its restart units or
         # from them, not from the store.
@@ -1140,8 +1118,6 @@ def fit_models(
     inference: str = "mean_field",
     checkpoint_key: str | None = None,
     annotated_prior: bool = True,
-    evaluation: EvaluationRows | None = None,
-    model_names: Sequence[str] | None = None,
     length_by_class: bool = False,
     ld_score_prior: bool = False,
     restart: RestartStore | None = None,
@@ -1154,11 +1130,6 @@ def fit_models(
     """Every model of ``fit_model.fit``, a group at a time (``model_groups``; see the module docstring); ``inference``
     names the fixed point (``full_data_fit.fit_full_data``): the mean-field route until the EP route (structured-genome's
     genome-scale EP) is measured on bench-sim, which then replaces it.
-
-    ``evaluation`` (its covariates with the intercept first, as ``covariates``) gives each model's evaluation rows to
-    the EB monitor alone (``eb_monitor``), which logs each outer-loop call's held-out metrics under ``model_names``;
-    nothing fitted, saved or checkpointed reads it. With the monitor switched off (``eb_monitor.MONITOR_SWITCH``) it
-    is dropped here, before any group.
 
     Each model's completed fit is checkpointed on its own under ``checkpoint_key`` in ``restart`` (by default a store in
     ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
@@ -1183,9 +1154,6 @@ def fit_models(
         # mirror's at its next push.
         restart.mutable("checkpoints", checkpoint_key, group=REQUEST, named=named, supersede=True)
     log_reliability = store_log_reliability(store, log_variance_offset)
-    if evaluation is not None and not monitor_on():
-        log(f"eb monitor: off ({MONITOR_SWITCH}=0): no codes kept, nothing scored")
-        evaluation = None
     groups = model_groups(store_columns, covariate_columns, training, trait_types)
     log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups fitted together (models sharing training rows, covariates and likelihood)")
     fits: list[_ModelFit | None] = [None] * training.shape[1]
@@ -1210,8 +1178,6 @@ def fit_models(
             started = time.perf_counter()
             group_covariates = np.asarray(covariates[rows][:, adjusted], dtype=np.float64)
             group_targets = np.asarray(targets[np.ix_(rows, group)], dtype=np.float64)
-            names = [str(int(model)) if model_names is None else model_names[int(model)] for model in group]
-            group_evaluation = None if evaluation is None else evaluation.group(group, adjusted, names)
             # One ledger per group's fit: its host leases and every device allocation.
             try:
                 with memory_scope(budget):
@@ -1235,7 +1201,6 @@ def fit_models(
                         group_dir.name,
                         store_key,
                         None if seeds is None else [seeds[int(model)] for model in group],
-                        group_evaluation,
                         **({} if mode_orders is None else {
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),

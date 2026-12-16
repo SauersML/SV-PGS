@@ -19,9 +19,8 @@ product, solve and fit made from it (tests/test_training_codes.py).
 Memory. The codes are a cache of the host ledger (``memory_broker``): admitted before Stage 0 from what the host has
 left, candidates x training samples bytes (17-44 GB at the whole genome's ~1.0 million HapMap3 records and 17,000-44,000
 training samples, more with the structural variants), evicted whenever a mandatory lease needs the room, after which
-every read is the store's as before (a read in progress takes the blocks it has not reached from the store). The
-evaluation codes of the EB monitor (``eb_monitor.EvaluationCodes``) are admitted after them, so the ledger evicts those
-first. ``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
+every read is the store's as before (a read in progress takes the blocks it has not reached from the store).
+``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
 on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
 the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
 
@@ -37,7 +36,7 @@ from __future__ import annotations
 import contextlib
 import os
 import weakref
-from typing import Any, Sequence
+from typing import Any
 
 import numba
 import numpy as np
@@ -170,16 +169,13 @@ class TrainingCodes:
 
 
 class CodeTee(DosageStoreTileSource):
-    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to each of
-    ``keepers`` (``TrainingCodes``, ``eb_monitor.EvaluationCodes``: each keeps its own columns of it, never failing the
-    read); the tiles themselves are unchanged."""
+    """Stage 0's tile source (``genotype_statistics.DosageStoreTileSource``) that hands every tile it reads to ``codes``,
+    which never fail the read; the tiles themselves are unchanged."""
 
-    def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, keepers: Sequence[Any]) -> None:
+    def __init__(self, store: DosageCodeStore, candidate_rows: I64Array, codes: TrainingCodes) -> None:
         super().__init__(store, candidate_rows)
-        self._keepers = tuple(keepers)
+        self._codes = codes
 
     def read_rows(self, chromosome: str, start: int, stop: int, out: U8Array) -> None:
         super().read_rows(chromosome, start, stop, out)
-        rows = self.store_rows(chromosome)[start:stop]
-        for keeper in self._keepers:
-            keeper.capture(rows, out[: stop - start])
+        self._codes.capture(self.store_rows(chromosome)[start:stop], out[: stop - start])

@@ -40,7 +40,6 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
@@ -102,10 +101,10 @@ class FitRequest:
     Cohort row i is the store sample ``store_columns[i]`` with id ``research_ids[i]``; ``covariates`` [n, k] holds the
     named covariates of every model without the intercept, as ``artifact.predict`` takes them, and
     ``covariate_columns`` [models, k] the ones each model adjusts for besides the intercept; ``targets`` and
-    ``training`` are [n, models], and a model's non-training targets are never read by the fit (``evaluation``'s are
-    the EB monitor's, which only logs). ``log_variance_offset`` [store records] is each record's log measurement
-    reliability, log r^2 <= 0, the prior's variance offset (-inf: the record carries no signal); None takes r^2 from
-    the store's ``quality`` column. The fit's scratch is ``work_dir``; its restart units (``restart_store``: Stage 0
+    ``training`` are [n, models], and a model's non-training targets are never read by the fit. ``log_variance_offset``
+    [store records] is each record's log measurement reliability, log r^2 <= 0, the prior's variance offset (-inf: the
+    record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
+    its restart units (``restart_store``: Stage 0
     and its LD store, the band, the codes and the completed models' checkpoints) are kept in
     ``restart_dir``, by default ``work_dir`` itself, which a caller places outside any directory an edit can set aside
     (``workspace_pipeline``'s fit step: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
@@ -143,10 +142,6 @@ class FitRequest:
     # store's annotations as learned smooths, beside the class densities, the frequency function and each record's
     # reliability); False, the simpler prior of the class densities, the frequency function and the reliability alone.
     annotated_prior: bool = True
-    # Monitoring only (``eb_monitor``): each model's evaluation rows (its held-out fold), on which the fit logs each
-    # empirical-Bayes call's genetic score beside the call's ELBO and hyperparameter move. Nothing the fit computes,
-    # saves or checkpoints reads them, and the problem's digest leaves them out: a fit with them is the fit without.
-    evaluation: EvaluationRows | None = None
     # The hierarchical length-by-type prior: True gives each variant class its own learned deviation from the shared
     # length smooth (``annotation_design``'s ``by_class``); False, one length curve shared by every class.
     length_by_class: bool = False
@@ -251,8 +246,6 @@ class FitRequest:
                 if trait_type != TraitType.BINARY or not 0.0 < prevalence < 1.0:
                     raise InputError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
             set_field(self, "population_prevalence", prevalences)
-        if self.evaluation is not None:
-            set_field(self, "evaluation", self.evaluation.checked(self.store.n_samples, len(self.covariate_names), model_count))
         if self.seeds is not None:
             seeds = tuple(self.seeds)
             if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
@@ -339,10 +332,6 @@ def fit(request: FitRequest) -> FittedModel:
         draw_count=DRAW_COUNT,
         checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
-        evaluation=None if request.evaluation is None else dataclasses.replace(
-            request.evaluation, covariates=np.column_stack([np.ones(request.evaluation.store_columns.shape[0]), request.evaluation.covariates]),
-        ),
-        model_names=request.model_names,
         length_by_class=request.length_by_class,
         ld_score_prior=request.ld_score_prior,
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
