@@ -807,6 +807,8 @@ def _fit_group(
         if on_band:
             fit_band = band if len(columns) == count else GramBand(view, share, store=band_store)
             fit_band.far_scale = kappa
+        # The curvature's solves are preconditioned by the factor of Stage 0's Grams, whatever the sweeps read.
+        curvature_band = GramBand(view, share) if fit_band is None else fit_band
         fit_sites = [model_sites[column] for column in columns]
         gaussian = DualGaussian(
             source=source,
@@ -896,7 +898,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
+                sites=fit_sites, band=None, solver_band=curvature_band, mode_orders=mode_orders,
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
