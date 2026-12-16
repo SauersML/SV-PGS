@@ -357,7 +357,7 @@ class _Counted(full_data_fit._FullDataMeanField):
 
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
+    """``request``'s fit on the sample route (the reference route, pinned) and the passes over
     the data every solve of it made."""
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Counted)
