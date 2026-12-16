@@ -17,9 +17,8 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.memory_broker import HOST, current_broker, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.stage0_support import mosaic_codes
@@ -92,8 +91,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
@@ -161,8 +159,7 @@ def _mean_field_fit(tmp_path: Path, engine=fit_full_data):
 
     def fit(**continuation):
         gaussian = DualGaussian(
-            source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-            grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+            source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
         )
         return engine(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
@@ -203,14 +200,11 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         sweeps["eb" if self.pass_allowance is not None else "mixture"] += 1
         return sweep(self, model, hyperparameters)
 
-    class Orders(full_data_fit._OrderSearch):
-        def __init__(self, main, models, orders, seed):
-            searches[0] += len(orders)
-            super().__init__(main, models, orders, seed)
+    initialize = _FullDataMeanField.__init__
 
-        def _sweeps(self, requests):
-            sweeps["mixture"] += len(requests)
-            return super()._sweeps(requests)
+    def made(self, *arguments, **keywords):
+        searches[0] += "order_seed" in keywords
+        initialize(self, *arguments, **keywords)
 
     ridge_mean = full_data_fit._ridge_mean
 
@@ -219,7 +213,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         return ridge_mean(*arguments, **keywords)
 
     monkeypatch.setattr(_FullDataMeanField, "_sweep", counted)
-    monkeypatch.setattr(full_data_fit, "_OrderSearch", Orders)
+    monkeypatch.setattr(_FullDataMeanField, "__init__", made)
     monkeypatch.setattr(full_data_fit, "_ridge_mean", ridge)
     cold = fit()
     cold_sweeps, cold_searches = dict(sweeps), searches[0]
@@ -426,12 +420,11 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
-    assert gaussian.resolved_count == 0 and gaussian._duals is None
+    assert gaussian.resolved_count == 0
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
     projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
@@ -442,37 +435,6 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / _DRAWS
-
-
-def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    from sv_pgs.full_data_fit import block_grams
-    from sv_pgs.marginal_variances import window_working_bytes
-
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
-    training = np.arange(_TRAINING)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    shared = block_grams(statistics)
-    model = replace(shared, scale=1.0 / 0.7)
-    # The same arrays, not copies, and Stage 0's float32 storage.
-    assert all(first is second for first, second in zip(shared.within, model.within))
-    assert all(first is second for first, second in zip(shared.next_cross, model.next_cross))
-    assert all(np.asarray(values).dtype == np.float32 for values in shared.within)
-    ld = statistics.ld
-    for block_index in range(ld.block_count):
-        # The model's metric enters as its scale, 1 / sigma^2, multiplying the promoted float32 values.
-        expected = np.asarray(ld.block(block_index).projected_gram, dtype=np.float64) * (1.0 / 0.7)
-        assert np.array_equal(model.within_block(block_index), expected)
-    assert window_working_bytes(model) > 0
 
 
 def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
@@ -509,8 +471,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
@@ -561,8 +522,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=source, training=mask[:, columns], targets=traits[:, columns], offsets=np.zeros((_SAMPLES, len(columns))),
-            covariates=store_covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11,
+            source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
         return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
 
@@ -889,75 +849,34 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
     each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
     store: comparing quantitative modes reads none."""
-    from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    searched: list[tuple[list[int], list[int]]] = []
+    initialize, solved = _FullDataMeanField.__init__, _FullDataMeanField._solved
+    orders: list[int] = []
+    solving: list[list[int]] = []
 
-    class Orders(full_data_fit._OrderSearch):
-        def __init__(self, main, models, orders, seed):
-            searched.append((list(models), list(orders)))
-            super().__init__(main, models, orders, seed)
+    def recording(self, *arguments, **keywords):
+        if keywords.get("order_seed") is not None:
+            orders.append(int(keywords["order_seed"]))
+        initialize(self, *arguments, **keywords)
+
+    def counted(self, hyperparameters, models):
+        solving.append(list(models))
+        return solved(self, hyperparameters, models)
 
     main = oracle_of([0, 1])
     assert all(point is not None for point in main(list(starts)))
-    monkeypatch.setattr(full_data_fit, "_OrderSearch", Orders)
-    monkeypatch.setattr(_FullDataMeanField, "_solved", lambda *arguments: pytest.fail("an order was solved on its own"))
+    monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
+    monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
-    assert searched == [([0, 1], list(range(1, _DRAWS + 1)))]
+    assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
     for model in range(2):
         count = int(mixture.counts[model])
         np.testing.assert_allclose(mixture.weights[:count, model].sum(), 1.0, rtol=1e-12)
         assert np.all(mixture.weights[count:, model] == 0.0)
         assert np.all(np.isfinite(mixture.mean[:, model]))
-
-
-def test_orders_side_by_side_end_where_each_ends_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every order of two traits' searches ends at the fixed point that it reaches with its own reads of the genotypes, after as many
-    sweeps, also where the memory holds one order at a time; the reads are the slowest order's, not the sum. A Gram that is off by
-    a thousandth shows."""
-    from sv_pgs import full_data_fit
-    from sv_pgs.full_data_fit import _FullDataMeanField, _OrderSearch
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    main = oracle_of([0, 1])
-    assert all(point is not None for point in main(list(starts)))
-    orders = [1, 2, 3]
-    search = _OrderSearch(main, [0, 1], orders, 13)
-    assert search.solved(starts) == list(range(6)) and search.passes == int(search.model_passes.max())
-    alone = [_FullDataMeanField(main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, main.noise.copy(), order_seed=order) for order in orders]
-    for place, oracle in enumerate(alone):
-        assert oracle._solved(list(starts), [0, 1]) == [0, 1]
-        for model in (0, 1):
-            found, expected = search.component(2 * place + model), full_data_fit._component(oracle, model)
-            for name in ("mean", "residual", "shift", "omega", "elbo", "noise"):
-                values = np.asarray(getattr(expected, name))
-                np.testing.assert_allclose(getattr(found, name), values, rtol=0.0, atol=1e-5 * np.max(np.abs(values)), err_msg=name)
-            assert int(search.model_passes[2 * place + model]) == int(oracle.model_passes[model])
-    # An order's own path: other orders pass through other states.
-    first = [_OrderSearch(main, [0, 1], [order], 13) for order in orders[:2]]
-    for one in first:
-        one._sweeps(dict(enumerate(starts)))
-    assert np.max(np.abs(first[0].mean - first[1].mean)) > 1e-3 * np.max(np.abs(first[0].mean))
-    whole = full_data_fit._mode_mixture(main, main.gaussian, statistics, prior, 3, 1 << 22, 13, tuple(starts))
-    # As many bytes for an order as the ledger has at all: one order at a time.
-    batches: list[int] = []
-    solved = _OrderSearch.solved
-    monkeypatch.setattr(_OrderSearch, "solved", lambda self, hyperparameters: batches.append(self.model_count // 2) or solved(self, hyperparameters))
-    monkeypatch.setattr(_OrderSearch, "order_bytes", staticmethod(lambda main, models: current_broker().reclaimable(HOST) // 2 + 1))
-    with memory_scope(_budget()):
-        single = full_data_fit._mode_mixture(main, main.gaussian, statistics, prior, 3, 1 << 22, 13, tuple(starts))
-    assert batches == [1, 1, 1]
-    # The same states to rounding: a product with more columns adds its terms in another order.
-    np.testing.assert_allclose(single.mean, whole.mean, rtol=0.0, atol=1e-10 * np.max(np.abs(whole.mean)))
-    np.testing.assert_allclose(single.weights, whole.weights, rtol=0.0, atol=1e-10)
-    # The same comparison finds a wrong Gram: its fixed point is the same, the way there is not.
-    main.grams = replace(main.grams, within=tuple(0.999 * np.asarray(gram) for gram in main.grams.within))
-    wrong = _OrderSearch(main, [0, 1], [1], 13)
-    wrong._sweeps(dict(enumerate(starts)))
-    assert np.max(np.abs(wrong.mean - first[0].mean)) > 1e-5 * np.max(np.abs(first[0].mean))
 
 
 @pytest.mark.parametrize(("orders", "settled"), [
@@ -980,7 +899,6 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     class Oracle:
         model_count = 2
         _siblings = {}
-        _orders_share_reads = False
 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
@@ -1050,7 +968,6 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
     class Oracle:
         model_count = 2
         _siblings = {}
-        _orders_share_reads = False
 
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
@@ -1184,21 +1101,17 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     for it, on the modes its components reach, two that reach one mode merged (so no more modes than the earlier
     search held); here its mixture is the earlier one to the draws' resolution. A model whose earlier search did not
     settle solves none of them and searches as without a start, alone."""
-    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField, _mode_mixture, _OrderSearch
+    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     moments = moment_starts(statistics, prior)
-    solved, searched_orders = _FullDataMeanField._solved, _OrderSearch.solved
+    solved = _FullDataMeanField._solved
     # Per solve: the models solved and whether it started from zero (an order) rather than from given means.
     solves: list[tuple[list[int], bool]] = []
 
     def counted(self, hyperparameters, solving):
         solves.append((list(solving), self is not mains[-1] and not np.any(self.mean)))
         return solved(self, hyperparameters, solving)
-
-    def counted_orders(self, hyperparameters):
-        solves.extend((self.models_of[self.order_of == order].tolist(), True) for order in np.unique(self.order_of))
-        return searched_orders(self, hyperparameters)
 
     mains: list[_FullDataMeanField] = []
 
@@ -1210,7 +1123,6 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
         return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts), moments, start)
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
-    monkeypatch.setattr(_OrderSearch, "solved", counted_orders)
     _main, plain = mixture(None)
     assert np.all(plain.settled) and len(plain.component_means) == int(plain.counts.max())
     # The ridge start, then all K orders for both models, from zero.
@@ -1242,18 +1154,15 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
 
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     seen = []
-    gaussian = SimpleNamespace(array_module=np)
 
     def posterior_solve(values, model, bound, start):
         seen.append(None if start is None else start.copy())
         if len(seen) == 1:
-            gaussian.last_posterior_duals = np.array([[11.0, 22.0]])
-            return values.copy(), np.array([0.01, 0.5])
+            return values.copy(), np.array([0.01, 0.5]), np.array([[11.0, 22.0]])
         np.testing.assert_array_equal(values, right[:, 2:])
-        gaussian.last_posterior_duals = np.array([[23.0]])
-        return values.copy(), np.array([0.001])
+        return values.copy(), np.array([0.001]), np.array([[23.0]])
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     solved = _relative_solve(gaussian, 0, np.full(2, 100.0))(right, 0.1)
     assert len(seen) == 2 and seen[0] is None
     np.testing.assert_array_equal(seen[1], [[22.0]])
@@ -1269,15 +1178,14 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
-    gaussian = SimpleNamespace(array_module=np, last_posterior_duals=np.zeros((1, 2)))
     calls = []
 
     def posterior_solve(values, model, bound, start):
         # Column 0 meets its request; column 1 stops at a certificate 50 times its bound.
         calls.append(bound.copy())
-        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]])
+        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]]), np.zeros((1, 2))
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     reached: list[float] = []
     solved = _relative_solve(gaussian, 0, np.ones(2), reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
@@ -1316,8 +1224,7 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
         direction = generator.standard_normal(values.shape)
         direction /= np.sqrt(np.einsum("pc,pq,qc->c", direction, metric, direction))
         rounds.append(values.shape[1])
-        gaussian.last_posterior_duals = np.zeros((1, values.shape[1]))
-        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy()
+        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy(), np.zeros((1, values.shape[1]))
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     relative_tolerance = 0.1

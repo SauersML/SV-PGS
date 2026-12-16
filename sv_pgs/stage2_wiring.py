@@ -41,8 +41,8 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
-from sv_pgs.marginal_variances import certificate_level
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
@@ -765,15 +765,7 @@ def _fit_group(
             source=source,
             training=mask[:, columns],
             targets=store_targets[:, columns],
-            offsets=np.zeros((fitted_samples, len(columns))),
             covariates=covariates,
-            # The dual solver reads the Grams' blocks and links only, never their metric's scale.
-            grams=block_grams(statistics),
-            # The probes estimate the variance map's traces, which this fit doesn't read: its responses are the dual
-            # solver's solves, so its iterates carry no probe columns.
-            probe_count=0,
-            seed=_seed(seed, 0),
-            probe_sample_indices=training_columns if fitted_samples != store.n_samples else None,
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=np.column_stack([entry.weights for entry in fit_sites]) if binary else None,
         )

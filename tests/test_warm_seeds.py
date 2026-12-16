@@ -355,14 +355,6 @@ class _Counted(full_data_fit._FullDataMeanField):
         _Counted.made.append(self)
 
 
-class _CountedSearch(full_data_fit._OrderSearch):
-    """The mode search's orders side by side, their shared reads counted with the oracles' (``_Counted``)."""
-
-    def __init__(self, *arguments) -> None:
-        super().__init__(*arguments)
-        _Counted.made.append(self)
-
-
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
     """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
     the data every solve of it made, then those before it searched its modes: empirical Bayes'."""
@@ -377,7 +369,6 @@ def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tupl
         patched.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
         patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
         patched.setattr(full_data_fit, "_FullDataMeanField", _Counted)
-        patched.setattr(full_data_fit, "_OrderSearch", _CountedSearch)
         _Counted.made = []
         model = fit_model.fit(request)
     return model, sum(oracle.passes for oracle in _Counted.made), climbed[-1]
@@ -562,27 +553,27 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     assert seed.source == str(good) and asked == []
 
 
-class _Ordered(full_data_fit._OrderSearch):
-    """The mode mixture's random orders, recorded."""
+class _Ordered(_Counted):
+    """``_Counted``, recording each oracle's order seed (a random order of the mode mixture; None for any other solve)."""
 
     orders: ClassVar[list] = []
 
-    def __init__(self, main, models, orders, seed) -> None:
-        super().__init__(main, models, orders, seed)
-        _Ordered.orders.extend(orders)
+    def __init__(self, *arguments, **keywords) -> None:
+        super().__init__(*arguments, **keywords)
+        _Ordered.orders.append(keywords.get("order_seed"))
 
 
 def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch, **request) -> tuple:
     """``arm``'s fit with ``request``'s seeds and mode search, on the sample route: the model, the mode mixture's log
-    lines and the random orders it tried."""
+    lines and the order seeds its oracles were made with."""
     lines: list[str] = []
     monkeypatch.setattr(full_data_fit, "log", lines.append)
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(full_data_fit, "_OrderSearch", _Ordered)
-    _Ordered.orders = []
+    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Ordered)
+    _Counted.made, _Ordered.orders = [], []
     work = arms.root / "work" / f"{arm}_{len(list((arms.root / 'work').iterdir()))}"
     model = fit_model.fit(fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets[arm], work), **request))
-    return model, [line for line in lines if line.startswith("mode mixture:")], _Ordered.orders
+    return model, [line for line in lines if line.startswith("mode mixture:")], [order for order in _Ordered.orders if order is not None]
 
 
 @_hook
