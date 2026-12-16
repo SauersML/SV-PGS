@@ -1,33 +1,13 @@
-"""bench-sim submission: SBayesRC (Zheng et al. 2024, Nature Genetics), the biobank-scale summary-statistic method with
-functional annotations, run through its own R package (github.com/zhilizheng/SBayesRC v0.2.6) at its defaults.
+"""bench-sim submission: SBayesRC (Zheng et al. 2024, Nature Genetics), the summary-statistic method with annotations.
 
-SBayesRC fits a five-component normal mixture (variances gamma * sigma^2, gamma = 0, 1e-3, 1e-2, 1e-1, 1) to the
-marginal effects through a low-rank LD model: per LD block the correlation matrix R = U diag(lambda) U' keeps the
-leading eigenvectors that explain 99.5% of its variance, and the likelihood is written on the rotated statistics
-U'b (the block's "eigen" LD). With annotations each variant's mixture probabilities follow its annotation vector
-through a hierarchical (probit-type, one per component step) model learned jointly in the Gibbs sampler; without them
-every variant shares one set of probabilities (SBayesR on the low-rank LD). The package's automatic tuning of the
-eigen-variance cutoff (0.995 / 0.99 / 0.95 / 0.9 on a pseudo-validation split of the summary statistics) runs as
-published.
+Its own R package (github.com/zhilizheng/SBayesRC, v0.2.6) runs at its defaults: a five-component normal mixture, its
+probabilities a function of each variant's annotations, on the leading eigenvectors of every LD block, whose number the
+package tunes. Built here, in the package's file formats:
+- the variants: every class at a minor allele frequency of at least 1%, since the method uses the densest set it can get;
+- the GWAS and the in-sample LD, both from dosages with the covariates projected out (ldpred2_auto.py says why);
+- the annotations that the benchmark publishes and the class indicators (``annotation_table``).
 
-Inputs built here, in the package's own file formats (LDstep1-2 run GCTB on PLINK files of the reference people;
-the eigen step LDstep3, the merge LDstep4 and sbayesrc() are the package's):
-
-- Variants: every measured record of minor allele frequency at least 1% of every class (SNV, INDEL, TR, SV), as the
-  published method uses its densest variant set (7.3M imputed common variants in the paper, rather than HapMap3);
-  the LD blocks are 4 cM windows of genetic position, the width of the package's default block file (ref4cM_v37), a
-  window too large for the package's block reader split in equal parts (ld_blocks).
-- Marginal statistics: the GWAS with covariates, by Frisch-Waugh-Lovell b_j = <P x_j, P y>/|P x_j|^2 with P the
-  projection off [1, covariates], and se_j with n - k - 1 degrees of freedom.
-- LD: the correlations of the same projected dosages of the training people, in-sample, so the LD matches the
-  statistics it is paired with (see ldpred2_auto.py: the cohort's five ancestry groups make raw correlations carry
-  the structure the PCs remove from the phenotype).
-- Annotations (sbayesrc.py): an intercept, in_gene, in_exon, log_tss_distance, in_repeat, log_sv_length and the
-  INDEL / TR / SV class indicators, the public per-record annotations the benchmark provides, less any constant on the
-  fitted records (annotation_table). sbayesrc_annotfree.py runs the same fit with no annotation file.
-
-Quantitative traits (a binary one is fitted as its 0/1 values). Needs R with SBayesRC (module R/4.4.2-openblas-rocky8;
-R_LIBS_USER listing the library SBayesRC is installed in, then the compete library).
+A binary trait is fitted as its 0/1 values. Needs R with SBayesRC.
 """
 from __future__ import annotations
 

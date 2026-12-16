@@ -977,7 +977,7 @@ class DualGaussian:
 
     ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
     W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
-    Polya-Gamma weights omega with its working response z = kappa / omega as its targets and sigma^2 = 1
+    site weights omega with its working response z = b / omega as its targets and sigma^2 = 1
     (``binary_likelihood``), moved by ``reweight``. The probes stay Rademacher on the training rows.
     """
 
@@ -1015,7 +1015,7 @@ class DualGaussian:
         self.training_counts = _host(self.training.sum(axis=0))
         self.count = PassCount()
         # The likelihood's weights per unit noise: the training mask for a quantitative model, a binary model's
-        # Polya-Gamma weights on its training rows (``binary_likelihood``), set by ``reweight`` as its sites move.
+        # site weights on its training rows (``binary_likelihood``), set by ``reweight`` as its sites move.
         self.sample_weights = self.training if sample_weights is None else array_module.asarray(sample_weights, dtype=array_module.float64)
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")

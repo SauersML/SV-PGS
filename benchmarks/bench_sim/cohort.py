@@ -1,4 +1,4 @@
-"""bench-sim step 1: a real-haplotype mosaic cohort from the public 1kGP phased SNV/INDEL/SV panel.
+"""A cohort of mosaics of real haplotypes, from the public 1000 Genomes phased SNV/indel/SV panel.
 
 Writes, under <out>/<chrom>/:
   variants.npz     per kept record: pos, end, ref_len, alt_len, cm, cls (0 SNV, 1 INDEL, 2 TR, 3 SV),
