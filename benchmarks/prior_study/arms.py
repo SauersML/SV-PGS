@@ -25,6 +25,7 @@ import contextlib
 import json
 import os
 import resource
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Iterator
@@ -37,7 +38,7 @@ from scipy.stats import mannwhitneyu, norm
 
 from benchmarks.prior_study import traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-from sv_pgs import full_data_fit, stage2_wiring
+from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
@@ -298,20 +299,38 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
     return DosageStore.open(root)
 
 
-@contextlib.contextmanager
-def learning_watched() -> Iterator[list[tuple[float, list[OuterFit]]]]:
-    """The seconds and the outcome of every stage of the empirical Bayes (the prior without annotations, then with
-    them, then on a moved lattice), as it ends."""
-    stages: list[tuple[float, list[OuterFit]]] = []
-    learn = full_data_fit._timed_hyperparameters
+@dataclass(frozen=True)
+class Stage:
+    """One stage of the empirical Bayes: the prior without annotations, then with them, then on a moved lattice."""
 
-    def watched(*arguments) -> list[OuterFit]:
+    seconds: float
+    fits: list[OuterFit]
+    untried: list[list[str]]
+    """Per model, the penalty weights no plan of this stage or an earlier one was free to move."""
+
+
+@contextlib.contextmanager
+def learning_watched() -> Iterator[list[Stage]]:
+    """Every stage, as it ends. The outer loop holds the weights at infinity, where every annotation starts, until x is at
+    its maximum, and it certifies a fit whose first plan has nothing left to gain: an annotation can stay out unseen."""
+    stages: list[Stage] = []
+    tried: dict[int, set[str]] = {}
+    learn, search = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step
+
+    def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
+        model = sys._getframe(2).f_locals["model"]  # the outer loop's ``plan(model)``, past the wrapper of ``replaced``
+        step = search(prior, *arguments, held_edges=held_edges, **options)
+        tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
+        return step
+
+    def watched(prior, *arguments) -> list[OuterFit]:
         started = time.time()
-        fits = learn(*arguments)
-        stages.append((time.time() - started, fits))
+        fits = learn(prior, *arguments)
+        untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
+        stages.append(Stage(time.time() - started, fits, untried))
         return fits
 
-    with replaced(full_data_fit, required=False, _timed_hyperparameters=watched):
+    with replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched):
         yield stages
 
 
@@ -365,9 +384,10 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "meta": {
                 "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
                 # The certificate speaks for the last stage of the empirical Bayes alone.
-                "converged": bool(certificate.outer_criterion_met[index]) and all(fits[index].certified for _seconds, fits in stages),
-                "certified": bool(certificate.outer_criterion_met[index]), "stages": [fits[index].refusal or "certified" for _seconds, fits in stages],
-                "learning_seconds": sum(seconds for seconds, _fits in stages), "outer_iterations": int(certificate.outer_iterations[index]),
+                "converged": bool(certificate.outer_criterion_met[index]) and all(stage.fits[index].certified for stage in stages),
+                "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.fits[index].refusal or "certified" for stage in stages],
+                "untried": stages[-1].untried[index] if stages and arm not in ("one_gaussian", "oracle") else None,
+                "learning_seconds": sum(stage.seconds for stage in stages), "outer_iterations": int(certificate.outer_iterations[index]),
                 "remaining_gain": float(certificate.remaining_gain[index]), "effective_effects": float(certificate.effective_effects[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
@@ -514,9 +534,10 @@ def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tup
 
 def table(out: Path) -> None:
     """Per scenario, heritability, number of people and arm: the mean over seeds with its Monte Carlo error, and the
-    paired difference from ``full``, and how many fits failed (they count as r2 = 0) or did not converge. Then the full
-    prior's share of the oracle's gain over ``one_density``, which learns a density but knows no class, frequency or
-    annotation. There is no share where the oracle's gain is within two standard errors of zero."""
+    paired difference from ``full``, and how many fits failed (they count as r2 = 0), did not converge, or never tried some
+    penalty weight ("-": nothing to try, or not recorded). Then the full prior's share of the oracle's gain over
+    ``one_density``, which learns a density but knows no class, frequency or annotation. There is no share where the
+    oracle's gain is within two standard errors of zero."""
     cells: dict[tuple, dict[str, dict[int, dict]]] = {}
     for path in sorted(out.glob("*/*/result.json")):
         record = json.loads(path.read_text())
@@ -526,13 +547,14 @@ def table(out: Path) -> None:
     def summary(sample: np.ndarray) -> str:
         return f"{sample.mean():.4f}\t{sample.std(ddof=1) / np.sqrt(sample.size) if sample.size > 1 else float('nan'):.4f}"
 
-    print("scenario\tpeople\tarm\tseeds\tr2\tse\tfull_minus_arm\tse\tslope\tcoverage\tfailed\tunconverged")
+    print("scenario\tpeople\tarm\tseeds\tr2\tse\tfull_minus_arm\tse\tslope\tcoverage\tfailed\tunconverged\tuntried")
     for (scenario, people), arms in sorted(cells.items()):
         for arm, records in arms.items():
             paired = np.array([arms["full"][seed]["r2"] - records[seed]["r2"] for seed in records if seed in arms.get("full", {})])
             fitted = [record for record in records.values() if not record.get("failed")]
             mean = "\t".join(f"{np.mean([record[name] for record in fitted]) if fitted else float('nan'):.3f}" for name in ("slope", "coverage"))
-            counts = f"{len(records) - len(fitted)}\t{sum(not record['converged'] for record in fitted)}"
+            untried = [record.get("untried") for record in fitted]
+            counts = f"{len(records) - len(fitted)}\t{sum(not record['converged'] for record in fitted)}\t{'-' if None in untried else sum(map(bool, untried))}"
             print(f"{scenario}\t{people}\t{arm}\t{len(records)}\t{summary(np.array([record['r2'] for record in records.values()]))}\t"
                   f"{summary(paired) if paired.size else 'nan\tnan'}\t{mean}\t{counts}")
     print("\nscenario\tpeople\tseeds\toracle_gain\tse\tshare\tse")
@@ -581,7 +603,7 @@ def main() -> None:
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])
             (out / "result.json").write_text(json.dumps(record, indent=1))
-            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
+            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "untried", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
 
 
 if __name__ == "__main__":

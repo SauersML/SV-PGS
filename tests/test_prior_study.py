@@ -119,7 +119,7 @@ def test_gene_annotations_match_a_search_over_every_gene(tmp_path):
         for gene in range(12):  # one exon each, the gene's first half
             strand, half = "+" if forward[gene] else "-", (start[gene] + end[gene] + 1) // 2
             handle.write("\t".join(["0", "name", "chr22", strand, str(start[gene]), str(end[gene]), "0", "0", "1", f"{start[gene]},", f"{half},"]) + "\n")
-        handle.write("\t".join(["0", "name", "chr1", "+", "0", "9999", "0", "0", "1", "0,", "9999,"]) + "\n")
+        handle.write("0\tname\tchr1\t+\t0\t9999\t0\t0\t1\t0,\t9999,\n")
     first = rng.integers(0, 6_000, 500)
     last = first + rng.integers(1, 300, 500)
     found = cohort.gene_annotations(tmp_path / "genes.gz", "chr22", first, last)
@@ -141,6 +141,27 @@ def test_a_replacement_nobody_calls_is_an_error():
     assert module.prior() == "production"
     with pytest.raises(RuntimeError, match="never called prior"), replaced(module, prior=lambda: "arm"):
         pass
+
+
+def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
+    from types import SimpleNamespace
+
+    from benchmarks.prior_study import arms
+
+    def learn(_prior, plans):
+        def plan(model, held):
+            arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
+        for model, held in plans:
+            plan(model, held)
+        return ["fit 0", "fit 1"]
+
+    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
+    monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
+    base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
+    with arms.learning_watched() as stages:
+        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])])
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])])
+    assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
 
 
 def test_the_sparse_start_has_the_mean_variance_asked_for():
