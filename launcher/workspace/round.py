@@ -476,6 +476,13 @@ def step_versions(source: str) -> dict:
     return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", source, re.M | re.S)[1])
 
 
+def config_keys(source: str) -> set:
+    """The keys a run config may hold, from the text of sv_pgs/workspace_pipeline.py: WorkspaceConfig's fields, a popped
+    batch's two files as keys of their own."""
+    config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
+    return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
+
+
 def reusable(complete: set, same: dict, steps: tuple = PREPARED) -> tuple:
     """Which of ``steps`` a run keeps, and why its job makes each other one: a step's key holds its version and its
     upstream steps' keys, so it is kept only where it is finished, its version is the commit's (``same``, by
@@ -700,7 +707,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key != "mode_seed_models"]
             if shown:
                 plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
-    wanted = step_versions((commit / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8"))
+    pipeline = (commit / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8")
+    wanted = step_versions(pipeline)
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
@@ -721,6 +729,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
+    foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys(pipeline))
+    plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
     unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
     plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
     if len(spec["arms"]) > 1:

@@ -149,7 +149,8 @@ VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes o
 def _repository(root: Path) -> tuple[Path, str]:
     """A git repository standing in for the study's: the files round.py reads of a commit."""
     files = {
-        "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
+        "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n\n\nclass WorkspaceConfig:\n    " + "\n    ".join(
+            f"{field.name}: object" for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)) + "\n",
         "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
         "pyproject.toml": "[project]\nname = 'sv-pgs'\n",
@@ -244,7 +245,9 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     upstream = {step.name: step.upstream for step in workspace_pipeline._STEPS}
     assert {step: tuple(upstream[step]) for step in planner.STEPS} == planner.UPSTREAM and planner.STEPS == workspace_pipeline.STEP_NAMES
     assert planner.PREPARED == workspace_pipeline.STEP_NAMES[:workspace_pipeline.STEP_NAMES.index("fit")]
-    assert set(planner.CONFIG_OVERRIDES) <= {field.name for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)}
+    keys = planner.config_keys(Path(workspace_pipeline.__file__).read_text(encoding="utf-8"))
+    assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)} - {"popped"} | {
+        "strata_directory", "bubble_split"}
     assert {"BASE_RUN", "STAGED_SOURCE", "SHARED_RUNTIME", "RUN_DISK_TYPE", "FIT_ARMS", "PARTNER_RUN"} <= {
         word for line in (LAUNCHER / "submit.sh").read_text().splitlines() for word in line.split() if word.isupper()
     }
@@ -479,6 +482,15 @@ def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_mak
         assert run["reuse"] == kept and any(f"would convert the store again (finished{why}" in text for text in failed)
 
 
+def test_a_base_whose_config_names_a_key_the_commit_does_not_know_fails_the_plan(tmp_path, cloud) -> None:
+    repository, commit = _repository(tmp_path / "repo")
+    path = _bucket(tmp_path, repository, "l") / "gcs" / BUCKET / "svpgs/aou-wl5/run_config.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "an_old_key": 1}))
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
+    assert [text for state, text in plan.checks if state == "FAIL"] == [
+        "config: the commit knows every key of the runs' configs, but not an_old_key: take them out of the base runs' run_config.json"]
+
+
 def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path, cloud) -> None:
     """A base made by a round (its source the round's staging, named by its STAGED_SOURCE object) that holds only its
     samples and carries the rest through its own base (.bases): every step is found where a job's restore finds it."""
@@ -526,7 +538,8 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     assert {entry["BASE_RUN"] for entry in submitted[:2]} == {"aou-wl5"} and submitted[1]["FIT_ARMS"] == "with_sv"
     assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-train-1" for entry in submitted]
     # A second round of the same name is another tree: refused before anything is written.
-    (tmp_path / "repo/sv_pgs/artifact.py").write_text('MODEL_FORMAT = "svpgs-model v3"\nNEXT = 1\n')
+    with (tmp_path / "repo/sv_pgs/workspace_pipeline.py").open("a") as handle:
+        handle.write("NEXT = 1\n")
     subprocess.run(["git", "-C", str(tmp_path / "repo"), "-c", "user.name=f", "-c", "user.email=f@e.t", "commit", "-qam", "next"], check=True)
     other = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     with pytest.raises(planner.RoundError, match="another tree"):
