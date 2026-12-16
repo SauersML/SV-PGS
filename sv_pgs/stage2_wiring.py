@@ -334,7 +334,7 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
 
 
 def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> _ModelFit:
-    """A binary training set with no genetic column to fit: the covariates alone on the Bernoulli bound
+    """A binary training set with no genetic column to fit: the covariates alone
     (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
     intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
     remaining gain as the likelihood's pending one."""
@@ -602,8 +602,8 @@ def _fit_group(
     compute; each such model's refusals say why.
 
     A binary model (0/1 targets) is a group of its own, fitted on its quadratic sites (``binary_likelihood``): after the
-    separation check, Stage 0 runs on its start's equal-weight problem (every weight 1/4, response 4 kappa, noise 4), where
-    the lattice and the EB start are exact, and the dual solver starts in that metric with its sites at the training prevalence.
+    separation check, Stage 0 runs on the sites at the training prevalence p (``BernoulliSites.start``: every weight
+    p (1 - p), so the lattice and the EB start are exact there), and the dual solver starts from the same sites.
 
     With ``length_by_class`` (the hierarchical length-by-type prior) each variant class whose lengths vary bends the
     shared length smooth by its own learned deviation (``annotation_design``'s ``by_class``, ``BY_CLASS_ANNOTATIONS``);
