@@ -29,8 +29,6 @@ from sv_pgs.all_of_us import (
     build_all_of_us_disease_query_parameters,
     build_all_of_us_disease_sql,
     build_all_of_us_lab_criterion_query_parameters,
-    build_all_of_us_measurement_census_query_parameters,
-    build_all_of_us_measurement_census_sql,
     build_all_of_us_measurement_query_parameters,
     build_all_of_us_measurement_sql,
     build_all_of_us_measurement_targets,
@@ -387,13 +385,6 @@ class _Cdr:
 
     def disease_rows(self, definition: DiseaseDefinition) -> dict[str, dict[str, object]]:
         return self._run(build_all_of_us_disease_sql(definition), build_all_of_us_disease_query_parameters(definition))
-
-    def census_rows(self) -> list[dict[str, object]]:
-        cursor = self.connection.execute(
-            _duckdb_query(build_all_of_us_measurement_census_sql(), build_all_of_us_measurement_census_query_parameters())
-        )
-        columns = [description[0] for description in cursor.description]
-        return [dict(zip(columns, row, strict=True)) for row in cursor.fetchall()]
 
 
 @pytest.fixture
@@ -1036,32 +1027,6 @@ def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark
     assert covariates == {"1": (0, math.log1p(3)), "2": (1, math.log1p(2))}
 
 
-# ---------------------------------------------------------------------------
-# Census
-# ---------------------------------------------------------------------------
-
-
-def test_census_counts_participants_per_trait_concept_and_unit(cdr: _Cdr):
-    for person_id in (1, 2, 3):
-        cdr.person(person_id, 1960, FEMALE)
-        cdr.measurement(person_id, "2018-05-01", 170.0, concept_id=903133, source_concept_id=903133, unit_concept_id=8582)
-        cdr.measurement(person_id, "2019-05-01", 67.0, concept_id=3036277, unit_concept_id=9330)
-        cdr.measurement(person_id, "2020-05-01", 67.0, concept_id=3036277, unit_concept_id=9330)
-    cdr.measurement(1, "2021-05-01", 66.0, concept_id=0, source_concept_id=3036277, unit_concept_id=None)
-    cdr.measurement(2, "2021-05-01", 90.0, concept_id=3023599, unit_concept_id=8583)
-    cells = {
-        (row["trait_name"], row["concept_code"], row["matched_on_standard_concept"], row["unit_label"]):
-            (row["participant_count"], row["row_count"])
-        for row in cdr.census_rows()
-    }
-    assert cells == {
-        ("height", "903133", True, "centimeter"): (3, 3),
-        ("height", "8302-2", True, "inch (us)"): (3, 6),
-        ("height", "8302-2", False, "no unit"): (1, 1),
-        ("mean_corpuscular_volume", "787-2", True, "femtoliter"): (1, 1),
-    }
-
-
 def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     """BigQuery refuses a subquery that reads an outer query's table unless it can turn it into a join ("Correlated
     subqueries that reference other tables are not supported"); DuckDB, which runs these tests, takes it, so every
@@ -1070,7 +1035,6 @@ def test_no_query_correlates_a_subquery_with_an_outer_table(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     queries = {
         "measurement": build_all_of_us_measurement_sql(),
-        "measurement census": build_all_of_us_measurement_census_sql(),
         **{definition.canonical_name: build_all_of_us_disease_sql(definition) for definition in DISEASE_DEFINITIONS},
     }
     correlated = {

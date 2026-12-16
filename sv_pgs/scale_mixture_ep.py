@@ -169,11 +169,6 @@ EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the long
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
 and its test raises the budget."""
-EB_STALL_HOURS = 6.0
-"""The wall-clock hours a model's empirical Bayes may go with no certified rise of V before it ends where it is,
-uncertified: ``EB_STALL_TRIALS`` trials at the whole-genome arms' 45 minutes a trial [real], which bounds the walk
-where trials are slower still."""
-_SECONDS_PER_HOUR = 3600.0
 
 
 @dataclass(frozen=True)
@@ -1829,7 +1824,7 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
 
 
 def _maximize_coefficients(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float, refused: float = np.inf
 ) -> tuple[F64Array, _Objective]:
     """Trust-region Newton ascent of the penalized objective at fixed penalty weights.
 
@@ -1845,6 +1840,9 @@ def _maximize_coefficients(
     gradient instead, taken where its decrement in the current metric falls, as the outer loop judges its inner
     steps, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
+
+    It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
+    never comes back below it.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
     ceiling = _objective_ceiling(prior, penalty, cavity)
@@ -1866,7 +1864,7 @@ def _maximize_coefficients(
         # The objective's own rounding (its terms' and their summation's) plus the penalized value's arithmetic.
         rounding = objective.rounding + _EPSILON * abs(value)
         definite = float(spectrum[0][0]) > 0.0
-        if definite and 0.5 * float(gradient @ ascent) <= tolerance:
+        if value > refused or (definite and 0.5 * float(gradient @ ascent) <= tolerance):
             return coefficients, objective
         if ceiling - value <= tolerance:
             # No x gains the tolerance over this one: the objective's ceiling (``_objective_ceiling``) is within it.
@@ -3781,6 +3779,10 @@ def _evidence_once(
     penalty = _penalty_matrix(prior, log_smoothing)
     null_basis = prior.null_basis
     complement = _null_complement(null_basis)
+    # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
+    # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
+    # from such a point runs outwards without end: it is left there.
+    refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
     inner_tolerance = tolerance
@@ -3788,10 +3790,12 @@ def _evidence_once(
     previous = None
     while True:
         if maximize:
-            coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance)
+            coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance, refused)
         else:
             objective = _data_objective(prior, coefficients, cavity, working_bytes)
         value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+        if value > refused:
+            return None
         try:
             fixed = _profiled_factor(-hessian, null_basis, complement)
         except np.linalg.LinAlgError:
@@ -3842,9 +3846,7 @@ def _evidence_once(
         # nothing. On ENSG00000100385.14 [real, snv], a gene the data do not see, a release trial's maximizer walked
         # an indefinite C to |x| = 3.7e5 and reported V = 27,112 nats from the quadratic alone; the outer loop took
         # it and every state after it had a decrement of 5e7.
-        anchor_term = abs(_anchor_value(prior, coefficients)[0])
-        data_ceiling = _data_ceiling(cavity)
-        if np.isfinite(data_ceiling) and anchor_term > data_ceiling - objective.value + tolerance:
+        if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
             return None
     total_covariance = profiled_total.inverse
     evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
@@ -5187,16 +5189,15 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), and
-    # when that was: the no-progress budget (``EB_STALL_TRIALS``, ``EB_STALL_HOURS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
+    # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
-    rose = [time.monotonic()] * count
     # The certified state a polish left where x's decrement was within half its error. A walk that finds no basin
     # again ends there, as a stalled release ends at its anchor, rather than returning the uncertified departure.
     departures: list[tuple | None] = [None] * count
 
     def progressed(model: int) -> None:
-        stalled[model], rose[model] = 0, time.monotonic()
+        stalled[model] = 0
         departures[model] = None
 
     def segment_reach(model: int, segment: F64Array, fraction: float, gain: float) -> float:
@@ -5524,7 +5525,7 @@ def fit_hyperparameters(
         )
         pending[model] = None
 
-    def stall(model: int, hours: float) -> None:
+    def stall(model: int) -> None:
         """The model's empirical Bayes ends at its last certified state (where a release is in flight, the one it
         left), uncertified, with its remaining gain unmeasured: its no-progress budget is spent."""
         departure = departures[model]
@@ -5544,8 +5545,7 @@ def fit_hyperparameters(
                 stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
             )
         reason = (
-            f"no certified rise of V in {stalled[model]} trials over {hours:.3g} h, its no-progress budget "
-            f"({EB_STALL_TRIALS} trials or {EB_STALL_HOURS:g} h, ``scale_mixture_ep.EB_STALL_TRIALS``)"
+            f"no certified rise of V in {stalled[model]} trials, its no-progress budget (``scale_mixture_ep.EB_STALL_TRIALS``)"
         )
         log(
             f"eb outer: model {model} returns uncertified ({reason}) after {iterations[model]} accepted steps, {halvings[model]} halvings, "
@@ -5567,9 +5567,8 @@ def fit_hyperparameters(
 
     while True:
         for model in range(count):
-            hours = (time.monotonic() - rose[model]) / _SECONDS_PER_HOUR
-            if fits[model] is None and (stalled[model] >= EB_STALL_TRIALS or hours >= EB_STALL_HOURS):
-                stall(model, hours)
+            if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
+                stall(model)
         for model in range(count):
             if fits[model] is None and pending[model] is None:
                 pending[model] = plan(model)

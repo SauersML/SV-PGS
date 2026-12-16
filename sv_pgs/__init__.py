@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from sv_pgs.config import ModelConfig, TraitType, VariantClass
+from sv_pgs.config import TraitType, VariantClass
 
 __all__ = [
-    "ModelConfig",
     "TraitType",
     "VariantClass",
 ]

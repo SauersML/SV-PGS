@@ -1,6 +1,7 @@
 import numpy as np
 import pytest
 
+from benchmarks.bench_real import sv_gain_replication
 from benchmarks.bench_real.sv_gain_replication import (
     ALPHA,
     SCREENING_LEVEL,
@@ -70,6 +71,22 @@ def test_a_real_gain_is_one_sided_significant_and_a_null_pair_is_not():
     same = replicate(target, covariates, families, baseline, baseline.copy(), seed=1, resamples=200, permutations=0)
     assert same["estimate"] == pytest.approx(0.0, abs=1e-12)
     assert same["p_one_sided"] != same["p_one_sided"] or same["p_one_sided"] >= ALPHA
+
+
+def test_the_observed_z_is_compared_with_swaps_over_the_same_resamples(monkeypatch):
+    """The permutation p with more resamples than a swap uses is that of a test with the swap's resamples alone: the first
+    draws, and so the observed z it ranks, are the same, while the bootstrap's own z reads every resample."""
+    monkeypatch.setattr(sv_gain_replication, "SWAP_RESAMPLES", 10)
+    rng = np.random.default_rng(4)
+    people = 400
+    target, covariates, baseline, candidate = paired(rng, people, effect=0.2)
+    families = np.arange(people) // 2
+    clusters = people // 2
+    counts = sv_gain_replication.cluster_bootstrap_counts(np.zeros(clusters, dtype=np.int64), 300, np.random.default_rng(5))
+    monkeypatch.setattr(sv_gain_replication, "cluster_bootstrap_counts", lambda strata, resamples, generator: counts[:resamples])
+    many, few = (replicate(target, covariates, families, baseline, candidate, seed=6, resamples=n, permutations=200) for n in (300, 10))
+    assert many["z"] != pytest.approx(few["z"], rel=1e-3)
+    assert many["p_permutation_one_sided"] == few["p_permutation_one_sided"]
 
 
 def test_people_and_family_counts_come_from_the_rows_and_small_cells_are_masked():

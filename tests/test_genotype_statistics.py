@@ -214,25 +214,27 @@ def _statistics_dataset(seed: int):
     codes[70, :3] = 127
     rng = np.random.default_rng(seed + 1)
     training = np.sort(rng.choice(SAMPLES, size=SAMPLES - 60, replace=False))
+    codes[71] = 127
+    codes[71, training] = 0  # varies in the store, not on the training samples
+    codes[72] = 0
+    codes[72, training[0]] = 1  # the smallest variance a record can have
     covariates = np.column_stack([np.ones(training.shape[0]), rng.normal(size=(training.shape[0], 2))])
     targets = rng.normal(size=(training.shape[0], 2))
     return source, training, covariates, targets
 
 
 def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
     source, training, covariates, targets = _statistics_dataset(21)
-    config = ModelConfig(minimum_minor_allele_frequency=0.01)
     statistics = compute_genotype_statistics(
-        source, training, covariates, targets, config, _cpu_budget(), BLOCK_CAP, tmp_path / "ld"
+        source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "ld"
     )
     all_codes = np.concatenate([source.codes["chr2"], source.codes["chr3"]])
     dosage = all_codes[:, training].astype(np.float64).T / 127.0
-    frequency = dosage.mean(axis=0) / 2.0
-    deviation = dosage.std(axis=0)
-    expected_active = (np.minimum(frequency, 1 - frequency) >= 0.01) & (deviation >= config.minimum_scale) & (np.ptp(dosage, axis=0) > 0)
+    expected_active = np.ptp(dosage, axis=0) > 0
+    assert expected_active[70] and dosage[:, 70].sum() <= 3.0  # a record is kept however rare it is
+    assert expected_active[72] and not expected_active[71]
     np.testing.assert_array_equal(statistics.active_rows, np.flatnonzero(expected_active))
     active_dosage = dosage[:, expected_active]
     standardized = (active_dosage - active_dosage.mean(axis=0)) / active_dosage.std(axis=0)
@@ -272,11 +274,6 @@ def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
     assert ld.block_boundaries[-1] == kept.shape[0]
     correlation = projected_x.T @ projected_x / standardized.shape[0]
     np.testing.assert_allclose(ld.ld_diagonal(), np.diagonal(correlation), rtol=2e-6)
-    reference_scores = np.concatenate([
-        (correlation[start:stop, start:stop] ** 2).sum(axis=0)
-        for start, stop in zip(ld.block_boundaries[:-1], ld.block_boundaries[1:])
-    ])
-    np.testing.assert_allclose(ld.ld_scores(), reference_scores, rtol=2e-5)
     for block_index in range(ld.block_count):
         block_correlation = ld.block(block_index).projected_gram * np.float32(1.0 / ld.sample_count)
         assert block_correlation.dtype == np.float32
@@ -306,7 +303,6 @@ def test_projected_ld_matches_a_dense_float64_reference(tmp_path) -> None:
 def test_the_host_memory_estimate_bounds_what_the_pass_allocates(tmp_path) -> None:
     # Strong LD without recombination hotspots makes every block about the cap wide, and few samples make the
     # block-square arrays outweigh the buffer. tracemalloc sees every NumPy allocation, from every thread.
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
     samples, variants, cap = 200, 8000, 2048
@@ -321,8 +317,7 @@ def test_the_host_memory_estimate_bounds_what_the_pass_allocates(tmp_path) -> No
                                  covariates.shape[1] + targets.shape[1], budget.cpu_threads)
     tracemalloc.start()
     try:
-        statistics = compute_genotype_statistics(source, np.arange(samples), covariates, targets, ModelConfig(),
-                                                 budget, cap, tmp_path / "ld")
+        statistics = compute_genotype_statistics(source, np.arange(samples), covariates, targets, budget, cap, tmp_path / "ld")
         _current, peak = tracemalloc.get_traced_memory()
     finally:
         tracemalloc.stop()
@@ -334,15 +329,13 @@ def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column
     # The covariates are shared by every trait, so a sex-restricted disease's training set (prostate
     # cancer: men only) makes the sex indicator equal the intercept and age x female zero. Its
     # projection is onto the same column space as any basis of it; inverting C'C raised instead.
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
 
     source, training, covariates, targets = _statistics_dataset(21)
     sample_count = training.shape[0]
     restricted = np.column_stack([covariates, np.ones(sample_count), np.zeros(sample_count)])
-    config = ModelConfig(minimum_minor_allele_frequency=0.01)
-    basis = compute_genotype_statistics(source, training, covariates, targets, config, _cpu_budget(), BLOCK_CAP, tmp_path / "basis")
-    found = compute_genotype_statistics(source, training, restricted, targets, config, _cpu_budget(), BLOCK_CAP, tmp_path / "restricted")
+    basis = compute_genotype_statistics(source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "basis")
+    found = compute_genotype_statistics(source, training, restricted, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "restricted")
     assert found.ld.block_count == basis.ld.block_count
     fp32_unit = float(np.finfo(np.float32).eps) / 2.0
     fp64_unit = float(np.finfo(np.float64).eps) / 2.0

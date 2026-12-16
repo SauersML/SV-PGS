@@ -6,13 +6,14 @@ and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
@@ -34,21 +35,6 @@ def _budget() -> ComputeBudget:
     return ComputeBudget(
         device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
     )
-
-
-class _StoreCodes:
-    """The store as ``fast_scoring.CodeBlockSource``."""
-
-    def __init__(self, store: DosageStore) -> None:
-        self.store = store
-
-    @property
-    def sample_count(self) -> int:
-        return int(self.store.n_samples)
-
-    def iter_code_blocks(self, variant_ranges, buffers):
-        for start, stop in variant_ranges:
-            yield start, stop, self.store.read_codes(start, stop)
 
 
 def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
@@ -86,7 +72,6 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
         training,
         training_covariates,
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -115,7 +100,7 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     # The scorer's in-sample genetic score is the fitted model's own X mu, read back from the store.
     np.testing.assert_allclose(scores.means[training, 0], np.asarray(gaussian.genetic_image)[training, 0], rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
@@ -133,7 +118,6 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         training,
         training_covariates,
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -188,7 +172,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     from sv_pgs.draw_laws import ProductMixtureDraws
 
     assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the dual solver's mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
@@ -206,7 +190,7 @@ def _mean_field_fit(tmp_path: Path):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -349,6 +333,36 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
 
 
+def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_state_returned(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The oracle refuses such a trial and goes back to the state it held. A fit that returns that state is the fit without
+    the trial, and as certified."""
+    from sv_pgs import full_data_fit
+    from sv_pgs.full_data_fit import SweepBudget
+
+    fit = _mean_field_fit(tmp_path)
+    plain = fit()
+    assert plain.certificate.outer_criterion_met[0]
+    search = full_data_fit.fit_hyperparameters
+    refused = []
+
+    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
+        fits = search(prior, starts, oracle, working_bytes, tolerance)
+        engine = oracle._oracle  # the loop holds it inside its timer
+        with monkeypatch.context() as patch:
+            patch.setattr(engine, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
+            trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
+            refused.append((engine([trial]), int(engine.unresolved[0])))
+        return fits
+
+    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", with_a_spent_trial)
+    spoiled = fit()
+    # Its carried solve and its cold solve both ended at the budget.
+    ((points, unresolved),) = refused
+    assert points == [None] and unresolved == 2
+    assert spoiled.certificate.budget_unresolved[0] == 0 and spoiled.certificate.outer_criterion_met[0]
+    np.testing.assert_array_equal(spoiled.certificate.state_digest, plain.certificate.state_digest)
+
+
 def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_the_outer_loop_raises(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refused trials can leave the outer loop no certified step, and it raises (``scale_mixture_ep.NoCertifiedProgress``:
     B + S indefinite at a state outside every basin, as on ``test_stage2_wiring``'s band-route fixture after 3,524
@@ -419,7 +433,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None],
-        ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -464,7 +478,6 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
         training,
         np.column_stack([np.ones(_TRAINING), covariate[training]]),
         targets[training, None],
-        ModelConfig(),
         _budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
@@ -491,7 +504,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     held_out = np.arange(_TRAINING, _SAMPLES)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     group_count = int(np.asarray(statistics.tie_map.kept_indices).shape[0])
@@ -520,7 +533,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(_StoreCodes(store), ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
     expected = standardized.T[training] @ fit.member_mean[:, 0]
@@ -546,7 +559,7 @@ def _two_trait_oracle(tmp_path: Path):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        traits[training], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])

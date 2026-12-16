@@ -47,7 +47,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
-from tests.test_full_data_fit import _store, _StoreCodes
+from tests.test_full_data_fit import _store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
 _hook = pytest.mark.skipif(
@@ -393,7 +393,7 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
     held_out = np.arange(arms.store.n_samples) >= arms.store.n_samples * 4 // 5
-    return score_genetic(_StoreCodes(arms.store), ScoringPlan.from_models(list(model.scoring)), _budget()).means[held_out, 0]
+    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), _budget()).means[held_out, 0]
 
 
 def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) -> None:

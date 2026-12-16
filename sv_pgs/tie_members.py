@@ -74,7 +74,7 @@ def tied_weights(precision: F64Array, algebraic: bool = False) -> tuple[F64Array
     t_g = 1 / D_g, computed from the ratios a_j = t_ref / t_j (|a_j| <= 1, t_ref the least |t_j|) so a near-flat member
     neither overflows nor cancels; with the group's variance's sign. The members' law restricted to the hyperplane
     s'beta = beta_g is proper exactly when every D_j > 0, or when one D_j < 0 and D_g < 0 (Haynsworth's inertia of
-    diag(t) on s-perp; speed-smalln): any other sites raise LinAlgError, as a precision that is not positive definite
+    diag(t) on s-perp): any other sites raise LinAlgError, as a precision that is not positive definite
     does, so EP halves its negative sites.
 
     ``algebraic`` (the mean-field route's, set by the route itself): the weights as the block elimination of
@@ -90,20 +90,6 @@ def tied_weights(precision: F64Array, algebraic: bool = False) -> tuple[F64Array
     if total == 0.0 or (not algebraic and (negative > 1 or (negative == 1 and not total < 0.0))):
         raise np.linalg.LinAlgError("a tie group's member sites are not positive definite on their difference directions")
     return ratios / total, reference / total, total
-
-
-def prior_variance_weights(ties: TieGroups, prior_variance: F64Array) -> F64Array:
-    """s_j v_j / sum_k v_k over each member's group: the share of its group's effect a member takes in proportion to the
-    members' prior variances v (a singleton's is its sign), as a scoring model built from one effect per group
-    (``fast_scoring.ScoringModel.from_reduced_fit``) splits it."""
-    variances = np.asarray(prior_variance, dtype=np.float64)
-    weights = np.array(ties.sign, copy=True)
-    for members in tied_groups(ties):
-        total = np.sum(variances[members])
-        if not total > 0:
-            raise ValueError("a tie group's member prior variances must have a positive sum.")
-        weights[members] = ties.sign[members] * (variances[members] / total)
-    return weights
 
 
 def member_weights(ties: TieGroups, precision: F64Array, algebraic: bool = False) -> F64Array:

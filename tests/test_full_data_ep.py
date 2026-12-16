@@ -54,7 +54,6 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     design, prior and noise (held fixed in both): the same fixed point, q's marginal means and variances."""
     from pathlib import Path
 
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
     from sv_pgs.full_data_fit import _FullDataFixedPoints, block_grams, covariate_residual_variance, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -69,7 +68,7 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     training = np.arange(_TRAINING)
     covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(int(store.chromosome_starts[1]))), training, covariates, targets[training, None], ModelConfig(), _budget(), 256,
+        DosageStoreTileSource(store, np.arange(int(store.chromosome_starts[1]))), training, covariates, targets[training, None], _budget(), 256,
         Path(tmp_path) / "ld",
     )
     assert statistics.ld.block_count == 1

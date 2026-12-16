@@ -28,17 +28,18 @@ jobs:
       - name: uv sync (runtime dependencies only; no dev group, no GPU extra)
         run: uv sync --no-dev
 
-      - name: Import every sv_pgs module
+      - name: Import every module of every package a run imports
         run: |
           uv run --no-dev python - <<'IMPORT_EVERY_MODULE'
           import importlib
           import pkgutil
 
-          import sv_pgs
+          from tests.sources import PACKAGES
 
-          for module in pkgutil.walk_packages(sv_pgs.__path__, "sv_pgs."):
-              importlib.import_module(module.name)
-              print(module.name, flush=True)
+          for package in PACKAGES:
+              for module in pkgutil.walk_packages(importlib.import_module(package).__path__, f"{package}."):
+                  importlib.import_module(module.name)
+                  print(module.name, flush=True)
           IMPORT_EVERY_MODULE
 
   cpu-fast-tests:
@@ -57,6 +58,9 @@ jobs:
 
       - name: uv sync (CPU only; no GPU extra)
         run: uv sync
+
+      - name: Name the processor (some failures depend on it)
+        run: lscpu
 
       # -v names every test as it ends, so a run cut off by the job's limit still says what failed.
       # A test past fifteen minutes is stalled: its process prints every thread's stack and exits, which fails that test
