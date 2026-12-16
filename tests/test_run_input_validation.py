@@ -46,8 +46,9 @@ def test_negative_fit_seed_is_refused_before_reading_the_store(tmp_path):
 @pytest.mark.parametrize("key,value", [
     ("fold_count", 1), ("fold_count", 0), ("fold_count", 2.5), ("fold_count", True), ("fold_count", "5"),
     ("seed", -1), ("seed", 1.5), ("seed", False), ("seed", "0"),
+    ("fit_memory_gb", 28), ("fit_memory_gb", {"host": 28}), ("fit_memory_gb", {"host": 28, "card": 0}), ("fit_memory_gb", {"host": "28", "card": 13}),
 ])
-def test_workspace_does_not_coerce_invalid_fold_counts_or_seeds(workspace, key, value):
+def test_workspace_does_not_coerce_invalid_numbers(workspace, key, value):
     synthetic, _client = workspace
     with pytest.raises(ValueError, match=key):
         WorkspaceConfig.from_mapping(synthetic.raw | {key: value})

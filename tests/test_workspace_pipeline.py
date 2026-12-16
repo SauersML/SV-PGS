@@ -321,6 +321,7 @@ def _write_inputs(root: Path) -> _Synthetic:
         "codec": "zstd",
         "export": ["accuracy.tsv", "comparison.tsv", "effects_by_class.tsv", "genetic_variance.tsv"],
         "direct_sv": None,
+        "fit_memory_gb": {"host": 0.5, "card": 0.5},
     }
     gatksv_calls = _write_gatksv(root, persons, genotypes, rng)
     return _Synthetic(
@@ -1167,6 +1168,32 @@ def test_each_arm_can_be_fitted_by_its_own_run(fitting) -> None:
         run_pipeline(config, _bindings(_Recorder(), client), BUDGET, fit_arms=("all",))
 
 
+def test_both_arms_plan_with_the_same_memory_on_any_machine(fitting) -> None:
+    """A fit plans with the config's memory and not with what its machine has free, its record names it, and another
+    number is another fit. Without one, or with less free than it names, no fit starts."""
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    first, second = _Recorder(), _Recorder()
+    larger = dataclasses.replace(BUDGET, host_bytes=1 << 34)
+    for lacking, error, message in (
+        (dataclasses.replace(config, fit_memory_gb=None), ValueError, "sets no fit_memory_gb"),
+        (dataclasses.replace(config, fit_memory_gb=(1.0, 0.5)), MemoryError, "more than is free here"),
+    ):
+        with pytest.raises(error, match=message):
+            run_pipeline(lacking, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
+        assert not first.fit_calls
+    run_pipeline(config, _bindings(first, client), BUDGET, through="fit", fit_arms=("with_sv",))
+    summaries = run_pipeline(config, _bindings(second, client), larger, through="fit", fit_arms=("snv_indel",))
+    (one,), (other,) = first.fit_calls, second.fit_calls
+    assert one.budget == other.budget and one.budget.host_bytes == 500_000_000
+    assert json.loads((config.run_directory / "fit" / COMPLETE_FILE).read_text())["summary"]["memory_gb"] == [0.5, 0.5] == list(summaries["fit"]["memory_gb"])
+    two_cards = dataclasses.replace(larger, device_kind="cuda", device_ids=(0, 1), device_names=("a", "b"), device_bytes=(39 * 10**9, 40 * 10**9),
+                                    device_compute_capabilities=((8, 0), (8, 0)))
+    assert workspace_pipeline.fit_budget(config, two_cards).device_bytes == (500_000_000, 500_000_000)
+    step = next(step for step in workspace_pipeline._STEPS if step.name == "fit")
+    assert step.inputs(config) != step.inputs(dataclasses.replace(config, fit_memory_gb=(0.5, 0.4)))
+
+
 def test_a_marker_that_cannot_be_written_does_not_stop_the_run(workspace, monkeypatch) -> None:
     """Markers are status signals: on the bucket mount, fan-out tasks touching one name in one second raised Stale file
     handle, which must not end the step."""
@@ -1294,7 +1321,7 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "launcher" / "workspace"
 def _filled(text: str) -> str:
     """A template with its numeric placeholders set to 1, the two half labels to A and B, and every other
     placeholder to its own name in lower case."""
-    for name, value in (("FOLD_SEED", "1"), ("MAX_RETRIES", "1"), ("GPU_COUNT", "1"), ("RUN_DISK_GB", "1"), ("TASK_COUNT", "1"), ("STORE_SHARDS", ""), ("HALF_A_LABEL", "A"), ("HALF_B_LABEL", "B")):
+    for name, value in (("FOLD_SEED", "1"), ("MAX_RETRIES", "1"), ("GPU_COUNT", "1"), ("RUN_DISK_GB", "1"), ("TASK_COUNT", "1"), ("STORE_SHARDS", ""), ("FIT_HOST_GB", "1"), ("FIT_CARD_GB", "1"), ("HALF_A_LABEL", "A"), ("HALF_B_LABEL", "B")):
         text = text.replace("${" + name + "}", value)
     return re.sub(r"\$\{([A-Z_]+)\}", lambda match: match.group(1).lower(), text)
 

@@ -122,7 +122,7 @@ STEPS = tuple(UPSTREAM)
 PREPARED = STEPS[: STEPS.index("fit")]
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
-    "fit_region", "fit_regions", "export", "warm_start_models", "mode_seed_models", "mode_orders",
+    "fit_region", "fit_regions", "export", "warm_start_models", "mode_seed_models", "mode_orders", "fit_memory_gb",
 )
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
 fit's and the export's own, which no step before the fit reads (warm_start_models, saved-model patterns such as "/mnt/disks/ops/svpgs/<earlier run>/run/fit/models/
@@ -824,6 +824,8 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
+    unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
+    plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
     started = [(run, *run["start"]) for run in plan.runs if run["start"]]
     if started:
         # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.

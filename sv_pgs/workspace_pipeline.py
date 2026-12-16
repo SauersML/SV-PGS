@@ -214,6 +214,10 @@ KEY_HINTS = {
         "GATK-SV call set, one VCF per chromosome, e.g. "
         "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
     ),
+    "fit_memory_gb": (
+        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit plans with of the machine's memory and of each GPU's: what they have, "
+        "divided by how many times its budget a fit was measured to take at its peak."
+    ),
 }
 """What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
 STRATA_COLUMNS = ("idx", "pos", "id", "refalt_md5", "ref_len", "alt_len", "n_paths", "n_paths_total", "cx")
@@ -280,6 +284,9 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
      ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2")),
     ("an integer of at least 2, never rounded or coerced", lambda value: _is_integer(value) and value >= 2, _unchanged, ("fold_count",)),
     ("an integer of at least 0, never rounded or coerced", lambda value: _is_integer(value) and value >= 0, _unchanged, ("seed",)),
+    ("{host, card}, two positive numbers of GB, or null",
+     lambda value: value is None or isinstance(value, Mapping) and set(value) == {"host", "card"} and all(_is_number(gb) and 0 < gb < np.inf for gb in value.values()),
+     lambda value: None if value is None else (float(value["host"]), float(value["card"])), ("fit_memory_gb",)),
     (f"a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search",
      lambda value: value is None or _is_integer(value) and 0 <= value <= fit_model.DRAW_COUNT, _unchanged, ("mode_orders",)),
 )
@@ -437,6 +444,8 @@ class WorkspaceConfig:
     mode_orders: int | None = None
     """The random orders of every fit's mode search after its seeds' components and the ridge start, 0 to fit_model.DRAW_COUNT.
     None: the whole-budget search of DRAW_COUNT orders. In the fit's key."""
+    fit_memory_gb: tuple[float, float] | None = None
+    """The host's and each card's memory a fit plans with (``fit_budget``); in the fit's key. None: no fit starts, a finished one stands."""
 
     @classmethod
     def read(cls, path: str | Path) -> WorkspaceConfig:
@@ -3303,6 +3312,17 @@ def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     return tuple(seeds)
 
 
+def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
+    """``budget`` with ``fit_memory_gb`` in place of what is free on this machine. The width of the LD blocks follows the budget, so
+    two arms fitted on two machines need the same; and a fit that takes more than its budget needs the rest."""
+    if config.fit_memory_gb is None:
+        raise ValueError(f"the run config sets no fit_memory_gb, and no fit starts without. {KEY_HINTS['fit_memory_gb']}")
+    host, card = (int(gb * 1e9) for gb in config.fit_memory_gb)
+    if budget.host_bytes < host or any(free < card for free in budget.device_bytes):
+        raise MemoryError(f"fit_memory_gb is {config.fit_memory_gb} (host, card), more than is free here: {budget.describe()}")
+    return dataclasses.replace(budget, host_bytes=host, device_bytes=(card,) * len(budget.device_bytes))
+
+
 def _arm_request(run: _Run, cohort: _Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path) -> FitRequest:
     """One arm's fit of every trait's models, with their starts from earlier fits where configured (``_warm_seeds``,
     ``_mode_seeds``). Both arms have the same models in the same order and the same seed, so each group's probes and draws are
@@ -3310,7 +3330,7 @@ def _arm_request(run: _Run, cohort: _Cohort, store: DosageStore, reliability: F6
     config = run.config
     request = FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),
-        budget=run.budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
+        budget=fit_budget(config, run.budget), work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
         annotated_prior=config.annotated_prior,
     )
     seeds = _warm_seeds(run, cohort, store, request, arm) or ()
@@ -3386,6 +3406,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
             }
             for arm, by_trait in records.items()
         },
+        "memory_gb": run.config.fit_memory_gb,
         "measurement_terms": (
             "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
             "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "
@@ -5127,6 +5148,7 @@ _STEPS = (
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
+        *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
     ), _fit_step, if_finished="A fit takes hours on a GPU. To set it aside and fit again, give --refit (launcher/workspace/submit.sh: REFIT=1)."),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.

@@ -196,7 +196,7 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
         run = runs / f"aou-w{code}5"
         name = next(name for name, letter in TRAITS if letter == code)
         config = {"marker_directory": f"/mnt/disks/ops/svpgs/aou-w{code}5/markers", "diseases": [name], "traits": [], "seed": 7,
-                  "chromosomes": ["chr1"], "panel": {"primary_fold": 0, "weights": {name: 1.0}}}
+                  "chromosomes": ["chr1"], "panel": {"primary_fold": 0, "weights": {name: 1.0}}, "fit_memory_gb": {"host": 28, "card": 13}}
         run.mkdir(parents=True)
         (run / "run_config.json").write_text(json.dumps(config))
         subprocess.run(["git", "-C", str(repository), "archive", "-o", str(run / "source.tar"), "HEAD"], check=True)
