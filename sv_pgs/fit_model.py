@@ -34,8 +34,8 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
-from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
+from sv_pgs.units import remove_tree
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -108,7 +108,7 @@ class FitRequest:
     # True: the store's annotations enter the prior, each as a learned smooth or level. False: only the variant classes, the
     # frequency and the reliability do.
     annotated_prior: bool = True
-    # Where the restart units are kept (``restart_store``). None: in ``work_dir``.
+    # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), or None.
     seeds: tuple[Seed | None, ...] | None = None
@@ -213,21 +213,24 @@ class FitRequest:
         return len(self.model_names)
 
 
+def request_problem(request: FitRequest) -> str:
+    """The digest of ``request``'s training problem, which its fitted model carries (``artifact.Provenance``)."""
+    return problem_digest(
+        research_ids=request.research_ids, store_columns=request.store_columns, model_names=request.model_names, trait_types=request.trait_types,
+        covariate_names=request.covariate_names, covariate_columns=request.covariate_columns, covariates=request.covariates, targets=request.targets,
+        training=request.training, draw_count=DRAW_COUNT, seed=request.seed,
+    )
+
+
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """The named digests that a completed model's checkpoint is stored under (``restart_store``): the package's source, the
-    store, the records' offsets, the whole problem (a model's group and seed depend on the request's other models), the
-    prior's form and, where there are any, the saved models it starts from."""
+    """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
+    offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
+    there are any, the saved models it starts from."""
     identity = {
         "source": code_digest(),
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
-        "problem": problem_digest(
-            research_ids=request.research_ids, store_columns=request.store_columns,
-            model_names=request.model_names, trait_types=request.trait_types,
-            covariate_names=request.covariate_names, covariate_columns=request.covariate_columns,
-            covariates=request.covariates, targets=request.targets, training=request.training,
-            draw_count=DRAW_COUNT, seed=request.seed,
-        ),
+        "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
@@ -244,7 +247,6 @@ def fit(request: FitRequest) -> FittedModel:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    checkpoint_key = unit_key(identity)
     seeds = request.seeds
     if seeds is not None and any(seed is not None for seed in seeds):
         # A seed's settled mode search stands only for its own problem (``warm_seeds.for_problem``).
@@ -263,11 +265,9 @@ def fit(request: FitRequest) -> FittedModel:
         work_dir=request.work_dir,
         seed=request.seed,
         draw_count=DRAW_COUNT,
-        checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
-        restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
+        restart=request.restart_dir,
         identity=identity,
-        store_key=store_key,
         seeds=seeds,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),

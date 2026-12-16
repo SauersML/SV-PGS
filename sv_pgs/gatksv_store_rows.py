@@ -141,7 +141,8 @@ def conflict_z(filled: float, called: float, reliability: float, called_count: i
 
 def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_groups: I64Array) -> PairEvidence:
     """The candidate pairs (``sv_fusion.candidate_pairs``) of the block's records with the imputed records, each with
-    its evidence over the GATK-SV record's called samples."""
+    its evidence over the GATK-SV record's called samples. Only bi-allelic DEL, DUP, INS and CPX records pair, never a
+    copy-number record."""
     if imputed.codes.shape[1] != gatksv.values.shape[1] or sample_groups.shape != gatksv.values.shape[1:]:
         raise ValueError("the GATK-SV block, the imputed codes and the ancestry groups need the store's samples.")
     pairs = candidate_pairs(imputed.sites, gatksv_sites(gatksv))

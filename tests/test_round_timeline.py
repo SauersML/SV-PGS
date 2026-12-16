@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from all_of_us.config import WorkspaceConfig
+from all_of_us.pipeline import run_pipeline
+from all_of_us.run import ARM_PARTS, STEP_NAMES
 from benchmarks import profile_log, round_timeline
-from sv_pgs import workspace_pipeline
-from sv_pgs.workspace_pipeline import STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.sources import SOURCES
 from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
@@ -31,17 +32,17 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     """A new timing line elsewhere fails here until the gate has a rule for it, so no phase's time is counted nowhere."""
     assert round_timeline.STEP_NAMES == STEP_NAMES
-    assert round_timeline.ARM_PARTS == workspace_pipeline.ARM_PARTS
+    assert round_timeline.ARM_PARTS == ARM_PARTS
     named = set()
     for path in SOURCES:
         text = path.read_text(encoding="utf-8")
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}
-        # workspace_pipeline._each's line for each input identity it times, named after the identity function.
+        # all_of_us.run.each's line for each input identity it times, named after the identity function.
         named |= {identity.lstrip("_") for identity in re.findall(r"_each\(\s*(\w+)\s*,", text)}
-    named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # workspace_pipeline._run_step
+    named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # all_of_us.pipeline._run_step
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
-    assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "file_digest", "genotype_file_fingerprint"} <= named
+    assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named
     assert named <= round_timeline.KNOWN_PHASES, sorted(named - round_timeline.KNOWN_PHASES)
 
 
@@ -116,7 +117,7 @@ def _run_log(skip: tuple[str, ...] = (), extra: tuple[str, ...] = (), reused: bo
         if name == "score" and not reused and "score_batch" not in skip:
             lines.append(_line(at, "timing: score_batch 0.1 s models=1"))
         # Every step keys itself, a reused one too (the store's inputs with their identities).
-        lines += [_line(at, f"timing: {identity} 0.1 s files=2") for identity in ("file_digest", "genotype_file_fingerprint") if name == "store"]
+        lines += [_line(at, f"timing: {identity} 0.1 s files=2") for identity in ("bytes_digest", "genotype_file_fingerprint") if name == "store"]
         lines.append(_line(at, f"timing: {name}_key 0.1 s"))
         if f"step_{name}" not in skip:
             lines.append(_line(at, f"timing: step_{name} {3.0 if name == 'fit' else 0.1} s state={'reused' if reused else 'computed'}"))
@@ -143,13 +144,13 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     failed = _run_log()
     failed[-1] = failed[-1].replace("state=computed", "state=failed")
     assert any("export failed" in problem for problem in _problems(failed))
-    # A merge's fit finds every arm's models on disk and fits nothing; a fit that filtered an arm for the fitter and
+    # A merge's fit finds every arm's models on disk and fits nothing; a fit that made an arm's request and
     # logged no group skipped its work.
     merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "stage0", "far_field", "summary_band", "mean_field_solve", "eb"))]
     fit_at = next(index for index, line in enumerate(merged) if "step_fit " in line)
     merged.insert(fit_at, _line(30, "timing: fit_open 0.1 s load=0.1"))
     assert _problems(merged) == []
-    merged.insert(fit_at + 1, _line(30, "timing: fit_filter 0.1 s"))
+    merged.insert(fit_at + 1, _line(30, "timing: fit_request 0.1 s"))
     assert any("no group fitted or resumed" in problem for problem in _problems(merged))
     # A driver that stopped inside a step leaves its phases after the last step's line.
     assert any("after the last step" in problem for problem in _problems(_run_log() + [_line(59, "timing: stage0 1.0 s")]))
@@ -162,7 +163,7 @@ def test_a_region_s_run_begins_at_its_fit() -> None:
     # It neither keys nor runs a step before its fit.
     before = STEP_NAMES[:STEP_NAMES.index("fit")]
     region = [line for line in _run_log() if not any(f"step_{name} " in line or f" {name}_key " in line for name in before)
-              and not any(identity in line for identity in ("file_digest", "genotype_file_fingerprint"))]
+              and not any(identity in line for identity in ("bytes_digest", "genotype_file_fingerprint"))]
     timeline = round_timeline.read(_run_log() + region)
     assert round_timeline.problems(timeline) == [] and [run[0].name for run in timeline.drivers()] == ["samples", "fit"]
 
@@ -203,7 +204,7 @@ def test_a_step_s_line_says_when_it_stopped_after_its_part_or_failed(workspace, 
     timeline = round_timeline.read(capsys.readouterr().err.splitlines())
     assert [step.state for step in timeline.steps] == ["reused"] * STEP_NAMES.index("fit") + ["failed"]
     # The other arm's run, on a disk restored from this run's mirror, and this run finishing from its parts.
-    from sv_pgs.run_mirror import adopt, push, restore
+    from all_of_us.mirror import adopt, push, restore
     from tests.directory_remote import DirectoryRemote
 
     root = config.run_directory.parent

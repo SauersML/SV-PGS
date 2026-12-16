@@ -560,10 +560,10 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         )
 
 
-def _two_trait_oracle(tmp_path: Path):
+def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
-    the prior."""
+    the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise."""
     from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
@@ -571,12 +571,13 @@ def _two_trait_oracle(tmp_path: Path):
     generator = np.random.default_rng(3)
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])
     training = np.arange(_TRAINING)
+    twins = [] if twin is None else [covariate + twin * generator.standard_normal(_SAMPLES)]
+    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate, *twins])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, store_covariates[training],
         traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
     mask = np.zeros((_SAMPLES, 2))
     mask[training] = 1.0
     offsets = np.zeros(member_count)
@@ -724,14 +725,14 @@ def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monke
     moved = [MixtureHyperparameters(coefficients=start.coefficients * 0.9, log_smoothing=start.log_smoothing.copy()) for start in starts]
     assert all(point is not None for point in oracle([moved[0], starts[1]]))
     first[0].restore()
-    solve_model = oracle._solve_model
+    steps = oracle._solve_steps
     solved: list[int] = []
 
-    def counted(model, hyperparameters, pass_budget=None):
+    def counted(model, hyperparameters, pass_budget):
         solved.append(model)
-        return solve_model(model, hyperparameters, pass_budget)
+        return steps(model, hyperparameters, pass_budget)
 
-    monkeypatch.setattr(oracle, "_solve_model", counted)
+    monkeypatch.setattr(oracle, "_solve_steps", counted)
     second = oracle([starts[0], moved[1]])
     assert second[0] is first[0] and second[1] is not None
     assert solved == [1, 1]
@@ -768,18 +769,16 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     # Per oracle, each solve's (budget, passes, outcome, ELBO).
     solves: dict[int, list[tuple[int | None, int, str, float]]] = {id(skipping): [], id(running): []}
     for oracle in (skipping, running):
-        solve_model = oracle._solve_model
-
-        def counted(model, hyperparameters, pass_budget=None, oracle=oracle, solve_model=solve_model):
+        def counted(model, hyperparameters, pass_budget, oracle=oracle, steps=oracle._solve_steps):
             before = oracle.passes
             try:
-                solve_model(model, hyperparameters, pass_budget)
+                yield from steps(model, hyperparameters, pass_budget)
             except _PassBudget:
                 solves[id(oracle)].append((pass_budget, oracle.passes - before, "abandoned", float(oracle.elbo[model])))
                 raise
             solves[id(oracle)].append((pass_budget, oracle.passes - before, "solved", float(oracle.elbo[model])))
 
-        monkeypatch.setattr(oracle, "_solve_model", counted)
+        monkeypatch.setattr(oracle, "_solve_steps", counted)
         assert oracle([starts[0]])[0] is not None
     assert skipping._cold_need[0] == solves[id(skipping)][0][1] > 0
     unreachable = np.iinfo(np.int64).max

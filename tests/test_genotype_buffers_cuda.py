@@ -16,6 +16,8 @@ cp = pytest.importorskip("cupy")
 
 SAMPLES = 700
 BLOCK_CAP = 128
+# The pass's samples: every 13th of the store is none of them.
+KEPT = np.flatnonzero(np.arange(SAMPLES) % 13)
 
 
 def _source(seed: int, variant_counts: dict[str, int]) -> InMemoryTileSource:
@@ -31,15 +33,15 @@ def _on_host(block, buffer):
     return replace(
         block,
         sums=buffer.to_host(block.sums),
-        grams=buffer.to_host(block.grams),
+        gram=buffer.to_host(block.gram),
         cross_products=None if block.cross_products is None else buffer.to_host(block.cross_products),
-        previous_grams=None if block.previous_grams is None else buffer.to_host(block.previous_grams),
+        previous_gram=None if block.previous_gram is None else buffer.to_host(block.previous_gram),
         array_module=np,
     )
 
 
-def _run(source, sample_groups, backend_kind, columns, devices=1):
-    layout = build_sample_layout(sample_groups, profile_target=300)
+def _run(source, backend_kind, columns, devices=1):
+    layout = build_sample_layout(KEPT, SAMPLES, profile_target=300)
     plan = plan_genotype_pass(BLOCK_CAP)
     if backend_kind == "cpu":
         buffers = [HostGenotypeBuffer(layout, plan.capacity_rows, columns, worker_count=2)]
@@ -57,16 +59,13 @@ def _run(source, sample_groups, backend_kind, columns, devices=1):
 @pytest.fixture(scope="module")
 def dataset():
     source = _source(21, {"chr4": 900, "chr9": 333})
-    labels = np.random.default_rng(22).integers(0, 2, size=SAMPLES)
-    labels[::13] = -1
-    columns = np.random.default_rng(23).normal(size=(SAMPLES, 3))
-    return source, labels, columns
+    return source, np.random.default_rng(23).normal(size=(SAMPLES, 3))
 
 
 def test_cuda_blocks_equal_cpu_blocks(dataset) -> None:
-    source, labels, columns = dataset
-    cpu_summary, cpu_blocks = _run(source, labels, "cpu", columns)
-    cuda_summary, cuda_blocks = _run(source, labels, "cuda", columns)
+    source, columns = dataset
+    cpu_summary, cpu_blocks = _run(source, "cpu", columns)
+    cuda_summary, cuda_blocks = _run(source, "cuda", columns)
     for name in ("chr4", "chr9"):
         np.testing.assert_array_equal(cpu_summary.chromosomes[name].cut_costs, cuda_summary.chromosomes[name].cut_costs)
         np.testing.assert_array_equal(cpu_summary.chromosomes[name].boundaries, cuda_summary.chromosomes[name].boundaries)
@@ -75,54 +74,50 @@ def test_cuda_blocks_equal_cpu_blocks(dataset) -> None:
     for cpu_block, cuda_block in zip(cpu_blocks, cuda_blocks):
         assert (cpu_block.chromosome, cpu_block.start, cpu_block.stop) == (
             cuda_block.chromosome, cuda_block.start, cuda_block.stop)
-        assert cuda_block.grams.dtype == np.int32
-        np.testing.assert_array_equal(cpu_block.grams, cuda_block.grams)
+        assert cuda_block.gram.dtype == np.int32
+        np.testing.assert_array_equal(cpu_block.gram, cuda_block.gram)
         np.testing.assert_array_equal(cpu_block.sums, cuda_block.sums)
         np.testing.assert_allclose(cpu_block.cross_products, cuda_block.cross_products, rtol=1e-12, atol=1e-9)
-        members = np.flatnonzero(labels == 1)
-        values = signed[cuda_block.chromosome][cuda_block.start : cuda_block.stop, members]
-        np.testing.assert_array_equal(cuda_block.grams[1], values @ values.T)
+        values = signed[cuda_block.chromosome][cuda_block.start : cuda_block.stop, KEPT]
+        np.testing.assert_array_equal(cuda_block.gram, values @ values.T)
         assert cpu_block.previous_start == cuda_block.previous_start
         if cuda_block.previous_start is None:
-            assert cpu_block.previous_grams is None and cuda_block.previous_grams is None
+            assert cpu_block.previous_gram is None and cuda_block.previous_gram is None
             continue
-        np.testing.assert_array_equal(cpu_block.previous_grams, cuda_block.previous_grams)
-        previous = signed[cuda_block.chromosome][cuda_block.previous_start : cuda_block.start, members]
-        np.testing.assert_array_equal(cuda_block.previous_grams[1], previous @ values.T)
+        np.testing.assert_array_equal(cpu_block.previous_gram, cuda_block.previous_gram)
+        previous = signed[cuda_block.chromosome][cuda_block.previous_start : cuda_block.start, KEPT]
+        np.testing.assert_array_equal(cuda_block.previous_gram, previous @ values.T)
 
 
 def test_long_sample_ranges_accumulate_exactly_in_int64(dataset, monkeypatch) -> None:
-    source, labels, columns = dataset
+    source, columns = dataset
     monkeypatch.setattr(genotype_buffers, "_CUDA_SAMPLE_CHUNK", 128)
-    _, cuda_blocks = _run(source, labels, "cuda", None)
+    _, cuda_blocks = _run(source, "cuda", None)
     signed = {name: codes.astype(np.int64) - 127 for name, codes in source.codes.items()}
-    members = np.flatnonzero(labels == 0)
     for block in cuda_blocks:
-        values = signed[block.chromosome][block.start : block.stop, members]
-        np.testing.assert_array_equal(block.grams[0], values @ values.T)
+        values = signed[block.chromosome][block.start : block.stop, KEPT]
+        np.testing.assert_array_equal(block.gram, values @ values.T)
         if block.previous_start is not None:
-            previous = signed[block.chromosome][block.previous_start : block.start, members]
-            np.testing.assert_array_equal(block.previous_grams[0], previous @ values.T)
+            previous = signed[block.chromosome][block.previous_start : block.start, KEPT]
+            np.testing.assert_array_equal(block.previous_gram, previous @ values.T)
 
 
 def test_two_device_workers_equal_one(dataset) -> None:
-    source, labels, _ = dataset
-    _, single = _run(source, labels, "cuda", None, devices=1)
-    _, double = _run(source, labels, "cuda", None, devices=2)
+    source, _ = dataset
+    _, single = _run(source, "cuda", None, devices=1)
+    _, double = _run(source, "cuda", None, devices=2)
     assert [(block.chromosome, block.start) for block in single] == [(block.chromosome, block.start) for block in double]
     for left, right in zip(single, double):
-        np.testing.assert_array_equal(left.grams, right.grams)
+        np.testing.assert_array_equal(left.gram, right.gram)
 
 
 def test_cuda_rejects_missing_codes_only_for_included_samples() -> None:
     source = _source(24, {"chr7": 200})
-    labels = np.zeros(SAMPLES, dtype=np.int64)
-    labels[0] = -1
     source.codes["chr7"][49, 0] = 255
-    _run(source, labels, "cuda", None)
+    _run(source, "cuda", None)
     source.codes["chr7"][50, 1] = 255
     with pytest.raises(ValueError, match="missing"):
-        _run(source, labels, "cuda", None)
+        _run(source, "cuda", None)
 
 
 def test_cuda_projected_ld_equals_cpu(tmp_path) -> None:

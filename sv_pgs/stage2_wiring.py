@@ -36,8 +36,8 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.artifact import named_digest
-from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
+from sv_pgs.content_identity import named_digest
+from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -53,19 +53,17 @@ from sv_pgs.model_acceptance import acceptance
 from sv_pgs.genotype_buffers import build_sample_layout
 from sv_pgs.genotype_statistics import (
     BLOCK_CAP_STEP, DosageStoreTileSource, GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, compute_genotype_statistics,
-    largest_block_cap, stage0_block_cap,
+    largest_block_cap, load_statistics, save_statistics, stage0_block_cap,
 )
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.progress import log
-from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key, unit_version,
-)
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
+from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
@@ -151,9 +149,7 @@ coupling to the block before, each at most the cap wide."""
 
 def _cap_limits(store: DosageStore, candidates: I64Array, training_columns: I64Array, covariate_count: int, budget: ComputeBudget) -> tuple[int, int]:
     """The largest cap the memory allows, and the largest chromosome's candidate count in cap steps (``_block_cap``)."""
-    sample_groups = np.full(store.n_samples, -1, dtype=np.int64)
-    sample_groups[training_columns] = 0
-    memory_cap = stage0_block_cap(budget, build_sample_layout(sample_groups), covariate_count + 1)
+    memory_cap = stage0_block_cap(budget, build_sample_layout(training_columns, store.n_samples), covariate_count + 1)
     chromosome_of_row = np.searchsorted(np.asarray(store.chromosome_starts), candidates, side="right") - 1
     largest = int(np.bincount(chromosome_of_row).max())
     return memory_cap, -(-largest // BLOCK_CAP_STEP) * BLOCK_CAP_STEP
@@ -478,86 +474,70 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
+UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "band": 1}
+"""The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
+and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
+model's facts hold the package's source instead (``fit_model.fit_identity``)."""
+
+
 def _stage0(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array,
-    budget: ComputeBudget, work_dir: Path, restart: RestartStore, group: str, store_key: str,
+    budget: ComputeBudget, work_dir: Path, units: Path, store_key: str,
     tiles: Callable[[], DosageStoreTileSource] | None = None,
-) -> tuple[Path, dict]:
-    """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
-    holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
-    devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU), the
-    versions of what Stage 0 makes and of the form it is saved in, and the
-    block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
-    chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
-    chromosomes allow its cap, the largest such first: recomputed from the disk a restored unit already fills, the cap
-    fell and missed the unit at every restart. A unit cut at a cap this machine cannot hold is made again at this
-    machine's, under its own key, which supersedes it here and, through the mirror, there (a whole mirrored unit is
-    never replaced, so a rebuild under the same key would have been restored and refused at every restart). ``tiles``
-    gives the pass's tile source (``_fit_group``'s, which keeps their codes), which reads the same tiles."""
-    named = facts({
+) -> Unit:
+    """The group's Stage 0 unit in ``units`` (``_fit_group``), made where there is none of these inputs that this machine can
+    use. Its facts are the store's content, the candidate records, the training rows, covariates and targets in their order,
+    the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU) and Stage 0's version.
+    The block cap it was cut at is recorded and is no fact: a resource choice (``_block_cap``: the memory's, the disk's and the
+    largest chromosome's), which a disk that already holds the unit would make smaller at every restart. The unit serves
+    wherever this machine's memory and chromosomes allow its cap. ``tiles`` gives the pass's tile source (``_fit_group``'s,
+    which keeps their codes), which reads the same tiles."""
+    unit = Unit(units / "stage0", facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
-        # The filters as version 1's keys name them; the line goes when Stage 0's version is raised.
-        "config": "ModelConfig(trait_type=<TraitType.BINARY: 'binary'>, minimum_scale=1e-06, minimum_minor_allele_frequency=0.0)",
         "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
                          budget.cpu_threads if budget.device_kind == "cpu" else None)),
-        "source": unit_version("stage0"),
-        "codec": unit_version("statistics"),
-    })
+        "version": UNIT_VERSIONS["stage0"],
+    }))
     usable = min(_cap_limits(store, candidates, training_columns, covariates.shape[1], budget))
-    built = [
-        (int(record["values"]["block_cap"]), path, record) for path, record in restart.units("stage0")
-        if {name: value for name, value in record["facts"].items() if name != "block_cap"} == named
-    ]
-    serving = [entry for entry in built if entry[0] <= usable]
-    if serving:
-        cap, path, record = max(serving, key=lambda entry: entry[0])
-        log(f"stage2 wiring: Stage 0 reused from its restart unit (block cap {cap:,})")
-        return path, record
-    block_cap = _block_cap(store, candidates, training_columns, covariates.shape[1], budget, work_dir)
-    named = {**named, **facts({"block_cap": block_cap})}
-    if built:
-        log(f"stage2 wiring: Stage 0's restart units have block caps {', '.join(f'{cap:,}' for cap, _path, _record in built)}, above this machine's {usable:,}: made again")
+    record = unit.record()
+    if record is None:
+        why = unit.changed()
+    elif record["values"]["block_cap"] <= usable:
+        log(f"stage2 wiring: Stage 0 reused from its restart unit (block cap {record['values']['block_cap']:,})")
+        return unit
     else:
-        restart.explain("stage0", group, named)
-    key = unit_key(named)
-    with restart.build("stage0", key, group=group, named=named, values={"block_cap": block_cap}) as directory:
+        why = f"its unit's block cap {record['values']['block_cap']:,} is above {usable:,}, the most this machine can hold"
+    log(f"stage2 wiring: making Stage 0: {why}")
+    block_cap = _block_cap(store, candidates, training_columns, covariates.shape[1], budget, work_dir)
+    with unit.make(block_cap=int(block_cap)) as folder:
         statistics = compute_genotype_statistics(
             DosageStoreTileSource(store, candidates) if tiles is None else tiles(), training_columns, covariates, targets,
-            budget, block_cap, directory / "ld",
+            budget, block_cap, folder / "ld",
         )
-        save_statistics(directory, statistics)
+        save_statistics(folder, statistics)
         del statistics
-    found = restart.unit("stage0", key)
-    assert found is not None
-    return found
+    return unit
 
 
-def _band(
-    ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str, make: bool,
-) -> BandStore | None:
-    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none and
-    ``make`` asks (else None): keyed by the Stage 0 unit's build it is cut from (whose lag profiles set its extents),
-    the samples, the test's level, kappa and the version of what the band's builder makes. Only the band route makes one (``_fit_group``). The sample route prices
-    a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
-    so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
+def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units: Path, stage0: str, make: bool) -> BandStore | None:
+    """The summary band's unit in ``units`` (``gram_space.summary_band``, written whole), made where there is none and
+    ``make`` asks (else None): its facts are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents),
+    the samples, the test's level, kappa and the band's version. Only the band route makes one (``_fit_group``). The sample route
+    prices a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
+    so it neither writes nor mirrors a whole band; a restart lays it out again in seconds from
     the Stage 0 unit."""
-    named = facts({
-        "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
-        "source": unit_version("band"),
-    })
-    key = unit_key(named)
-    found = restart.unit("band", key)
-    if found is None:
-        if not make:
-            return None
-        restart.explain("band", group, named)
-        with restart.build("band", key, group=group, named=named) as directory:
-            summary_band(ld, sample_count, directory, level, kappa).complete()
-        found = restart.unit("band", key)
-        assert found is not None
-    else:
+    unit = Unit(units / "band", facts({
+        "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],
+    }))
+    if unit.record() is not None:
         log("stage2 wiring: summary band reused from its restart unit")
-    return BandStore(found[0])
+    elif not make:
+        return None
+    else:
+        log(f"stage2 wiring: making the summary band: {unit.changed()}")
+        with unit.make() as folder:
+            summary_band(ld, sample_count, folder, level, kappa).complete()
+    return BandStore(unit.place)
 
 
 def _fitted_cavity(fit: FullDataFit, model: int) -> Cavity:
@@ -581,8 +561,7 @@ def _fit_group(
     trait_type: TraitType = TraitType.QUANTITATIVE,
     inference: str = "mean_field",
     annotated_prior: bool = True,
-    restart: RestartStore | None = None,
-    group: str = "group",
+    units: Path | None = None,
     store_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
@@ -619,17 +598,15 @@ def _fit_group(
     ridge start and ``mode_orders`` random orders. A group any of whose models has no start component searches from the
     ridge start and the orders alone.
 
-    Its products are ``restart``'s units of ``group`` (``restart_store``; by default a store in ``work_dir``), each
-    reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
-    targets, the devices and Stage 0's version; its block cap a resource choice it records, reused
-    where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a caller that did not
-    digest the store) keys this call's products to it alone.
+    Its products are units (``sv_pgs.units``) in the folder ``units``, by default one in ``work_dir``, each read again where its
+    facts are the same: Stage 0 (``_stage0``), the far-field scale and the band (of that Stage 0 unit's build and their own
+    inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a caller that did not digest the
+    store) makes this call's products its alone.
 
     A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
     fit it would have been: continued from its best state alone, without the outer loop's own (its refused releases, step
     radii and sweeps spent), a fit can end at another optimum."""
-    restart = restart if restart is not None else RestartStore(work_dir / "restart")
+    units = units if units is not None else work_dir / "units"
     store_key = store_key if store_key is not None else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
     labels = targets
@@ -684,8 +661,8 @@ def _fit_group(
             return DosageStoreTileSource(store, candidates)
         return CodeTee(store, candidates, training_codes)
 
-    stage0_unit = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, restart, group, store_key, tiles)
-    statistics = load_statistics(stage0_unit[0])
+    stage0 = _stage0(store, candidates, training_columns, covariates, store_targets, budget, work_dir, units, store_key, tiles)
+    statistics = load_statistics(stage0.place)
     block_cap = statistics.boundaries.block_cap
     if np.asarray(statistics.active_rows).shape[0] == 0:
         if training_codes is not None:
@@ -743,7 +720,7 @@ def _fit_group(
         ]
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
-    source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(restart, group, store_key), training_codes)
+    source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
     # fit's first pass, the band's pass costs among them, is then a device pass.
     _fill_resident(source)
@@ -758,30 +735,28 @@ def _fit_group(
         ld = statistics.ld
         stage0_starts = np.asarray(ld.block_boundaries, dtype=np.int64)
         stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
-        far_named = facts({
-            "stage0": stage0_unit[1]["id"], "store": store_key, "training": training_columns, "covariates": covariates, "draws": draw_count,
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": unit_version("farfield"),
-        })
-        far_unit = restart.unit("farfield", unit_key(far_named))
-        if far_unit is None:
-            restart.explain("farfield", group, far_named)
+        far_field = Unit(units / "farfield", facts({
+            "stage0": stage0.build, "store": store_key, "training": training_columns, "covariates": covariates, "draws": int(draw_count),
+            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "version": UNIT_VERSIONS["farfield"],
+        }))
+        if far_field.record() is None:
+            log(f"stage2 wiring: measuring the far field: {far_field.changed()}")
             measured = far_field_scale(
                 store, training_columns, covariates, statistics, stage0_starts, stage0_linked, draw_count, _seed(seed, _FAR_FIELD_KEY),
                 codes=training_codes,
             )
-            with restart.build("farfield", unit_key(far_named), group=group, named=far_named) as directory:
-                (directory / "scale.json").write_text(json.dumps(list(measured)), encoding="utf-8")
-            far_unit = restart.unit("farfield", unit_key(far_named))
+            with far_field.make() as folder:
+                (folder / "scale.json").write_text(json.dumps(list(measured)), encoding="utf-8")
         else:
             log("stage2 wiring: far field: reused its restart unit")
-        kappa, kappa_error, pairs = json.loads((far_unit[0] / "scale.json").read_text(encoding="utf-8"))
+        kappa, kappa_error, pairs = json.loads((far_field.place / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
     if not binary and inference == "mean_field":
         # The summary band is the mean-field route's; EP runs over the samples, its windows cut at the LD extent read
         # against the same kappa (``null_scale``). The band route's band is read from its restart unit where an earlier
         # run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
         # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=False)
+        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=False)
         laid_out = band_store is None
         if band_store is None:
             band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
@@ -798,7 +773,7 @@ def _fit_group(
             band = None
         elif laid_out:
             band.release()
-            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
+            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, units, stage0.build, make=True)
             discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
@@ -1082,11 +1057,9 @@ def fit_models(
     seed: int,
     draw_count: int,
     inference: str = "mean_field",
-    checkpoint_key: str | None = None,
     annotated_prior: bool = True,
-    restart: RestartStore | None = None,
+    restart: Path | None = None,
     identity: Mapping[str, str] | None = None,
-    store_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
@@ -1095,28 +1068,20 @@ def fit_models(
     names the fixed point (``full_data_fit.fit_full_data``): the mean-field route until the EP route (structured-genome's
     genome-scale EP) is measured on bench-sim, which then replaces it.
 
-    Each model's completed fit is checkpointed on its own under ``checkpoint_key`` in ``restart`` (by default a store in
-    ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
-    digests), so a fit whose checkpoints no longer match logs which named input changed; a group is fitted again unless
-    every one of its models is, and a group's seed is the request's with its models' indices, so a rerun fits it the same
-    way. A group's other units (Stage 0, the band and its codes: ``_fit_group``) are released once its models
-    are checkpointed. ``seeds`` (one per model, None for a model without one) are the earlier fits the models' empirical
-    Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a sequence per model) and ``mode_orders`` make
-    each mode search the seeded one (``_fit_group``); the caller's ``identity`` names them (``fit_model.fit_identity``)."""
+    Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
+    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them, and the seeds); without
+    an ``identity`` none is kept. A group is fitted again unless every one of its models is there, and its seed is the request's
+    with its models' indices, so a rerun fits it the same way. A group's other units (Stage 0, the band and its codes:
+    ``_fit_group``) are in ``restart``/model<first> and go once its models are kept. ``seeds`` (one per model, None for a model without
+    one) are the earlier fits the models' empirical Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a
+    sequence per model) and ``mode_orders`` make each mode search the seeded one (``_fit_group``)."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
     # Stage 0 runs a buffer on every device, and Stage 2's reads are sharded over them by LD block (``stage2_source``).
     stage2_devices = f"CUDA devices {', '.join(str(device) for device in budget.device_ids)}" if budget.device_kind == "cuda" else "the CPU"
     log(f"stage2 wiring: Stage 0 and Stage 2's reads run on {stage2_devices}")
-    restart = restart if restart is not None else RestartStore(work_dir)
-    restart.clean()
-    if checkpoint_key is not None:
-        named = dict(identity) if identity is not None else {"checkpoint": str(checkpoint_key)}
-        if restart.unit("checkpoints", checkpoint_key) is None:
-            restart.explain("checkpoints", REQUEST, named)
-        # One key's checkpoints a request: another key's, which no fit of this request reads, are released here, the
-        # mirror's at its next push.
-        restart.mutable("checkpoints", checkpoint_key, group=REQUEST, named=named, supersede=True)
+    restart = restart if restart is not None else Path(work_dir) / "restart"
+    clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
     groups = model_groups(store_columns, covariate_columns, training, trait_types)
     log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups fitted together (models sharing training rows, covariates and likelihood)")
@@ -1129,9 +1094,11 @@ def fit_models(
         adjusted = np.asarray(covariate_columns[first], dtype=bool)
         label = ", ".join(str(int(model)) for model in group)
         group_dir = Path(work_dir) / f"model{first}"
-        checkpoints = [restart.directory / "checkpoints" / str(checkpoint_key) / f"model{int(model)}.npz" for model in group]
-        if checkpoint_key is not None and all(checkpoint.is_file() for checkpoint in checkpoints):
-            group_fits = [load_checkpoint(checkpoint, checkpoint_key) for checkpoint in checkpoints]
+        units = restart / group_dir.name
+        kept = [Unit(restart / "models" / str(int(model)), identity) for model in group] if identity is not None else []
+        missing = [unit for unit in kept if unit.record() is None]
+        if kept and not missing:
+            group_fits = [load_fit(unit.place) for unit in kept]
             log(f"stage2 wiring: resumed completed models {label}")
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.
@@ -1139,6 +1106,8 @@ def fit_models(
                 discard(group_dir)
             group_dir.mkdir(parents=True)
             log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on {rows.shape[0]:,} training rows")
+            if missing:
+                log(f"stage2 wiring: fitting model {missing[0].place.name}: {missing[0].changed()}")
             started = time.perf_counter()
             group_covariates = np.asarray(covariates[rows][:, adjusted], dtype=np.float64)
             group_targets = np.asarray(targets[np.ix_(rows, group)], dtype=np.float64)
@@ -1159,9 +1128,8 @@ def fit_models(
                         trait_types[first],
                         inference,
                         annotated_prior,
-                        restart,
-                        group_dir.name,
-                        store_key,
+                        units,
+                        None if identity is None else identity["store"],
                         None if seeds is None else [seeds[int(model)] for model in group],
                         **({} if mode_orders is None else {
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
@@ -1170,21 +1138,19 @@ def fit_models(
             except FloatingPointError as error:
                 # A fit with no certified fixed point on any route is the same failure on every rerun (its seeds are
                 # its own), so it costs its models, not the request: each is quarantined (``_failed_group``) and
-                # checkpointed like any finished one, and every other group is fitted.
+                # kept like any finished one, and every other group is fitted.
                 group_fits = _failed_group(group_covariates, group_targets, trait_types[first], draw_count, f"models {label}: the fit failed: {error}")
             elapsed = time.perf_counter() - started
-            if checkpoint_key is not None:
-                for checkpoint, fit in zip(checkpoints, group_fits):
-                    # Each model's share of its group's time, so the shares sum to the fit's.
-                    save_checkpoint(checkpoint, fit, checkpoint_key, elapsed / group.shape[0])
+            for unit, fit in zip(kept, group_fits):
+                with unit.make() as folder:
+                    save_fit(folder, fit)
             log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
-        # Its models are checkpointed: no restart reads the group's Stage 0, band or codes again.
-        restart.release(group_dir.name)
         # The group's Stage 0 LD blocks and band (its projected Grams, O(p x block cap) bytes on disk) are read by no
-        # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work
-        # directory never holds more than one group's.
-        if group_dir.exists():
-            discard(group_dir)
+        # restart now that its models are kept, by no later group and not by scoring, which the fit already ran: each is
+        # removed as its group ends, so the disk never holds more than one group's.
+        for folder in (units, group_dir):
+            if folder.exists():
+                discard(folder)
         for model, fit in zip(group.tolist(), group_fits):
             alpha = np.zeros(adjusted.shape[0])
             alpha[adjusted] = fit.scoring.alpha

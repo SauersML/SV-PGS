@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import argparse
 import logging
-import os
 import subprocess
 import sys
+from collections.abc import Callable, Sequence
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
@@ -13,8 +13,6 @@ from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
-from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
-from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, run_pipeline, workspace_bindings
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,75 +45,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="NPZ with sample_indices [n] (store columns), covariates [n, k] without the intercept and, if there are any, their covariate_names [k].",
     )
     score_parser.add_argument("output", help="Output NPZ of model_names, sample_indices and the prediction arrays [n, models]; never overwritten.")
-
-    workspace_parser = subparsers.add_parser(
-        "workspace-run",
-        help=(
-            "Run the in-workspace pipeline from its JSON config, resuming "
-            "from the run directory's checkpoints. Nothing is sent anywhere; outputs stay in the run directory."
-        ),
-    )
-    workspace_parser.add_argument("--config", required=True, help="The run config JSON supplied inside the workspace.")
-    workspace_parser.add_argument("--through", choices=STEP_NAMES, default=None, help="Stop after this step.")
-    workspace_parser.add_argument(
-        "--store-shard", type=int, default=None,
-        help="Convert only the config's chromosome at this index in the store step, one task of a fan-out (run_pipeline).",
-    )
-    workspace_parser.add_argument(
-        "--fit-arm", action="append", choices=ARMS, default=None,
-        help=(
-            "Fit only this arm in the fit step (repeatable), one machine's part of the arms, then score and summarize "
-            "it while the store is on this disk (run_pipeline)."
-        ),
-    )
-    workspace_parser.add_argument(
-        "--finish", action="store_true",
-        help=(
-            "Finish the steps from the fit on from the arms' parts in the run directory (run-mirror adopt brings the other "
-            "arm's), making no step before the fit, fitting nothing and reading no store (run_pipeline)."
-        ),
-    )
-    workspace_parser.add_argument(
-        "--refit", action="store_true",
-        help="Set aside a finished fit that these inputs, this config or this code would not give, and fit again. Without it the run stops there.",
-    )
-
-    mirror_parser = subparsers.add_parser(
-        "run-mirror",
-        help=(
-            "Copy a workspace run's durable state to its gs:// mirror (push) or from it into a new run directory "
-            "(restore), which carries the run from one Batch job to the next (sv_pgs/run_mirror.py)."
-        ),
-    )
-    mirror_parser.add_argument("action", choices=("push", "restore", "adopt"))
-    mirror_parser.add_argument("--config", required=True, help="The run config JSON, whose run_directory is mirrored.")
-    mirror_parser.add_argument("--mirror", required=True, help="The mirror, gs://<workspace bucket>/<prefix>.")
-    mirror_parser.add_argument(
-        "--base", action="append", default=None,
-        help=(
-            "Another run's mirror, gs://<bucket>/<prefix>, that carries this run's completed steps before the fit: "
-            "restored from where this run's mirror holds none of a step, and not pushed again where it holds one whole "
-            "(repeatable; the first that holds a step serves it, then the bases this run's mirror and each base name). "
-            "It is only read."
-        ),
-    )
-    mirror_parser.add_argument(
-        "--fit-arm", action="append", choices=ARMS, default=None,
-        help="The arms whose restart units this job restores and pushes (repeatable; every arm's when omitted): a fit job "
-             "given --fit-arm, so jobs fitting other arms of the run at once never touch each other's units.",
-    )
-    mirror_parser.add_argument(
-        "--finishing", action="store_true",
-        help="restore: only what a finishing run reads (workspace-run --finish): no store and no fit checkpoint.",
-    )
-    mirror_parser.add_argument(
-        "--partner", default=None,
-        help=(
-            "adopt: the mirror of the run that fitted the other arm, gs://<bucket>/<prefix>, whose arm's parts are copied "
-            "into this run's partials; prints 'partner<TAB>adopted' when every arm's parts are then here, else "
-            "'partner<TAB>waiting' (the partner's job has not done its parts, or it finished the run)."
-        ),
-    )
 
     subparsers.add_parser("version", help="Print sv-pgs package version and git commit sha.")
     return parser
@@ -162,48 +91,26 @@ def _main_impl(argv: list[str] | None = None) -> int:
             return 1
         return 0
 
-    if args.command == "workspace-run":
-        if os.environ.get(QUIET_STACK_SECONDS):
-            sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
-        summaries = run_pipeline(
-            WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, finish=args.finish, refit=args.refit,
-        )
-        for step in summaries:
-            print(f"{step}\tcomplete")
-        return 0
-
-    if args.command == "run-mirror":
-        from sv_pgs.run_mirror import Base, GcsRemote, adopt, bases_of, mounted, push, restore
-
-        run_directory, remote = WorkspaceConfig.read(args.config).run_directory, GcsRemote(args.mirror)
-        if args.action == "adopt":
-            if args.partner is None or args.partner.rstrip("/") == args.mirror.rstrip("/"):
-                raise SystemExit("run-mirror adopt needs --partner, the other arm's run mirror.")
-            print("partner\t" + ("adopted" if adopt(run_directory, GcsRemote(args.partner)) else "waiting"))
-            return 0
-        bases = bases_of(args.mirror, remote, args.base or (), lambda url: Base(GcsRemote(url), url, mounted(url)))
-        if args.action == "push":
-            push(run_directory, remote, bases=bases, arms=args.fit_arm)
-        else:
-            restore(run_directory, remote, mounted(args.mirror), bases=bases, arms=args.fit_arm, finishing=args.finishing)
-        return 0
-
     raise AssertionError(f"unhandled command {args.command!r}")
 
 
-def main(argv: list[str] | None = None) -> int:
-    # The package's progress records (fit times, store reads, checkpoint reuse) at INFO, on stderr, which a Batch job
-    # keeps in its logs; other libraries' only from WARNING.
+def run(command: Callable[[list[str] | None], int], argv: list[str] | None, packages: Sequence[str] = ("sv_pgs",)) -> int:
+    """``command``'s exit status, 130 where it is interrupted. The progress records of ``packages`` (fit times, store reads,
+    restarts) go to stderr from INFO, other libraries' only from WARNING."""
     logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stderr)
-    logging.getLogger("sv_pgs").setLevel(logging.INFO)
+    for package in packages:
+        logging.getLogger(package).setLevel(logging.INFO)
     try:
-        return _main_impl(argv)
+        return command(argv)
     except KeyboardInterrupt as exc:
         detail = str(exc).strip()
         sys.stderr.write(f"[sv-pgs] interrupted{': ' + detail if detail else ''}\n")
         sys.stderr.flush()
         return 130
+
+
+def main(argv: list[str] | None = None) -> int:
+    return run(_main_impl, argv)
 
 
 if __name__ == "__main__":

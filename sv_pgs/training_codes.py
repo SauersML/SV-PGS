@@ -24,7 +24,7 @@ every read is the store's as before (a read in progress takes the blocks it has 
 on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
 the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
 
-The restart store (``restart_store``). On a device the fill keeps each block's codes as its restart unit
+Restarts (``units``). On a device the fill keeps each block's codes as its restart unit
 (``StoreGenotypeBlockSource._iter_prepared``), whichever source it read them from, and a read whose every block has its
 unit takes them from the units first: a restarted fit's Stage 0 is its unit's, which reads no tile and so keeps no
 codes, and its devices fill from the units on the local disk. Codes are made only where Stage 0 runs (``_stage0``'s
