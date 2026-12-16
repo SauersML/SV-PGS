@@ -23,9 +23,8 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.sv_gain import GROUPS, pooled_ratio
-from benchmarks.prior_study.tagging import SV, beyond
+from benchmarks.prior_study.tagging import SV
 
 SETTLED = 0.005
 FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
@@ -59,8 +58,8 @@ def read(path: Path) -> list[dict[str, str]]:
     return [dict(zip(header.split("\t"), line.split("\t"))) for line in lines]
 
 
-def ceilings(paths: list[Path], root: Path, commit: str, missing: dict) -> tuple[list[dict], list[dict]]:
-    """The rows of both tables from the ceilings. ``missing``: what older output doesn't say about itself."""
+def ceilings(paths: list[Path], root: Path, commit: str, by_group: bool) -> tuple[list[dict], list[dict]]:
+    """The rows of both tables from the ceilings, with a row for each ancestry group of the held-out people where ``by_group``."""
     lines = [json.loads(line) for path in paths for line in path.read_text().splitlines()]
     found = [line for line in lines if line["arm"] != "prior"]
     structural = np.load(root / "variants.npz")["cls"] == SV
@@ -71,15 +70,14 @@ def ceilings(paths: list[Path], root: Path, commit: str, missing: dict) -> tuple
             if key in shares:
                 raise SystemExit(f"twice: {key}")
             whole, part = sum(sv["explains"] for sv in line["svs"]), sum(sv["explains"] * min(max(sv["beyond"], 0.0), 1.0) for sv in line["svs"])
-            genetic = genetic_variance(line, root)
-            shares[key] = whole / genetic, part / genetic
+            shares[key] = whole / line["genetic_variance"], part / line["genetic_variance"]
     for line in found:
         key = line["trait"], line["seed"], line["heritability"], line["people"], line["european"]
         same = {"scenario": line["trait"], "seed": line["seed"], "heritability": line["heritability"], "trained": "EUR" if line["european"] else "all", "people": line["people"]}
         apart = float(np.ptp(line["chains_r2"]))
-        same_fit = {**missing, **{name: line[name] for name in ("seconds", "python", "processor") if name in line}, "commit": commit,
+        same_fit = {**{name: line[name] for name in ("seconds", "python", "processor")}, "commit": commit,
                     "records": structural.size - (int(structural.sum()) if line["arm"] == "without" else 0), "variants": EXACT[line["arm"]], "cores": 1}
-        for scored, r2, slope in [("all", line["r2"], line["slope"]), *((name, value, None) for name, value in line["groups"].items())]:
+        for scored, r2, slope in [("all", line["r2"], line["slope"]), *((name, value, None) for name, value in line["groups"].items() if by_group)]:
             fits.append({**same, **same_fit, "method": "exact", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
                          "chains_differ_by": apart, "sv_share": shares[key][0] if key in shares else None, "sv_share_beyond_snps": shares[key][1] if key in shares else None})
         for sv in line["svs"] if line["arm"] == "with" else []:
@@ -88,16 +86,6 @@ def ceilings(paths: list[Path], root: Path, commit: str, missing: dict) -> tuple
                         "weight": sv["explains"] * own, "recovered": sv["recovered"], "effect_held": sv.get("effect_held"),
                         "strength_alone": sv["one_untagged"], "one_causal_record": sv["one"][0], "averaged_neighbours": sv["one_by_q1"]})
     return fits, svs
-
-
-def genetic_variance(line: dict, root: Path) -> float:
-    """Of the held-out people, beyond the covariates."""
-    if "genetic_variance" in line:
-        return line["genetic_variance"]
-    folder = next((root / "study").glob(f"{line['trait']}_h*_s{line['seed']}"))
-    cohort = Cohort.open(root, "truth", line["people"])
-    value = np.load(folder / "truth.npz")["genetic_value"][cohort.test][None]
-    return float(beyond(value, cohort.covariates[cohort.test]).var()) * line["heritability"] / float(folder.name.rsplit("_h", 1)[1].rsplit("_s", 1)[0])
 
 
 def package(results: Path, commit: str, wanted: set[tuple], groups: list[str]) -> list[dict]:
@@ -211,10 +199,10 @@ def main() -> None:
     parser.add_argument("--ceilings", type=Path, nargs="+", required=True)
     for name in ("commit", "fits-commit"):
         parser.add_argument(f"--{name}")
-    parser.add_argument("--said", nargs=2, metavar=("PYTHON", "PROCESSOR"), help="for output of ceiling.py that doesn't say it itself")
+    parser.add_argument("--all-only", action="store_true", help="no rows for the ancestry groups")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
-    fits, svs = ceilings(args.ceilings, args.cohort, args.commit, dict(zip(("python", "processor"), args.said or ())))
+    fits, svs = ceilings(args.ceilings, args.cohort, args.commit, not args.all_only)
     if args.fits:
         fits += package(args.fits, args.fits_commit, {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")) for row in fits},
                         [str(name) for name in np.load(args.cohort / "samples.npz")["group_names"]])

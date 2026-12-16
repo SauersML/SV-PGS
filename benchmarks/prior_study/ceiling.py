@@ -263,7 +263,7 @@ def main() -> None:
     print("genotypes read", flush=True)
     frequency, spread = cohort.table["frequency"], np.concatenate([counts[block][:, cohort.training].var(axis=1) for block in blocks(len(counts))])
     if args.draw:
-        traits = {(ratio, seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
+        traits = {(f"sv_{ratio:g}", seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
                   for ratio in args.ratios for seed in range(args.first_seed, args.first_seed + args.draw)}
     else:
         traits = {(folder.name.rsplit("_", 2)[0], int(folder.name.rsplit("_s", 1)[1])): read_trait(folder) for folder in args.traits}
