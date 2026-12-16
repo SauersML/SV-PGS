@@ -1,4 +1,4 @@
-"""Traits drawn from known priors on a bench-sim cohort, to ask whether the learned prior earns its keep.
+"""Traits drawn from known priors on a cohort of real haplotypes, to ask whether the learned prior earns its keep.
 
 Every trait's effects are drawn from a prior written down in full, so the same fit can be given the true prior (the
 oracle) and what the fit learns can be compared with the truth. An effect per ALT allele is
@@ -25,8 +25,8 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
 - ``binary_5`` and ``binary_20``: ``annotated`` on the liability scale, with 5% and 20% cases.
 - ``null``: no genetic effect at all, whatever heritability the folder names. A fit must find nothing.
 
-    python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --seeds 5
-    python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --measured
+    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
+    python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --measured
 """
 
 from __future__ import annotations
@@ -37,7 +37,12 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.bench_sim.harness import CODES_PER_DOSAGE
+from sv_pgs.config import VariantClass
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.variant_typing import (
+    normalize_variant_token,
+    structural_variant_class_from_token,
+)
 
 STUDY_SEED = 20261215
 SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20", "null")
@@ -109,10 +114,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
 
 def study_table(cohort: Path) -> dict:
     """The records' fields the truths and the fits read: the store's class, its length, frequency and annotations."""
-    from sv_pgs.config import VariantClass
-    from sv_pgs.variant_typing import normalize_variant_token, structural_variant_class_from_token
-
-    variants, annotations = np.load(cohort / "variants.npz"), np.load(cohort / "annotations.npz")
+    variants = dict(np.load(cohort / "variants.npz"))
     cls, change = variants["cls"], variants["len_change"]
     names = np.empty(cls.size, dtype=object)
     names[cls == 0] = VariantClass.SNV.value
@@ -132,8 +134,8 @@ def study_table(cohort: Path) -> dict:
     return {
         "class_labels": labels.tolist(), "class_index": index, "class_names": names.astype(str),
         "sv_length": np.maximum(np.abs(change), 1), "frequency": np.load(cohort / "frequency.npy"),
-        "in_exon": annotations["in_exon"].astype(np.float64), "in_gene": annotations["in_gene"].astype(np.float64),
-        "log_tss_distance": np.maximum(annotations["log_tss_distance"], 0.0),
+        "in_exon": variants["in_exon"].astype(np.float64), "in_gene": variants["in_gene"].astype(np.float64),
+        "log_tss_distance": variants["log_tss_distance"],
         # Annotations that no scenario reads.
         "noise_smooth": np.sin(variants["pos"] / 150_000.0) + 0.3 * rng.standard_normal(count), "noise_normal": rng.standard_normal(count),
         "noise_common": (rng.random(count) < 0.3).astype(np.float64), "noise_rare": (rng.random(count) < 0.03).astype(np.float64),
@@ -153,6 +155,8 @@ def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.nd
     rng = np.random.default_rng([STUDY_SEED, SCENARIOS.index(scenario), seed])
     node = (rng.random(classes.size)[:, None] > np.cumsum(weights, axis=1)[classes][:, :-1]).sum(axis=1)
     effects = rng.standard_normal(classes.size) * np.exp(0.5 * (lattice[node] + scale + level))
+    if scenario == "null":
+        weights = np.eye(1, lattice.size).repeat(len(weights), axis=0)
     effects[(node == 0) | (scenario == "null")] = 0.0
     return {"effects": effects, "nodes": lattice + level, "weights": weights, "log_scale": scale}
 
@@ -168,26 +172,25 @@ def write_measured(cohort: Path) -> None:
     correct fit moves effect onto it: a record read at r^2 = R with a perfect tag at correlation c keeps the share
     (1 - c^2) / (1 - R c^2) of its effect. Total accuracy and calibration are fair here; what a class or a length
     learned is not to be held against the truth, and the oracle's prior is no longer the best one."""
-    genotypes, table = np.load(cohort / "truth_G.npy", mmap_mode="r"), dict(np.load(cohort / "study_table.npz"))
+    codes, table = np.load(cohort / "observed_truth.npy", mmap_mode="r"), dict(np.load(cohort / "study_table.npz"))
     frequency = table["frequency"]
-    count, people = genotypes.shape
-    rng = np.random.default_rng([STUDY_SEED, len(SCENARIOS), 0])
+    count, people = codes.shape
+    rng = np.random.default_rng([STUDY_SEED, 1_000, 0])
     repeat, long = table["class_names"] == "str_vntr_repeat", table["sv_length"] >= 50
     r2 = np.where(repeat, rng.beta(*RELIABILITY["str_vntr_repeat"], count), np.where(long, rng.beta(*RELIABILITY["long"], count), 1.0))
     r2[long & (rng.random(count) < ABSENT)] = 0.0
     observed = np.lib.format.open_memmap(cohort / "observed_measured.npy", mode="w+", dtype=np.uint8, shape=(count, people))
     for row in range(count):
-        read, truth = np.sqrt(r2[row]), np.asarray(genotypes[row])
+        read, truth = np.sqrt(r2[row]), np.asarray(codes[row])
         if r2[row] == 1.0:
-            observed[row] = truth * np.uint8(CODES_PER_DOSAGE)
+            observed[row] = truth
             continue
-        alleles = np.stack([truth >= 1, truth == 2])
+        alleles = np.stack([truth >= CODES_PER_DOSAGE, truth == 2 * CODES_PER_DOSAGE])
         drawn = rng.random((2, people)) < frequency[row]
         reading = np.where(rng.random((2, people)) < read, alleles, drawn).sum(axis=0)
         observed[row] = np.rint(CODES_PER_DOSAGE * (read * reading + 2.0 * (1.0 - read) * frequency[row]))
     observed.flush()
-    np.savez(cohort / "imputation_measured.npz", info=r2, realized_r2=r2)
-    np.savez(cohort / "pcs_measured.npz", pcs=np.load(cohort / "pcs_truth.npz")["pcs"])
+    np.savez(cohort / "imputation_measured.npz", info=r2)
     print(f"measured: {int(np.sum(r2 == 0.0))} records absent, {int(np.sum((r2 > 0.0) & (r2 < 1.0)))} with error, mean r2 {r2[(r2 > 0.0) & (r2 < 1.0)].mean():.3f}", flush=True)
 
 
@@ -201,16 +204,15 @@ def main() -> None:
     if args.measured:
         write_measured(args.cohort)
         return
-    genotypes = np.load(args.cohort / "truth_G.npy", mmap_mode="r")
+    codes = np.load(args.cohort / "observed_truth.npy", mmap_mode="r")
     samples = np.load(args.cohort / "samples.npz")
-    count, people = genotypes.shape
+    count, people = codes.shape
     training = np.flatnonzero(~samples["is_test"])
     mean, variance = np.empty(count), np.empty(count)
     for first in range(0, count, BLOCK):
-        block = np.asarray(genotypes[first:first + BLOCK])[:, training].astype(np.float32)
+        block = np.asarray(codes[first:first + BLOCK])[:, training].astype(np.float32) / CODES_PER_DOSAGE
         mean[first:first + BLOCK], variance[first:first + BLOCK] = block.mean(axis=1), block.var(axis=1)
     np.save(args.cohort / "frequency.npy", np.clip(mean / 2.0, 0.5 / people, 1.0 - 0.5 / people))
-    np.save(args.cohort / "measured.npy", np.ones(count, dtype=bool))
     table = study_table(args.cohort)
     np.savez(args.cohort / "study_table.npz", **table)
     print(dict(zip(table["class_labels"], np.bincount(table["class_index"]).tolist())), flush=True)
@@ -220,7 +222,7 @@ def main() -> None:
     effects = np.column_stack([truth["effects"] for truth in truths]).astype(np.float32)
     genetic = np.zeros((people, len(keys)), dtype=np.float64)
     for first in range(0, count, BLOCK):
-        block = np.asarray(genotypes[first:first + BLOCK], dtype=np.float32) - mean[first:first + BLOCK, None].astype(np.float32)
+        block = np.asarray(codes[first:first + BLOCK], dtype=np.float32) / CODES_PER_DOSAGE - mean[first:first + BLOCK, None].astype(np.float32)
         genetic += block.T @ effects[first:first + BLOCK]
 
     ancestry = samples["realized_proportions"].astype(np.float64)

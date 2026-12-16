@@ -2,7 +2,7 @@
 
     y = C a + X' b + e,   b_j ~ N(0, v) per allele,   e ~ N(0, d v),   a flat
 
-The reference without variational error for ``prior_arms``: the same prior as its ``one_gaussian``. One Lanczos run on
+The reference without variational error for ``arms``: the same prior as its ``one_gaussian``. One Lanczos run on
 K = P X' X P (P takes the covariates out), started from every trait and from the draws' random parts, gives the
 restricted likelihood at every d, the posterior means and exact posterior draws. The likelihood's log determinant is
 estimated from the draws' noise, which adds a share 1 / draws to the variance of the estimated d.

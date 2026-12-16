@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from benchmarks.bench_sim import prior_truth
+from benchmarks.prior_study import traits
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -16,11 +16,11 @@ def _table(count: int, rng: np.random.Generator) -> dict:
     }
 
 
-@pytest.mark.parametrize("scenario", [name for name in prior_truth.SCENARIOS if name != "null"])
+@pytest.mark.parametrize("scenario", [name for name in traits.SCENARIOS if name != "null"])
 def test_expected_genetic_variance_is_the_heritability(scenario):
     table = _table(400_000, np.random.default_rng(1))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
-    truth = prior_truth.draw_effects(scenario, 0, table, variance, 0.05)
+    truth = traits.draw_effects(scenario, 0, table, variance, 0.05)
     each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[table["class_index"]]
     assert np.isclose(each.sum(), 0.05)
     if scenario != "wrong":  # its fourth moment is infinite, so one draw says little
@@ -31,17 +31,17 @@ def test_expected_genetic_variance_is_the_heritability(scenario):
 def test_tail_nodes_give_a_t_distribution():
     from scipy import stats
 
-    nodes, weights = prior_truth.tail_nodes(prior_truth.TAIL_FREEDOM, 0.5)
+    nodes, weights = traits.tail_nodes(traits.TAIL_FREEDOM, 0.5)
     for point in (0.5, 1.0, 2.0, 4.0):
-        assert np.isclose(weights @ stats.norm.cdf(point / np.exp(0.5 * nodes)), stats.t.cdf(point, prior_truth.TAIL_FREEDOM), atol=2e-3)
+        assert np.isclose(weights @ stats.norm.cdf(point / np.exp(0.5 * nodes)), stats.t.cdf(point, traits.TAIL_FREEDOM), atol=2e-3)
 
 
 def test_the_oracle_holds_the_true_density():
-    from benchmarks.bench_sim.prior_arms import density_hyperparameters
+    from benchmarks.prior_study.arms import density_hyperparameters
     from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
 
     table = _table(500, np.random.default_rng(2))
-    nodes, weights, scale = prior_truth.architecture("classes", table)
+    nodes, weights, scale = traits.architecture("classes", table)
     prior = scale_mixture_prior(
         class_index=table["class_index"], log_variance_offset=scale, annotation_design=np.zeros((500, 0)), annotation_groups=(),
         nodes=nodes, floor=nodes[0], top=nodes[-1],
@@ -53,7 +53,7 @@ def test_the_oracle_holds_the_true_density():
 def test_exact_gaussian_is_the_dense_posterior():
     from scipy.optimize import minimize_scalar
 
-    from benchmarks.bench_sim.exact_reml import fit_exact_gaussian
+    from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 
     rng = np.random.default_rng(3)
     records, people, draws = 300, 500, 400
@@ -69,7 +69,7 @@ def test_exact_gaussian_is_the_dense_posterior():
     values, vectors = np.linalg.eigh(complement.T @ genotypes.T @ genotypes @ complement)
     rotated = vectors.T @ complement.T @ phenotypes
     for trait in range(2):
-        def objective(log_noise):
+        def objective(log_noise, trait=trait):
             spread = values + np.exp(log_noise)
             return values.size * np.log(np.sum(rotated[:, trait] ** 2 / spread)) + np.log(spread).sum()
 
@@ -93,10 +93,9 @@ def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
     frequency = rng.uniform(0.1, 0.5, records)
     genotypes = rng.binomial(2, frequency[:, None], (records, people)).astype(np.uint8)
     names = np.array(["snv", "str_vntr_repeat", "deletion"])[np.arange(records) % 3]
-    np.save(tmp_path / "truth_G.npy", genotypes)
+    np.save(tmp_path / "observed_truth.npy", genotypes * np.uint8(127))
     np.savez(tmp_path / "study_table.npz", class_names=names, sv_length=np.where(names == "snv", 1, 200), frequency=frequency)
-    np.savez(tmp_path / "pcs_truth.npz", pcs=np.zeros((people, 4)))
-    prior_truth.write_measured(tmp_path)
+    traits.write_measured(tmp_path)
     r2 = np.load(tmp_path / "imputation_measured.npz")["info"]
     observed = np.load(tmp_path / "observed_measured.npy") / 127.0
     assert np.all(r2[names == "snv"] == 1.0) and np.array_equal(observed[names == "snv"], genotypes[names == "snv"])
@@ -107,10 +106,34 @@ def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
         assert np.isclose(covariance[0, 1] / covariance[0, 0], 1.0, atol=0.1)
 
 
+def test_gene_annotations_match_a_search_over_every_gene(tmp_path):
+    import gzip
+
+    from benchmarks.prior_study import cohort
+
+    rng = np.random.default_rng(6)
+    start = rng.integers(0, 5_000, 12)
+    end = start + rng.integers(1, 400, 12)
+    forward = rng.random(12) < 0.5
+    with gzip.open(tmp_path / "genes.gz", "wt") as handle:
+        for gene in range(12):  # one exon each, the gene's first half
+            strand, half = "+" if forward[gene] else "-", (start[gene] + end[gene] + 1) // 2
+            handle.write("\t".join(["0", "name", "chr22", strand, str(start[gene]), str(end[gene]), "0", "0", "1", f"{start[gene]},", f"{half},"]) + "\n")
+        handle.write("\t".join(["0", "name", "chr1", "+", "0", "9999", "0", "0", "1", "0,", "9999,"]) + "\n")
+    first = rng.integers(0, 6_000, 500)
+    last = first + rng.integers(1, 300, 500)
+    found = cohort.gene_annotations(tmp_path / "genes.gz", "chr22", first, last)
+    sites = np.where(forward, start, end - 1)
+    gap = np.maximum(np.maximum(first[:, None] - sites, sites - last[:, None] + 1), 0)
+    np.testing.assert_allclose(found["log_tss_distance"], np.log1p(gap.min(axis=1)))
+    for name, stop in (("in_gene", end), ("in_exon", (start + end + 1) // 2)):
+        np.testing.assert_array_equal(found[name], np.any((start < last[:, None]) & (stop > first[:, None]), axis=1))
+
+
 def test_a_replacement_nobody_calls_is_an_error():
     from types import SimpleNamespace
 
-    from benchmarks.bench_sim.prior_arms import replaced
+    from benchmarks.prior_study.arms import replaced
 
     module = SimpleNamespace(__name__="engine", prior=lambda: "production")
     with replaced(module, prior=lambda: "arm"):
@@ -121,7 +144,7 @@ def test_a_replacement_nobody_calls_is_an_error():
 
 
 def test_the_sparse_start_has_the_mean_variance_asked_for():
-    from benchmarks.bench_sim.prior_arms import SPARSE_SHARE, sparse_start
+    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
     from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)

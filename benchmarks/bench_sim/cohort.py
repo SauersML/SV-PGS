@@ -202,9 +202,6 @@ def main() -> None:
     parser.add_argument("--size", type=int, default=50_000)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--sample-batch", type=int, default=1024)
-    parser.add_argument("--test-fraction", type=float, default=0.2, help="share of each cohort group held out")
-    parser.add_argument("--region", type=int, nargs=2, metavar=("FIRST", "LAST"), help="base pairs of the chromosome to use (all by default)")
-    parser.add_argument("--records", type=int, help="keep every SV and a uniform draw of the other records, this many in all")
     parser.add_argument("--truth-only", action="store_true",
                         help="skip truth_hapA.npy (only the Beagle arm's phasing reads it), halving the build's memory")
     args = parser.parse_args()
@@ -244,8 +241,7 @@ def main() -> None:
         vcf = VCF(args.vcf)
         length = dict(zip(vcf.seqnames, vcf.seqlens))[args.chrom]
         vcf.close()
-        first, last = args.region or (1, length)
-        edges = np.linspace(first, last + 1, args.workers * 4 + 1).astype(np.int64)
+        edges = np.linspace(1, length + 1, args.workers * 4 + 1).astype(np.int64)
         tasks = [(args.vcf, args.chrom, int(left), int(right) - 1, vcf_order) for left, right in zip(edges[:-1], edges[1:])]
         with ProcessPoolExecutor(max_workers=args.workers) as pool:
             parts = list(pool.map(read_region, tasks))
@@ -274,12 +270,6 @@ def main() -> None:
         cls[is_indel] = 1
         cls[is_indel & in_repeat] = 2
         cls[is_sv] = 3
-        if args.records is not None and args.records < cls.size:
-            small = np.flatnonzero(cls != 3)
-            drawn = np.random.default_rng(PUBLIC_SEED).choice(small, size=args.records - (cls.size - small.size), replace=False)
-            chosen = np.sort(np.concatenate([np.flatnonzero(cls == 3), drawn]))
-            fields = {key: value[chosen] for key, value in fields.items()}
-            haps, panel_haps, donor_ac, cls, in_repeat = haps[chosen], panel_haps[chosen], donor_ac[chosen], cls[chosen], in_repeat[chosen]
         superpop_af = np.zeros((len(SUPERPOPS), haps.shape[0]), dtype=np.float32)
         hap_superpop = np.repeat(donor_superpop_vcf, 2)
         for index in range(len(SUPERPOPS)):
@@ -313,7 +303,7 @@ def main() -> None:
     is_test = np.zeros(args.size, dtype=bool)
     for index in range(len(GROUPS)):
         members = np.flatnonzero(group == index)
-        chosen = cohort_rng.choice(members, size=int(round(args.test_fraction * members.size)), replace=False)
+        chosen = cohort_rng.choice(members, size=int(round(0.2 * members.size)), replace=False)
         is_test[chosen] = True
 
     cm = fields["cm"]

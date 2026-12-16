@@ -1,4 +1,4 @@
-"""The learned prior against simpler priors and the true one, in one engine, on ``prior_truth``'s traits.
+"""The learned prior against simpler priors and the true one, in one engine, on the traits of ``traits``.
 
 Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genotypes, covariates, inference, mode mixture
 and scoring):
@@ -13,10 +13,9 @@ and scoring):
   converged gives the same answer from both.
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
-Outside methods run through ``harness.run`` on the same scenario folders.
 
-    python -m benchmarks.bench_sim.prior_arms fit --cohort <cohort/chr22> --arm full --train 5000 --scenarios sparse --out <results>
-    python -m benchmarks.bench_sim.prior_arms table --out <results>
+    python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm full --train 5000 --scenarios sparse --out <results>
+    python -m benchmarks.prior_study.arms table --out <results>
 """
 
 from __future__ import annotations
@@ -26,30 +25,42 @@ import contextlib
 import json
 import os
 import resource
-import shutil
 import tempfile
 import time
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Callable, Iterator
 
 import numpy as np
-from scipy.stats import norm
+from scipy.stats import mannwhitneyu, norm
 
-from benchmarks.bench_sim import harness, prior_truth
-from benchmarks.bench_sim.exact_reml import fit_exact_gaussian
-from benchmarks.svpgs_method import _HarnessCodes, _restricted, write_store
+from benchmarks.prior_study import traits
+from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
+from sv_pgs.copy_number import allele_count_decode
+from sv_pgs.dosage_store import (
+    CODES_PER_DOSAGE,
+    DEFAULT_INNER_CHUNK_ROWS,
+    VARIANT_CLASSES,
+    DosageStore,
+    VariantTable,
+    write_dosage_store,
+)
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture_ep import (
-    HyperStep, MixtureHyperparameters, OuterFit, ScaleMixturePrior, prior_second_moment, scale_mixture_prior,
+    HyperStep,
+    MixtureHyperparameters,
+    OuterFit,
+    ScaleMixturePrior,
+    prior_second_moment,
+    scale_mixture_prior,
 )
+from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
 SPARSE_SHARE = 0.01
@@ -221,22 +232,86 @@ def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[fl
     return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in range(seeds)]
 
 
-def fit_arm(cohort: Path, folders: list[Path], arm: str, measurement: str, train_count: int, train_seed: int) -> tuple[list[dict], object]:
+@dataclass(frozen=True)
+class Cohort:
+    """What a fit may see, and who trains and who is held out."""
+
+    root: Path
+    codes: np.ndarray
+    table: dict
+    variants: dict
+    quality: np.ndarray
+    covariates: np.ndarray
+    """[people, covariates], the intercept first."""
+    training: np.ndarray
+    test: np.ndarray
+
+    @classmethod
+    def open(cls, root: Path, measurement: str, train_count: int, train_seed: int) -> Cohort:
+        """``train_count`` of the people not held out, drawn by ``train_seed``, train."""
+        samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
+        training = np.random.default_rng(train_seed).choice(np.flatnonzero(~samples["is_test"]), size=train_count, replace=False)
+        age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+        return cls(
+            root=root, codes=np.load(root / f"observed_{measurement}.npy", mmap_mode="r"), table=table, variants=dict(np.load(root / "variants.npz")),
+            quality=np.ones(table["class_index"].size) if measurement == "truth" else np.load(root / "imputation_measured.npz")["info"],
+            covariates=np.column_stack([np.ones(age.size), samples["sex"], age, samples["batch"], np.load(root / "pcs_truth.npz")["pcs"]]),
+            training=np.sort(training), test=np.flatnonzero(samples["is_test"]),
+        )
+
+    def dosages(self, rows, people: np.ndarray) -> np.ndarray:
+        return np.asarray(self.codes[rows])[:, people].astype(np.float32) / CODES_PER_DOSAGE
+
+
+@dataclass(frozen=True)
+class HeldOutCodes:
+    """The held-out people's codes as ``fast_scoring.CodeBlockSource``."""
+
+    cohort: Cohort
+
+    @property
+    def sample_count(self) -> int:
+        return self.cohort.test.size
+
+    def iter_code_blocks(self, variant_ranges, _buffers) -> Iterator[tuple[int, int, np.ndarray]]:
+        for start, stop in variant_ranges:
+            yield start, stop, np.asarray(self.cohort.codes[start:stop])[:, self.cohort.test]
+
+
+def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: dict[str, np.ndarray]) -> DosageStore:
+    """The training people's codes as a dosage store."""
+    variants, count = cohort.variants, classes.size
+    blocks = [slice(start, start + DEFAULT_INNER_CHUNK_ROWS) for start in range(0, count, DEFAULT_INNER_CHUNK_ROWS)]
+    sums = np.concatenate([
+        np.stack([values.sum(axis=1), np.square(values).sum(axis=1)]) for values in (np.asarray(cohort.codes[block])[:, cohort.training].astype(np.uint64) for block in blocks)
+    ], axis=1)
+    names = [f"chr22-{row}".encode() for row in range(count)]
+    scale, origin = allele_count_decode(count)
+    position, reference = variants["pos"].astype(np.int64), variants["ref_len"].astype(np.int32)
+    table = VariantTable(
+        codes_per_unit=scale, value_origin=origin, chromosome=np.full(count, 22, dtype=np.int8), position=position, genetic_position_cm=variants["cm"].astype(np.float64),
+        ref_length=reference, alt_length=variants["alt_len"].astype(np.int32), variant_class=classes, group_first=overlap_group_first(position, position + reference),
+        sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={},
+        id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
+    )
+    write_dosage_store(root, cohort.training.size, table, (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), codec="raw")
+    return DosageStore.open(root)
+
+
+def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
-    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), measurement, (), train_count, train_seed)
-    table = {name: (values.tolist() if name == "class_labels" else values) for name, values in np.load(cohort / "study_table.npz").items()}
-    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
+    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [
         TraitType.BINARY if json.loads((folder / "scenario.json").read_text())["params"]["binary"] else TraitType.QUANTITATIVE for folder in folders
     ]
     truth = dict(np.load(folders[0] / "truth.npz"))
-    codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
-    annotations = {"quality": np.asarray(train.variants["imputation_info"], dtype=np.float64)}
+    annotations = {"quality": cohort.quality}
     if arm in ("full", "full_sparse_start"):
-        annotations |= {name: np.asarray(table[name], dtype=np.float64) for name in prior_truth.FIT_ANNOTATIONS}
+        annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
     elif arm != "one_density":
-        annotations[RECORD] = np.arange(train.n_variants, dtype=np.float64)
-    classes = np.array([codes[name] for name in table["class_names"]], dtype=np.uint8)
+        annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
+    codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
+    classes = np.array([codes[name] for name in cohort.table["class_names"]], dtype=np.uint8)
     if arm in ("one_density", "one_gaussian"):
         classes[:] = codes[VariantClass.SNV.value]
     captured: list[tuple] = []
@@ -246,116 +321,102 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, measurement: str, train
         captured.append((fit.hyperparameters, prior))
         return production_scoring(fit, prior, statistics, *arguments, **options)
 
-    work = Path(tempfile.mkdtemp(prefix="prior_arms_", dir=os.environ.get("TMPDIR")))
-    try:
+    covariates = cohort.covariates[cohort.training]
+    with tempfile.TemporaryDirectory(prefix="prior_study_", ignore_cleanup_errors=True) as directory:
+        work = Path(directory)
+        store = write_store(work / "store", cohort, classes, annotations)
+        (work / "fit").mkdir()
         started = time.time()
-        store = write_store(
-            work / "store", chromosome="chr22", position=train.variants["pos"], genetic_position_cm=train.variants["cm"],
-            reference_length=train.variants["ref_len"], alternate_length=train.variants["alt_len"], variant_class=classes,
-            annotations=annotations, annotation_legends={}, code_rows=lambda rows: np.ascontiguousarray(train.codes(np.arange(rows.start, rows.stop))),
-            sample_count=train.n_samples,
-        )
-        stored = time.time() - started
-        budget = detect_compute_budget()
-        covariates = np.column_stack([np.ones(train.n_samples), train.covariates])
-        started = time.time()
-        with store, arm_prior(arm, truth, table, annotations["quality"], len(folders)), replaced(stage2_wiring, required=False, scoring_models=capture):
-            (work / "fit").mkdir()
+        with store, arm_prior(arm, truth, cohort.table, cohort.quality, len(folders)), replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
-                store=store, store_columns=np.arange(train.n_samples), covariates=covariates,
+                store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
                 training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
-                budget=budget, work_dir=work / "fit", seed=prior_truth.STUDY_SEED, draw_count=DRAW_COUNT,
+                budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
             )
         seconds = time.time() - started
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
     certificate = fitted.certificate
     results = []
     for index, folder in enumerate(folders):
+        scoring = fitted.scoring[index]
         # The prior each model was finished on; a fit that failed has none and is scored as no genetic effect.
         prior = next((prior for learned, prior in reversed(captured) if any(item is fitted.hyperparameters[index] for item in learned)), None)
         results.append({
-            "folder": folder, "rows": np.asarray(fitted.scoring[index].store_rows),
-            "genotype_variance": np.square(np.asarray(fitted.scoring[index].signed_scales) / harness.CODES_PER_DOSAGE),
+            "folder": folder, "rows": np.asarray(scoring.store_rows), "genotype_variance": np.square(np.asarray(scoring.signed_scales) / CODES_PER_DOSAGE),
             "prior_variance": None if prior is None else prior_second_moment(prior, fitted.hyperparameters[index]),
-            "scores": None if prior is None else engine_scores(fitted.scoring[index], test, table),
+            "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
-                "arm": arm, "scenario": folder.name, "train_count": int(train.n_samples), "records": int(fitted.scoring[index].store_rows.size),
-                "fit_seconds": seconds, "store_seconds": stored, "fitted_together": len(folders), "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
-                "cores": train.cores, "noise_variance": float(fitted.noise_variance[index]), "converged": bool(certificate.outer_criterion_met[index]),
-                "outer_iterations": int(certificate.outer_iterations[index]), "remaining_gain": float(certificate.remaining_gain[index]),
-                "effective_effects": float(certificate.effective_effects[index]), "mixture_components": int(certificate.mixture_components[index]),
-                "passes": int(certificate.passes), "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
+                "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
+                "converged": bool(certificate.outer_criterion_met[index]), "outer_iterations": int(certificate.outer_iterations[index]),
+                "remaining_gain": float(certificate.remaining_gain[index]), "effective_effects": float(certificate.effective_effects[index]),
+                "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
+                "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
             },
         })
-    return results, test
+    return results
 
 
-def engine_scores(scoring, test, table: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def engine_scores(scoring, cohort: Cohort) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The test people's posterior mean and credible interval [people, 1 + classes]: the total, then each class's part."""
-    row_class = np.asarray(table["class_index"])[np.asarray(scoring.store_rows)]
+    row_class = cohort.table["class_index"][np.asarray(scoring.store_rows)]
     present = np.unique(row_class)
-    models = [scoring, *(_restricted(scoring, row_class == index) for index in present)]
-    scores = score_genetic(_HarnessCodes(test, np.arange(test.n_variants)), ScoringPlan.from_models(models), detect_compute_budget(), draws="keep")
-    result = tuple(np.zeros((test.n_samples, 1 + len(table["class_labels"]))) for _ in range(3))
+    parts = [
+        replace(scoring, posterior_draws=scoring.posterior_draws.subset(members), **{name: getattr(scoring, name)[members] for name in ("store_rows", "signed_means", "signed_scales", "coefficients")})
+        for members in (row_class == index for index in present)
+    ]
+    scores = score_genetic(HeldOutCodes(cohort), ScoringPlan.from_models([scoring, *parts]), detect_compute_budget(), draws="keep")
+    result = tuple(np.zeros((cohort.test.size, 1 + cohort.table["class_labels"].size)) for _ in range(3))
     for target, values in zip(result, (scores.means, *scores.credible_interval(INTERVAL))):
         target[:, np.concatenate([[0], 1 + present])] = values
     return result
 
 
-def fit_exact(cohort: Path, folders: list[Path], measurement: str, train_count: int, train_seed: int) -> tuple[list[dict], object]:
+def fit_exact(cohort: Cohort, folders: list[Path]) -> list[dict]:
     """``exact_gaussian`` on the scenarios ``folders``, as ``fit_arm``."""
-    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), measurement, (), train_count, train_seed)
-    study = np.load(cohort / "study_table.npz")
-    classes, labels = study["class_index"], study["class_labels"]
-    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
-    genotypes, means = np.empty((train.n_variants, train.n_samples), dtype=np.float32), np.empty(train.n_variants, dtype=np.float32)
-    for first in range(0, train.n_variants, prior_truth.BLOCK):
-        rows = slice(first, first + prior_truth.BLOCK)
-        block = train.codes(np.arange(train.n_variants)[rows]).astype(np.float32) / harness.CODES_PER_DOSAGE
-        means[rows] = block.mean(axis=1)
-        genotypes[rows] = block - means[rows, None]
+    count, classes, class_count = cohort.quality.size, cohort.table["class_index"], cohort.table["class_labels"].size
+    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
+    genotypes, means = np.empty((count, cohort.training.size), dtype=np.float32), np.empty((count, 1), dtype=np.float32)
+    for first in range(0, count, traits.BLOCK):
+        rows = slice(first, first + traits.BLOCK)
+        block = cohort.dosages(rows, cohort.training)
+        means[rows] = block.mean(axis=1, keepdims=True)
+        genotypes[rows] = block - means[rows]
     started = time.time()
-    fitted = fit_exact_gaussian(genotypes, np.column_stack([np.ones(train.n_samples), train.covariates]), phenotypes, DRAW_COUNT, prior_truth.STUDY_SEED)
+    fitted = fit_exact_gaussian(genotypes, cohort.covariates[cohort.training], phenotypes, DRAW_COUNT, traits.STUDY_SEED)
     seconds = time.time() - started
     genotype_variance = np.square(genotypes).mean(axis=1, dtype=np.float64)
     del genotypes
-    parts = np.zeros((test.n_samples, len(folders), 1 + DRAW_COUNT, 1 + labels.size), dtype=np.float32)
-    for index in range(labels.size):
+    parts = np.zeros((cohort.test.size, len(folders), 1 + DRAW_COUNT, 1 + class_count), dtype=np.float32)
+    for index in range(class_count):
         members = np.flatnonzero(classes == index)
-        for first in range(0, members.size, prior_truth.BLOCK):
-            rows = members[first:first + prior_truth.BLOCK]
-            block = test.codes(rows).astype(np.float32) / harness.CODES_PER_DOSAGE - means[rows, None]
+        for first in range(0, members.size, traits.BLOCK):
+            rows = members[first:first + traits.BLOCK]
+            block = cohort.dosages(rows, cohort.test) - means[rows]
             parts[..., 1 + index] += (block.T @ fitted.effects[rows].reshape(rows.size, -1)).reshape(parts.shape[:3])
     parts[..., 0] = parts[..., 1:].sum(axis=-1)
+    mean = parts[:, :, 0].astype(np.float64)
     half = norm.ppf(0.5 + 0.5 * INTERVAL) * parts[:, :, 1:].std(axis=2, ddof=1)
-    results = []
-    for index, folder in enumerate(folders):
-        mean = parts[:, index, 0].astype(np.float64)
-        results.append({
-            "folder": folder, "rows": np.arange(train.n_variants), "genotype_variance": genotype_variance, "prior_variance": fitted.variance[index] * genotype_variance,
-            "scores": (mean, mean - half[:, index], mean + half[:, index]),
+    return [
+        {
+            "folder": folder, "rows": np.arange(count), "genotype_variance": genotype_variance, "prior_variance": fitted.variance[index] * genotype_variance,
+            "scores": (mean[:, index], mean[:, index] - half[:, index], mean[:, index] + half[:, index]),
             "meta": {
-                "arm": "exact_gaussian", "scenario": folder.name, "train_count": int(train.n_samples), "records": int(train.n_variants), "fit_seconds": seconds,
-                "fitted_together": len(folders), "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, "cores": train.cores,
-                "noise_variance": float(fitted.noise_variance[index]), "converged": True, "passes": fitted.steps, "residual": fitted.residual, "refusals": [],
+                "arm": "exact_gaussian", "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
+                "converged": True, "passes": fitted.steps, "residual": fitted.residual, "refusals": [],
             },
-        })
-    return results, test
+        }
+        for index, folder in enumerate(folders)
+    ]
 
 
-def class_genetic_values(cohort: Path, folder: Path, columns: np.ndarray, table) -> np.ndarray:
-    """The true genetic value of the people ``columns``: the total, then each class's part."""
-    truth = np.load(folder / "truth.npz")
-    causal = truth["causal"]
-    genotypes = np.load(cohort / "truth_G.npy", mmap_mode="r")
-    labels = table["class_labels"].tolist()
-    parts = np.zeros((columns.size, 1 + len(labels)))
-    classes = table["class_index"][causal]
-    for first in range(0, causal.size, 1024):
-        rows = slice(first, first + 1024)
-        centred = np.asarray(genotypes[causal[rows]])[:, columns] - truth["genotype_means"][rows, None]
+def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
+    """The test people's true genetic value [people, 1 + classes]: the total, then each class's part."""
+    true_codes = np.load(cohort.root / "observed_truth.npy", mmap_mode="r")
+    causal, parts = truth["causal"], np.zeros((cohort.test.size, 1 + cohort.table["class_labels"].size))
+    classes = cohort.table["class_index"][causal]
+    for first in range(0, causal.size, traits.BLOCK):
+        rows = slice(first, first + traits.BLOCK)
+        centred = np.asarray(true_codes[causal[rows]])[:, cohort.test] / CODES_PER_DOSAGE - truth["genotype_means"][rows, None]
         for index in np.unique(classes[rows]):
             members = classes[rows] == index
             parts[:, 1 + index] += truth["per_allele"][rows][members] @ centred[members]
@@ -363,56 +424,58 @@ def class_genetic_values(cohort: Path, folder: Path, columns: np.ndarray, table)
     return parts
 
 
-def assess(cohort: Path, result: dict, test) -> dict:
-    """One fit against the truth: accuracy and calibration in all test people, by ancestry and by class, and the prior
-    it learned. ``r2`` and ``slope`` are against the simulated genetic value beyond the covariates
-    (``harness.genetic_accuracy``); ``trait_r2`` and ``trait_slope`` against the trait."""
-    table = np.load(cohort / "study_table.npz")
-    labels = table["class_labels"].tolist()
+def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
+    """The squared correlation of the outcome and the score, both beyond the covariates, and the outcome's slope on it."""
+    beyond = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
+    if not np.any(score) or not np.any(outcome):
+        return 0.0, float("nan")
+    product = beyond[0] @ beyond[1]
+    return float(product**2 / ((beyond[0] @ beyond[0]) * (beyond[1] @ beyond[1]))), float(product / (beyond[1] @ beyond[1]))
+
+
+def assess(cohort: Cohort, result: dict) -> dict:
+    """One fit against the truth in the test people: accuracy, calibration and interval coverage in all, by ancestry and
+    by class, and the prior it learned. The outcome is the true genetic value; ``trait_r2`` is against the trait."""
     folder, rows, genotype_variance, learned = (result[name] for name in ("folder", "rows", "genotype_variance", "prior_variance"))
-    truth = np.load(folder / "truth.npz")
+    record = {
+        **result["meta"], "scenario": folder.name, "train_count": int(cohort.training.size), "records": int(rows.size),
+        "cores": len(os.sched_getaffinity(0)), "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
+    }
     if result["scores"] is None:
-        return {**result["meta"], "r2": 0.0, "slope": float("nan"), "coverage": float("nan"), "failed": True}
-    row_class = table["class_index"][rows]
-    means, lower, upper = result["scores"]
-    values = class_genetic_values(cohort, folder, test._columns, table)
-    group = np.load(cohort / "samples.npz")
-    people = group["group"][test._columns]
-    outcome = truth["phenotype"][test._columns]
-    record = dict(result["meta"])
-    record["score_sd"] = float(means[:, 0].std())
-    if folder.name.startswith("null"):
-        return {**record, "r2": 0.0, "slope": float("nan"), "coverage": float(np.mean((lower[:, 0] <= 0.0) & (upper[:, 0] >= 0.0))),
-                "variance": {"true": 0.0, "learned": float(learned.sum())}}
-    record["r2"], record["slope"] = harness.genetic_accuracy(values[:, 0], means[:, 0], test.covariates)
-    record["trait_r2"], record["trait_slope"] = harness.incremental_r2(outcome, means[:, 0], test.covariates)
+        return {**record, "r2": 0.0, "failed": True}
+    truth, covariates = dict(np.load(folder / "truth.npz")), cohort.covariates[cohort.test]
+    values, (means, lower, upper) = class_genetic_values(cohort, truth), result["scores"]
+    outcome = truth["phenotype"][cohort.test]
+
+    def judged(part: int, people: np.ndarray | slice = slice(None)) -> dict[str, float]:
+        value, score = values[people, part], means[people, part]
+        r2, slope = accuracy(value, score, covariates[people])
+        return {"r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[people, part]) & (value <= upper[people, part])))}
+
+    record |= {
+        **judged(0), "trait_r2": accuracy(outcome, means[:, 0], covariates)[0], "score_sd": float(means[:, 0].std()),
+        "error_sd": float((values[:, 0] - means[:, 0]).std()), "interval_width": float(np.mean(upper[:, 0] - lower[:, 0])),
+    }
     if np.unique(outcome).size == 2:
-        record["auc"] = harness.auc(outcome, means[:, 0])
-    record["coverage"] = float(np.mean((values[:, 0] >= lower[:, 0]) & (values[:, 0] <= upper[:, 0])))
-    record["interval_width"] = float(np.mean(upper[:, 0] - lower[:, 0]))
-    record["error_sd"] = float(np.std(values[:, 0] - means[:, 0]))
-    record["ancestry"] = {}
-    for index, name in enumerate(group["group_names"]):
-        members = people == index
-        r2, slope = harness.genetic_accuracy(values[members, 0], means[members, 0], test.covariates[members])
-        inside = (values[members, 0] >= lower[members, 0]) & (values[members, 0] <= upper[members, 0])
-        record["ancestry"][str(name)] = {"r2": r2, "slope": slope, "coverage": float(inside.mean())}
-    true_variance = genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class]
-    effects = np.zeros(table["class_index"].size)
+        cases = outcome == 1.0
+        record["auc"] = float(mannwhitneyu(means[cases, 0], means[~cases, 0]).statistic / (cases.sum() * (~cases).sum()))
+    samples = np.load(cohort.root / "samples.npz")
+    people = samples["group"][cohort.test]
+    record["ancestry"] = {str(name): judged(0, people == index) for index, name in enumerate(samples["group_names"])}
+    row_class, effects = cohort.table["class_index"][rows], np.zeros(cohort.quality.size)
     effects[truth["causal"]] = truth["per_allele"]
-    realized = genotype_variance * np.square(effects[rows])
-    record["variance"] = {"true": float(true_variance.sum()), "learned": float(learned.sum()), "realized": float(realized.sum())}
+    variances = {
+        "true": genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class],
+        "learned": learned, "realized": genotype_variance * np.square(effects[rows]),
+    }
+    record["variance"] = {name: float(values.sum()) for name, values in variances.items()}
     record["class"] = {}
     for index in np.unique(row_class):
-        members = row_class == index
-        value, score = values[:, 1 + index], means[:, 1 + index]
-        r2, slope = harness.genetic_accuracy(value, score, test.covariates) if value.std() > 0.0 and score.std() > 0.0 else (0.0, float("nan"))
-        seen = members & (genotype_variance > 0.0)
-        log_true, log_learned = np.log(true_variance[seen]), np.log(learned[seen])
-        record["class"][labels[index]] = {
-            "records": int(members.sum()), "r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[:, 1 + index]) & (value <= upper[:, 1 + index]))),
-            "true_variance": float(true_variance[members].sum()), "learned_variance": float(learned[members].sum()), "realized_variance": float(realized[members].sum()),
-            # The learned curve against the true one: the log prior variance of the class's records.
+        members = (row_class == index) & (genotype_variance > 0.0)
+        # The learned curve against the true one: the log prior variance of the class's records.
+        log_true, log_learned = np.log(variances["true"][members]), np.log(learned[members])
+        record["class"][str(cohort.table["class_labels"][index])] = {
+            "records": int(members.sum()), **judged(1 + index), "variance": {name: float(values[members].sum()) for name, values in variances.items()},
             "curve_correlation": float(np.corrcoef(log_true, log_learned)[0, 1]) if min(log_true.std(), log_learned.std()) > 1e-9 else None,
             "curve_error": float(np.std(log_true - log_learned)),
         }
@@ -472,8 +535,8 @@ def main() -> None:
     fit.add_argument("--measurement", choices=("truth", "measured"), default="truth")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-seed", type=int, default=0)
-    fit.add_argument("--scenarios", nargs="+", choices=prior_truth.SCENARIOS, required=True)
-    fit.add_argument("--heritabilities", nargs="+", type=float, default=list(prior_truth.HERITABILITIES))
+    fit.add_argument("--scenarios", nargs="+", choices=traits.SCENARIOS, required=True)
+    fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", type=int, default=5)
     fit.add_argument("--out", type=Path, required=True)
     commands.add_parser("table").add_argument("--out", type=Path, required=True)
@@ -483,16 +546,13 @@ def main() -> None:
         return
     if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
+    cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_seed)
     # The oracle's prior is one scenario's at one heritability; a binary trait is a group of its own in any arm.
     together = [(args.scenarios, args.heritabilities)] if args.arm != "oracle" else [([name], [value]) for name in args.scenarios for value in args.heritabilities]
     for scenarios, heritabilities in together:
         folders = scenario_folders(args.cohort, scenarios, heritabilities, args.seeds)
-        if args.arm == "exact_gaussian":
-            results, test = fit_exact(args.cohort, folders, args.measurement, args.train, args.train_seed)
-        else:
-            results, test = fit_arm(args.cohort, folders, args.arm, args.measurement, args.train, args.train_seed)
-        for result in results:
-            record = {**assess(args.cohort, result, test), "measurement": args.measurement}
+        for result in fit_exact(cohort, folders) if args.arm == "exact_gaussian" else fit_arm(cohort, folders, args.arm):
+            record = {**assess(cohort, result), "measurement": args.measurement}
             out = args.out / f"{args.arm}_{args.measurement}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)
             if result["scores"] is not None:

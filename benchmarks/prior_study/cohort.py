@@ -1,0 +1,220 @@
+"""A cohort of mosaics of the public 1000 Genomes haplotypes, SVs included.
+
+    python -m benchmarks.prior_study.cohort --vcf <phased panel, one chromosome> --ped <pedigree> --repeats <UCSC simpleRepeat> \
+        --refseq <UCSC ncbiRefSeqCurated> --chrom chr22 --size 120000 --records 100000 --out <cohort/chr22>
+
+Needs cyvcf2. Writes to ``--out``:
+
+- ``observed_truth.npy``: uint8 [records, people], the ALT count x 127.
+- ``variants.npz``: position, map position, allele lengths, length change, ``cls`` (0 SNV, 1 indel, 2 repeat, 3 SV),
+  SV type and gene annotations of each record.
+- ``samples.npz``: ancestry group and realized proportions, sex, age, batch and the held-out people.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+from concurrent.futures import ProcessPoolExecutor
+from itertools import pairwise
+from pathlib import Path
+
+import numpy as np
+
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
+
+SEED = 20260919
+SUPERPOPS = ("AFR", "AMR", "EAS", "EUR", "SAS")
+GROUPS = {
+    "EUR": ("EUR", (0.0, 0.0, 0.0, 1.0, 0.0), 0),
+    "AFR_admixed": ("AFR", (0.80, 0.02, 0.0, 0.18, 0.0), 7),
+    "AMR_admixed": ("AMR", (0.08, 0.50, 0.0, 0.42, 0.0), 13),
+    "EAS": ("EAS", (0.0, 0.0, 1.0, 0.0, 0.0), 0),
+    "SAS": ("SAS", (0.0, 0.0, 0.0, 0.0, 1.0), 0),
+}
+"""Each group's superpopulation, whose share of the panel's founders is the group's weight; its mean ancestry over
+SUPERPOPS; and the generations since admixture (after Bryc et al. 2015 and Baharian et al. 2016, coarsened)."""
+DIRICHLET_CONCENTRATION = 20.0
+EFFECTIVE_POPULATION_SIZE = 20_000.0
+DONOR_FRACTION = 0.6
+MINIMUM_DONOR_COUNT = 3
+SV_LENGTH = 50
+BATCH = 1024
+
+
+def read_founders(path: Path) -> dict[str, str]:
+    """The superpopulation of everyone in the pedigree without parents in it."""
+    with open(path) as handle:
+        column = {name: index for index, name in enumerate(handle.readline().split())}
+        rows = [line.split() for line in handle]
+    return {row[column["SampleID"]]: row[column["Superpopulation"]] for row in rows if row[column["FatherID"]] == row[column["MotherID"]] == "0"}
+
+
+def draw_donors(founders: dict[str, str]) -> set[str]:
+    rng = np.random.default_rng(SEED)
+    donors: set[str] = set()
+    for superpop in SUPERPOPS:
+        members = sorted(sample for sample, pop in founders.items() if pop == superpop)
+        donors.update(members[index] for index in rng.permutation(len(members))[: round(DONOR_FRACTION * len(members))])
+    return donors
+
+
+def read_region(task: tuple[str, str, int, int, list[str]]) -> dict[str, np.ndarray]:
+    """A region's biallelic records with at least MINIMUM_DONOR_COUNT minor alleles among the ``donors``."""
+    from cyvcf2 import VCF
+
+    path, chrom, first, last, donors = task
+    vcf = VCF(path, samples=donors, threads=2)
+    fields: dict[str, list] = {name: [] for name in ("pos", "end", "ref_len", "alt_len", "len_change", "cm", "symbolic", "svtype", "haplotypes")}
+    for record in vcf(f"{chrom}:{first}-{last}"):
+        if not first <= record.POS <= last or len(record.ALT) != 1:
+            continue
+        haplotypes = record.genotype.array()[:, :2].astype(np.uint8).reshape(-1)
+        count = int(haplotypes.sum())
+        if min(count, haplotypes.size - count) < MINIMUM_DONOR_COUNT:
+            continue
+        alternate, length, kind = record.ALT[0], record.INFO.get("SVLEN"), str(record.INFO.get("SVTYPE") or "")
+        symbolic = alternate.startswith("<")
+        end = int(record.INFO.get("END") or record.POS + len(record.REF) - 1)
+        change = len(alternate) - len(record.REF)
+        if symbolic:
+            change = int(length) if length is not None else end - record.POS
+            change = -abs(change) if kind == "DEL" else change
+        values = (record.POS, end, len(record.REF), abs(int(length)) if symbolic and length is not None else len(alternate), change,
+                  float(record.INFO.get("CM")), symbolic, kind, haplotypes)
+        for column, value in zip(fields.values(), values):
+            column.append(value)
+    vcf.close()
+    haplotypes = fields.pop("haplotypes")
+    return {**{name: np.array(values) for name, values in fields.items()}, "haplotypes": np.array(haplotypes, dtype=np.uint8).reshape(len(haplotypes), 2 * len(donors))}
+
+
+def overlaps(starts: np.ndarray, ends: np.ndarray, first: np.ndarray, last: np.ndarray) -> np.ndarray:
+    """Whether each [first, last) meets any interval; intervals may nest, hence the running largest end."""
+    order = np.argsort(starts)
+    before = np.searchsorted(starts[order], last, side="left")
+    return np.concatenate([[-1], np.maximum.accumulate(ends[order])])[before] > first
+
+
+def table_rows(path: Path, chrom: str, column: int) -> list[list[str]]:
+    with gzip.open(path, "rt") as handle:
+        return [fields for fields in (line.rstrip("\n").split("\t") for line in handle) if fields[column] == chrom]
+
+
+def gene_annotations(path: Path, chrom: str, first: np.ndarray, last: np.ndarray) -> dict[str, np.ndarray]:
+    """Whether each span [first, last) meets a transcript and an exon, and log(1 + bases) to the nearest gene start."""
+    genes = table_rows(path, chrom, 2)
+    start, end = (np.array([int(gene[column]) for gene in genes]) for column in (4, 5))
+    exon_start, exon_end = (np.array([int(value) for gene in genes for value in gene[column].rstrip(",").split(",")]) for column in (9, 10))
+    sites = np.sort(np.where([gene[3] == "+" for gene in genes], start, end - 1))
+    right = np.searchsorted(sites, first)
+    after, before = sites[np.minimum(right, sites.size - 1)], sites[np.maximum(right - 1, 0)]
+    distance = np.minimum(np.where(after >= first, np.maximum(after - last + 1, 0), first - after), np.abs(first - before))
+    return {"in_gene": overlaps(start, end, first, last), "in_exon": overlaps(exon_start, exon_end, first, last), "log_tss_distance": np.log1p(distance)}
+
+
+def draw_people(size: int, weights: np.ndarray, test_fraction: float, rng: np.random.Generator) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """The people's table, their expected ancestry proportions and their generations since admixture."""
+    group = rng.choice(len(GROUPS), size=size, p=weights)
+    proportions = np.zeros((size, len(SUPERPOPS)))
+    for index, (_superpop, mean, generations) in enumerate(GROUPS.values()):
+        members, support = np.flatnonzero(group == index), np.flatnonzero(mean)
+        proportions[np.ix_(members, support)] = (
+            rng.dirichlet(DIRICHLET_CONCENTRATION * np.array(mean)[support], size=members.size) if generations else np.array(mean)[support]
+        )
+    people = {
+        "group": group, "group_names": np.array(list(GROUPS)), "sex": rng.integers(0, 2, size=size).astype(np.int8),
+        "age": rng.uniform(18.0, 80.0, size=size), "batch": rng.integers(0, 2, size=size).astype(np.int8), "is_test": np.zeros(size, dtype=bool),
+    }
+    for index in range(len(GROUPS)):
+        members = np.flatnonzero(group == index)
+        people["is_test"][rng.choice(members, size=round(test_fraction * members.size), replace=False)] = True
+    return people, proportions, np.array([generations for _superpop, _mean, generations in GROUPS.values()])[group]
+
+
+def haplotype_path(
+    cm: np.ndarray, proportions: np.ndarray, generations: float, donor_columns: list[np.ndarray], rng: np.random.Generator,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """One haplotype's segments: first record, donor haplotype and ancestry (Li and Stephens within ancestry tracts)."""
+    length = (cm[-1] - cm[0]) / 100.0
+    switches = np.sort(rng.uniform(0.0, length, size=rng.poisson(generations * length))) if generations else np.zeros(0)
+    edges = np.concatenate([[0.0], switches, [length]])
+    starts, donors, ancestries = [], [], []
+    for left, right in pairwise(edges):
+        ancestry = int(rng.choice(len(SUPERPOPS), p=proportions))
+        columns = donor_columns[ancestry]
+        count = rng.poisson(4.0 * EFFECTIVE_POPULATION_SIZE / columns.size * (right - left))
+        for start in (left, *np.sort(rng.uniform(left, right, size=count))):
+            starts.append(start)
+            donors.append(int(columns[rng.integers(columns.size)]))
+            ancestries.append(ancestry)
+    first = np.searchsorted(cm - cm[0], 100.0 * np.array(starts), side="left")
+    first[0] = 0
+    return first, np.array(donors), np.array(ancestries)
+
+
+def main() -> None:
+    from cyvcf2 import VCF
+
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    for name in ("vcf", "ped", "repeats", "refseq", "out"):
+        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--chrom", required=True)
+    parser.add_argument("--size", type=int, required=True)
+    parser.add_argument("--test-fraction", type=float, default=1 / 6, help="share of each ancestry group held out")
+    parser.add_argument("--region", type=int, nargs=2, metavar=("FIRST", "LAST"), help="base pairs of the chromosome to use (all by default)")
+    parser.add_argument("--records", type=int, help="keep every SV and a uniform draw of the other records, this many in all")
+    parser.add_argument("--workers", type=int, default=8)
+    args = parser.parse_args()
+    args.out.mkdir(parents=True)
+
+    founders = read_founders(args.ped)
+    chosen = draw_donors(founders)
+    vcf = VCF(args.vcf)
+    donors = [sample for sample in vcf.samples if sample in chosen]
+    if len(donors) < len(chosen):
+        raise SystemExit(f"{len(chosen) - len(donors)} donors are not in the VCF")
+    first, last = args.region or (1, dict(zip(vcf.seqnames, vcf.seqlens))[args.chrom])
+    edges = np.linspace(first, last + 1, 4 * args.workers + 1).astype(np.int64)
+    regions = [(str(args.vcf), args.chrom, int(left), int(right) - 1, donors) for left, right in pairwise(edges)]
+    with ProcessPoolExecutor(args.workers) as pool:
+        parts = [part for part in pool.map(read_region, regions) if part["pos"].size]
+    records = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
+    span = records["pos"] - 1, np.maximum(records["end"], records["pos"] + records["ref_len"] - 1)
+    repeats = np.array([[int(row[2]), int(row[3])] for row in table_rows(args.repeats, args.chrom, 1)])
+    indel = np.where(overlaps(repeats[:, 0], repeats[:, 1], *span), 2, 1)
+    records["cls"] = np.where(records.pop("symbolic") | (np.abs(records["len_change"]) >= SV_LENGTH), 3, np.where(records["ref_len"] != records["alt_len"], indel, 0)).astype(np.int8)
+    records |= gene_annotations(args.refseq, args.chrom, *span)
+    if args.records is not None and args.records < records["cls"].size:
+        svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
+        kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=args.records - svs.size, replace=False)]))
+        records = {name: values[kept] for name, values in records.items()}
+    haplotypes = np.ascontiguousarray(records.pop("haplotypes").T)
+    np.savez(args.out / "variants.npz", **records)
+    print("records:", dict(zip(("SNV", "indel", "repeat", "SV"), np.bincount(records["cls"], minlength=4).tolist())), flush=True)
+
+    counts = np.array([list(founders.values()).count(superpop) for superpop, _mean, _generations in GROUPS.values()])
+    people, proportions, generations = draw_people(args.size, counts / counts.sum(), args.test_fraction, np.random.default_rng(SEED))
+    ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
+    donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
+    cm, count = records["cm"], records["cm"].size
+    rng = np.random.default_rng(SEED + int(args.chrom.removeprefix("chr")))
+    # In memory and written once: columns written to a memory map on a network disk are far slower than the mosaic.
+    codes = np.zeros((count, args.size), dtype=np.uint8)
+    realized = np.zeros((args.size, len(SUPERPOPS)), dtype=np.float32)
+    for start in range(0, args.size, BATCH):
+        rows = np.zeros((min(BATCH, args.size - start), count), dtype=np.uint8)
+        for row, person in zip(rows, range(start, args.size)):
+            for _haplotype in range(2):
+                begins, columns, ancestries = haplotype_path(cm, proportions[person], generations[person], donor_columns, rng)
+                for begin, stop, column in zip(begins, np.append(begins[1:], count), columns):
+                    row[begin:stop] += haplotypes[column, begin:stop]
+                np.add.at(realized[person], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
+        codes[:, start:start + BATCH] = rows.T * np.uint8(CODES_PER_DOSAGE)
+        print(f"people {min(start + BATCH, args.size)}/{args.size}", flush=True)
+    np.save(args.out / "observed_truth.npy", codes)
+    np.savez(args.out / "samples.npz", realized_proportions=realized / realized.sum(axis=1, keepdims=True), **people)
+
+
+if __name__ == "__main__":
+    main()
