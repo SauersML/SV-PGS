@@ -814,28 +814,6 @@ def core_bounds(array_module: Any, block: ResolvedBlock) -> tuple[float, float, 
     return lowest, residual_norm, delta
 
 
-def resolved_correction_error(array_module: Any, block: ResolvedBlock, correction: Any, shifted: Any, image_norms: Any) -> Any:
-    """Per column, a bound on ||Z_hat c - Z_L c*|| for c = core_hat^-1 s_hat and c* = core^-1 s, s = Z_L'u - v_L.
-
-    `correction` is c, `shifted` is s_hat = Z_hat'u - v_L and `image_norms` is ||u||. With E = Z_L - Z_hat =
-    S_S^-1 R_L (||E|| <= ||R_L||, S_S >= I), s_hat - s = -E'u and L'core^-1 L within kappa = delta / (1 - delta)
-    of I (core_bounds):
-        ||Z_hat c - Z_L c*|| <= ||R_L|| ||c|| + (||Z_hat|| + ||R_L||) ||c - c*||,
-        ||c - c*|| <= ||R_L|| ||u|| / lambda_min + kappa (||L^-1 s_hat|| + ||R_L|| ||u|| / sqrt(lambda_min)) / sqrt(lambda_min).
-    Infinite when delta is not below 1. All norms spectral.
-    """
-    lowest, residual_norm, delta = core_bounds(array_module, block)
-    if not delta < 1.0:
-        return array_module.full(image_norms.shape, np.inf)
-    kappa = delta / (1.0 - delta)
-    root = float(np.sqrt(lowest))
-    gram = block.duals.T @ block.duals
-    duals_norm = float(np.sqrt(max(float(array_module.linalg.eigvalsh(0.5 * (gram + gram.T))[-1]), 0.0)))
-    whitened = array_module.linalg.norm(array_module.linalg.solve(block.factor, shifted), axis=0)
-    offset = residual_norm * image_norms / lowest + kappa * (whitened + residual_norm * image_norms / root) / root
-    return residual_norm * array_module.linalg.norm(correction, axis=0) + (duals_norm + residual_norm) * offset
-
-
 def split_columns(array_module: Any, block: ResolvedBlock, shift: Any, duals: Any, residual: Any) -> tuple[Any, Any, Any]:
     """Columns sharing one model's split: their resolved block, their mean duals and their A-norm certificate.
 
@@ -1104,7 +1082,7 @@ class DualGaussian:
         """The exact mean at the sites, certified to ||mu_hat - mu||_A <= error_bound per model.
 
         `probe_residual_ratio` is the accuracy the refresh quantities need (the probes and the Z_L
-        columns solved to that share of their norm), from marginal_variances' certificate tolerance.
+        columns solved to that share of their norm).
         `indefinite_core` admits sites whose precision is a linear response's, symmetric and nonsingular but not
         positive definite (the mean-field route's R = diag(1/v - omega) + Xp'Xp / sigma^2, whose tilted members'
         variances may exceed 1 / omega): the solves stay exact and certified in |A|'s norm (``ResolvedBlock``), and
@@ -1287,8 +1265,7 @@ class DualGaussian:
                 resolved=resolved[model],
                 resolved_core=_host(core),
                 resolved_cross=model_cross,
-                # No probes (the mean-field route, which never reads the variance map): no trace estimates, which
-                # ``marginal_variances._prepare`` refuses to use.
+                # No probes, no trace estimates.
                 bulk_trace=float(array_module.sum(probes * solved)) / (self.probe_count * count) if self.probe_count else np.nan,
                 bulk_square_trace=float(array_module.sum(solved * solved)) / (self.probe_count * count) if self.probe_count else np.nan,
                 kernel_square_trace=float(array_module.sum(kernel * kernel)) / (self.probe_count * count) if self.probe_count else np.nan,
@@ -1311,73 +1288,6 @@ class DualGaussian:
             image += tile.matmat(bulk_variances[start:stop, None] * bulk_values[start:stop])
         self.count.note(columns, 0.0, "bulk-image")
         return values, bulk_values, resolved, column_models, state["models"].design_to_sample(image, column_models)
-
-    def information_solve(self, probes: Any, model: int, residual_tolerance: Any) -> tuple[Any, Any, Any]:
-        """The products the cavity certificate needs for variant-side probes v (p x k), at the last iterate's sites.
-
-        With u = Xt D_S v, t = Z_L'u and w = K_S^-1 u - Z_L core^-1 (t - v_L) (K_S = S_S, the bulk
-        operator), returns (Xt'w (p x k), t (|L| x k), bounds on ||w_hat - w|| / ||u|| (k,)). Each bound is
-        at most `residual_tolerance` (marginal_variances' information_solve_tolerance), whose
-        |a'(w_hat - w)| <= |a| ||w_hat - w|| is what the certificate needs. The bound adds, to the K_S
-        solve's exact residual, the resolved correction's error from the refresh's Z_hat and core_hat
-        (resolved_correction_error). A column that misses tightens its solve and Z_L by the measured
-        shortfall, as posterior_solve does. w is minus the dual posterior_solve forms for the shift v,
-        before D_S v_S is added. Two reads plus the CG passes.
-        """
-        array_module = self.array_module
-        source = self.source
-        state = self._state
-        models = state["models"]
-        values, _bulk_values, resolved, column_models, image = self._bulk_image(probes, model)
-        columns = int(values.shape[1])
-        image_norms = array_module.linalg.norm(image, axis=0)
-        # A column with no image is solved by the zero start, so its bound is 0 (never inf * 0).
-        tolerance = array_module.broadcast_to(array_module.asarray(residual_tolerance, dtype=array_module.float64), (columns,))
-        target = array_module.where(image_norms > 0.0, tolerance, 0.0) * image_norms
-        bound = target.copy()
-        spike_free = Deflation({}, {}, {}, self._resolved)
-        start = array_module.zeros_like(image)
-        # A column whose error did not fall across a round is at the accuracy float64 allows it: it stops, and its
-        # error, above the request, is returned for the caller to judge (posterior_solve's rule).
-        final = np.zeros(columns, dtype=bool)
-        previous, open_mask = None, None
-        while True:
-            result = certified_block_cg(source, models, image, start, column_models, bound, self.count, deflation=spike_free, label="information")
-            block = state["blocks"].get(model)
-            duals = result.solution
-            coupling = array_module.zeros((0, columns))
-            error = result.residual_norm
-            if block is not None:
-                coupling = block.duals.T @ image
-                shifted = coupling - values[resolved]
-                correction = _core_solve(array_module, block, shifted)
-                duals = duals - block.duals @ correction
-                error = error + resolved_correction_error(array_module, block, correction, shifted, image_norms)
-            error = _unbounded_where_nan(array_module, error)
-            if previous is not None:
-                final |= open_mask & _host(error >= previous)
-            # the certificate's bound scales with ||u||, so a column with no bulk image asks nothing of it
-            open_mask = _host((error > target) & (image_norms > 0.0)) & ~final
-            if not open_mask.any():
-                break
-            previous = error
-            finite = array_module.isfinite(error)
-            shortfall = array_module.where(finite, target / array_module.where(finite & (error > 0.0), error, 1.0), tolerance)
-            open_columns = array_module.asarray(np.flatnonzero(open_mask))
-            bound[open_columns] *= shortfall[open_columns]
-            if block is not None:
-                tightening = float(array_module.min(shortfall[open_columns]))
-                resolved_columns = array_module.full(int(block.design.shape[1]), model)
-                resolved_bound = tightening * array_module.linalg.norm(block.residual, axis=0)
-                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, deflation=spike_free, label="information-resolved")
-                state["blocks"][model] = resolved_block(array_module, block.design, block.precision, refined.solution, refined.residual, self.indefinite_core)
-            start = result.solution
-        left = models.sample_to_design(duals, column_models)
-        back_products = array_module.empty((self.source.variant_count, columns))
-        for start_row, stop_row, tile in self.source.blocks():
-            back_products[start_row:stop_row] = tile.rmatmat(left)
-        self.count.note(columns, 0.0, "information-products")
-        return back_products, coupling, error / array_module.maximum(image_norms, np.finfo(np.float64).tiny)
 
     def resolved_block(self, model: int) -> "ResolvedBlock | None":
         """The last iterate's resolved block of `model` (Xt_L, Z_hat, R_L, core_hat and its factor), or None."""
@@ -1469,11 +1379,6 @@ class DualGaussian:
         if resolved_values is not None:
             solution[resolved] = resolved_values
         return solution, certificate
-
-    def residual_sum_of_squares(self) -> np.ndarray:
-        """(M,): each model's training sum of (y - linear predictor)^2 at the current mean."""
-        residual = self.targets - self.linear_predictor
-        return _host(self.array_module.sum(self.training * residual * residual, axis=0))
 
     def draws_from_noise(self, *, prior_noise: Any, sample_noise: Any, resolved_noise: dict, draw_models: np.ndarray, error_bound: Any) -> tuple[Any, Any]:
         """Posterior draws for given noise: the bulk by Matheron on S_S, L from its marginal (split_draw_duals).
