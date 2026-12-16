@@ -1,10 +1,19 @@
-"""T'R^-1 T from the band's factor and products with R (``band_solve``) against dense algebra."""
+"""The curvature from T'R^-1 T (``band_solve``) against dense algebra, against differences of the evidence's gradient with
+the fixed point re-solved, and against the linear response of the dual solver's route, for both kinds of trait."""
+
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs.band_solve import BandFactor, inverse_form
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
+from tests.test_binary_streamed import _problem
+from tests.test_full_data_fit import _DRAWS, _two_trait_oracle
 
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
@@ -80,3 +89,97 @@ def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
     for bad in (np.nan, -1.0):
         with pytest.raises(np.linalg.LinAlgError):
             BandFactor(band, np.array([1.0, bad, 1.0]), np.full(3, 0.5))
+
+
+def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray:
+    (point,) = oracle([hyperparameters])
+    coefficients = hyperparameters.coefficients
+    correction = curvature_correction(prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-9 * coefficients.shape[0])
+    mapping = prior.coefficient_map
+    return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).hessian @ mapping
+
+
+def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
+    """The form is asked on the free coefficients first and once more, on all of them, when an edge is released."""
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    banded = oracle([0])
+    banded.solver_band = GramBand(statistics, 1 << 22)
+    (point,) = banded([starts[0]])
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
+    form, asked = correction._form, []
+    correction._form = lambda directions: asked.append(directions.shape[1]) or form(directions)
+    few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
+    np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
+    np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
+    assert asked == [2, prior.coefficient_map.shape[1]]
+
+
+def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
+    """At a fixed point the evidence's gradient is the fixed-cavity one, so B is minus its derivative with the fixed point, its
+    noise included, solved again at each moved prior. Both routes are held to the same differences (two steps,
+    Richardson's extrapolation), with the solves run to the ELBO's rounding."""
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    start = starts[0]
+    dual, banded = oracle([0]), oracle([0])
+    banded.solver_band = GramBand(statistics, 1 << 22)
+    for route in (dual, banded):
+        route.draw_count = 2**60
+    directions = np.linalg.qr(np.random.default_rng(3).standard_normal((prior.coefficient_size, 3)))[0]
+    curvatures = {name: directions.T @ _curvature(route, start, prior) @ directions for name, route in (("dual", dual), ("band", banded))}
+    (held,) = dual([start])
+
+    def gradient(coefficients: np.ndarray) -> np.ndarray:
+        held.restore()
+        (point,) = dual([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
+        assert point is not None, dual.refusals
+        return directions.T @ (prior.coefficient_map.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient)
+
+    def difference(step: float) -> np.ndarray:
+        return np.column_stack([
+            (gradient(start.coefficients - step * direction) - gradient(start.coefficients + step * direction)) / (2.0 * step) for direction in directions.T
+        ])
+
+    coarse, fine = difference(2e-2), difference(1e-2)
+    numeric = fine + (fine - coarse) / 3.0
+    size = np.linalg.norm(numeric)
+    errors = {name: float(np.linalg.norm(value - numeric) / size) for name, value in curvatures.items()}
+    print("B against differences:", errors, "| steps differ by", float(np.linalg.norm(fine - coarse) / size),
+          "| asymmetry", float(np.linalg.norm(numeric - numeric.T) / size), "| routes differ by", float(np.linalg.norm(curvatures["dual"] - curvatures["band"]) / size))
+    assert max(errors.values()) <= 2e-3, errors
+
+
+@pytest.mark.parametrize("released", [False, True])
+def test_a_quantitative_model_s_curvature_is_the_dual_route_s(tmp_path: Path, released: bool) -> None:
+    """On every coefficient, at a fixed point solved to rounding: the two formulas are equal only where it is exact. ``released``:
+    at a density no infinite weight allows, as after a weight's release."""
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    if released:
+        move = np.random.default_rng(4).standard_normal(prior.coefficient_size)
+        starts[0] = replace(starts[0], coefficients=starts[0].coefficients + move / np.linalg.norm(move), log_smoothing=np.zeros_like(starts[0].log_smoothing))
+    dual, banded = oracle([0]), oracle([0])
+    banded.solver_band = GramBand(statistics, 1 << 22)
+    dual.draw_count = banded.draw_count = 2**60
+    expected = _curvature(dual, starts[0], prior)
+    np.testing.assert_allclose(_curvature(banded, starts[0], prior), expected, atol=1e-6 * np.linalg.norm(expected))
+
+
+def test_a_factor_the_host_cannot_hold_leaves_the_curvature_to_the_dual_solver(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    band, dual, refused = GramBand(statistics, 1 << 22), oracle([0]), oracle([0])
+    refused._broker = SimpleNamespace(reclaimable=lambda _pool: BandFactor.nbytes(band) - 1)
+    refused.factor_band(band)
+    assert refused.solver_band is None and "the dual solver answers the curvature" in capsys.readouterr().err
+    refused._broker = dual._broker
+    np.testing.assert_array_equal(_curvature(refused, starts[0], prior), _curvature(dual, starts[0], prior))
+
+
+def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
+    curvatures = []
+    for name in ("dual", "banded"):
+        (tmp_path / name).mkdir()
+        _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        if name == "banded":
+            oracle.solver_band = GramBand(statistics, 1 << 22)
+        curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))
+    np.testing.assert_allclose(curvatures[1], curvatures[0], atol=1e-6 * np.linalg.norm(curvatures[0]))
