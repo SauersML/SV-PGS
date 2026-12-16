@@ -8,6 +8,7 @@ import sys
 import textwrap
 import warnings
 
+import numba
 import numpy as np
 import pytest
 from scipy import integrate
@@ -16,14 +17,15 @@ from scipy.stats import multivariate_normal, norm
 
 from sv_pgs.phenotype_measurement import (
     EVIDENCE_TOLERANCE,
-    LatticeTooLarge,
     LevelGrid,
-    PieceTooLarge,
+    LevelPosterior,
     OccasionModelFit,
     Occasions,
+    PastMemoryBudget,
     _Model,
     _density_prior,
-    _log_modulus_bound,
+    _log_moduli,
+    _noise_tables,
     box_cox,
     bracketed_maximum,
     level_posterior,
@@ -38,9 +40,19 @@ WORKING_BYTES = 1 << 28
 _ABSENT = -2.0 * np.log(1.0 / np.finfo(np.float64).eps)
 
 
+# The tables follow log f to half of double precision times this, or its rounding: below what second differences see.
+_DIFFERENCED_TOLERANCE = 1e-6
+
+
 def _as_recorded(person_index: np.ndarray, values: np.ndarray, design: np.ndarray) -> Occasions:
     """Occasions whose readings are their recorded values."""
     return Occasions(person_index=person_index, values=values, design=design, recorded=values, slopes=np.ones_like(values))
+
+
+def _posterior(residuals: np.ndarray, *arguments, working_bytes: int = WORKING_BYTES) -> LevelPosterior:
+    """``level_posterior`` for people with equally many occasions, a row each."""
+    persons, occasions = residuals.shape
+    return level_posterior(residuals.ravel(), occasions * np.arange(persons + 1), *arguments, working_bytes)
 
 
 def _lattice(floor_variance: float, top_variance: float, count: int, occasions: int) -> ScaleMixturePrior:
@@ -114,13 +126,52 @@ def test_the_certified_quadrature_matches_brute_force(residuals):
     variances = np.exp(prior.log_variance_grid)
     level_variance, tolerance = 4.0, person_tolerance(50_000)
     residual_array = np.array([residuals])
-    posterior = level_posterior(residual_array, level_variance, np.log(masses), variances, tolerance, None, True, WORKING_BYTES)
+    posterior = _posterior(residual_array, level_variance, np.log(masses), variances, tolerance, None, True)
     log_likelihood, mean, second, brute_error = _brute(residual_array[0], level_variance, masses, variances)
     first_error, second_error, _variance_error = _moment_errors(tolerance, mean, second)
     # The certificate bounds L's relative error by the tolerance; the brute force adds its own error estimate.
     assert abs(posterior.log_likelihood[0] - log_likelihood) <= -np.log1p(-tolerance) + brute_error[0]
     assert abs(posterior.level_mean[0] - mean) <= first_error + brute_error[1]
     assert abs(posterior.level_second_moment[0] - second) <= second_error + brute_error[2]
+
+
+def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers():
+    # People with one to six occasions, some gross, against sums over every component on one fine grid in T.
+    generator = np.random.default_rng(8)
+    first = np.concatenate([[0], np.cumsum(generator.integers(1, 7, 50))])
+    residuals = generator.normal(0.0, 2.0, 50)[np.repeat(np.arange(50), np.diff(first))] + generator.standard_t(2, first[-1])
+    prior = _lattice(1.0 / 12.0, 5000.0, 40, 2)
+    hyperparameters = _density(prior, {_node(prior, 1.0): 0.9, _node(prior, 1.0 / 12.0): 0.05, _node(prior, 2500.0): 0.05})
+    log_masses, variances = class_log_density(prior, hyperparameters.coefficients)[0], np.exp(prior.log_variance_grid)
+    arguments = (residuals, first, 4.0, log_masses, variances, 1e-9, None, True, WORKING_BYTES)
+    posterior = level_posterior(*arguments)
+
+    levels = np.linspace(-20.0, 20.0, 4001)  # steps of 0.01, a twenty-ninth of the narrowest component's width
+    counts, missing = np.zeros(prior.grid_size), np.zeros((prior.grid_size, prior.grid_size))
+    for person in range(50):
+        own = slice(first[person], first[person + 1])
+        joint = np.exp(log_masses) * norm.pdf(residuals[own][:, None, None] - levels[:, None], scale=np.sqrt(variances))
+        occasions = joint.sum(axis=2)
+        weights = norm.pdf(levels, scale=2.0) * np.prod(occasions, axis=0)
+        assert posterior.log_likelihood[person] == pytest.approx(np.log(weights.sum() * 0.01), abs=1e-8)
+        weights /= weights.sum()
+        shares = joint / occasions[..., None]
+        np.testing.assert_allclose(posterior.occasion_precision[own], (shares @ (1.0 / variances)) @ weights, rtol=1e-8)
+        np.testing.assert_allclose(posterior.occasion_shift[own], (shares @ (1.0 / variances)) @ (weights * levels), rtol=1e-8, atol=1e-8)
+        sums = shares.sum(axis=0)
+        counts += weights @ sums
+        missing += np.diag(weights @ sums) - np.einsum("n,jnk,jnl->kl", weights, shares, shares) + (sums.T * weights) @ sums - np.outer(weights @ sums, weights @ sums)
+    np.testing.assert_allclose(posterior.counts, counts, rtol=0.0, atol=1e-7)
+    np.testing.assert_allclose(posterior.missing_information, missing, rtol=0.0, atol=1e-6)
+
+    workers = numba.get_num_threads()
+    numba.set_num_threads(1)
+    try:
+        alone = level_posterior(*arguments)
+    finally:
+        numba.set_num_threads(workers)
+    for name in ("log_likelihood", "level_mean", "counts", "occasion_precision", "missing_information", "split_information"):
+        np.testing.assert_array_equal(getattr(alone, name), getattr(posterior, name))
 
 
 @pytest.mark.parametrize("residuals", [[0.7], [1.3, 48.0], [3.0, 3.0], [0.4, -1.1, 2.0, 3.0, 3.0, 55.0]])
@@ -132,10 +183,9 @@ def test_the_modulus_bound_covers_the_mass_weighted_modulus(residuals):
     level_variance, residual_array = 4.0, np.array([residuals])
     for step, half_width in ((0.05, 0.3), (0.4, 0.05), (1.0, 1.0)):
         # Nodes over part of the line only, so the two tail bounds carry the rest.
-        levels = np.arange(-3.0, 6.0 + step, step)[None, :]
-        valid = np.ones_like(levels, dtype=bool)
-        bound = _log_modulus_bound(residual_array, levels, valid, np.array([step]), level_variance, np.log(masses), variances,
-                                   np.array([half_width]))[0]
+        tables = _noise_tables(np.log(masses), variances, 100.0, np.array([0.0, half_width]), 1e-12, False, WORKING_BYTES)
+        bound = np.empty(3)
+        _log_moduli(residual_array[0], -3.0, step, int(np.ceil(9.0 / step)) + 1, level_variance, 1, tables, np.empty(3), bound)
         widened = masses * np.exp(0.5 * half_width**2 / variances)
 
         def integrand(level: float, power: int) -> float:
@@ -197,7 +247,7 @@ def test_the_likelihood_is_a_density_over_the_reading_at_the_log_transform():
     level_variance, centre, tolerance = 0.25, float(np.log(80.0)), person_tolerance(1)
 
     def density(log_reading: float) -> float:
-        posterior = level_posterior(np.array([[log_reading - centre]]), level_variance, np.log(masses), variances, tolerance, None, False, WORKING_BYTES)
+        posterior = _posterior(np.array([[log_reading - centre]]), level_variance, np.log(masses), variances, tolerance, None, False)
         return float(np.exp(posterior.log_likelihood[0]))  # the density of log y; its Jacobian dy = y d(log y) cancels
 
     total, error = integrate.quad(density, -np.inf, np.inf)
@@ -210,21 +260,21 @@ def test_louis_information_is_the_curvature_of_the_exact_log_likelihood():
     prior = _lattice(0.05, 400.0, 12, 90)
     base = _density(prior, {node: 1.0 / prior.grid_size for node in range(prior.grid_size)}).coefficients
     variances = np.exp(prior.log_variance_grid)
-    tolerance = person_tolerance(30)
+    tolerance = _DIFFERENCED_TOLERANCE
     mapping = prior.coefficient_map[: prior.grid_size]
 
     def log_likelihood(coefficients: np.ndarray) -> float:
         log_masses = class_log_density(prior, coefficients)[0]
-        return float(level_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, False, WORKING_BYTES).log_likelihood.sum())
+        return float(_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, False).log_likelihood.sum())
 
     log_masses = class_log_density(prior, base)[0]
     # Half the admissible steps stay certified at the nearby densities of the differences, so every likelihood
     # below is one trapezoid rule on the same centred nodes, a finite mixture, for which Louis' identity is exact.
-    first = level_posterior(residuals, 4.0, log_masses, variances, tolerance, None, False, WORKING_BYTES)
+    first = _posterior(residuals, 4.0, log_masses, variances, tolerance, None, False)
     grid = first.grid
     # Twice the reaches, so no perturbed density grows a grid either.
     fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
-    posterior = level_posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, True, WORKING_BYTES)
+    posterior = _posterior(residuals, 4.0, log_masses, variances, tolerance, fixed, True)
     masses = np.exp(log_masses)
     louis = mapping.T @ (posterior.counts.sum() * (np.diag(masses) - np.outer(masses, masses)) - posterior.missing_information) @ mapping
 
@@ -259,15 +309,15 @@ def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
     hyperparameters = _density(prior, {_node(prior, 1.0): 0.8, _node(prior, 4.0): 0.15, _node(prior, 100.0): 0.05})
     log_masses = class_log_density(prior, hyperparameters.coefficients)[0]
     variances = np.exp(prior.log_variance_grid)
-    tolerance, level_variance = person_tolerance(40), 4.0
-    first = level_posterior(residuals, level_variance, log_masses, variances, tolerance, None, True, WORKING_BYTES)
+    tolerance, level_variance = _DIFFERENCED_TOLERANCE, 4.0
+    first = _posterior(residuals, level_variance, log_masses, variances, tolerance, None, True)
     grid = first.grid
     fixed = LevelGrid(0.5 * first.admissible_step, first.level_mean, 2.0 * grid.lower_reach, 2.0 * grid.upper_reach, grid.half_width)
-    posterior = level_posterior(residuals, level_variance, log_masses, variances, tolerance, fixed, True, WORKING_BYTES)
+    posterior = _posterior(residuals, level_variance, log_masses, variances, tolerance, fixed, True)
 
     def log_likelihood(shift: np.ndarray) -> float:
-        return float(level_posterior(residuals, level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1]), tolerance, fixed,
-                                     False, WORKING_BYTES).log_likelihood.sum())
+        return float(_posterior(residuals, level_variance * np.exp(shift[0]), log_masses, variances * np.exp(shift[1]), tolerance, fixed,
+                                False).log_likelihood.sum())
 
     def central(step: float) -> np.ndarray:
         hessian = np.empty((2, 2))
@@ -302,21 +352,23 @@ def test_the_split_certificate_needs_a_positive_definite_margin_above_rounding()
 def test_a_lattice_past_the_memory_budget_raises_instead_of_allocating():
     person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
     # Four kibibytes cannot hold the noise lattice's matrices, however few its nodes.
-    with pytest.raises(LatticeTooLarge):
+    with pytest.raises(PastMemoryBudget):
         fit_at_exponent(_as_recorded(person_index, values, design), 1.0, 1 << 12)
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="RLIMIT_AS caps the address space on Linux")
 def test_the_profile_fit_stays_within_its_memory_budget():
     # The Box-Cox profile fit in a process whose address space is capped at what it maps after its imports plus
-    # three working budgets. The E-step's pieces and the lattice's matrices each stay within one budget, and the
-    # third covers the rest at this size. So an allocation past the plan fails the test as a MemoryError. The
+    # three working budgets. The tables and the lattice's matrices each stay within one budget, and the third covers
+    # the rest at this size; the kernels are compiled first, in a small fit. So an allocation past the plan fails the test as a MemoryError. The
     # data are the MCV-like occasions whose profile once reached an exponent needing a 19.5 GiB lattice.
     script = textwrap.dedent("""
         import resource
         import numpy as np
         from sv_pgs.phenotype_measurement import Occasions, fit_occasion_model
         budget = 1 << 27
+        small = np.repeat(np.arange(20.0), 2) + np.tile([1.0, 1.5], 20)
+        fit_occasion_model(Occasions(np.repeat(np.arange(20), 2), small, np.ones((40, 1)), small, np.ones(40)), budget)
         with open("/proc/self/status") as status:
             mapped = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
         resource.setrlimit(resource.RLIMIT_AS, (mapped + 3 * budget, mapped + 3 * budget))
@@ -330,7 +382,7 @@ def test_the_profile_fit_stays_within_its_memory_budget():
         fit = fit_occasion_model(Occasions(person_index=person_index, values=values, design=design, recorded=values, slopes=np.ones_like(values)), budget)
         print(fit.exponent, fit.prior.grid_size)
     """)
-    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
+    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS", "NUMBA_NUM_THREADS")}
     result = subprocess.run([sys.executable, "-c", script], env={**os.environ, **threads}, capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr[-4000:]
 
@@ -343,26 +395,8 @@ def test_a_certified_rule_past_the_memory_budget_raises_before_allocating():
     hyperparameters = _density(prior, {0: 0.5, prior.grid_size - 1: 0.5})
     log_masses = class_log_density(prior, hyperparameters.coefficients)[0]
     variances = np.exp(prior.log_variance_grid)
-    script = textwrap.dedent(f"""
-        import resource
-        import numpy as np
-        from sv_pgs.phenotype_measurement import PieceTooLarge, level_posterior
-        budget = 1 << 24
-        with open("/proc/self/status") as status:
-            mapped = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
-        resource.setrlimit(resource.RLIMIT_AS, (mapped + 3 * budget, mapped + 3 * budget))
-        try:
-            level_posterior(np.array([[0.0]]), 1e10, np.array({log_masses.tolist()}), np.array({variances.tolist()}), 1e-6, None, False, budget)
-        except PieceTooLarge:
-            print("raised")
-    """)
-    if not sys.platform.startswith("linux"):
-        with pytest.raises(PieceTooLarge):
-            level_posterior(np.array([[0.0]]), 1e10, log_masses, variances, 1e-6, None, False, 1 << 24)
-        return
-    threads = {name: "1" for name in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")}
-    result = subprocess.run([sys.executable, "-c", script], env={**os.environ, **threads}, capture_output=True, text=True, check=False)
-    assert result.returncode == 0 and result.stdout.strip() == "raised", result.stderr[-4000:]
+    with pytest.raises(PastMemoryBudget):
+        _posterior(np.array([[0.0]]), 1e10, log_masses, variances, 1e-6, None, False, working_bytes=1 << 24)
 
 
 def test_the_fit_needs_repeated_occasions():
@@ -470,7 +504,7 @@ def test_readings_a_rounding_apart_are_one_reading_for_the_recording_resolution(
     # A same-day mean and a unit conversion write 0.15 and 167.64 a rounding away from the recorded values; those gaps
     # (3e-17, 3e-14) are not a recording resolution, which would put the lattice's floor near a variance of 1e-30.
     values = np.array([0.15, (0.1 + 0.2) / 2, 0.2, 0.25, 66 * 2.54, 167.64, 170.0])
-    occasions = _as_recorded(np.arange(values.size) % 3, values, np.ones((values.size, 1)))
+    occasions = _as_recorded(np.arange(values.size) // 3, values, np.ones((values.size, 1)))
     assert occasions.resolution == pytest.approx(0.05)
     # Readings that differ only by rounding have no resolution to show.
     with pytest.raises(ValueError, match="two distinct values"):
