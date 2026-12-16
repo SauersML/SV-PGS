@@ -5430,7 +5430,8 @@ def partial_r2_tables(
     ``seed``, so resample r weights the same families in every trait, and the meta-analysis reads the traits'
     covariance from them (traits observed on overlapping people, or genetically correlated, are not independent), as the
     test of a difference between ancestry groups reads the groups'. A cell's counts are those of the folds its partial
-    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, so the two tables never differ by a dropped fold."""
+    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, and none where those folds are too few people to show
+    a value: the whole cell's count less accuracy.tsv's would be the dropped folds', which can be 1 to 20."""
     # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
     # the families), each in its fold's stratum.
     span = int(families.max(initial=0)) + 1
@@ -5459,11 +5460,15 @@ def partial_r2_tables(
             if (cell, level) in hidden:
                 read.append((cell, level, _hidden_counts(held.count, trait.binary, hidden[(cell, level)]), []))
                 continue
-            selected = _scored_folds(held, trait.targets, trait.binary) if _shown(held.count, cases) else []
+            if not _shown(held.count, cases):
+                read.append((cell, level, (reportable_count(held.count), _cases_text(held.count, cases)), []))
+                continue
+            selected = _scored_folds(held, trait.targets, trait.binary)
             used, used_cases = _evaluated_counts(selected, trait.targets, trait.binary)
-            shown = bool(selected) and _shown(used, used_cases)
-            counts = (reportable_count(used), _cases_text(used, used_cases)) if shown else (reportable_count(held.count), _cases_text(held.count, cases))
-            read.append((cell, level, counts, selected if shown else []))
+            if _shown(used, used_cases):
+                read.append((cell, level, (str(used), _cases_text(used, used_cases)), selected))
+            else:
+                read.append((cell, level, _hidden_counts(held.count, trait.binary), []))
         methods = []
         for method, values in trait.scores.items():
             if all(np.all(np.isfinite(values[rows])) for _cell, _level, _counts, selected in read for rows in selected):

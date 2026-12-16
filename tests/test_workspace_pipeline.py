@@ -3090,6 +3090,32 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
         workspace_pipeline.partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
 
 
+def test_a_group_with_too_few_cases_on_its_read_folds_shows_no_count_beside_the_accuracy_table(tmp_path: Path) -> None:
+    # (group, fold): people and cases. The mid and sas people of fold 2 have one case, so no metric reads that fold for them.
+    sizes = {("eur", 0): (400, 100), ("eur", 1): (300, 100), ("eur", 2): (300, 100), ("mid", 0): (60, 10), ("mid", 1): (60, 10), ("mid", 2): (8, 1),
+             ("sas", 0): (100, 30), ("sas", 1): (100, 30), ("sas", 2): (15, 1)}
+    ancestry = np.concatenate([[group] * people for (group, _fold), (people, _cases) in sizes.items()])
+    folds = np.concatenate([[fold] * people for (_group, fold), (people, _cases) in sizes.items()]).astype(np.int64)
+    targets = np.concatenate([np.arange(people) < cases for people, cases in sizes.values()]).astype(np.float64)
+    # accuracy.tsv's counts of the mid group: 120 people, 20 of them cases, beside its 128 people.
+    mid = workspace_pipeline._HeldOutCell(tuple(np.flatnonzero((ancestry == "mid") & (folds == fold)) for fold in range(3)))
+    assert workspace_pipeline._evaluated_counts(workspace_pipeline._scored_folds(mid, targets, True), targets, True) == (120, 20) and mid.count == 128
+    generator = np.random.default_rng(23)
+    covariates = np.column_stack([np.ones(targets.shape[0]), generator.normal(size=targets.shape[0])])
+    scores = {arm: targets + generator.normal(size=targets.shape[0]) for arm in ARMS}
+    trait = workspace_pipeline.HeldOutTrait("t2d", True, targets, covariates, scores, (0, 1, 2))
+    tables, _incomplete = workspace_pipeline.partial_r2_tables([trait], np.arange(targets.shape[0]), folds, ancestry.tolist(), 7, 20, 1 << 26)
+    for name in ("partial_r2.tsv", "paired_differences.tsv"):
+        header, *lines = tables[name]
+        rows = {row["level"]: row for row in (dict(zip(header, line)) for line in lines)}
+        assert {level: (row["n"], row["cases"]) for level, row in rows.items()} == {
+            "all": ("1343", "382"), "eur": ("1000", "300"), "mid": ("suppressed", "suppressed"), "sas": ("200", "60"),
+        }
+        with (tmp_path / name).open("w", newline="") as handle:
+            csv.writer(handle, delimiter="\t").writerows(tables[name])
+        check_exportable(tmp_path / name)
+
+
 def _small_cell_tables(with_sv_noise: float, seed: int, resamples: int) -> tuple[dict[str, dict[str, object]], np.ndarray, np.ndarray]:
     """partial_r2_tables on one fold of 43 people in 40 families (three pairs) with 21 covariates, the report's smallest
     shown ancestry group, whose with_sv score is the target plus ``with_sv_noise`` noise: the all cell's partial r^2 rows
