@@ -609,7 +609,7 @@ def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) 
 
 
 def finite_response(gram: np.ndarray, noise: float, mean: np.ndarray, variance: np.ndarray, shift: np.ndarray) -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-    """svpgs-math's form of what the bound leaves out, which stays finite where a solution splits:
+    """A form of what the bound leaves out, which stays finite where a solution splits:
     min over l > 0 of 1/2 [sum (l - 1 - log l) - log|I + T O|], O = G / noise off the diagonal, T = diag(w + b / l), with w
     the variance within a tilted law's nodes and b = v - w that between their means. At l = 1 it is the linear response. Where
     it is stationary, l = 1 + b (D - 1) / (l T) with D = diag (I + T O)^-1. Returns the value, D, T and l. The moments and the
