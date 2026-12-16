@@ -640,8 +640,9 @@ def test_solves_sharing_z_l_refine_it_only_where_it_limits_the_certificate() -> 
 
 
 def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None:
-    # Correlated columns and flat sites, the factor solved to 1e-2 and an answer asked to 1e-5. The error Z_L leaves in the
-    # resolved rows is Z_L's: charged to the solve's own residual, it left Z_L as it was and every column 500 times off.
+    # Correlated columns and flat sites, Z_L solved with an answer asked to 1e-2 and then read by one asked to 1e-5. The error
+    # Z_L leaves in the resolved rows is Z_L's: charged to the solve's own residual, it left Z_L as it was and every column
+    # 500 times off.
     rng = np.random.default_rng(1)
     sample_count, variant_count = 400, 1200
     raw = np.zeros((sample_count, variant_count))
@@ -662,6 +663,7 @@ def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None
         offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams(bounds, False), probe_count=0, seed=1,
     )
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=1e-2, indefinite_core=True)
+    assert np.all(gaussian.posterior_solve(right[:, :1], 0, 1e-2 * scale[:1])[1] <= 1e-2 * scale[:1])
     solved, certificate = gaussian.posterior_solve(right, 0, 1e-5 * scale)
     assert np.all(certificate <= 1e-5 * scale)
     error = solved - exact
@@ -936,6 +938,8 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
     np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
+    with pytest.raises(MemoryError):  # every site must go, and there is room for three
+        gaussian.iterate(site_precision=-precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS), indefinite_core=True)
     right = rng.standard_normal((variant_count, 2))
     posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
     solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-6))
@@ -1088,15 +1092,16 @@ def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_ite
     before = gaussian.count.passes
     solved, certificate = gaussian.posterior_solve(right, model, 1e4 * bound)
     labels = [label for label, _columns, _error in gaussian.count.records[before:]]
-    assert len(labels) > 2 and labels == ["bulk-image", *(f"posterior:{step}" for step in range(len(labels) - 2)), "posterior:exact"]
+    assert len(labels) > 2 and labels == ["resolved-design", *(f"posterior:{step}" for step in range(len(labels) - 2)), "posterior:exact"]
     error = solved - exact
     assert np.all(np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error)) <= certificate * (1.0 + np.sqrt(EPS)))
 
 
-def test_an_iterate_with_no_shift_solves_for_the_factor_alone() -> None:
-    """No ``site_shift`` (the mean-field route): over a cold iterate and a warm one at nearby sites, ``posterior_solve``
-    meets its certificate against the dense inverse; only the resolved sites' columns are solved, none where no site is
-    resolved; and the mean and its pieces are unset rather than left at an older iterate's."""
+def test_an_iterate_with_no_shift_leaves_the_factor_to_the_first_solve() -> None:
+    """No ``site_shift`` (the mean-field route): ``iterate`` reads nothing. A model's first ``posterior_solve`` solves its
+    resolved sites' columns with its own, one read to form them all, one per CG iteration and one for every exact residual
+    and the answer; the next solve reads only its own columns. Each meets its certificate against the dense inverse, and the
+    mean and its pieces are unset rather than left at an older iterate's."""
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(57)
     right = np.random.default_rng(58).standard_normal((genotypes.shape[1], 5))
     gaussian = dual_solve.DualGaussian(
@@ -1107,13 +1112,19 @@ def test_an_iterate_with_no_shift_solves_for_the_factor_alone() -> None:
     for sites in (precision, precision * (1.0 + 1e-3), np.full(precision.shape, 1e3 * float(np.max(gaussian.unit_squares / noise)))):
         reads = gaussian.count.passes
         gaussian.iterate(site_precision=sites, noise_variance=noise, probe_residual_ratio=np.sqrt(EPS), indefinite_core=True)
-        assert (gaussian.count.passes == reads) == (gaussian.resolved_count == 0)
+        assert gaussian.count.passes == reads
         for model in range(MODEL_COUNT):
             posterior_precision = _dense_gaussian(genotypes, covariates, training, noise, sites, shift, response, offsets, model)[0]
-            solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
-            error = solved - np.linalg.solve(posterior_precision, right)
-            assert np.all(certificate <= 1e-6)
-            assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= 1e-6 * (1.0 + 1e-3))
+            for width in (gaussian._resolved[model].size, 0):
+                before = len(gaussian.count.records)
+                solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
+                records = gaussian.count.records[before:]
+                assert records[0][:2] == ("resolved-design", width + right.shape[1])
+                assert records[-1][:2] == ("posterior:exact", width + right.shape[1])
+                assert all(label.startswith("posterior:") for label, _columns, _error in records[1:])
+                error = solved - np.linalg.solve(posterior_precision, right)
+                assert np.all(certificate <= 1e-6)
+                assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= 1e-6 * (1.0 + 1e-3))
     assert gaussian.resolved_count == 0
     assert gaussian.mean is None and gaussian.genetic_image is None and gaussian.alpha is None
     assert gaussian.linear_predictor is None and gaussian.bulk_solves == []

@@ -1054,17 +1054,16 @@ class DualGaussian:
         the Gaussian-only quantities (variances, draws) refuse.
 
         With no ``site_shift`` (the mean-field route, ``full_data_fit._FullDataMeanField._iterate``, which answers by its
-        own q) there is no mean to solve: only the factor ``posterior_solve`` reads is formed (the bulk model, its
-        variances and the resolved blocks), which reads the store only where some site is resolved. The mean, its image,
-        the covariates' coefficients, the linear predictor and the refresh's ``BulkSolve`` per model are then unset, so
-        nothing reads a mean of other sites.
+        own q) there is no mean to solve, and nothing is read: a model's first ``posterior_solve`` at these sites solves
+        its Z_L with its own columns, so sites no response asks about cost no read. The mean, its image, the covariates'
+        coefficients, the linear predictor and the refresh's ``BulkSolve`` per model are then unset, so nothing reads a
+        mean of other sites. MemoryError where the ledger cannot hold the sites that must be eliminated.
         """
         self.indefinite_core = bool(indefinite_core)
         array_module = self.array_module
         source = self.source
         precision = array_module.asarray(site_precision, dtype=array_module.float64)
-        mean_count = 0 if site_shift is None else self.model_count
-        shift = array_module.zeros_like(precision) if site_shift is None else array_module.asarray(site_shift, dtype=array_module.float64)
+        solved_columns = 0 if site_shift is None else self.model_count + int(self.probes.shape[1])
         self.noise_variance = np.asarray(noise_variance, dtype=np.float64).copy()
         positive = precision > 0.0
         variances = array_module.where(positive, 1.0 / array_module.where(positive, precision, 1.0), 0.0)
@@ -1076,31 +1075,41 @@ class DualGaussian:
         pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
         room = source.variant_count * self.model_count
         if broker is not None and pool in broker.capacities:
-            room = max(broker.reclaimable(pool) // column_bytes - mean_count - int(self.probes.shape[1]) - sum(sites.size for sites in nonpositive), 0)
+            room = broker.reclaimable(pool) // column_bytes - solved_columns - sum(sites.size for sites in nonpositive)
+            if room < 0 and not solved_columns:
+                raise MemoryError(f"{sum(sites.size for sites in nonpositive)} sites must be eliminated, {-room} more than {pool} can hold columns for")
+            room = max(room, 0)
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
             # The model's columns of this solve, or the one column of a later solve where this one has none.
-            columns = max(nonpositive[model].size + int(mean_count > 0) + self.probe_count, 1)
+            columns = max(nonpositive[model].size + solved_columns // self.model_count, 1)
             chosen = resolved_spikes(candidate, columns, room, int(self.training_counts[model]), array_module)
             room -= chosen.size
             resolved[model] = np.union1d(nonpositive[model], chosen).astype(np.int64)
         bulk_variances = variances.copy()
         for model, indices in resolved.items():
             bulk_variances[array_module.asarray(indices), model] = 0.0
-        bulk_mean = bulk_variances * shift
         models = self._models(self.noise_variance, bulk_variances)
+        if site_shift is None:
+            self._resolved = resolved
+            self._state = {"blocks": {}, "models": models, "bulk_variances": bulk_variances, "precision": precision}
+            self._duals = self.mean = self.genetic_image = self.alpha = self.linear_predictor = None
+            self.bulk_solves = []
+            return DualCertificate(np.zeros(0), np.zeros(0), 0, 0)
+        shift = array_module.asarray(site_shift, dtype=array_module.float64)
+        bulk_mean = bulk_variances * shift
         resolved_sites = ResolvedSites(
             {model: indices for model, indices in resolved.items() if indices.size},
             {model: precision[array_module.asarray(indices), model] for model, indices in resolved.items() if indices.size},
             {model: shift[array_module.asarray(indices), model] for model, indices in resolved.items() if indices.size},
         )
-        designs, prior_image = resolved_design(source, models, resolved_sites, bulk_mean[:, :mean_count], self.count)
-        right = mean_right_hand_side(models, self.targets - self.offsets, prior_image) if mean_count else prior_image
+        designs, prior_image = resolved_design(source, models, resolved_sites, bulk_mean, self.count)
+        right = mean_right_hand_side(models, self.targets - self.offsets, prior_image)
         order = sorted(designs)
         blocks = [right] + [designs[model] for model in order] + [self.probes]
         column_models = np.concatenate(
-            [np.arange(mean_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
+            [np.arange(self.model_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
         )
         if broker is not None and array_module is np:
             # The solve's sample-side arrays on the host (``_DUAL_LIVE_COLUMN_ARRAYS``, n x columns float64 each), charged
@@ -1108,13 +1117,13 @@ class DualGaussian:
             # allocator meters them).
             self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's sample-side arrays")
         stacked = array_module.concatenate(blocks, axis=1)
-        widths = [mean_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
+        widths = [self.model_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
         offsets = np.concatenate([[0], np.cumsum(widths)])
-        target = array_module.asarray(error_bound if mean_count else np.zeros(0), dtype=array_module.float64)
+        target = array_module.asarray(error_bound, dtype=array_module.float64)
         column_norms = array_module.linalg.norm(stacked, axis=0)
         bound = probe_residual_ratio * column_norms
-        bound[:mean_count] = target
-        for position, model in enumerate(order if mean_count else []):
+        bound[: self.model_count] = target
+        for position, model in enumerate(order):
             relative = min(probe_residual_ratio, float(target[model]) / max(float(column_norms[model]), np.finfo(np.float64).tiny))
             bound[offsets[position + 1] : offsets[position + 2]] = relative * column_norms[offsets[position + 1] : offsets[position + 2]]
         start = array_module.zeros_like(stacked)
@@ -1132,10 +1141,6 @@ class DualGaussian:
             "order": order, "blocks": blocks, "resolved_mean": {}, "models": models, "bulk_mean": bulk_mean,
             "bulk_variances": bulk_variances, "precision": precision,
         }
-        if not mean_count:
-            self.mean = self.genetic_image = self.alpha = self.linear_predictor = None
-            self.bulk_solves = []
-            return DualCertificate(target, target, result.iterations, result.restarts)
 
         def certify(solved: SolveResult) -> tuple[Any, Any, tuple[Any, dict]]:
             duals, certificate, exact = solved.solution.copy(), solved.residual_norm.copy(), solved.residual_norm.copy()
@@ -1149,9 +1154,9 @@ class DualGaussian:
                 resolved_means[model] = resolved_mean[:, 0]
             return certificate, exact, (duals, resolved_means)
 
-        means = replace(result, **{name: getattr(result, name)[..., :mean_count] for name in ("solution", "residual", "residual_norm", "residual_bound")})
+        means = replace(result, **{name: getattr(result, name)[..., : self.model_count] for name in ("solution", "residual", "residual_norm", "residual_bound")})
         means, certificate, (mean_duals, self._state["resolved_mean"]) = self._certified(
-            right, means.solution, np.arange(mean_count), target, certify, "gaussian", means
+            right, means.solution, np.arange(self.model_count), target, certify, "gaussian", means
         )
         self._finish(result.solution[:, int(offsets[-2]) :], mean_duals, resolved)
         return DualCertificate(certificate, target, means.iterations, means.restarts)
@@ -1283,22 +1288,20 @@ class DualGaussian:
                 sample_count=int(count),
             ))
 
-    def _bulk_image(self, right: Any, model: int) -> tuple[Any, Any, Any, Any, Any]:
-        """(v, v with its resolved rows zeroed, the resolved rows, the column models, u = Xt D_S v), one read."""
+    def _bulk_image(self, right: Any, model: int) -> tuple[Any, Any, Any, Any, Any, Any]:
+        """(v, v with its resolved rows zeroed, the resolved rows, the column models, u = Xt D_S v, and Xt_L where the
+        model's Z_L is not solved yet, else None), one read."""
         array_module = self.array_module
         state = self._state
-        bulk_variances = state["bulk_variances"][:, model]
         values = array_module.asarray(right, dtype=array_module.float64)
         columns = int(values.shape[1])
         resolved = array_module.asarray(self._resolved[model])
         bulk_values = values.copy()
         bulk_values[resolved] = 0.0
         column_models = array_module.full(columns, model)
-        image = array_module.zeros((self.source.sample_count, columns))
-        for start, stop, tile in self.source.blocks():
-            image += tile.matmat(bulk_variances[start:stop, None] * bulk_values[start:stop])
-        self.count.note(columns, 0.0, "bulk-image")
-        return values, bulk_values, resolved, column_models, state["models"].design_to_sample(image, column_models)
+        unsolved = ResolvedSites({} if model in state["blocks"] else {model: self._resolved[model]}, {}, {})
+        designs, image = resolved_design(self.source, state["models"], unsolved, state["bulk_variances"][:, model, None] * bulk_values, self.count)
+        return values, bulk_values, resolved, column_models, state["models"].design_to_sample(image, column_models), designs.get(model)
 
     def information_solve(self, probes: Any, model: int, residual_tolerance: Any) -> tuple[Any, Any, Any]:
         """The products the cavity certificate needs for variant-side probes v (p x k), at the last iterate's sites.
@@ -1315,7 +1318,7 @@ class DualGaussian:
         source = self.source
         state = self._state
         models = state["models"]
-        values, _bulk_values, resolved, column_models, image = self._bulk_image(probes, model)
+        values, _bulk_values, resolved, column_models, image, _solved = self._bulk_image(probes, model)
         columns = int(values.shape[1])
         image_norms = array_module.linalg.norm(image, axis=0)
         # The bound scales with ||u||, so a column with no bulk image, which the zero start solves, asks nothing of it.
@@ -1357,13 +1360,18 @@ class DualGaussian:
         x_S = D_S (v_S + Xt_S'z) and Xt_S x_S, and S_S z_b = S_S z + (Xt_L - R_L) x_L makes z_b's residual
         -(z + Xt_S x_S + (Xt_L - R_L) x_L). So a solve is its CG passes and two reads, Xt_S D_S v_S and this one; a start's
         own residual is a third.
+
+        Where Z_L is not solved yet (``iterate`` with no mean), it is solved here with the answer's columns, from zero: the
+        first read brings Xt_L too, one block CG serves both, and the last read, whose x_L needs only the computed Z_L,
+        gives R_L too. Z_L is solved to the answer's own relative residual, shared over its |L| columns, and refined where
+        a certificate says that this was not enough (``_certified``).
         """
         array_module = self.array_module
         source = self.source
         state = self._state
         models = state["models"]
         bulk_variances = state["bulk_variances"][:, model]
-        values, bulk_values, resolved, column_models, image = self._bulk_image(right, model)
+        values, bulk_values, resolved, column_models, image, design = self._bulk_image(right, model)
         columns = int(values.shape[1])
         rhs = -image
         target = array_module.broadcast_to(array_module.asarray(error_bound, dtype=array_module.float64), (columns,))
@@ -1373,23 +1381,35 @@ class DualGaussian:
 
         def exact_residual(duals: Any) -> Any:
             nonlocal solution
+            width = int(duals.shape[1]) - columns  # Z_L's columns, first, where this solve has them
+            duals = duals.copy()
+            if width:
+                state["blocks"][model] = resolved_block(
+                    array_module, design, state["precision"][resolved, model], duals[:, :width], array_module.zeros_like(design), self.indefinite_core
+                )
             block = state["blocks"].get(model)
             if block is not None:
-                resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals)
-                duals = duals - block.duals @ resolved_values
-            left = models.sample_to_design(duals, column_models)
+                resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals[:, width:])
+                duals[:, width:] -= block.duals @ resolved_values
+            duals_models = array_module.full(width + columns, model)
+            left = models.sample_to_design(duals, duals_models)
             solution = array_module.empty(values.shape)
-            fitted = array_module.zeros((source.sample_count, columns))
+            fitted = array_module.zeros(duals.shape)
             operand = None
             for first, last, tile in source.blocks():
                 operand = tile.sample_operand(left, np.finfo(np.float64).eps / 2) if operand is None else operand
-                solution[first:last] = bulk_variances[first:last, None] * (bulk_values[first:last] + tile.rmatmat(operand))
-                fitted += tile.matmat(solution[first:last])
-            self.count.note(columns, 0.0, "posterior:exact")
-            residual = -duals - models.design_to_sample(fitted, column_models)
+                effects = bulk_variances[first:last, None] * tile.rmatmat(operand)
+                effects[:, width:] += bulk_variances[first:last, None] * bulk_values[first:last]
+                solution[first:last] = effects[:, width:]
+                fitted += tile.matmat(effects)
+            self.count.note(width + columns, 0.0, "posterior:exact")
+            residual = -duals - models.design_to_sample(fitted, duals_models)
+            if width:
+                residual[:, :width] += design
+                block.residual = residual[:, :width].copy()
             if block is not None:
                 solution[resolved] = resolved_values
-                residual -= (block.design - block.residual) @ resolved_values
+                residual[:, width:] -= (block.design - block.residual) @ resolved_values
             return residual
 
         def certify(result: SolveResult) -> tuple[Any, Any, Any]:
@@ -1401,7 +1421,25 @@ class DualGaussian:
             certificate = split_columns(array_module, block, values[resolved], result.solution, result.residual)[2]
             return certificate, exact_resolved_certificate(array_module, block, result.residual), solution
 
-        result, certificate, answer = self._certified(rhs, start, column_models, target, certify, "posterior", exact_residual=exact_residual)
+        first = None
+        if design is not None:
+            width, norms, broker = int(design.shape[1]), array_module.linalg.norm(rhs, axis=0), current_broker()
+            # A column with no bulk image is Z_L's alone, and names no residual: half of float64's digits.
+            asked = array_module.where(norms > 0.0, target / array_module.where(norms > 0.0, norms, 1.0), np.finfo(np.float64).eps ** 0.5)
+            relative = float(array_module.min(asked)) / width**0.5
+            stacked = array_module.concatenate([design, rhs], axis=1)
+            bound = array_module.concatenate([relative * array_module.linalg.norm(design, axis=0), target])
+            held = len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * design.size
+            with contextlib.nullcontext() if broker is None or array_module is not np else broker.reserve(HOST, held, "the resolved sites' sample-side arrays"):
+                first = certified_block_cg(
+                    source, models, stacked, array_module.zeros_like(stacked), array_module.full(width + columns, model), bound, self.count, relaxed=True,
+                    label="posterior", exact_residual=exact_residual,
+                )
+            log(f"posterior solve: {width} resolved sites with {columns} columns, {first.iterations} CG iterations, {first.restarts} restarts")
+            if solution is None:
+                exact_residual(first.solution)
+            first = replace(first, **{name: getattr(first, name)[..., width:] for name in ("solution", "residual", "residual_norm", "residual_bound")})
+        result, certificate, answer = self._certified(rhs, start, column_models, target, certify, "posterior", first, exact_residual)
         self.last_posterior_duals = result.solution
         return answer, certificate
 
