@@ -107,6 +107,54 @@ def test_exact_gaussian_is_the_dense_posterior():
         assert np.linalg.norm(sample.mean(axis=1)) < 1.5 * np.sqrt(np.trace(covariance) / draws)
 
 
+def test_the_highest_bound_is_that_of_the_best_factorized_posterior():
+    from scipy.optimize import minimize
+
+    from benchmarks.prior_study.bound import best_bounds
+
+    rng = np.random.default_rng(4)
+    people, records = 120, 60
+    genotypes = rng.standard_normal((records, people)) + 0.7 * rng.standard_normal((1, people))
+    covariates = np.column_stack([np.ones(people), rng.standard_normal(people)])
+    phenotype = genotypes.T @ (0.15 * rng.standard_normal(records)) + rng.standard_normal(people) + covariates @ [2.0, -1.0]
+    projection = np.eye(people) - covariates @ np.linalg.pinv(covariates)
+    design, outcome, freedom = projection @ genotypes.T, projection @ phenotype, people - 2
+
+    def bound(variance: float, noise: float) -> float:
+        """Written out for the posterior itself: the expected log likelihood less the divergence from the prior."""
+        mean = np.linalg.solve(design.T @ design + noise / variance * np.eye(records), design.T @ outcome)
+        lengths = np.square(design).sum(axis=0)
+        spread = 1.0 / (lengths / noise + 1.0 / variance)
+        misfit = np.square(outcome - design @ mean).sum() + lengths @ spread
+        divergence = 0.5 * np.sum((np.square(mean) + spread) / variance - 1.0 - np.log(spread / variance))
+        return -0.5 * freedom * np.log(noise) - 0.5 * misfit / noise - divergence
+
+    highest = minimize(lambda logs: -bound(*np.exp(logs)), np.log([0.02, 1.0]), method="Nelder-Mead", options={"xatol": 1e-6, "fatol": 1e-9})
+    nothing = -0.5 * freedom * (np.log(np.square(outcome).sum() / freedom) + 1.0)
+    (found,) = best_bounds(genotypes, covariates, phenotype[:, None])
+    assert np.isclose(found.rise, -highest.fun - nothing, atol=1e-3) and found.rise > 1.0
+    assert np.isclose(np.log(found.variance), highest.x[0], atol=0.03)  # the grid's step
+
+
+def test_a_fit_ran_away_only_if_it_learned_too_much_and_predicts_nothing():
+    from benchmarks.prior_study import convergence
+
+    def row(learned: float, slope: float | None, stages: list[str]) -> dict:
+        record = {
+            "arm": "full", "scenario": "sv_per_base_h0.05_s1", "train_count": 5_000, "records": 10_000, "cores": 4, "r2": 0.1, "slope": slope, "coverage": 0.9,
+            "converged": stages[-1] == "certified", "stages": stages, "fit_seconds": 61.3, "peak_rss_gb": 2.7, "variance": {"true": 0.05, "learned": learned},
+        }
+        found = convergence.fit_row(record, "abc", "3.12", "some processor")
+        assert set(found) <= set(convergence.FIELDS)
+        return found
+
+    assert row(1e6, 40.0, ["certified"])["ran_away"] == row(1e6, None, ["certified"])["ran_away"] == "yes"
+    assert row(20.0, 1.1, ["certified"])["ran_away"] == row(1e-12, 1e9, ["certified"])["ran_away"] == "no"  # a heavy tail, and nothing learned
+    gave_up = row(1e6, 40.0, ["model 0: its empirical Bayes made no certified rise of V in 8 trials, its no-progress budget; uncertified", "certified"])
+    assert (gave_up["scenario"], gave_up["heritability"], gave_up["seed"], gave_up["converged"]) == ("sv_per_base", "0.05", "1", "yes")
+    assert gave_up["note"] == "its empirical Bayes made no certified rise of V in 8 trials; certified" and gave_up["last_stage_certified"] == "yes"
+
+
 def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
     rng = np.random.default_rng(4)
     records, people = 60, 40_000

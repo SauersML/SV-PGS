@@ -1,9 +1,9 @@
-"""A cohort of mosaics of the public 1000 Genomes haplotypes, SVs included.
+"""Cohorts of mosaics of the public 1000 Genomes haplotypes of chromosome 22, SVs included.
 
-    python -m benchmarks.prior_study.cohort --vcf <phased panel, one chromosome> --ped <pedigree> --repeats <UCSC simpleRepeat> \
-        --refseq <UCSC ncbiRefSeqCurated> --chrom chr22 --size 120000 --records 100000 --out <cohort/chr22>
+    uv run python -m benchmarks.prior_study.cohort small FOLDER
 
-Needs cyvcf2. Writes to ``--out``:
+Fetches the public files to FOLDER/public (``benchmarks.fetch``), builds the cohort of that name (COHORTS) and checks its
+genotypes against their sha256. The seed is fixed, so every build gives the same people. Writes to FOLDER/small:
 
 - ``observed_truth.npy``: uint8 [records, people], the ALT count x 127.
 - ``variants.npz``: position, map position, allele lengths, length change, ``cls`` (0 SNV, 1 indel, 2 repeat, 3 SV),
@@ -15,12 +15,15 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
 
+from benchmarks.fetch import fetch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 SEED = 20260919
@@ -40,6 +43,28 @@ DONOR_FRACTION = 0.6
 MINIMUM_DONOR_COUNT = 3
 SV_LENGTH = 50
 BATCH = 1024
+CHROMOSOME = "chr22"
+
+
+@dataclass(frozen=True)
+class Recipe:
+    people: int
+    test_fraction: float
+    """The share of each ancestry group that is held out."""
+    sha256: str
+    """Of the genotypes, ``observed_truth.npy`` without its header."""
+    records: int | None = None
+    """Every SV and a uniform draw of the other records, this many in all; every record without it."""
+    region: tuple[int, int] | None = (25_000_000, 30_000_000)
+    """Base pairs of the chromosome; all of it without one."""
+
+
+COHORTS = {
+    "small": Recipe(15_000, 0.33333, "cb88e176451b49003f1d08049eee06fe3227d6f46c025737e03975c2d25c593a", records=10_000),
+    "wide": Recipe(120_000, 0.166667, "eaeb416ffda6ef4b9190c4f7a94015672853b469cb35b32f386b26725fbba7dd", records=10_000),
+    "full": Recipe(120_000, 0.166667, "80933cf9901445dd0c83a079b8783131e094155cdb6fc7ffc0508e3e3d3d5d71"),
+}
+"""``wide`` has the records of ``small`` in more people, and ``full`` the people of ``wide`` with every record of the region."""
 
 
 def read_founders(path: Path) -> dict[str, str]:
@@ -164,63 +189,71 @@ def haplotype_path(
     return first, np.array(donors), np.array(ancestries)
 
 
-def main() -> None:
+def build(name: str, folder: Path, workers: int = 8) -> Path:
+    """The cohort ``name`` in ``folder``, built unless it is there."""
     from cyvcf2 import VCF
 
-    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for name in ("vcf", "ped", "repeats", "refseq", "out"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
-    parser.add_argument("--chrom", required=True)
-    parser.add_argument("--size", type=int, required=True)
-    parser.add_argument("--test-fraction", type=float, default=1 / 6, help="share of each ancestry group held out")
-    parser.add_argument("--region", type=int, nargs=2, metavar=("FIRST", "LAST"), help="base pairs of the chromosome to use (all by default)")
-    parser.add_argument("--records", type=int, help="keep every SV and a uniform draw of the other records, this many in all")
-    parser.add_argument("--workers", type=int, default=8)
-    args = parser.parse_args()
-    args.out.mkdir(parents=True)
-
-    founders = read_founders(args.ped)
+    out, recipe = folder / name, COHORTS[name]
+    if out.exists():
+        return out
+    files = fetch(folder / "public", ["vcf", "index", "ped", "repeats", "refseq"])
+    founders = read_founders(files["ped"])
     chosen = draw_donors(founders)
-    vcf = VCF(args.vcf)
+    vcf = VCF(files["vcf"])
     donors = [sample for sample in vcf.samples if sample in chosen]
     if len(donors) < len(chosen):
         raise SystemExit(f"{len(chosen) - len(donors)} donors are not in the VCF")
-    first, last = args.region or (1, dict(zip(vcf.seqnames, vcf.seqlens))[args.chrom])
-    edges = np.linspace(first, last + 1, 4 * args.workers + 1).astype(np.int64)
-    regions = [(str(args.vcf), args.chrom, int(left), int(right) - 1, donors) for left, right in pairwise(edges)]
-    with ProcessPoolExecutor(args.workers) as pool:
+    first, last = recipe.region or (1, dict(zip(vcf.seqnames, vcf.seqlens))[CHROMOSOME])
+    edges = np.linspace(first, last + 1, 4 * workers + 1).astype(np.int64)
+    regions = [(str(files["vcf"]), CHROMOSOME, int(left), int(right) - 1, donors) for left, right in pairwise(edges)]
+    with ProcessPoolExecutor(workers) as pool:
         parts = [part for part in pool.map(read_region, regions) if part["pos"].size]
     records = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
-    records = annotate(records, args.repeats, args.refseq, args.chrom)
-    if args.records is not None and args.records < records["cls"].size:
+    records = annotate(records, files["repeats"], files["refseq"], CHROMOSOME)
+    if recipe.records is not None and recipe.records < records["cls"].size:
         svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
-        kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=args.records - svs.size, replace=False)]))
+        kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=recipe.records - svs.size, replace=False)]))
         records = {name: values[kept] for name, values in records.items()}
     haplotypes = np.ascontiguousarray(records.pop("haplotypes").T)
-    np.savez(args.out / "variants.npz", **records)
     print("records:", dict(zip(("SNV", "indel", "repeat", "SV"), np.bincount(records["cls"], minlength=4).tolist())), flush=True)
 
     counts = np.array([list(founders.values()).count(superpop) for superpop, _mean, _generations in GROUPS.values()])
-    people, proportions, generations = draw_people(args.size, counts / counts.sum(), args.test_fraction, np.random.default_rng(SEED))
+    people, proportions, generations = draw_people(recipe.people, counts / counts.sum(), recipe.test_fraction, np.random.default_rng(SEED))
     ancestry = np.repeat([SUPERPOPS.index(founders[donor]) for donor in donors], 2)
     donor_columns = [np.flatnonzero(ancestry == index) for index in range(len(SUPERPOPS))]
     cm, count = records["cm"], records["cm"].size
-    rng = np.random.default_rng(SEED + int(args.chrom.removeprefix("chr")))
+    rng = np.random.default_rng(SEED + int(CHROMOSOME.removeprefix("chr")))
     # In memory and written once: columns written to a memory map on a network disk are far slower than the mosaic.
-    codes = np.zeros((count, args.size), dtype=np.uint8)
-    realized = np.zeros((args.size, len(SUPERPOPS)), dtype=np.float32)
-    for start in range(0, args.size, BATCH):
-        rows = np.zeros((min(BATCH, args.size - start), count), dtype=np.uint8)
-        for row, person in zip(rows, range(start, args.size)):
+    codes = np.zeros((count, recipe.people), dtype=np.uint8)
+    realized = np.zeros((recipe.people, len(SUPERPOPS)), dtype=np.float32)
+    for start in range(0, recipe.people, BATCH):
+        rows = np.zeros((min(BATCH, recipe.people - start), count), dtype=np.uint8)
+        for row, person in zip(rows, range(start, recipe.people)):
             for _haplotype in range(2):
                 begins, columns, ancestries = haplotype_path(cm, proportions[person], generations[person], donor_columns, rng)
                 for begin, stop, column in zip(begins, np.append(begins[1:], count), columns):
                     row[begin:stop] += haplotypes[column, begin:stop]
                 np.add.at(realized[person], ancestries, np.diff(np.append(cm[begins], cm[-1])) / 2.0)
         codes[:, start:start + BATCH] = rows.T * np.uint8(CODES_PER_DOSAGE)
-        print(f"people {min(start + BATCH, args.size)}/{args.size}", flush=True)
-    np.save(args.out / "observed_truth.npy", codes)
-    np.savez(args.out / "samples.npz", realized_proportions=realized / realized.sum(axis=1, keepdims=True), **people)
+        print(f"people {min(start + BATCH, recipe.people)}/{recipe.people}", flush=True)
+    if (found := hashlib.sha256(codes).hexdigest()) != recipe.sha256:
+        raise SystemExit(f"these are not the genotypes of the cohort {name}: their sha256 is {found}, not {recipe.sha256}")
+    partial = folder / f"{name}.partial"
+    partial.mkdir(exist_ok=True)
+    np.save(partial / "observed_truth.npy", codes)
+    np.savez(partial / "variants.npz", **records)
+    np.savez(partial / "samples.npz", realized_proportions=realized / realized.sum(axis=1, keepdims=True), **people)
+    partial.replace(out)
+    return out
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("name", choices=COHORTS)
+    parser.add_argument("folder", type=Path)
+    parser.add_argument("--workers", type=int, default=8)
+    args = parser.parse_args()
+    print(build(args.name, args.folder, args.workers))
 
 
 if __name__ == "__main__":
