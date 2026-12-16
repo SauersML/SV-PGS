@@ -613,7 +613,7 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
 
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
-    monkeypatch.setattr(stage2_wiring, "_quarantine_codes", lambda fit: ["outer_criterion_met"])
+    monkeypatch.setattr(stage2_wiring, "_route_faults", lambda fit: ["budget_unresolved"])
     engine = stage2_wiring.fit_empirical_bayes
     refits: list[int] = []
 
@@ -634,9 +634,10 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
     assert all(scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring)
 
 
-def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sample_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A fit from the band route's state that ends with the outer criterion unmet, and the remaining gain unmeasured, is
-    fitted again alone on the sample route from the prior, which the gate accepts, its refusals saying why."""
+@pytest.mark.parametrize("search_open", [False, True])
+def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, search_open: bool) -> None:
+    """A band-route fit whose far field was not measured is fitted again alone on the sample route from the prior, which
+    the gate accepts, its refusals saying why. One whose search for the prior stays open is kept, and it is not accepted."""
     from sv_pgs import stage2_wiring
     from sv_pgs.fit_model import certificate_parts
     from sv_pgs.model_acceptance import acceptance
@@ -655,19 +656,24 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
 
         def search(models):
             searched = fit.search(models)
-            gain = np.full(np.shape(searched.certificate.remaining_gain), 0.0 if met else np.inf)
-            return dataclasses.replace(searched, certificate=dataclasses.replace(
-                searched.certificate, outer_criterion_met=np.full(gain.shape, met), remaining_gain=gain, prediction_move=gain,
-            ))
+            value = np.full(np.shape(searched.certificate.remaining_gain), 0.0 if met else np.inf)
+            settled = np.full(value.shape, met or not search_open)
+            terms = {"remaining_gain": value, "prediction_move": value} if search_open else {"far_field": value}
+            return dataclasses.replace(searched, certificate=dataclasses.replace(searched.certificate, outer_criterion_met=settled, **terms))
 
-        return dataclasses.replace(fit, certified=np.full_like(fit.certified, met), search=search)
+        return dataclasses.replace(fit, certified=np.full_like(fit.certified, met or not search_open), search=search)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", by_route)
     fitted = _fitted_group(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "work", 5)
-    (reason,) = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
-    assert reason.startswith("model 0: the band route's fit would be quarantined (outer_criterion_met") and reason.endswith("fitted again alone on the sample route")
     parts = certificate_parts(fitted.certificate, 1)
     decision = acceptance(parts.terms, parts.refusals)
+    reasons = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
+    if search_open:
+        assert not alone and not reasons
+        assert {issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"} == stage2_wiring.SEARCH_TERMS
+        return
+    (reason,) = reasons
+    assert reason.startswith("model 0: the band route's fit would be quarantined (far_field") and reason.endswith("fitted again alone on the sample route")
     assert decision["accepted"], decision["issues"]
 
 
