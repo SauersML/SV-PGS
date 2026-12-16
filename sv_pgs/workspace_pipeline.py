@@ -181,8 +181,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 2, "score": 2, "report": 2, "effects": 2, "export": 2,
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 3, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -5235,8 +5235,8 @@ def _paired(
 def _primary_influence(
     metric: str, targets: F64Array, linear: F64Array, genetic: F64Array, frozen: F64Array, covariates: F64Array
 ) -> F64Array:
-    """The per-person influence of ``_paired``'s ``metric`` on one fold's rows, whose family-summed squares are its
-    variance (``held_out_comparison.cluster_totals``)."""
+    """The per-person influence of ``_paired``'s ``metric`` on one fold's rows, which its standard error is made from
+    (``held_out_comparison.clustered_standard_error``)."""
     baseline, candidate = ARMS.index("snv_indel"), ARMS.index("with_sv")
     if metric == "log_likelihood_gain":
         return probability_calibration.frozen_gain_influence(targets, frozen[baseline], frozen[candidate], metric="log_loss")[1]
