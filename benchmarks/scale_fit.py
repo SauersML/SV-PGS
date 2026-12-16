@@ -13,7 +13,9 @@ large BLAS calls, the band's factor and its solves: the fit's many small ones ar
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
 the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
 genotypes. ``--rounds`` keeps each search's place at every round, prints V, what is left and the memory there, and goes on from the places it
-finds in that folder, so that a time limit costs one round (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
+finds in that folder, so that a time limit costs one round (``keep_rounds``). ``--saddles`` starts again from both sides of every saddle (``watch_saddles``). ``--thin`` fits every so many
+stretches of records only, and ``--seed-model`` starts from a saved model (``warm_seeds``), such as a thinned fit's: the prior is learned on
+few records first. The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
 """
 import argparse
 import functools
@@ -40,6 +42,10 @@ def cohort(folder: Path, arguments) -> None:
     started = time.time()
     run_commit.store(folder / "cohort", folder)
     print(f"store written in {time.time() - started:.0f} s", flush=True)
+
+
+STRETCH = 2000
+"""The neighbouring records ``--thin`` keeps or leaves out together: 2 Mb of this cohort's 100."""
 
 
 def keep_rounds(folder: Path) -> None:
@@ -188,10 +194,10 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
-    from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
+    from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
     from sv_pgs.artifact import load_model
     from sv_pgs.band_solve import BandFactor
     from sv_pgs.cli import main
@@ -272,6 +278,21 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         keep_rounds(rounds)
     if saddles:
         watch_saddles()
+    if thin > 1:
+        candidates = stage2_wiring.stage0_candidates
+
+        def thinned(*given):
+            # Stretches of neighbours, so that each keeps its own LD.
+            rows = candidates(*given)
+            rows = rows[np.arange(rows.size) // STRETCH % thin == 0]
+            print("THIN", json.dumps({"records": int(rows.size), "stretch": STRETCH, "every": thin}), flush=True)
+            return rows
+
+        stage2_wiring.stage0_candidates = thinned
+    if seed_model is not None:
+        models = fit_model.fit_models
+        seeds = warm_seeds.read_seeds(seed_model, 2**30)
+        fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"seeds": [seeds[trait]]}))
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -360,6 +381,8 @@ if __name__ == "__main__":
     fitting.add_argument("--save-plans", type=Path)
     fitting.add_argument("--rounds", type=Path)
     fitting.add_argument("--saddles", action="store_true")
+    fitting.add_argument("--thin", type=int, default=1)
+    fitting.add_argument("--seed-model", type=Path)
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -367,6 +390,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model)
     else:
         compare(given.left, given.right)
