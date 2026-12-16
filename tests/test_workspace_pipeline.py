@@ -2196,6 +2196,8 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     assert (disease in {row["trait"] for row in accuracy}) == (flagged == "uncertified")
     assert (config.run_directory / "effects" / f"{trait}.{ARMS[1]}.tsv.gz").is_file()
     assert bool(list((config.run_directory / "effects").glob(f"{disease}.*.tsv.gz"))) == (flagged == "uncertified")
+    for path in (config.run_directory / "effects").glob("*.tsv"):
+        assert flagged == "uncertified" or disease not in {row.get("trait") for row in output_tables.read_table(path)}, path.name
     # Repeating the complete handoff is also a no-fit operation, including a mirror restore of the finalized run.
     push(config.run_directory, DirectoryRemote(mirror_a))
     shutil.rmtree(config.run_directory)

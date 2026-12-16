@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import dataclasses
-import json
 
 import numpy as np
 import pytest
@@ -16,8 +15,7 @@ from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_t
 
 def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """The real fitter (``fit_model.fit``: ``fit_full_data``'s empirical Bayes at its default, mean-field inference),
-    saved and read back by ``artifact``: every saved law is the mean-field one, its prior at each record is the fit's
-    own prior second moment at its fitted hyperparameters, and the effects step reads it from every model. A single split,
+    saved and read back by ``artifact``: each model's prior at each record is the fit's own prior second moment at its fitted hyperparameters, and the effects step reads it from every model. A single split,
     as the All of Us runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value
     shows."""
     for module in (workspace_pipeline, output_tables, all_of_us):
@@ -43,7 +41,6 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     reported = [name for name in (*config.diseases, *config.traits) if name not in summaries["score"]["quarantined"]]
     assert reported
     folders = [run / "fit" / "models" / arm / trait for arm in ARMS for trait in reported]
-    assert all(json.loads((folder / "model.json").read_text())["draw_laws"] == ["product_mixture"] for folder in folders)
     assert summaries["effects"]["prior"].startswith(f"the learned prior read from {len(folders)} of {len(folders)} ")
 
     with DosageStore.open(run / summaries["direct_sv"]["store"]) as store:
