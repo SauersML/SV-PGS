@@ -97,7 +97,12 @@ def write_inputs(case: str, directory: Path) -> None:
         model_names=np.array(["trait"]),
         trait_types=np.array(["binary" if case == "binary" else "quantitative"]),
     )
-    np.savez(directory / "people.npz", sample_indices=np.flatnonzero(~training), covariates=age[~training, None])
+    np.savez(
+        directory / "people.npz",
+        sample_indices=np.flatnonzero(~training),
+        covariates=age[~training, None],
+        covariate_names=np.array(["age"]),
+    )
 
 
 def predictions(fit: str, directory: Path) -> dict[str, list[float]]:
