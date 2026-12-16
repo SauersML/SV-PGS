@@ -150,8 +150,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
-    sample_seconds, gram_seconds = pass_costs(band, source, np)
-    assert sample_seconds > 0.0 and gram_seconds > 0.0
+    assert pass_costs(band, source, np) == (0.0, np.inf)
     fits = [
         fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
@@ -203,7 +202,7 @@ def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> N
 def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # One chromosome in one Stage 0 block: the band route re-cuts it by its measured LD extent and sweeps the band, its
     # far field corrected from the samples, and the sample route sweeps the samples; both are the one full-data
-    # likelihood (timing picks the route; ``stage2_wiring``), so the two fits predict alike [own-sim]. On this store a
+    # likelihood, so the two fits predict alike [own-sim]. On this store a
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.

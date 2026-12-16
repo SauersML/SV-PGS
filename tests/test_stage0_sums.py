@@ -84,8 +84,7 @@ def test_the_summary_band_is_written_when_needed_and_whole_is_the_copied_band(tm
     copied = copied_band_store(ld, statistics.sample_count, tmp_path / "copied", 1 << 30, _LEVEL, np, null_scale)
     assert band.extents == copied.extents and np.array_equal(band.widths, copied.widths)
     assert any(entry["parts"] > 1 for entry in band.extents) and band.block_count > 2
-    # Only what pass_costs reads is written: part 0's Gram and part 1's Gram with it.
-    assert 0 < band.written_bytes < band.stored_bytes
+    assert band.written_bytes == 0 < band.stored_bytes
     last = band.block_count - 1
     unopened = BandStore(tmp_path / "band")
     with pytest.raises(RuntimeError, match="has not written"):

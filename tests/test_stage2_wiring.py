@@ -478,7 +478,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     Each model alone is fitted on the sample route, the full-data likelihood both routes share and the reference route:
     alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
-    the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
+    the group's sample-route fit. Both routes are pinned."""
     from sv_pgs import stage2_wiring
 
     from sv_pgs import scale_mixture_ep
