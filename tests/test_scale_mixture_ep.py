@@ -2304,6 +2304,27 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     assert _moving_line_rows(log_density, log_scales, np.zeros(rows), steps, grid, improper, shift, engine._LOST_BELOW, out)
 
 
+def test_the_moving_rows_kernel_s_vector_exponential_is_exp_down_to_the_normal_range():
+    # One node holds the density, so log Z is that node's own term, at every distance from the largest h^2 c / 2, 0 to 785 nats. A
+    # limit of 0 keeps the linear sum also where the kernel would hand it to the exact form: the term is right or, below the normal
+    # range, 0.
+    nodes = np.linspace(-9.0, 4.0, 400)
+    precision, shift = np.ones(1), np.full(1, 40.0)
+    top = 0.5 * 40.0**2 / (1.0 + np.exp(-nodes[-1]))
+    lost, out = 0, np.empty((1, 1))
+    for node in range(nodes.shape[0]):
+        alone = np.full((1, nodes.shape[0]), -np.inf)
+        alone[0, node] = 0.0
+        assert not _moving_line_rows(alone, np.zeros(1), np.zeros(1), np.zeros(1), nodes, precision, shift, 0.0, out)
+        expected = float(_kernel_terms(alone[0], np.zeros(1), nodes, precision, shift)[3][0, node])
+        if out[0, 0] == -np.inf:
+            lost += 1
+            assert expected - top <= np.log(np.finfo(np.float64).tiny) + 1.0
+        else:
+            assert abs(out[0, 0] - expected) <= 1e-13 * max(1.0, abs(expected)), (node, out[0, 0], expected)
+    assert 0 < lost < nodes.shape[0]
+
+
 def test_the_column_log_sums_are_the_sums_of_the_logs():
     # Running products flushed at the square root of the normal range: the sums of the logs to rounding, with factors
     # small enough to be logged alone, and the lost flag where a term is below the threshold.

@@ -109,6 +109,7 @@ import functools
 import hashlib
 import weakref
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from types import ModuleType
 from typing import Callable, Generator, Iterator, Sequence
 
@@ -2747,6 +2748,48 @@ def _moving_exact(log_density, step, eta, grid, P, h2, terms):
     return np.log(total) + shift_peak, bad
 
 
+# exp(x) = 2^n exp(r) with n the whole number nearest to x / log 2, so |r| <= log(2) / 2, where the Taylor terms past r^13 / 13! are below
+# 1e-17. The high part of log 2 has 24 bits, so n times it is exact.
+_LOG_2_HIGH = float(np.float32(math.log(2.0)))
+_LOG_2_LOW = float(Decimal(2).ln() - Decimal(_LOG_2_HIGH))
+_PER_LOG_2 = 1.0 / math.log(2.0)
+_EXP_TAYLOR = np.array([1.0 / math.factorial(order) for order in range(14)])
+# fp64 holds 52 bits below its leading one and, above them, the exponent plus 1023: n plus this has n + 1023 in its lowest bits.
+_FRACTION_BITS = 52
+_EXPONENT_BIAS = 1023.0
+_TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
+
+
+@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
+    """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
+    ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0. No calls, no branches and no sum: it runs in
+    vector instructions."""
+    for k in range(exp_grid.shape[0]):
+        variance = base * exp_grid[k]
+        one_plus = 1.0 + variance * P
+        x = 0.5 * h2 * (variance / one_plus) - m
+        n = np.floor(x * _PER_LOG_2 + 0.5)
+        n = n if n > -_EXPONENT_BIAS else -_EXPONENT_BIAS
+        r = (x - n * _LOG_2_HIGH) - n * _LOG_2_LOW
+        exp_r = _EXP_TAYLOR[-1]
+        for order in range(_EXP_TAYLOR.shape[0] - 2, -1, -1):
+            exp_r = exp_r * r + _EXP_TAYLOR[order]
+        terms[k] = weights[k] * exp_r / np.sqrt(one_plus)
+        powers[k] = n + _TO_LOWEST_BITS
+
+
+@numba.njit(cache=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _moving_node_sum(terms, powers, power_bits):
+    """sum_k terms[k] 2^n of ``_moving_node_terms``; ``power_bits`` is ``powers``' memory as integers, where the shift leaves 2^n."""
+    for k in range(power_bits.shape[0]):
+        power_bits[k] <<= _FRACTION_BITS
+    total = 0.0
+    for k in range(terms.shape[0]):
+        total += terms[k] * powers[k]
+    return total
+
+
 @numba.njit(parallel=True, cache=True, error_model="numpy")
 def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precision, shift, lost_below, out):
     """log Z_j at every step for rows whose log scale moves along the line: out[j, s] = LSE_k(log_density[s, k] +
@@ -2756,8 +2799,9 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
     density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
     the largest h^2 c_k / 2 (c = v / (1 + v P) grows with v, so it is the top node's): one exponential and one square
-    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before.
-    Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where subnormal terms could matter),
+    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before,
+    and all of them in vector instructions (``_moving_node_terms``). A term below the normal range counts as 0.
+    Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where such terms could matter),
     the (row, step) is taken by ``_moving_exact``."""
     rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
     density_peak = np.empty(count)
@@ -2773,7 +2817,8 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     exp_grid = np.exp(grid)
     bad = np.zeros(rows, dtype=np.bool_)
     for row in numba.prange(rows):
-        terms = np.empty(nodes)
+        terms, powers = np.empty(nodes), np.empty(nodes)
+        power_bits = powers.view(np.int64)
         P, h2 = precision[row], shift[row] * shift[row]
         for step in range(count):
             eta = log_scale_rows[row] + slopes[row] * steps[step]
@@ -2782,11 +2827,8 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
             fast = base > 0.0 and np.isfinite(top) and np.isfinite(top * P) and base * exp_grid[0] > 0.0 and 1.0 + top * P > 0.0 and 1.0 + base * exp_grid[0] * P > 0.0
             if fast:
                 m = 0.5 * h2 * (top / (1.0 + top * P))
-                total = 0.0
-                for k in range(nodes):
-                    variance = base * exp_grid[k]
-                    one_plus = 1.0 + variance * P
-                    total += weights[step, k] * np.exp(0.5 * h2 * (variance / one_plus) - m) / np.sqrt(one_plus)
+                _moving_node_terms(weights[step], exp_grid, base, P, h2, m, terms, powers)
+                total = _moving_node_sum(terms, powers, power_bits)
                 if total >= lost_below and np.isfinite(total):
                     out[row, step] = np.log(total) + m + density_peak[step]
                     continue
