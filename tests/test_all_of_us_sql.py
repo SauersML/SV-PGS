@@ -978,9 +978,9 @@ def test_breast_cancer_cases_are_invasive_and_female_and_controls_are_women_of_4
     assert counts["n_excluded_control_exclusion"] == 1 and counts["n_excluded_ambiguous_code"] == 1
 
 
-def test_pre_landmark_depth_leaves_out_every_day_with_a_diagnosis_or_a_case_procedure(cdr: _Cdr):
+def test_pre_landmark_depth_leaves_out_every_day_no_control_can_have(cdr: _Cdr):
     coronary = resolve_disease_definition("coronary_artery_disease")
-    for person_id in (1, 2):
+    for person_id in (1, 2, 3):
         cdr.person(person_id, 1950, MALE)
         cdr.observation_period(person_id, "2010-01-01", "2024-01-01")
     # Person 1's only pre-landmark days (the landmark is 2011-01-01) are diagnosis days, one also coded with pain.
@@ -992,16 +992,22 @@ def test_pre_landmark_depth_leaves_out_every_day_with_a_diagnosis_or_a_case_proc
     cdr.procedure(2, 91000027, "2010-05-01")
     cdr.condition(2, PAIN, "2010-05-01")
     cdr.condition(2, PAIN, "2010-07-01")
+    # Person 3: coronary stenosis, which bars a control and makes no case, and a day of pain; diagnosed after the landmark.
+    cdr.condition(3, 91000026, "2010-04-01")
+    cdr.condition(3, PAIN, "2010-06-01")
+    cdr.condition(3, 91000025, "2012-01-01")
+    cdr.condition(3, 91000025, "2013-01-01")
 
     rows = cdr.disease_rows(coronary)
     assert rows["1"]["phenotype_occurrence_count"] == 2 and rows["1"]["condition_dates"] == 3
     assert rows["1"]["pre_landmark_condition_dates"] == 0
     assert rows["2"]["case_procedure_dates"] == 1 and rows["2"]["condition_dates"] == 2
     assert rows["2"]["pre_landmark_condition_dates"] == 1
+    assert rows["3"]["phenotype_occurrence_count"] == 2 and rows["3"]["pre_landmark_condition_dates"] == 1
 
     training_rows, _columns, _counts = _prepare_training_rows(coronary, list(rows.values()), [])
     covariates = {row["person_id"]: (row["target"], row["log1p_pre_landmark_condition_dates"]) for row in training_rows}
-    assert covariates == {"1": (1, 0.0), "2": (1, math.log1p(1))}
+    assert covariates == {"1": (1, 0.0), "2": (1, math.log1p(1)), "3": (1, math.log1p(1))}
 
 
 def test_pre_landmark_depth_of_a_control_is_every_condition_date_to_the_landmark_and_drug_days_stay(cdr: _Cdr):

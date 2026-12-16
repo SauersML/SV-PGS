@@ -34,11 +34,11 @@ MIN_DISEASE_OCCURRENCES = 2
 # All of Us EHR participant in seven; this one keeps more than half.) The
 # pre-landmark depth, a covariate of every disease fit, counts the distinct
 # condition dates on or before the first observation-period start plus
-# EHR_DEPTH_LANDMARK_DAYS that carry none of the disease's own diagnosis or
-# procedure evidence: a date with a diagnosis code or a case procedure is left
-# out whatever else was coded on it, so a case diagnosed, prevalent or treated
-# in its first EHR year does not get a larger value for it (the query's
-# condition_summaries says why drug and lab dates stay).
+# EHR_DEPTH_LANDMARK_DAYS that a control can have: a date with a diagnosis
+# code, a control-exclusion code or a case procedure is left out whatever else
+# was coded on it, so a case diagnosed, worked up or treated in its first EHR
+# year does not get a larger value for it (the query's condition_summaries says
+# why drug and lab dates stay).
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
 # Every phenotype adjusts for biological sex (All of Us
@@ -1234,7 +1234,7 @@ def resolve_disease_definition(disease: str) -> DiseaseDefinition:
 def build_all_of_us_disease_sql(disease_definition: DiseaseDefinition) -> str:
     """One row per EHR participant: diagnosis dates, exclusion flags, the
     disease's drug and procedure evidence, the EHR depth (all condition dates,
-    and those before the landmark with no diagnosis or case procedure) and the
+    and those before the landmark that a control can have) and the
     ages the liability target needs. Lab evidence comes from the measurement
     query (fetch_all_of_us_lab_criterion_rows); the case and control rules are
     applied in _prepare_training_rows."""
@@ -1317,8 +1317,9 @@ case_procedure_days AS (
 condition_summaries AS (
   -- Occurrences are the days with a diagnosis code. The EHR depth counts
   -- condition dates of any kind: all of them, and, for the covariate, those on
-  -- or before the landmark without a diagnosis code or a case procedure, whose
-  -- other codes are there because of the disease (no control has such a day).
+  -- or before the landmark without a diagnosis code, a control-exclusion code
+  -- or a case procedure: no control has such a day, so counting it would raise
+  -- the covariate of cases alone.
   -- Case-medication and lab days stay: a drug only supports a diagnosis, has
   -- other indications and recurs on unrelated visits through medication lists,
   -- and a lab is drawn at visits held whatever its value, so leaving them out
@@ -1333,6 +1334,7 @@ condition_summaries AS (
       condition_days.condition_start_date
         <= DATE_ADD(ehr_participants.observation_start_date, INTERVAL {EHR_DEPTH_LANDMARK_DAYS} DAY)
       AND NOT condition_days.has_disease_code
+      AND NOT condition_days.has_control_exclusion_code
       AND case_procedure_days.person_id IS NULL
     ) AS pre_landmark_condition_dates,
     COUNT(*) AS condition_dates
