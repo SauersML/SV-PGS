@@ -93,7 +93,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "negative_sites": np.array([0, 3]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
+            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
             "penalty_weights": np.array([3, 3]), "never_released": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
