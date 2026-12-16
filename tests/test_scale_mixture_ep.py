@@ -2973,6 +2973,7 @@ def test_a_certified_fit_has_tried_every_weight():
             ))
         return points
 
+    certified = 0
     for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
@@ -2981,3 +2982,5 @@ def test_a_certified_fit_has_tried_every_weight():
         )
         untried = {block.name for block in prior.smoothing_blocks} - course.tried
         assert not (fit.certified and untried), (seed, sorted(untried))
+        certified += fit.certified
+    assert certified
