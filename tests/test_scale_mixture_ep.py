@@ -2189,7 +2189,7 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
     refined = SimpleNamespace(coefficients=evidence.coefficients, value=3.0, error=0.25)
     monkeypatch.setattr(engine, "_stationarity", lambda *args: replace(check, gain=0.5))
     monkeypatch.setattr(engine, "_evidence", lambda *args: refined)
-    monkeypatch.setattr(engine, "_corrected", lambda *args, **keywords: refined)
+    monkeypatch.setattr(engine, "_corrected", lambda *args: refined)
     enabled = gc.isenabled()
     gc.disable()
     try:
@@ -2714,7 +2714,7 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
             precision_norm=(lambda direction: 0.0) if ending == "unmoved" else (lambda direction: np.inf), effective_effects=0.0,
         )]
 
-    def outer_state(*arguments, **keywords):
+    def outer_state(*arguments):
         state_calls.append(True)
         return state if len(state_calls) == 1 else None
 
