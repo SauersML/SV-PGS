@@ -6,7 +6,8 @@
 
 ``fit`` trains on the cohort's first ``--people`` training people through the command line's own entry and scores the test
 people. ``--start`` multiplies the moment start's prior variance, for a second starting point. ``--route`` says where a
-quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``compare`` says how far
+quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``--cap`` is
+the widest LD block, in variants, where the machine would allow a wider one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. The progress log on stderr holds the times by phase.
 """
 import argparse
@@ -34,7 +35,7 @@ def cohort(folder: Path, arguments) -> None:
     print(f"store written in {time.time() - started:.0f} s", flush=True)
 
 
-def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str) -> None:
+def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None) -> None:
     from sv_pgs import full_data_fit, stage2_wiring
     from sv_pgs.artifact import load_model
     from sv_pgs.cli import main
@@ -68,6 +69,9 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
 
     stage2_wiring.pass_costs = forced
+    if cap is not None:
+        widest = stage2_wiring._block_cap
+        stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
     # A network disk keeps a folder whose files are still mapped, and the fit ends there with its model lost: what cannot be removed stays.
     remove = shutil.rmtree
     shutil.rmtree = lambda path: remove(path, ignore_errors=True)
@@ -129,6 +133,7 @@ if __name__ == "__main__":
     fitting.add_argument("--start", type=float, default=1.0)
     fitting.add_argument("--heritability", type=float)
     fitting.add_argument("--route", choices=["samples", "band"], required=True)
+    fitting.add_argument("--cap", type=int)
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -136,6 +141,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap)
     else:
         compare(given.left, given.right)
