@@ -4,9 +4,8 @@ The prior is stated in raw units. The effect b_j of one unit of the true genotyp
 copy-number record) has prior variance tau_j^2 = e^(t + a_j), a draw t of the class's mixing density and a_j the learned
 log-variance terms (the frequency function h(log Var G_j), the annotation smooths). The fit sees the column standardized,
 x_j = (D_j - mean) / sd(D_j), with D_j the stored value in raw units. Every stored column is a calibrated conditional
-mean, D = E[G | O] for the evidence O: a GLIMPSE2 or Beagle DS, a hard call, or the measurement step's recalibrated D*
-(``measurement_model``, which is where a column that is not calibrated takes its slope Cov(G, D) / Var(D)). So
-E[y | D] carries b_j per unit of D_j, the coefficient on x_j is beta_j = sd(D_j) b_j, and
+mean, D = E[G | O] for the evidence O: a GLIMPSE2 or Beagle DS, or a hard call (``measurement_model``). So E[y | D]
+carries b_j per unit of D_j, the coefficient on x_j is beta_j = sd(D_j) b_j, and
 
     Var(beta_j) = Var(D_j) tau_j^2 = r_j^2 Var(G_j) tau_j^2,   r_j^2 = Corr(G_j, D_j)^2 = Var(D_j) / Var(G_j).
 

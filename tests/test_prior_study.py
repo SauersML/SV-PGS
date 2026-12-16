@@ -202,10 +202,16 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
         np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * trait.unseen[:, 0])
         svs = trait.scored("C", tmp_path)
         assert sv_gain.pooled_ratio(svs["variance"] - svs["covariance"], svs["variance"], svs["seed"])[0] == pytest.approx(share, abs=1e-5)
+        recovered = trait.recovered(tmp_path)
+        assert recovered.shape == (3,) and recovered[0] == pytest.approx(share, abs=1e-5)
     assert 0.0 < svs["r2_from_snps"][0] < 1.0
     assert list(trait.sizes) == [scored for _scenario, _seed, scored, *_rest in trait.in_groups] == ["all", "first", "second"]
-    for _scenario, _seed, scored, record, _kind, _frequency, share, r2_trained, r2_all in trait.in_groups:
+    for _scenario, _seed, scored, record, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.in_groups:
         assert record == row[0] and share == pytest.approx(trait.sizes[scored][0]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+    cohort.codes[1] = cohort.codes[0]  # this process's copy only
+    expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T).T)) > 0.9).sum(axis=0) - 1
+    np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), np.ones(cohort.test.size, dtype=bool)), expected)
+    assert expected[0] == expected[1] == 1
     whole, beyond, strength = trait.sizes["all"]
     assert 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
 
@@ -220,13 +226,17 @@ def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path)
     ((key, fits),) = sv_gain.read_fits(tmp_path).items()
     assert key == ("all", 100)
     sizes = {("sv_10_h0.05", seed): (0.2, 0.1, 5.0) for seed in range(3)}
-    ((_scenario, scored, _seeds, r2, *_rest),) = sv_gain.gain_rows(fits, sizes, "EUR")
-    assert scored == "EUR" and r2 == pytest.approx(0.4)
-    (row,) = sv_gain.gain_rows(fits, sizes)
-    scenario, _scored, seeds, _a, _b, _c, gain, gain_error, _prior, _prior_error, whole, beyond, strength, per_share, per_share_error, missing, failed, unconverged = row
+    (_scenario, scored, _arms, _seeds, _with, without, *_rest), _prior = sv_gain.gain_rows(fits, sizes, "EUR")
+    assert scored == "EUR" and without == pytest.approx(0.4)
+    row, prior = sv_gain.gain_rows(fits, sizes)
+    assert row[2] == "C-A" and prior[2] == "C-B"  # the pairs that need the arm without a fit have no row
+    scenario, _scored, _arms, seeds, _with, _without, gain, gain_error, whole, beyond, strength, per_share, per_share_error, missing, failed, unconverged = row
     assert (scenario, seeds, missing, failed, unconverged) == ("sv_10_h0.05", 2, 1, 0, 1)
     assert gain == pytest.approx(0.06) and gain_error == pytest.approx(0.01)
     assert (whole, beyond, strength, per_share, per_share_error) == pytest.approx((0.2, 0.1, 5.0, 0.3, 0.05))
+    first, _second, third = sv_gain.seed_rows(fits, {("sv_10_h0.05", seed): (seed, 0.2) for seed in range(3)}, "EUR")
+    assert first[:5] == ["sv_10_h0.05", 0, "EUR", 0, 0.2] and first[9] == pytest.approx(0.1) and first[11:] == ["converged"] * 3 + ["missing"]
+    assert np.isnan(third[9]) and third[11:] == ["converged", "missing", "missing", "missing"]
 
 
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
