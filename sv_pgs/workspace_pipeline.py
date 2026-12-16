@@ -64,6 +64,7 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 import csv
 import dataclasses
 from dataclasses import dataclass
+import functools
 import glob
 import gzip
 import hashlib
@@ -3551,14 +3552,12 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     for arm in ARMS:
         root = directory / "models" / arm
         present = [name for name in cohort.trait_names if (root / name).exists() or (root / (name + ".json")).exists()]
-        if len(present) != len(cohort.trait_names) and (not directory.name.endswith(".partial") or (present and not (directory / "work" / arm).is_dir())):
+        if present and len(present) != len(cohort.trait_names) and not (directory / "work" / arm).is_dir():
             missing = sorted(set(cohort.trait_names) - set(present))
             raise ValueError(f"incomplete {arm} model transfer: missing traits {missing}; restore them before finalizing.")
         for trait, name in enumerate(cohort.trait_names):
             folder, record_path = root / name, root / (name + ".json")
             if not record_path.is_file():
-                if not directory.name.endswith(".partial"):
-                    raise ValueError(f"completed fit is missing model record {record_path}.")
                 continue
             if not folder.is_dir():
                 raise ValueError(f"model record {record_path} has no model directory; restore it before finalizing.")
@@ -3605,14 +3604,11 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
                           refusals=list(fitted.refusals))
             record[CERTIFICATE_STATUS] = [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])]
-            if directory.name.endswith(".partial"):
-                record["fit_key"] = key
-                if expected_offsets is not None:
-                    record["offset_digests"] = expected_offsets
-                if record != json.loads(record_path.read_text(encoding="utf-8")):
-                    _write_json(record_path, record)
-            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8"))["acceptance"]:
-                raise ValueError(f"completed model record {record_path} disagrees with its saved model.")
+            record["fit_key"] = key
+            if expected_offsets is not None:
+                record["offset_digests"] = expected_offsets
+            if record != json.loads(record_path.read_text(encoding="utf-8")):
+                _write_json(record_path, record)
             del fitted
 
 
@@ -3621,7 +3617,7 @@ def _seed_rank(metadata: Mapping[str, Any], problem: str, offsets: str, modified
     filters), the same fitting problem, an accepted fit, then the newer."""
     provenance = metadata["provenance"]
     return (
-        provenance["offset_digest"] == offsets, provenance["problem_digest"] == problem,
+        provenance.get("offset_digest") == offsets, provenance.get("problem_digest") == problem,
         bool(metadata.get("acceptance", {}).get("accepted", False)), modified,
     )
 
@@ -3650,6 +3646,28 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
     return name in metadata.get("model_names", ()) and metadata.get("provenance", {}).get("cohort_digest") == people
 
 
+def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
+    """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
+    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    found: dict[str, Mapping[str, Any]] = {}
+    for pattern in patterns:
+        for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
+            try:
+                metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
+                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
+                    raise ValueError("another store's sites, or no mean-field model")
+            except (OSError, ValueError, KeyError, TypeError) as error:
+                LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
+                continue
+            found.setdefault(folder, metadata)
+    return found
+
+
+def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
+    """``read_seeds`` of a folder, read once."""
+    return functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
+
+
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
     """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
     ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
@@ -3662,32 +3680,16 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     sites = sites_digest(store.root)
     modes: list[list[Seed]] = [[] for _name in request.model_names]
     for trait, trait_name in enumerate(cohort.trait_names):
-        folders: dict[str, Mapping[str, Any]] = {}
-        for pattern in run.config.mode_seed_models:
-            for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
-                try:
-                    metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                    if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                        LOGGER.info("workspace pipeline: %s is no mode seed (another store's sites, or no mean-field model)", folder)
-                        continue
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    LOGGER.info("workspace pipeline: %s is no mode seed (%s)", folder, error)
-                    continue
-                folders.setdefault(folder, metadata)
-        read: dict[str, dict[str, Seed]] = {}
-        used: list[str] = []
+        folders, read = _saved_models(run.config.mode_seed_models, sites, arm, trait_name), _seed_reader(run)
+        used: dict[str, None] = {}
         for model in cohort.trait_models(trait).tolist():
             name, people = request.model_names[model], _request_people(request, model)
             for folder, metadata in folders.items():
                 if not _seed_compatible(metadata, name, people):
                     LOGGER.info("workspace pipeline: %s is no mode seed of %s (no model of that name, or a fit over other people)", folder, name)
-                    continue
-                if folder not in read:
-                    read[folder] = read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads)
-                if name in read[folder]:
-                    modes[model].append(read[folder][name])
-                    if folder not in used:
-                        used.append(folder)
+                elif name in read(folder):
+                    modes[model].append(read(folder)[name])
+                    used[folder] = None
         LOGGER.info("workspace pipeline: the %s fit of %s starts its mode search from %d saved models: %s", arm, trait_name, len(used), ", ".join(used))
     return tuple(tuple(entry) for entry in modes)
 
@@ -3712,29 +3714,14 @@ def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
     offsets = fit_model.offset_digest(request.log_variance_offset)
     seeds: list[Seed | None] = [None] * len(request.model_names)
     for trait, trait_name in enumerate(cohort.trait_names):
-        candidates: list[tuple[tuple, str, Mapping[str, Any]]] = []
-        for pattern in run.config.warm_start_models:
-            for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
-                path = Path(folder) / "model.json"
-                try:
-                    metadata = json.loads(path.read_text(encoding="utf-8"))
-                    if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                        continue
-                    candidates.append((_seed_rank(metadata, problem, offsets, path.stat().st_mtime), folder, metadata))
-                except (OSError, ValueError, KeyError, TypeError) as error:
-                    LOGGER.info("workspace pipeline: %s is no seed (%s)", folder, error)
-        ranked = sorted(candidates, key=lambda candidate: candidate[0], reverse=True)
-        read: dict[str, dict[str, Seed]] = {}
+        candidates, read = _saved_models(run.config.warm_start_models, sites, arm, trait_name), _seed_reader(run)
+        ranked = sorted(
+            candidates, key=lambda folder: _seed_rank(candidates[folder], problem, offsets, (Path(folder) / "model.json").stat().st_mtime), reverse=True,
+        )
         for model in cohort.trait_models(trait).tolist():
             name, people = request.model_names[model], _request_people(request, model)
-            compatible = [folder for _rank, folder, metadata in ranked if _seed_compatible(metadata, name, people)]
-            for folder in compatible:
-                if folder not in read:
-                    read[folder] = read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads)
-                if name in read[folder]:
-                    seeds[model] = read[folder][name]
-                    break
-            seed = seeds[model]
+            compatible = [folder for folder in ranked if _seed_compatible(candidates[folder], name, people)]
+            seed = seeds[model] = next((read(folder)[name] for folder in compatible if name in read(folder)), None)
             if seed is None:
                 LOGGER.info("workspace pipeline: no warm seed for the %s fit of %s among %d candidates (%d trained on its training people alone)",
                             arm, name, len(candidates), len(compatible))
@@ -3745,11 +3732,10 @@ def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
 
 
 def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
-    """The fit step's summary, as ``_fit_step`` gives it, where its partial records every arm's models, so the step ends
-    without the fit's body, which opens the store and loads the measurement model before it finds nothing to fit. None
-    where an arm this run fits has a trait to fit; StepPart where only another run's arms (``fit_arms``) are missing;
-    and a finishing run (``finish``), which fits nothing, stops at a missing arm. Outside the fit's key, as
-    ``_check_fit_records`` is: it changes no fitted value."""
+    """The fit step's summary where its partial records every arm's models: read before the fit's body, which opens the
+    store and loads the measurement model before it finds nothing to fit, and at that body's end. None where an arm this
+    run fits has a trait to fit; StepPart where only another run's arms (``fit_arms``) are missing; and a finishing run
+    (``finish``), which fits nothing, stops at a missing arm."""
     cohort = _fit_cohort(run)
     missing = [arm for arm in ARMS if not all((directory / "models" / arm / (name + ".json")).is_file() for name in cohort.trait_names)]
     if missing and run.finish:
@@ -3763,7 +3749,6 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
         arm: {name: json.loads((directory / "models" / arm / (name + ".json")).read_text(encoding="utf-8")) for name in cohort.trait_names}
         for arm in ARMS
     }
-    # _fit_step's summary, whose source its key covers.
     return {
         "arms": {
             arm: {
@@ -3782,7 +3767,7 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
     }
 
 
-def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
+def _fit_step(run: _Run, directory: Path) -> dict[str, Any] | None:
     """Each arm's fit of every trait's models as one request (``fit_request``), so the models of different traits that
     share training rows and covariates share their store passes (``stage2_wiring.model_groups``); each trait's models
     are then saved on their own (``artifact.model_subset``), in the layout a fit of that trait alone has, so the score,
@@ -3811,7 +3796,6 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     # dosages in the measurement step). The fit has no term for its residual variances or its leakage maps, and none for
     # a target variance, so it is not handed either.
     measurement = run.bindings.load_measurement_model(_final_measurement_model(run))
-    records: dict[str, dict[str, Any]] = {arm: {} for arm in ARMS}
     fitted_seconds: list[float] = []
     trait_model_names = {trait: tuple(cohort.model_names[model] for model in cohort.trait_models(trait)) for trait in range(len(cohort.trait_names))}
     loaded = time.perf_counter()
@@ -3820,12 +3804,10 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
         # measurement model and the store's variant table here, each arm's filters and request below; the store's
         # digest has its own line (``content_identity.tree_digest``).
         timing("fit_open", time.perf_counter() - opened, load=loaded - opened)
-        others = []
         for position, arm in enumerate(ARMS):
             targets = [directory / "models" / arm / trait_name for trait_name in cohort.trait_names]
             unrecorded = [trait for trait, target in enumerate(targets) if not target.with_name(target.name + ".json").is_file()]
-            if unrecorded and run.fit_arms is not None and arm not in run.fit_arms:
-                others.append(arm)
+            if run.fit_arms is not None and arm not in run.fit_arms:
                 continue
             if unrecorded:
                 work = directory / "work" / arm
@@ -3889,27 +3871,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     )
                 _remove_own(work, directory)
                 RestartStore(run.config.run_directory / RESTART_DIRECTORY / arm).release()
-            for target, trait_name in zip(targets, cohort.trait_names):
-                records[arm][trait_name] = json.loads(target.with_name(target.name + ".json").read_text(encoding="utf-8"))
-    if others:
-        raise StepPart(f"the fit holds its arms but {others}, which are another run's.")
-    _remove_own(directory / "work", directory)
-    return {
-        "arms": {
-            arm: {
-                "models": sum(len(record["models"]) for record in by_trait.values()),
-                "outer_criterion_met": sum(sum(record[CERTIFICATE_STATUS]) for record in by_trait.values()),
-                "refusals": sum(len(record["refusals"]) for record in by_trait.values()),
-                "uncertified": [trait_name for trait_name, record in by_trait.items() if not record["acceptance"]["accepted"]],
-            }
-            for arm, by_trait in records.items()
-        },
-        "measurement_terms": (
-            "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
-            "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "
-            "target is taken as measured exactly, and none for the measurement model's residual variances or leakage maps"
-        ),
-    }
+    return _recorded_fit(run, directory)
 
 
 @dataclass(frozen=True, slots=True)
