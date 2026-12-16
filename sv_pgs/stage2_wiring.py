@@ -151,9 +151,7 @@ coupling to the block before, each at most the cap wide."""
 
 def _cap_limits(store: DosageStore, candidates: I64Array, training_columns: I64Array, covariate_count: int, budget: ComputeBudget) -> tuple[int, int]:
     """The largest cap the memory allows, and the largest chromosome's candidate count in cap steps (``_block_cap``)."""
-    sample_groups = np.full(store.n_samples, -1, dtype=np.int64)
-    sample_groups[training_columns] = 0
-    memory_cap = stage0_block_cap(budget, build_sample_layout(sample_groups), covariate_count + 1)
+    memory_cap = stage0_block_cap(budget, build_sample_layout(training_columns, store.n_samples), covariate_count + 1)
     chromosome_of_row = np.searchsorted(np.asarray(store.chromosome_starts), candidates, side="right") - 1
     largest = int(np.bincount(chromosome_of_row).max())
     return memory_cap, -(-largest // BLOCK_CAP_STEP) * BLOCK_CAP_STEP
