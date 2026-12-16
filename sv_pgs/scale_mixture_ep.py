@@ -5288,7 +5288,7 @@ class _Search:
 
     def _inner_step(self, newton: _NewtonB, remaining: float, to_maximum: bool) -> _Trials[bool]:
         """One accepted step of x inside the trust radius, which halves at every refusal. False where the walk ended first: the
-        step fell below x's resolution, where no gain can be told from rounding."""
+        next step is below x's resolution, where no gain can be told from rounding, and is not solved."""
         resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
         while True:
             assert self.radius is not None
@@ -5297,18 +5297,18 @@ class _Search:
             if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
                 raise self._ends(np.inf, newton.decrement, f"the inner step at radius {self.radius:.3g} is not finite")
             length = float(np.linalg.norm(proposal))
-            outcome = self._judge_inner(newton, proposal, length > resolution, trial, (yield from self._solve(trial)))
+            if not length > resolution:
+                break
+            outcome = self._judge_inner(newton, proposal, trial, (yield from self._solve(trial)))
             if outcome == "accepted":
                 return True
             self.halvings += 1
-            self.gains = []
             log(
                 f"eb outer: model {self.model} inner step refused: length {length:.3g} (radius {self.radius:.3g}), "
                 f"decrement {newton.decrement:.3g}, {outcome}"
             )
-            if not length > resolution:
-                break
-            self.radius = 0.5 * length
+            self.gains, self.radius = [], 0.5 * length
+        self.gains = []
         state = self.place.state
         if self.departure is not None:
             raise self._ends(np.inf, newton.decrement, "the inner step is below resolution outside every basin")
@@ -5321,15 +5321,13 @@ class _Search:
             raise self._ends(np.inf, newton.decrement, f"the Newton-B step makes no certified progress at the fixed point ({cause})")
         return False
 
-    def _judge_inner(self, newton: _NewtonB, proposal: F64Array, resolved: bool, trial: MixtureHyperparameters, point: FixedPoint | None) -> str:
+    def _judge_inner(self, newton: _NewtonB, proposal: F64Array, trial: MixtureHyperparameters, point: FixedPoint | None) -> str:
         """"accepted", or why the inner step is refused. It ascends E - P, not V,
         which only has to have a value: a rise of E - P above the tolerance is an ascent, a fall as far below the walk's
         highest is none, and between them the two ends' gradients decide. Past a maximum those can call a fall an ascent, and
         a walk that trusts them goes round."""
         if point is None:
             return "unresolved trial"
-        if not resolved:
-            return "below resolution"
         finite = np.isfinite(newton.log_smoothing)
         gradient = _penalized_gradient(newton.view, newton.log_smoothing[finite], newton.origin + proposal, point.cavity, self.working_bytes)
         if not np.all(np.isfinite(gradient)):
