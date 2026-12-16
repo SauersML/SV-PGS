@@ -332,6 +332,7 @@ def _hermite(place):
 
 @numba.njit(cache=True, error_model="numpy", inline="always")
 def _interpolated(table, cell, weights):
+    # By index: a view of a row would count a reference to the shared table, in every worker at once.
     near = weights[0] * table[cell, 0] + weights[1] * table[cell, 1] + weights[2] * table[cell, 2]
     return near + weights[3] * table[cell + 1, 0] + weights[4] * table[cell + 1, 1] + weights[5] * table[cell + 1, 2]
 
@@ -757,8 +758,8 @@ def laplace_evidence(
     """V = l(x) - 1/2 x' S x + 1/2 log|S|_+ - 1/2 log|-H| + 1/2 log|N'(-H)N| (the engine's B + S form).
 
     -H = M' I M + S in x, with I the observed information in the density's log values (Louis) and N the
-    profiled null space. At an infinite weight x lies in the null space, every direction of which is profiled, so V
-    is the log-likelihood there.
+    profiled null space, the first coefficients of a prior with a diagonal S (``_separated``). At an infinite
+    weight x lies in the null space, every direction of which is profiled, so V is the log-likelihood there.
 
     The two determinants' ratio is that of the penalized block's Schur complement, which alone has to be positive
     definite: V integrates over the penalized coefficients, at the best null-space ones for each. The null space's own
@@ -808,9 +809,8 @@ def _density_prior(nodes: F64Array, top: float, occasion_count: int) -> ScaleMix
 def _separated(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
     """The same model with the roughness penalty's null space on the first coefficients and a diagonal penalty on the rest.
 
-    In mixed coordinates the penalty's rounding falls on the null space, where a narrow log-normal density has large
-    coefficients: x' S x, 0 in exact arithmetic, was then millions of nats of either sign on a fine lattice at a large
-    weight, and it outweighed the data's curvature there.
+    In mixed coordinates the rounding of x' S x falls on the null space, where a narrow log-normal density has large
+    coefficients.
     """
     (block,), null = prior.smoothing_blocks, prior.null_basis
     _left, singular, rows = np.linalg.svd(block.factor, full_matrices=False)
@@ -1094,8 +1094,9 @@ class _Model:
     def smoothing_range(self, state: _State, expectation: LevelPosterior) -> tuple[float, float]:
         """The log weights double precision resolves: below lambda s = K eps ||D|| the weakest penalized direction is
         lost in the K x K matrix D's rounding, and above lambda s = ||D|| / sqrt(eps) every penalized coefficient is
-        frozen to half of double precision. At the lower end itself, a direction the data do not identify can put the
-        evidence off by about log(2) / 2, which is within EVIDENCE_TOLERANCE."""
+        frozen to half of double precision, so that the infinite weight can stand in for that end. At the lower end
+        itself, a direction the data do not identify can put the evidence off by about log(2) / 2, which is within
+        EVIDENCE_TOLERANCE."""
         mapping = state.prior.coefficient_map[: state.prior.grid_size]
         data = mapping.T @ self.observed_information(state, expectation) @ mapping
         block = state.prior.smoothing_blocks[0]
