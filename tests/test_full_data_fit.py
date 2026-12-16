@@ -873,6 +873,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.noise_dimension = np.ones(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self.site_precision, self.site_shift = self.member_squares, self.shift
@@ -942,6 +943,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
             self.elbo = np.zeros(self.model_count)
             self.mean_move = np.zeros(self.model_count)
             self.noise_gain = np.zeros(self.model_count)
+            self.noise_dimension = np.ones(self.model_count)
             self.unresolved = np.zeros(self.model_count, dtype=np.int64)
             self.sites = [None] * self.model_count
             self.site_precision, self.site_shift = self.member_squares, self.shift

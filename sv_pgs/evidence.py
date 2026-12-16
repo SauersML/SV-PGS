@@ -52,7 +52,8 @@ from scipy.linalg import solve_triangular
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F64Array
-from sv_pgs.marginal_variances import BlockGrams, _positive_cholesky, _to_host
+from sv_pgs.marginal_variances import BlockGrams, _positive_cholesky, _to_host, refined_grams
+from sv_pgs.progress import log
 from sv_pgs.tie_members import TieGroups
 
 
@@ -209,6 +210,27 @@ def _side_by_side(held: _Windows, working_bytes: int, function: Callable[..., An
             return list(map(function, range(count), *arguments))
         with ThreadPoolExecutor(max_workers=threads) as pool:
             return list(pool.map(function, range(count), *arguments))
+
+
+def narrowed(
+    grams: BlockGrams, excess: F64Array, pairs: F64Array, sample_count: int, share: float, working_bytes: int, null_scale: float = 1.0
+) -> BlockGrams:
+    """``grams`` cut into parts so narrow that at most ``share`` of the blocks' LD lies between effects more than a part apart.
+    ``excess`` and ``pairs`` are the blocks' lag profiles [blocks, lags] (``lag_profiles``): the pairs' r^2 less 1/n, and their number.
+    Of r^2 the unlinked pairs' own mean ``null_scale`` / n is no LD.
+
+    To second order C = 1/4 sum_(i != j) v_i P_i v_j P_j r_ij^2 and the evidence's curvature in the log prior variance is at least
+    twice that, so leaving out this share of the r^2 moves the learned log variance by at most ``share``.
+
+    Windows of 2 w effects each cost (2 w)^3, 8 p w^2 in all: below w = sqrt(n / 8) that is less than one reading of the n p
+    genotypes, and narrower parts save nothing."""
+    linked = (excess - (null_scale - 1.0) * pairs / sample_count).sum(axis=0)
+    beyond = np.append(np.cumsum(linked[::-1])[-2::-1], 0.0)
+    width = int(np.argmax(beyond <= share * max(float(linked.sum()), 0.0)))
+    widest = math.isqrt(working_bytes // (len(_WINDOW_ARRAYS) * np.dtype(np.float64).itemsize)) // 2
+    width = max(1, min(max(width, math.isqrt(sample_count // 8)), widest))
+    log(f"evidence correction: LD blocks of up to {max(block.shape[0] for block in grams.blocks)} columns in parts of at most {width}")
+    return refined_grams(grams, width)
 
 
 def evidence_correction(

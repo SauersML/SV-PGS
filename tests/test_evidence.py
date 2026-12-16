@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.optimize import minimize
 
-from sv_pgs.evidence import correction_curvature, correction_slope, evidence_correction
+from sv_pgs.evidence import correction_curvature, correction_slope, evidence_correction, narrowed
 from sv_pgs.marginal_variances import BlockGrams
 from sv_pgs.mean_field import sweep
 from sv_pgs.tie_members import TieGroups
@@ -174,6 +174,27 @@ def test_the_correction_is_the_minimum_over_l_where_l_one_is_not_positive_defini
     for width in (6, 3):  # one block, and a border between the two near copies
         correction = _correction(_grams(design, 1.0, width), _ties(np.arange(6)), within * shift, within + between, shift, 1e9, 1e-10)
         np.testing.assert_allclose(correction.value, best.fun, atol=1e-6)
+
+
+def test_narrow_parts_leave_out_no_more_than_their_share_of_the_correction():
+    """400 columns, neighbours correlated by .9, in one block; the profile is summed here pair by pair."""
+    rng, people, count, share = np.random.default_rng(5), 800, 400, 0.05
+    design = rng.standard_normal((people, count))
+    for column in range(1, count):
+        design[:, column] = 0.9 * design[:, column - 1] + np.sqrt(0.19) * design[:, column]
+    grams, ties = _grams(design, 1.0, count), _ties(np.arange(count))
+    squares = np.sum(design**2, axis=0)
+    linked = (design.T @ design) ** 2 / np.outer(squares, squares) - 1.0 / people
+    excess = np.array([[0.0] + [2.0 * np.trace(linked, lag) for lag in range(1, count)]])
+    pairs = np.array([[0.0] + [2.0 * (count - lag) for lag in range(1, count)]])
+    parts = narrowed(grams, excess, pairs, people, share, 1 << 30)
+    width = max(block.size for block in parts.blocks)
+    assert excess[0, width + 1:].sum() <= share * excess.sum() < excess[0, width // 2:].sum()
+    variance = 0.05 / squares
+    whole, cut = (
+        evidence_correction(held, ties, squares, np.zeros(count), variance, np.zeros(count), float(people), 1e-9, 1 << 30).value for held in (grams, parts)
+    )
+    assert abs(whole - cut) <= share * whole
 
 
 def test_moments_of_another_noise_are_refused():
