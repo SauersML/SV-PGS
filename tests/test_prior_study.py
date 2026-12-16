@@ -411,7 +411,7 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
         options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
         monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
         arms.main()
-    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING]
+    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING, *medium_svs.FAMILIES]
     options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
     monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
     medium_svs.main()
@@ -432,6 +432,22 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
     assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
     assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
     assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
+
+
+@pytest.mark.parametrize("by_class", [False, True])
+def test_the_best_prior_of_a_family_is_the_average_of_the_true_ones(by_class):
+    from benchmarks.prior_study.medium_svs import best_in_family
+
+    table = _table(4_000, np.random.default_rng(3))
+    varies, weight = np.arange(4_000) % 7 > 0, 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    trait = {"causal": np.where(table["is_sv"], 0.1, 0.01), "variance": weight**traits.ALPHA * np.where(table["is_sv"], 10.0, 1.0)}
+    prior = best_in_family(trait, varies, table["is_sv"], table["frequency"], by_class)
+    density = np.exp(prior["log_density"])
+    np.testing.assert_allclose(density.sum(axis=1), 1.0)
+    given = np.exp(prior["log_scale"]) * (density @ np.exp(prior["nodes"]))[prior["class_index"]]
+    for members in (varies & table["is_sv"], varies & ~table["is_sv"]) if by_class else (varies,):
+        assert np.isclose(given[members].sum(), (trait["causal"] * trait["variance"])[members].sum(), rtol=0.01)
+        assert np.isclose(1.0 - density[prior["class_index"][members][0], 0], trait["causal"][members].mean())
 
 
 def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():

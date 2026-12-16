@@ -99,19 +99,45 @@ class Posterior:
         return self.second.mean(axis=0) - self.mean.mean(axis=0) ** 2
 
 
+def _tables(gram, noise, log_density, class_index, node_variance) -> tuple[np.ndarray, ...]:
+    """``_sweeps``' ``log_weight``, ``conditional``, ``log_prior`` and ``inverse_variance``."""
+    ratio, prior = node_variance * (np.diag(gram) / noise)[:, None], log_density[class_index]
+    return (np.ascontiguousarray(prior - 0.5 * np.log1p(ratio)), np.ascontiguousarray(node_variance / (1.0 + ratio)),
+            np.ascontiguousarray(prior - 0.5 * np.log(node_variance)), np.ascontiguousarray(1.0 / node_variance))
+
+
+def _swaps(gram) -> tuple[np.ndarray, np.ndarray]:
+    """The records each one may swap its effect with, one list after the other, and where each list begins."""
+    root = np.sqrt(np.diag(gram))
+    linked = np.abs(gram) > SWAP_CORRELATION * root[:, None] * root[None, :]
+    np.fill_diagonal(linked, False)
+    return np.flatnonzero(linked) % len(gram), np.concatenate([[0], np.cumsum(linked.sum(axis=1))])
+
+
+def highest_evidence(gram, score, noise, log_density, class_index, node_variance, rounds: int, sweeps: int, seed: int) -> np.ndarray:
+    """The classes' log densities where the exact evidence is highest near ``log_density``, no penalty on them: EM, each round's
+    expectation from ``sweeps`` sweeps of one long chain. In the first half of the rounds the density is the last round's node
+    responsibilities, then their average with falling weights, which takes the sampling's noise out. A node without mass
+    never gets any, so the start needs some on every node."""
+    gram, score = np.ascontiguousarray(gram, dtype=np.float64), np.asarray(score, dtype=np.float64)
+    class_index, swaps, rng = np.asarray(class_index, dtype=np.int64), _swaps(gram), np.random.default_rng(seed)
+    beta, field, node = np.zeros(len(gram)), score.copy(), np.argmax(log_density, axis=1)[class_index].astype(np.int64)
+    density = np.exp(log_density)
+    for step in range(rounds):
+        totals, by_class = np.zeros((len(gram), 3)), np.zeros(density.shape)
+        tables = _tables(gram, noise, np.log(np.maximum(density, 1e-300)), class_index, node_variance)
+        _sweeps(gram, field, noise, *tables, class_index, *swaps, beta, node, sweeps, int(rng.integers(2**31)), totals, by_class)
+        weight = 1.0 if step < rounds // 2 else (step - rounds // 2 + 1.0) ** -0.7
+        density += weight * (by_class / by_class.sum(axis=1, keepdims=True) - density)
+    return np.log(np.maximum(density, 1e-300))
+
+
 def sample(gram, score, noise, log_density, class_index, node_variance, sweeps: int, seed: int, chains: int = 4, starts: np.ndarray | None = None, draws: int = 200) -> Posterior:
     """``chains`` chains of ``sweeps`` sweeps after a fifth as many of burn-in, from zero or from ``starts`` (chains x records)."""
     gram, score = np.ascontiguousarray(gram, dtype=np.float64), np.asarray(score, dtype=np.float64)
     records, nodes = node_variance.shape
     class_index = np.asarray(class_index, dtype=np.int64)
-    ratio = node_variance * (np.diag(gram) / noise)[:, None]
-    prior = log_density[class_index]
-    tables = (np.ascontiguousarray(prior - 0.5 * np.log1p(ratio)), np.ascontiguousarray(node_variance / (1.0 + ratio)),
-              np.ascontiguousarray(prior - 0.5 * np.log(node_variance)), np.ascontiguousarray(1.0 / node_variance))
-    root = np.sqrt(np.diag(gram))
-    linked = np.abs(gram) > SWAP_CORRELATION * root[:, None] * root[None, :]
-    np.fill_diagonal(linked, False)
-    partners, bounds = np.flatnonzero(linked) % records, np.concatenate([[0], np.cumsum(linked.sum(axis=1))])
+    tables, (partners, bounds) = _tables(gram, noise, log_density, class_index, node_variance), _swaps(gram)
     rng = np.random.default_rng(seed)
     between = min(max(SWEEPS_PER_JOINT_DRAW, records // 30), max(1, sweeps // 2))
     rounds, burn = max(1, sweeps // between), max(1, sweeps // (5 * between))

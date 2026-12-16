@@ -8,6 +8,11 @@
 - ``exact_together`` and ``exact_by_class``: a share of records with an effect and a variance per allele are learned with the
   effects, for all records together or for the SVs and the others apart. ``exact_by_class_and_frequency`` knows also how the
   variance falls with the frequency. What is lost here, no better posterior and no better search gives back: there are too few SVs.
+- ``exact_best_one_density``: under the best prior that has one density for all records, the average of their true ones. What is
+  lost here, no learning in that family gives back.
+- ``exact_evidence_one_density`` and ``exact_evidence_by_class``: under the densities with the highest exact evidence, one for all
+  or one for the SVs and one for the others, there with the true fall of the variance with the frequency. The two chains start the search
+  from the true densities and from a flat one, so where they agree the start doesn't matter.
 
     python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm one_density --train 10000 --scenarios sv_10_often \
         --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
@@ -31,7 +36,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.gibbs import sample
+from benchmarks.gibbs import highest_evidence, sample
 from benchmarks.prior_study.arms import ALL, Cohort, accuracy
 from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, processor, read_trait
 from benchmarks.prior_study.ceiling_tables import SETTLED, read, text
@@ -41,6 +46,12 @@ from benchmarks.prior_study.traits import ALPHA
 
 UNDER = "exact_under_"
 LEARNING = ("exact_together", "exact_by_class", "exact_by_class_and_frequency")
+FAMILIES = {"exact_best_one_density": (False, False), "exact_evidence_one_density": (False, True), "exact_evidence_by_class": (True, True)}
+"""Whether the SVs have a density of their own, and whether the densities are learned."""
+STEP, REACH, NOTHING = 0.25, 6.0, -40.0
+"""The lattice of ``FAMILIES`` in log variance: its spacing, how far it goes past the true effects' variances on both sides, and where no effect lies below them."""
+ROUND = 10
+"""Sweeps between two steps of ``highest_evidence``."""
 START_STRENGTH = 10.0
 """``LEARNING`` starts from effects that explain so many times what the noise leaves of one, and holds this for as likely as two effects do."""
 SEEN = 1e-14
@@ -81,6 +92,26 @@ def learning(method: str, gram: np.ndarray, structural: np.ndarray, frequency: n
     return np.full(level.size, CAUSAL), level, structural.astype(np.int64) if "by_class" in method else np.zeros(level.size, dtype=np.int64)
 
 
+def best_in_family(trait: dict[str, np.ndarray], varies: np.ndarray, structural: np.ndarray, frequency: np.ndarray, by_class: bool) -> dict[str, np.ndarray]:
+    """The prior, as ``under`` takes it, whose densities are the averages of the records' true ones: of all densities a class
+    can have, this one gives the true effects the highest expected log density."""
+    classes = structural.astype(np.int64) if by_class else np.zeros(varies.size, dtype=np.int64)
+    level = ALPHA * np.log(2.0 * frequency * (1.0 - frequency)) if by_class else np.zeros(varies.size)
+    place = np.log(trait["variance"]) - level
+    low, high = place[varies].min(), place[varies].max()
+    nodes = np.concatenate([[low + NOTHING], np.arange(low - REACH, high + REACH + STEP, STEP)])
+    density = np.zeros((classes.max() + 1, nodes.size))
+    for index in range(len(density)):
+        members = varies & (classes == index)
+        causal, position = trait["causal"][members], (place[members] - nodes[1]) / STEP
+        below = position.astype(np.int64)
+        density[index, 0] = np.sum(1.0 - causal)
+        np.add.at(density[index], 1 + below, causal * (1.0 - position + below))
+        np.add.at(density[index], 2 + below, causal * (position - below))
+        density[index] /= members.sum()
+    return {"log_density": np.log(np.maximum(density, 1e-300)), "class_index": classes, "log_scale": level, "nodes": nodes, "deviation": np.ones(varies.size), "rows": np.arange(varies.size)}
+
+
 def exact(args: argparse.Namespace) -> None:
     cohort = Cohort.open(args.cohort, "truth", args.people)
     names = [f"{trait}_s{seed}" for trait in args.traits for seed in args.seeds]
@@ -110,6 +141,17 @@ def exact(args: argparse.Namespace) -> None:
             effects, learned = np.zeros(len(gram)), np.zeros((0, 2))
             effects[prior["rows"]] = under(prior, parts[prior["rows"].tobytes()], score[prior["rows"]], args.sweeps, seed)
             return effects, learned, time.perf_counter() - started
+        if method in FAMILIES:
+            by_class, learns = FAMILIES[method]
+            prior = best_in_family(read_trait(args.cohort / "study" / name), np.diag(gram) > 0, structural, cohort.table["frequency"], by_class) | {"noise": noise}
+            if learns:
+                flat = np.concatenate([[1.0 - CAUSAL], np.full(prior["nodes"].size - 1, CAUSAL / (prior["nodes"].size - 1))])
+                start = 0.99 * np.exp(prior["log_density"]) + 0.01 * flat if number % 2 == 0 else np.tile(flat, (len(prior["log_density"]), 1))
+                variances = np.exp(prior["log_scale"][:, None] + prior["nodes"])
+                prior["log_density"] = highest_evidence(gram, score, noise, np.log(start), prior["class_index"], variances, args.sweeps // ROUND, ROUND, seed)
+            density = np.exp(prior["log_density"])
+            share = 1.0 - density[:, 0]
+            return under(prior, gram, score, args.sweeps, seed), np.column_stack([share, density[:, 1:] @ prior["nodes"][1:] / share]), time.perf_counter() - started
         if method in LEARNING:
             causal, variance, group = learning(method, gram, structural, cohort.table["frequency"], noise)
         else:
