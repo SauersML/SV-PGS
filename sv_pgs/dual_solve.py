@@ -55,6 +55,8 @@ _DUAL_LIVE_COLUMN_ARRAYS = (*_DUAL_FACTOR_ARRAYS, "last round's residual", "dire
 operands and the image take the last three's place."""
 _DUAL_SAMPLE_ARRAYS = ("training", "targets", "sample weights", "weights over the noise", "their roots")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
+_DUAL_VARIANT_ARRAYS = ("column squares", "site precision", "bulk variances")
+"""Its variants x models arrays."""
 
 
 class DualTile(Protocol):
@@ -642,7 +644,7 @@ class ResolvedBlock:
 
 def _unbounded_where_nan(array_module: Any, certificate: Any) -> Any:
     """A certificate with every NaN entry read as unbounded (+inf): an error that is not a number certifies nothing,
-    and as +inf it stays above every target (never read as converged) and stops at the stall rule (inf >= inf)."""
+    and as +inf it stays above every target, never read as converged."""
     return array_module.where(array_module.isnan(certificate), np.inf, certificate)
 
 
@@ -763,9 +765,8 @@ class DualGaussian:
             # The solver's own host arrays for its lifetime, charged to the shared ledger before they are formed (on a
             # device the ledger's allocator meters them).
             sample_count, model_count = np.shape(training)
-            lease = broker.reserve(
-                HOST, np.dtype(np.float64).itemsize * model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + source.variant_count), "the dual solver's arrays",
-            )
+            values = model_count * (len(_DUAL_SAMPLE_ARRAYS) * sample_count + len(_DUAL_VARIANT_ARRAYS) * source.variant_count)
+            lease = broker.reserve(HOST, np.dtype(np.float64).itemsize * values, "the dual solver's arrays")
             lease.release_with(self)
         self.source = source
         self.array_module = array_module
@@ -949,12 +950,12 @@ class DualGaussian:
         design = models.design_to_sample(array_module.concatenate(pieces, axis=1), array_module.full(sites.size, model)) if unsolved else None
         return values, bulk_values, resolved, column_models, models.design_to_sample(image, column_models), design
 
-    def posterior_solve(self, right: Any, model: int, error_bound: Any, start: Any = None) -> tuple[Any, Any]:
-        """A_m^-1 right (p x r) at the last sites set, and each column's certified ||x_hat - x||_A.
+    def posterior_solve(self, right: Any, model: int, error_bound: Any, start: Any = None) -> tuple[Any, Any, Any]:
+        """A_m^-1 right (p x r) at the last sites set, each column's certified ||x_hat - x||_A, and the bulk duals (n x r).
 
         ``start`` (n x r, optional) starts the bulk duals' CG there instead of at zero (a previous solve's
-        ``last_posterior_duals`` for the same directions); the CG stops on its own certificate from wherever it starts,
-        so the answer's certificate is the same. The solve's final duals are left in ``last_posterior_duals``.
+        duals for the same directions); the CG stops on its own certificate from wherever it starts,
+        so the answer's certificate is the same.
 
         It is the split mean with no data and shift `right`: the bulk dual solves
         S_S z_b = -Xt_S D_S v_S, the resolved rows are x_L = core^-1 (v_L + Xt_L'z_b), and
@@ -1051,5 +1052,4 @@ class DualGaussian:
             first = replace(first, **{name: getattr(first, name)[..., width:] for name in ("solution", "residual", "residual_norm", "residual_bound")})
             first.solution = first.solution.copy()  # which outlives the factor, whose own arrays hold Z_L
         result, certificate, answer = self._certified(rhs, start, column_models, target, certify, "posterior", first, exact_residual)
-        self.last_posterior_duals = result.solution
-        return answer, certificate
+        return answer, certificate, result.solution

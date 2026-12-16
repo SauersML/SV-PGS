@@ -79,7 +79,6 @@ from sv_pgs.scale_mixture_ep import (
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
-_HALF_PRECISION = _EPSILON ** 0.5
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The sweeps a model's empirical Bayes may spend over the stages of one ``fit_full_data`` (the nested search's base and
@@ -465,10 +464,9 @@ def _relative_solve(
         duals = None
         start = None if held is None else held[:, live]
         while live.size:
-            solved, certified = gaussian.posterior_solve(values[:, live], model, bound, start)
+            solved, certified, last = gaussian.posterior_solve(values[:, live], model, bound, start)
             solves += 1
             if memory is not None:
-                last = gaussian.last_posterior_duals
                 if duals is None:
                     duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
                 duals[:, live] = last
@@ -489,7 +487,7 @@ def _relative_solve(
             live = live[~done]
             # A tighter certificate continues the solve just made, including where no cross-call cache is open.
             # ``held`` belongs to the preceding fixed point; retrying it discarded this call's Krylov progress.
-            start = gaussian.last_posterior_duals[:, np.flatnonzero(~done)] if live.size else None
+            start = last[:, np.flatnonzero(~done)] if live.size else None
         if memory is not None and duals is not None:
             _hold_start(starts, memory, duals)
         # Each posterior solve logs its CG; this line is the response's whole, with each solve's image and solution reads and,

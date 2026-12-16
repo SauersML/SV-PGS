@@ -77,7 +77,7 @@ def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
     precision = generator.random(member_count) + 0.5
     right = generator.normal(size=(member_count, 1))
     gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
-    solved, certificate = gaussian.posterior_solve(right, 0, 1e-9)
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, 1e-9)
     assert float(certificate[0]) <= 1e-9
     # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
     features = np.hstack([covariates[rows], standardized[rows]])
