@@ -69,11 +69,20 @@ def examine(oracle, call, start, band) -> None:
     loose = curvature(first, 0.5 / production / prior.coefficient_size)
     say("engine", decrement=np.nan if engine is None else engine.decrement, error=np.nan if engine is None else engine.error, mine=decrement(first.gradient, loose),
         smallest=np.linalg.eigvalsh(loose + penalty)[0], largest=np.linalg.eigvalsh(loose + penalty)[-1])
-    levels = [first] + [solve(origin, 2**power) for power in (9, 12, 16, 20, 26, 32)]
+    levels = [first]
+    for power in (9, 12, 16, 20, 26, 32):
+        at = solve(origin, 2**power)
+        levels.append(at)
+        say("solved", nats=0.5 / 2**power, sweeps=at.sweeps, seconds=at.seconds, evidence=at.evidence - first.evidence, decrement=decrement(at.gradient, loose),
+            change=decrement(at.gradient - first.gradient, loose))
     tight = levels[-1]
-    banded = curvature(tight, 1e-9)
+    started = time.time()
     dual_at = solve(origin, 2**32, banded=False)
     dual = curvature(dual_at, 1e-9)
+    say("dual", seconds=time.time() - started, decrement=decrement(tight.gradient, dual), first=decrement(first.gradient, dual))
+    started = time.time()
+    banded = curvature(tight, 1e-9)
+    say("band", seconds=time.time() - started, decrement=decrement(tight.gradient, banded), first=decrement(first.gradient, banded))
     for draws, at in zip([production] + [2**power for power in (9, 12, 16, 20, 26, 32)], levels):
         say("tolerance", nats=0.5 / draws, sweeps=at.sweeps, seconds=at.seconds, evidence_short=tight.evidence - at.evidence,
             move=float(np.asarray(tight.point.precision_norm(at.point.mean - tight.point.mean)).sum()), decrement=decrement(at.gradient, banded),
