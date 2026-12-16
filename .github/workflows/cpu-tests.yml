@@ -59,6 +59,9 @@ jobs:
       - name: uv sync (CPU only; no GPU extra)
         run: uv sync
 
+      - name: Name the processor (some failures depend on it)
+        run: lscpu
+
       # -v names every test as it ends, so a run cut off by the job's limit still says what failed.
       # A test past fifteen minutes is stalled: its process prints every thread's stack and exits, which fails that test
       # alone, and a new process takes the rest.
