@@ -3313,26 +3313,26 @@ def _line_log_integrals(
             points = points_of[column]
             with np.errstate(over="ignore", invalid="ignore"):
                 folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
-            if not np.all(np.isfinite(folded)):
-                # The objective along this line rises past the maximum's value by more than double precision holds:
-                # x is not its maximum along it (an anchored model's indefinite C at a freed weight), and every error
-                # estimate below would be nan, which subdivision would take for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
-            kronrod_value = folded @ kronrod
-            gauss_value = folded @ gauss
-            # QUADPACK's error estimate (dqk15i): |K - G| scaled against the integrand's mean absolute deviation.
-            deviation = np.abs(folded - 0.5 * kronrod_value[:, None]) @ kronrod
-            error = np.abs(kronrod_value - gauss_value) * halves
-            scale = deviation * halves
-            with np.errstate(divide="ignore", invalid="ignore"):
+                kronrod_value = folded @ kronrod
+                gauss_value = folded @ gauss
+                # QUADPACK's error estimate (dqk15i): |K - G| scaled against the integrand's mean absolute deviation.
+                deviation = np.abs(folded - 0.5 * kronrod_value[:, None]) @ kronrod
+                error = np.abs(kronrod_value - gauss_value) * halves
+                scale = deviation * halves
                 ratio = np.where(scale > 0.0, np.minimum(1.0, (_QUADPACK_ERROR_SCALE * error / np.where(scale > 0.0, scale, 1.0)) ** _QUADPACK_ERROR_POWER), 1.0)
-            saturated = (scale > 0.0) & (ratio >= 1.0)
-            error = np.where((scale > 0.0) & (error > 0.0), scale * ratio, error)
-            error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * np.abs(folded) @ kronrod * halves)
-            estimates = kronrod_value * halves
-            total = done_value[column] + float(np.sum(estimates))
+                saturated = (scale > 0.0) & (ratio >= 1.0)
+                error = np.where((scale > 0.0) & (error > 0.0), scale * ratio, error)
+                error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * np.abs(folded) @ kronrod * halves)
+                estimates = kronrod_value * halves
+                total = done_value[column] + float(np.sum(estimates))
+                total_error = done_error[column] + float(np.sum(error))
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
-            if done_error[column] + float(np.sum(error)) <= target:
+            if total_error <= target:
                 logs[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi))
                 continue
             settled = error <= 0.5 * target * (highs - lows)
