@@ -50,8 +50,8 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.column_space import column_space
-from sv_pgs.host_kernels import promoted_product
-from sv_pgs.mean_field import tilted_law
+from sv_pgs.host_kernels import promoted_product, row_kernel
+from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
@@ -62,14 +62,14 @@ _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
-    """The shift of member ``member``'s coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its
-    mean m_j = E_q b_j (``GramBand.sweep``'s): q_j is then its law at shift h - kappa (m_j - target), so m_j solves
-    m = M(h - kappa (m - target)), M the law's mean as a function of its shift. g(m) = m - M(...) rises with slope at
-    least one (M rises with the shift, by the law's variance), so its root lies within |g(m)| of any m: Newton's steps
-    inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
+def _proximal_shift(h, kappa, target, base, conditional, weights):
+    """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
+    (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
+    h - kappa (m_j - target), so m_j solves m = M(h - kappa (m - target)), M the law's mean as a function of its shift.
+    g(m) = m - M(...) rises with slope at least one (M rises with the shift, by the law's variance), so its root lies within |g(m)|
+    of any m: Newton's steps inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
     mean = target
-    moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+    moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
     gap = mean - moments[1]
     lower, upper = (mean - gap, mean) if gap > 0.0 else (mean, mean - gap)
     while gap != 0.0:
@@ -79,7 +79,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         if not lower < candidate < upper:  # also where the shift, and so the gap, is NaN
             break
         mean = candidate
-        moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+        moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
         gap = mean - moments[1]
         if gap > 0.0:
             upper = mean
@@ -90,43 +90,34 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def _gram_sweep(
-    gram, field, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, variance, shift, third, fourth,
-    moved, proximal, anchor,
+    gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
 ):
     """One block's coordinate ascent in Gram space, in place, the members in the order given.
 
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
-    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (class, node variances and moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
+    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (``node_terms``' two and the moments) in sweep order, and
+    ``moved`` (w) receives each group's signed mean change. Member j's update is the panel sweeps' (``device_sweep``), with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
     (sum_j KL(q_j || p_j), sum_j ||x_j||^2 v_j, the KL terms' pieces' sizes)."""
     width = field.shape[0]
     member_count = groups.shape[0]
-    node_count = node_variance.shape[1]
     divergence = 0.0
     weighted_variance = 0.0
     sizes = 0.0
-    log_weights = np.empty(node_count)
-    conditional = np.empty(node_count)
+    weights = np.empty(base.shape[1])
     for member in range(member_count):
         group = groups[member]
         sign = signs[member]
         omega = squares[group] / noise
         old_mean = mean[member]
         h = (sign * field[group] + squares[group] * old_mean) / noise
-        row = class_index[member]
         if proximal > 0.0:
             # The member's mean that puts its group's sum at the anchor, the others' held: the term's target.
-            h = _proximal_shift(
-                h, omega, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), row, member, log_density, node_variance,
-                log_node_variance, log_weights, conditional,
-            )
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = tilted_law(
-            h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional,
-        )
+            h = _proximal_shift(h, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), base[member], conditional[member], weights)
+        log_normalizer, new_mean, new_variance, new_third, new_fourth = law_moments(h, base[member], conditional[member], weights)
         step = new_mean - old_mean
         if step != 0.0:
             signed_step = sign * step
@@ -148,7 +139,7 @@ def _gram_sweep(
 
 @dataclass
 class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``mean_field.sweep``'s, with ``residual_size`` the size of the residual
+    """A Gram-space sweep's ELBO pieces: as ``_FullDataMeanField._sweeps``', with ``residual_size`` the size of the residual
     square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
 
     divergence: float
@@ -160,9 +151,8 @@ class SweepResult:
 
 class GramBand:
     """Stage 0's banded Gram, read block by block on demand: R_b within each block and R_{b,b+1} between genome-adjacent
-    blocks (float32, as stored), the groups' squares ||x_g||^2 (R's diagonal, float32-exact) and the covariates'
-    cross-products X'C, which every target of Stage 0 shares, and per target (a column each) the projected scores s
-    (float64, groups x targets), y'Py and C'y for the covariate coefficients.
+    blocks (float32, as stored) and the groups' squares ||x_g||^2 (R's diagonal, float32-exact), which every target of
+    Stage 0 shares, and per target (a column each) the projected scores s (float64, groups x targets) and y'Py.
 
     ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
     charged to the shared ledger once, for as long as its array lives, and kept on the host for later passes until the ledger evicts
@@ -170,7 +160,7 @@ class GramBand:
 
     def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
         # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
-        # else Stage 0's own blocks; the scores, squares and covariate products are Stage 0's either way.
+        # else Stage 0's own blocks; the scores and squares are Stage 0's either way.
         ld = statistics.ld
         grams = ld if store is None else store
         self.ld = grams
@@ -186,17 +176,15 @@ class GramBand:
         blocks = [ld.block(block) for block in range(int(ld.block_count))]
         target_count = int(np.shape(statistics.target_gram)[0])
         self.scores = np.concatenate([np.asarray(block.projected_score, dtype=np.float64) for block in blocks]) if blocks else np.zeros((0, target_count))
-        self.covariate_cross = np.concatenate([np.asarray(block.covariate_cross, dtype=np.float64) for block in blocks], axis=0)
         del blocks
         # R_jj stored in float32, kept as R_jj / n in float64: n times it rounds back to the stored float32 exactly (its
         # relative error, two float64 roundings, is far below float32's half unit).
         self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
         covariate_target = np.asarray(statistics.covariate_target, dtype=np.float64)
-        self.covariate_target = covariate_target
-        self.covariate_pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
+        pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
         target_gram = np.asarray(statistics.target_gram, dtype=np.float64)
         self.target_square = np.array([
-            float(target_gram[target, target] - covariate_target[:, target] @ self.covariate_pseudo_inverse @ covariate_target[:, target])
+            float(target_gram[target, target] - covariate_target[:, target] @ pseudo_inverse @ covariate_target[:, target])
             for target in range(target_count)
         ])
         self.band_width = max(
@@ -384,16 +372,17 @@ class GramBand:
             own = self.span(block)
             within = self.within(block)
             field = self._block_field(block, grouped, np, within)
-            log_node_variance = np.ascontiguousarray(scales[members][:, None] + grid[None, :])
-            with np.errstate(over="ignore"):
-                node_variance = np.exp(log_node_variance)
+            base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
+            row_kernel(
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
+                np.ascontiguousarray(class_index[members]), log_density, base, conditional,
+            )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
             moved = np.zeros(own.stop - own.start)
             # A block's groups are its own, so their sums at its start are the sweep's start's (``offsets``).
             part = _gram_sweep(
                 within, field, np.ascontiguousarray(group[members] - own.start), np.ascontiguousarray(sign[members]),
-                np.ascontiguousarray(self.squares[own]), np.ascontiguousarray(class_index[members]), log_density, node_variance,
-                log_node_variance, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
+                np.ascontiguousarray(self.squares[own]), base, conditional, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
             )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = piece

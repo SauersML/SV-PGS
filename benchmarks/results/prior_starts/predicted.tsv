@@ -1,6 +1,2 @@
-quantity	expected	low	high
-V from the better start less V from its own, seeds 9, 10 and 15, each, both versions		0.5	
-V from the better start less V from its own, seed 13, first version	0	-0.5	0.5
-V from the better start less V from its own, seed 13, recent main		10	
-r2 from the better start, seed 13, recent main		0.50	
-share of the way to the simpler search in r2, mean of seeds 9, 10 and 15		0.5	
+scenario	heritability	trained	people	scored	measure	what	predicted	low	high	commit
+dense_ld_10pct_causal	0.2	all	3000	all	criterion	better_start - package		0.5		e6a85863

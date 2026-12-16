@@ -29,9 +29,15 @@ def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray
     return (generator.random(genetic.shape[0]) < expit(eta)).astype(float)
 
 
-def _problem(tmp_path: Path, seed: int):
+def _problem(tmp_path: Path, seed: int, apart: float | None = None):
+    """With ``apart``, the covariate is the rarest variant's standardized column and that much of the random one."""
     store, covariate, _targets, genetic = _store(tmp_path / "store", seed)
     labels = _labels(genetic, covariate, seed)
+    if apart is not None:
+        codes = store.read_codes(0, store.n_variants).astype(np.float64)
+        spread = codes[:, :_TRAINING].std(axis=1)
+        rarest = codes[np.argmin(np.where(spread > 0.0, spread, np.inf))]
+        covariate = (rarest - rarest.mean()) / rarest.std() + apart * covariate
     training = np.arange(_TRAINING)
     mask = np.zeros(_SAMPLES, dtype=bool)
     mask[training] = True
@@ -111,7 +117,37 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
+    # Without the regressions the column squares' read held, the moments' own read forms them.
+    oracle._square_cache.clear()
+    np.testing.assert_allclose(oracle._predictor_moments(0)[1], variance, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
+
+
+@pytest.mark.parametrize("apart", [1e-2, 1e-5])
+def test_predictor_variances_keep_their_digits_beside_a_covariate_that_is_nearly_a_variant(tmp_path: Path, apart: float) -> None:
+    """They are a difference of sums which hold the covariates' share of every column. A covariate that explains all of a
+    variant but ``apart`` leaves them within the rounding of those sums, and that far below what a site update's gain is
+    read to."""
+    *_rest, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5, apart)
+    oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+    rows = sites.training
+    weights, x = sites.weights[rows], standardized[rows]
+    root = np.sqrt(weights)[:, None]
+    basis = np.linalg.qr(root * covariates[rows])[0]
+    left = root * x
+    for _pass in range(2):
+        left -= basis @ (basis.T @ left)
+    lengths = weights @ np.square(x)
+    remaining = np.sum(np.square(left), axis=0) / lengths
+    assert np.min(remaining) < 10.0 * apart**2
+    variances = np.random.default_rng(6).exponential(0.01, x.shape[1])
+    variances[np.argmin(remaining)] = 1.0
+    oracle.variance[:, 0] = variances
+    error, leverage = oracle._predictor_moments(0)[1][rows], np.sum(np.square(basis), axis=1) / weights
+    error = np.abs(error - np.square(left / root) @ variances - leverage)
+    size = np.square(x) @ variances + leverage * (1.0 + variances @ lengths)
+    assert np.all(error <= sum(x.shape) * np.finfo(np.float64).eps * size)
+    assert 0.5 * weights @ error <= 1e-3 * (0.5 / _DRAWS) ** 2
 
 
 def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: Path) -> None:

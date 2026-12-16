@@ -1,0 +1,17 @@
+scenario	heritability	trained	people	scored	measure	what	predicted	low	high	commit
+sv_10_often	0.05	all	10000	all	r2	bayesr, without SVs	0.34	0.23	0.44	
+sv_10_often	0.05	all	10000	all	r2	bayesr - bayesr, without SVs	0.02	0	0.05	
+sv_10_often	0.05	all	10000	all	r2	ldpred2, without SVs	0.34	0.23	0.44	
+sv_10_often	0.05	all	10000	all	r2	ldpred2 - ldpred2, without SVs	0.012	-0.005	0.03	
+sv_10_often	0.05	all	10000	all	r2	elastic, without SVs	0.33	0.22	0.43	
+sv_10_often	0.05	all	10000	all	r2	elastic - elastic, without SVs	0.012	0	0.03	
+sv_10_often	0.05	all	10000	all	r2	megaprs, without SVs	0.32	0.21	0.42	
+sv_10_often	0.05	all	10000	all	r2	megaprs - megaprs, without SVs	0.01	-0.02	0.04	
+sv_10_often	0.008	all	10000	all	r2	bayesr, without SVs	0.08	0.03	0.14	
+sv_10_often	0.008	all	10000	all	r2	bayesr - bayesr, without SVs	0.001	-0.005	0.006	
+sv_10_often	0.008	all	10000	all	r2	ldpred2, without SVs	0.08	0.03	0.14	
+sv_10_often	0.008	all	10000	all	r2	ldpred2 - ldpred2, without SVs	0.001	-0.005	0.006	
+sv_10_often	0.008	all	10000	all	r2	elastic, without SVs	0.08	0.03	0.14	
+sv_10_often	0.008	all	10000	all	r2	elastic - elastic, without SVs	0.001	-0.005	0.006	
+sv_10_often	0.008	all	10000	all	r2	megaprs, without SVs	0.08	0.03	0.14	
+sv_10_often	0.008	all	10000	all	r2	megaprs - megaprs, without SVs	0.001	-0.005	0.006	

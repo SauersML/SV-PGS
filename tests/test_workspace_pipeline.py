@@ -369,7 +369,7 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
         disease.append({
             "sample_id": person, "person_id": person, "phenotype_occurrence_count": occurrences,
             "first_condition_date": "2020-01-01" if occurrences else None, "observation_start_date": "2015-01-01",
-            "observation_end_date": "2024-01-01", "primary_consent_date": "2018-06-01", "year_of_birth": 1975,
+            "observation_end_date": "2024-01-01", "year_of_birth": 1975,
             "age_at_first_condition": 40.0 + number % 30 if occurrences else None, "age_at_first_case_procedure": None,
             "age_at_observation_end": 45.0 + number % 30, "pre_landmark_condition_dates": 6 + number % 7, "condition_dates": 9 + number % 7,
             "has_control_exclusion_code": False, "has_ambiguous_code": False, "case_medication_dates": 0,
@@ -378,14 +378,17 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
         })
         if number % 8 == 1:
             continue
-        for day in range(int(rng.integers(2, 5))):
-            measurement.append({
-                "sample_id": person, "person_id": person, "measurement_date": datetime.date(2016, 1, 1) + datetime.timedelta(days=day),
-                "age_at_occasion": float(rng.uniform(30.0, 70.0)), "treated": False, "row_count": 1,
-                **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS}, "retained_row_count": 1,
-                "occasion_value": round(float(1.0 + 0.2 * rng.normal()), 1), "unrecognized_unit_labels": [],
-                "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
-            })
+        birthday = (datetime.date(1975, 7, 1) - datetime.date(1970, 1, 1)).days
+        occasions = sorted(
+            (birthday + round(float(rng.uniform(30.0, 70.0)) * 365.25), round(float(1.0 + 0.2 * rng.normal()), 1))
+            for _occasion in range(int(rng.integers(2, 5)))
+        )
+        measurement.append({
+            "person_id": int(person), "row_count": len(occasions), **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS},
+            "occasion_days": [day for day, _value in occasions], "occasion_values": [value for _day, value in occasions],
+            "unrecognized_unit_labels": None, "first_treatment_date": None, "year_of_birth": 1975,
+            "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
+        })
     return disease, measurement
 
 

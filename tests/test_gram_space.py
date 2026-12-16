@@ -17,11 +17,11 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
-from sv_pgs.mean_field import sweep as sample_sweep
+from tests.dense_sweep import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store, _two_trait_oracle
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -219,6 +219,32 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     return fits, statistics, store, genetic
 
 
+def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
+    """Against the standardized training codes X and least squares, on both routes: ||Xp d||^2 from the residuals a solve
+    starts and ends with (the samples' r, the band route's fields Xp'r), and the covariates' coefficients of y - X m from
+    Stage 0's X'C."""
+    from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.full_data_fit import _GramMeanField
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    samples = oracle_of([0, 1])
+    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, _DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
+    store = DosageStore.open(tmp_path / "store")
+    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :_TRAINING].astype(np.float64) - 127.0
+    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
+    covariates, targets = (np.asarray(values)[:_TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
+    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
+    for oracle in (samples, band):
+        began = [values.copy() for values in oracle.residual]
+        assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
+        for model in range(2):
+            dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+            assert dense > 1.0
+            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
+            alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+            np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
+
+
 def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
@@ -226,11 +252,11 @@ def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
 
 
 def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
-    """The exact route's fit is the sample-space fit's model: no far field left out, its fixed points solved to the
+    """The exact route's fit is the sample-space fit's model: its fixed points solved to the
     fit's resolution, and its predictions those of the sample-space fit. The two reach their fixed points by different
     paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
     mean field has several modes they may settle in different ones, and their outer loops end at different gains."""
-    assert exact_fit.certificate.far_field[0] == 0.0 and exact_fit.certificate.budget_unresolved[0] == 0
+    assert exact_fit.certificate.budget_unresolved[0] == 0
     assert exact_fit.certificate.mean_move[0] <= exact_fit.certificate.draw_tolerance[0]
     sample, exact = _held_out_predictions([sample_fit, exact_fit], statistics, store)
     print("exact route: remaining gains", sample_fit.certificate.remaining_gain[0], exact_fit.certificate.remaining_gain[0], "prediction correlation", np.corrcoef(sample, exact)[0, 1])
@@ -244,7 +270,7 @@ def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path
     (sample_fit, exact_fit), statistics, store, _genetic = _fits(tmp_path, 256)
     assert statistics.ld.block_count == 2
     _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
+    assert sample_fit.certificate.budget_unresolved[0] == 0
 
 
 @pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
@@ -371,28 +397,31 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
     J(s) = (h - s) M(s) + log Z(s) - (kappa / 2) (M(s) - t)^2, which is the coordinate's ELBO less the term, and which
     at kappa = 0 is the plain update's (s = h)."""
     from sv_pgs.gram_space import _proximal_shift
-    from sv_pgs.mean_field import tilted_law
+    from sv_pgs.mean_field import law_moments, node_terms
 
     generator = np.random.default_rng(9)
     nodes = 30
     grid = np.linspace(-14.0, 3.0, nodes)
     log_density = np.log(generator.dirichlet(np.ones(nodes), size=1))
-    log_node_variance = np.ascontiguousarray((grid + 0.4)[None, :])
-    node_variance = np.exp(log_node_variance)
-    log_weights, conditional = np.empty(nodes), np.empty(nodes)
+    weights = np.empty(nodes)
+
+    def terms(omega: float) -> tuple[np.ndarray, np.ndarray]:
+        base, conditional = np.empty((2, 1, nodes))
+        node_terms(np.array([0.4]), grid, np.array([omega]), np.zeros(1, dtype=np.int64), log_density, base, conditional)
+        return base[0], conditional[0]
 
     def minorizer(shift: float, h: float, omega: float, kappa: float, target: float) -> float:
-        log_normalizer, mean, *_moments = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
+        log_normalizer, mean, *_moments = law_moments(shift, *terms(omega), weights)
         return (h - shift) * mean + log_normalizer - 0.5 * kappa * (mean - target) ** 2
 
     for h, omega, kappa, target in ((3.0, 40.0, 120.0, -0.02), (-25.0, 400.0, 900.0, 0.05), (0.4, 9.0, 2.0, 0.3)):
-        shift = _proximal_shift(h, omega, kappa, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)
-        mean = tilted_law(shift, omega, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional)[1]
+        shift = _proximal_shift(h, kappa, target, *terms(omega), weights)
+        mean = law_moments(shift, *terms(omega), weights)[1]
         np.testing.assert_allclose(shift, h - kappa * (mean - target), rtol=1e-12, atol=1e-12 * abs(h))
         best = minorizer(shift, h, omega, kappa, target)
         for delta in (1e-3, 1e-2, 1e-1):
             assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
-        assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
+        assert _proximal_shift(h, 0.0, target, *terms(omega), weights) == h
     # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
     for h in (np.nan, np.inf):
-        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))
+        assert not np.isfinite(_proximal_shift(h, 2.0, 0.3, *terms(9.0), weights))
