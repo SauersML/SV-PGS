@@ -2848,6 +2848,36 @@ def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_wi
         workspace_pipeline.read_locus_panel(panel)
 
 
+def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy_number() -> None:
+    samples = 1000
+    # ALT counts: 30 heterozygotes, and an allele everyone but 10 heterozygotes is homozygous for.
+    common, near_fixed = np.repeat([1, 0], [30, 970]), np.repeat([1, 2], [10, 990])
+    # Copy numbers with mode 2: a duplication 4 people carry, a homozygous deletion 50 carry, and one person at 254 copies.
+    duplication, deletion, outlier = np.repeat([3, 2], [4, 996]), np.repeat([0, 2], [50, 950]), np.repeat([254, 2], [1, 999])
+    units = np.array([127, 127, 84, 127, 1])
+    codes = np.stack([common, near_fixed, duplication, deletion, outlier]) * units[:, None]
+    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
+    count = len(classes)
+    table = VariantTable(
+        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
+        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
+        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
+        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
+        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
+        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
+    )
+    fewest = samples * workspace_pipeline.fewest_carriers(table, np.arange(count), samples)
+    # Half the allele copies' carriers are the fewest for an ALT count; the duplication's 4 carriers stand 84 codes off
+    # a mode of 168, the furthest its codes reach; the deletion's and the outlier's stand as far as theirs do.
+    np.testing.assert_allclose(fewest, [15.0, 5.0, 4 * (84 / 168) ** 2, 50.0, 1.0], rtol=1e-12)
+    carriers = np.array([30, 10, 4, 50, 1])
+    assert np.all(fewest <= carriers * (1.0 + 1e-12))
+    # Read as an allele frequency, the duplication's mean code is a common variant's.
+    assert codes[2].mean() / 254 > 0.6
+    # The records asked for, in their order.
+    np.testing.assert_array_equal(workspace_pipeline.fewest_carriers(table, np.array([3, 0]), samples), fewest[[3, 0]] / samples)
+
+
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
     assert workspace_pipeline.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}

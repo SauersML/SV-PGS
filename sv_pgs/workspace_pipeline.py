@@ -132,6 +132,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     DEFAULT_INNER_CHUNK_ROWS,
+    MAXIMUM_CODE,
     MISSING_CODE,
     VARIANT_CLASS_LEGEND,
     VARIANT_CLASSES,
@@ -4950,6 +4951,26 @@ def locus_classes(classes: NDArray, bins: NDArray) -> NDArray:
     return np.where(short, SHORT_INDEL_CLASS, classes)
 
 
+def fewest_carriers(table: VariantTable, rows: I64Array, sample_count: int) -> F64Array:
+    """The smallest share of the store's ``sample_count`` samples that can carry the minor allele of each record of
+    ``rows``, given its code sums: its minor allele frequency, every copy in a homozygote.
+
+    A copy number has no allele frequency: its mean code is its mean copy number over its highest (``copy_number``), so
+    read as one, a duplication that a single person carries stands at 2/3. Its carriers are the samples off its modal
+    copy number, and the fewest are its mean squared distance from that copy number (E[value^2], exact from the code
+    sums) over the largest squared distance its codes hold."""
+    sums = np.asarray(table.sum_code)[rows].astype(np.int64)
+    frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
+    fewest = np.minimum(frequency, 1.0 - frequency)
+    copies = np.asarray(table.variant_class)[rows] == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
+    # In codes: the modal copy number's code, and each record's squared distance from it summed over the samples.
+    modal = -np.asarray(table.value_origin)[rows][copies].astype(np.int64) * np.asarray(table.codes_per_unit)[rows][copies].astype(np.int64)
+    squares = np.asarray(table.sum_code2)[rows][copies].astype(np.int64) - 2 * modal * sums[copies] + sample_count * modal * modal
+    furthest = np.maximum(modal, MAXIMUM_CODE - modal)
+    fewest[copies] = squares / (sample_count * furthest * furthest)
+    return fewest
+
+
 def locus_variance(
     trait: str, arm: str, loci: Sequence[Mapping[str, Any]], chromosomes: I64Array, positions: I64Array, classes: NDArray, second: F64Array,
     carriers: F64Array,
@@ -4957,8 +4978,8 @@ def locus_variance(
     """One model's ``locus_variance.tsv`` lines over its fitted records (their store ``chromosomes``, ``positions``,
     ``classes``, posterior second moments on standardized genotypes ``second``, and expected minor-allele ``carriers``)
     at the panel windows that list ``trait``: a record is in a window when its first base is. Carriers are read as the
-    training rows times the minor allele frequency, the fewest the minor allele copies allow (every copy in a
-    homozygote), so a record kept here has at least MINIMUM_REPORTED_PARTICIPANTS of them in expectation."""
+    training rows times the fewest its code sums allow (``fewest_carriers``), so a record kept here has at least
+    MINIMUM_REPORTED_PARTICIPANTS of them in expectation."""
     total = float(second.sum())
     rare = carriers < MINIMUM_REPORTED_PARTICIPANTS
     lines: list[tuple[Any, ...]] = []
@@ -5125,7 +5146,7 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
                 tables["locus_variance.tsv"] = locus_variance(
                     trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
                     locus_classes(classes[rows], bins[rows]), (effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation) / (unit * unit),
-                    trained * np.minimum(frequency, 1.0 - frequency),
+                    trained * fewest_carriers(table, rows, records[0].sample_count),
                 )
             _write_json(temporary / "summary.json", {"tables": tables, "prior": prior is not None})
         return checkpoint.path
@@ -6271,7 +6292,7 @@ _STEPS = (
             _effects_step, _StoreRecords, arm_handoff, arm_scores, _score_batch, _scored_traits, _fit_verdicts, _opened_store, _fitted_model_directory,
             _read_scores, _split_cohort, _checked_trait_model, _final_store, variant_effects, length_bins, genetic_variance_decomposition,
             _shown, PriorMoments, prior_moments, jackknife_ratio, effect_summaries, suppressed_levels, _hidden_counts, _hidden_records, _number,
-            read_locus_panel, locus_classes, locus_variance, _checked_exportable, check_exportable, ExportRule, export_rules,
+            read_locus_panel, locus_classes, fewest_carriers, locus_variance, _checked_exportable, check_exportable, ExportRule, export_rules,
             importlib.import_module("sv_pgs.postfit_checkpoint"),
         ),
         _effects_step,
