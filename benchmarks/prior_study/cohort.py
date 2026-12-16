@@ -63,8 +63,10 @@ COHORTS = {
     "small": Recipe(15_000, 0.33333, "cb88e176451b49003f1d08049eee06fe3227d6f46c025737e03975c2d25c593a", records=10_000),
     "wide": Recipe(120_000, 0.166667, "eaeb416ffda6ef4b9190c4f7a94015672853b469cb35b32f386b26725fbba7dd", records=10_000),
     "full": Recipe(120_000, 0.166667, "80933cf9901445dd0c83a079b8783131e094155cdb6fc7ffc0508e3e3d3d5d71"),
+    "large": Recipe(120_000, 0.166667, "f250036caaa7168a612452390b142d4fbd8444ee82a6980c0533c78800ef32ad", records=100_000, region=None),
 }
-"""``wide`` has the records of ``small`` in more people, and ``full`` the people of ``wide`` with every record of the region."""
+"""``wide`` has the records of ``small`` in more people. ``full`` has the people of ``wide`` with every record of the region, and
+``large`` records from the whole chromosome."""
 
 
 def read_founders(path: Path) -> dict[str, str]:

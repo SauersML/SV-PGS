@@ -107,6 +107,22 @@ def test_exact_gaussian_is_the_dense_posterior():
         assert np.linalg.norm(sample.mean(axis=1)) < 1.5 * np.sqrt(np.trace(covariance) / draws)
 
 
+def test_the_sampler_under_a_given_gaussian_prior_is_the_dense_posterior():
+    rng = np.random.default_rng(11)
+    genotypes, covariates = rng.standard_normal((60, 300)).astype(np.float32), np.column_stack([np.ones(300), rng.standard_normal(300)])
+    genotypes[1::2] = 0.9 * genotypes[::2] + 0.4 * genotypes[1::2]
+    genotypes -= genotypes.mean(axis=1, keepdims=True)
+    scale, noise = rng.uniform(-1.0, 1.0, 60), 0.8
+    phenotype = genotypes.T @ (0.1 * rng.standard_normal(60)) + np.sqrt(noise) * rng.standard_normal(300) + covariates @ [1.0, 2.0]
+    truth = {"weights": np.array([[0.0, 1.0]]), "nodes": np.array([-40.0, np.log(0.01)]), "log_scale": scale, "class_index": np.zeros(60, dtype=int)}
+    found = arms.given_exactly(genotypes, covariates, phenotype, noise, truth)
+    beyond = genotypes - genotypes @ covariates @ np.linalg.pinv(covariates)
+    expected = np.linalg.solve(beyond @ beyond.T / noise + np.diag(np.exp(-scale) / 0.01), beyond @ phenotype / noise)
+    np.testing.assert_allclose(found.effects[:, 0, 0], expected, atol=0.02 * np.abs(expected).max())
+    np.testing.assert_allclose(found.variance[0], 0.01 * np.exp(scale))
+    assert found.meta["converged"] and found.effects.shape[2] > 100
+
+
 def test_the_highest_bound_is_that_of_the_best_factorized_posterior():
     from scipy.optimize import minimize
 
@@ -320,7 +336,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     record = json.loads((tmp_path / f"{arm}_truth_all_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
-    assert arm == "exact_gaussian" or (names and record["stages"])
+    assert arm.startswith("exact") or (names and record["stages"])
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
@@ -409,9 +425,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
-def test_the_sparse_start_has_the_mean_variance_asked_for():
-    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
-    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+def test_the_sparse_and_the_near_start_have_the_variance_asked_for():
+    from benchmarks.prior_study.arms import SPARSE_SHARE, near_start, sparse_start
+    from sv_pgs.scale_mixture_ep import class_log_density, prior_second_moment, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
     prior = scale_mixture_prior(
@@ -421,6 +437,9 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
     density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
     np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
+    near = near_start(prior, 2e-4)
+    assert np.isclose(prior_second_moment(prior, near).sum(), 2e-4, rtol=1e-6) and np.all(near.log_smoothing == np.inf)
+    assert np.all(np.exp(class_log_density(prior, near.coefficients))[:, np.abs(nodes - np.log(1e-6)) > 3.0].sum(axis=1) < 1e-3)
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [
