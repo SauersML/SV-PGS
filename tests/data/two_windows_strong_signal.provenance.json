@@ -1,0 +1,10 @@
+{
+ "file": "two_windows_strong_signal.npz",
+ "file_sha256": "fd8dcc4ddd9b772d2b7869413910337ccae8813ddaefb3aec027418be69c9349",
+ "genotypes": "chromosome 22 of 50,000 simulated people, mosaics of public 1000 Genomes haplotypes with public founder weights",
+ "phenotype": "simulated from simulated effects at 1000 times the usual signal, numpy default_rng(20260923 + 1000)",
+ "variants": "2 windows of 40",
+ "contents": "likelihood_precision (block-diagonal X'X, 80 x 80), linear_term X'y (unit noise), offset (log u_j, one class, no annotations), effects (the simulated true effects)",
+ "truth": "t = log variance - offset ~ 0.97 N(0, 1) + 0.03 N(log 100, 1)",
+ "real_participants": "none"
+}

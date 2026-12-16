@@ -10,9 +10,8 @@ below with the reason it is not a choice:
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
-- pending: a known arbitrary constant with the lane that owns its removal. Each
-  one still in the code is debt, listed by the strict xfail below until the
-  last is gone.
+- pending: a known arbitrary constant with what replaces it. Each one still in
+  the code is debt, listed by the strict xfail below until the last is gone.
 
 Any other literal is an arbitrary constant: derive it, learn it, measure it at
 runtime, or delete the feature that needed it. Removing a pending constant
@@ -37,7 +36,6 @@ CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config
 
 # (module path relative to sv_pgs/, symbol) -> (class, allowed values, citation)
 REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'the requested fault report length'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria'): ('spec', frozenset({160.0, 6.5, 60.0, 90, 30.0}), 'JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160 mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days)'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_case_age_years'): ('spec', frozenset({40.0}), 'GOLD report: COPD diagnosis from age 40'),
     ('all_of_us.py', 'PREGNANCY_WINDOW_DAYS_BEFORE'): ('spec', frozenset({294}), '42 weeks, where post-term begins; ACOG Committee Opinion 736 (2018): postpartum through 12 weeks'),
@@ -218,39 +216,40 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
 
-# (module path relative to sv_pgs/, symbol) -> (owner lane, values, what replaces them)
-PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('scale_mixture_ep.py', '_maximize_coefficients'): ('e2e', frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
-    ('scale_mixture_ep.py', '_ascend_evidence'): ('e2e', frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
-    ('full_data_fit.py', 'EB_PASSES'): ('eb-budget', frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps [real]), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture (lead ruling): derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
-    ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): ('eb-budget', frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial [real]), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
-    ('fit_model.py', 'DRAW_COUNT'): ('e2e', frozenset({64}), 'the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the scorer needs'),
-    ('all_of_us.py', 'EHR_DEPTH_LANDMARK_DAYS'): ('phenotypes', frozenset({365}), 'latent-class EHR evidence model'),
-    ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_control_age_years'): ('phenotypes', frozenset({40.0, 50.0, 65.0}), 'latent-class EHR evidence model'),
-    ('all_of_us.py', 'ADULT_AGE_YEARS'): ('phenotypes', frozenset({18}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ACUTE_CARE_WINDOW_DAYS'): ('phenotypes', frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'HEMATOLOGIC_MALIGNANCY'): ('phenotypes', frozenset({180}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'CHEMOTHERAPY'): ('phenotypes', frozenset({90}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'TRANSFUSION'): ('phenotypes', frozenset({120}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ANTIBACTERIAL_COURSE'): ('phenotypes', frozenset({7, 14}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'ACUTE_HEPATOBILIARY'): ('phenotypes', frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
-    ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria.plausible_range'): ('phenotypes', frozenset({50.0, 300.0, 1500.0, 3.0, 20.0, 0.2, 0.1, 30000.0}), 'kept on the lab-criterion path only (lead ruling): the disease measurement model replaces it with a learned unit-confusion component'),
-    ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): ('phenotypes', frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
-    ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): ('speed-io', frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
-    ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): ('speed-io', frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
-    ('genotype_buffers.py', '_ROW_ALIGNMENT'): ('speed-io', frozenset({16}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
-    ('genotype_buffers.py', '_HOST_PANEL'): ('speed-io', frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_HOST_CROSS_ROWS'): ('speed-io', frozenset({64}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_CROSS_SAMPLE_CHUNK'): ('speed-io', frozenset({8192}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', '_CUDA_GRAM_PANEL'): ('speed-io', frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', 'CudaGenotypeBuffer.load_staged_tile'): ('speed-io', frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_buffers.py', 'CudaGenotypeBuffer.pair_weights'): ('speed-io', frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
-    ('genotype_statistics.py', 'BLOCK_CAP_STEP'): ('speed-floor', frozenset({256}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('genotype_statistics.py', 'plan_genotype_pass'): ('speed-floor', frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): ('speed-floor', frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
-    ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): ('deslop-constants', frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
-    ('annotation_design.py', 'spline_basis'): ('e2e', frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
-    ('sv_fusion.py', 'MINIMUM_PAIRING_Z'): ('novel-measure', frozenset({5.0}), 'fusion acceptance: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
+# (module path relative to sv_pgs/, symbol) -> (values, what replaces them)
+PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
+    ('gpu_guard.py', 'TRAIL'): (frozenset({128}), 'operations in a fault report: list those since the last wait that every device finished, which are the ones that can have failed'),
+    ('scale_mixture_ep.py', '_maximize_coefficients'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
+    ('scale_mixture_ep.py', '_ascend_evidence'): (frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
+    ('full_data_fit.py', 'EB_PASSES'): (frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps [real]), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture: derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
+    ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): (frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial [real]), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
+    ('fit_model.py', 'DRAW_COUNT'): (frozenset({64}), 'the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the scorer needs'),
+    ('all_of_us.py', 'EHR_DEPTH_LANDMARK_DAYS'): (frozenset({365}), 'latent-class EHR evidence model'),
+    ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_control_age_years'): (frozenset({40.0, 50.0, 65.0}), 'latent-class EHR evidence model'),
+    ('all_of_us.py', 'ADULT_AGE_YEARS'): (frozenset({18}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ACUTE_CARE_WINDOW_DAYS'): (frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'HEMATOLOGIC_MALIGNANCY'): (frozenset({180}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'CHEMOTHERAPY'): (frozenset({90}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'TRANSFUSION'): (frozenset({120}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ANTIBACTERIAL_COURSE'): (frozenset({7, 14}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'ACUTE_HEPATOBILIARY'): (frozenset({30}), 'per-occasion measurement model with learned time-since-event smooths and a contamination component'),
+    ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria.plausible_range'): (frozenset({50.0, 300.0, 1500.0, 3.0, 20.0, 0.2, 0.1, 30000.0}), 'kept on the lab-criterion path only: the disease measurement model replaces it with a learned unit-confusion component'),
+    ('all_of_us.py', 'MEASUREMENT_DEFINITIONS.treatment'): (frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
+    ('genotype_buffers.py', 'LAYOUT_ALIGNMENT'): (frozenset({64}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
+    ('genotype_buffers.py', 'PROFILE_SAMPLE_TARGET'): (frozenset({16384}), 'derive the cut-profile subsample from the cost model, or use every sample'),
+    ('genotype_buffers.py', '_ROW_ALIGNMENT'): (frozenset({16}), 'cite the cuBLAS int8 tensor-core alignment requirement, or derive from it'),
+    ('genotype_buffers.py', '_HOST_PANEL'): (frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_HOST_CROSS_ROWS'): (frozenset({64}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_CROSS_SAMPLE_CHUNK'): (frozenset({8192}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', '_CUDA_GRAM_PANEL'): (frozenset({512}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', 'CudaGenotypeBuffer.load_staged_tile'): (frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_buffers.py', 'CudaGenotypeBuffer.pair_weights'): (frozenset({256}), 'tile and CUDA block sizes from cache and device attributes'),
+    ('genotype_statistics.py', 'BLOCK_CAP_STEP'): (frozenset({256}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('genotype_statistics.py', 'plan_genotype_pass'): (frozenset({64}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): (frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
+    ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): (frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
+    ('annotation_design.py', 'spline_basis'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
+    ('sv_fusion.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'fusion acceptance: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
 
@@ -375,15 +374,17 @@ def _literals() -> list[tuple[str, int, str, object]]:
     return rows
 
 
-def _allowed(table: dict[tuple[str, str], tuple[str, frozenset[object], str]], module: str, symbol: str) -> frozenset[object]:
-    return table.get((module, symbol), ("", frozenset(), ""))[1]
+def _allowed(module: str, symbol: str) -> frozenset[object]:
+    _, registered, _ = REGISTRY.get((module, symbol), ("", frozenset(), ""))
+    pending, _ = PENDING.get((module, symbol), (frozenset(), ""))
+    return registered | pending
 
 
 def test_every_numeric_literal_in_the_package_is_exempt_registered_or_pending() -> None:
     arbitrary = [
         f"{module}:{line} {symbol} = {value!r}"
         for module, line, symbol, value in _literals()
-        if value not in _allowed(REGISTRY, module, symbol) and value not in _allowed(PENDING, module, symbol)
+        if value not in _allowed(module, symbol)
     ]
     assert not arbitrary, (
         "arbitrary constants (derive, learn, measure at runtime, or delete the feature; register only a spec, "
@@ -408,8 +409,8 @@ def test_every_registered_entry_is_classified_and_still_occurs() -> None:
         assert not missing, f"{key}: registered values {sorted(map(repr, missing))} no longer occur; drop them"
 
 
-@pytest.mark.xfail(strict=True, reason="pending arbitrary constants remain; each names the lane removing it")
+@pytest.mark.xfail(strict=True, reason="pending arbitrary constants remain; each names what replaces it")
 def test_no_arbitrary_constant_is_pending() -> None:
     present = _present()
-    remaining = {key: entry for key, entry in PENDING.items() if set(entry[1]) & present.get(key, set())}
-    assert not remaining, "\n  ".join(f"{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())
+    remaining = {key: plan for key, (values, plan) in PENDING.items() if values & present.get(key, set())}
+    assert not remaining, "\n  ".join(f"{module} {symbol}: {plan}" for (module, symbol), plan in remaining.items())

@@ -1439,7 +1439,22 @@ def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects()
     np.testing.assert_allclose(analytic, fixed_cavity, rtol=1e-9, atol=1e-9 * float(np.max(np.abs(fixed_cavity))))
 
 
-_GAP_CASE = pathlib.Path(__file__).resolve().parent / "data" / "gap_v7_x1000_r0.npz"
+def _two_windows():
+    """Two windows of 40 variants at 1000 times the usual signal (tests/data/two_windows_strong_signal.provenance.json): the
+    likelihood's precision and linear term, the lattice derived for them, and the prior of one class on a lattice."""
+    data = np.load(pathlib.Path(__file__).resolve().parent / "data" / "two_windows_strong_signal.npz")
+    likelihood_precision, linear_term = data["likelihood_precision"], data["linear_term"]
+    count = linear_term.shape[0]
+    offset = np.full(count, float(np.asarray(data["offset"]).ravel()[0]))
+    nodes, floor, top = derived_lattice(np.diag(likelihood_precision), linear_term, offset, _EVIDENCE_TOLERANCE)
+
+    def prior(lattice):
+        return scale_mixture_prior(
+            class_index=np.zeros(count, np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
+            nodes=lattice, floor=floor, top=top,
+        )
+
+    return likelihood_precision, linear_term, nodes, prior
 
 
 def _dense_fixed_points(prior, likelihood_precision, linear_term):
@@ -1463,21 +1478,14 @@ def _dense_fixed_points(prior, likelihood_precision, linear_term):
     return fixed_points
 
 
-def test_a_halved_lattice_does_not_alias_the_fitted_density_on_the_v7_gap_case():
-    # oracle's finding [semi-real, bench-sim v7 x1000, 80 variants]: on the halved lattice its interior search found
-    # densities narrower than one spacing, which alias to a few atoms and lifted the objective from 23.59 to 24.27, above
-    # any continuous density. The engine's certified fit must give the same evidence on the lattice and on its halving.
-    data = np.load(_GAP_CASE)
-    likelihood_precision, linear_term = data["likelihood_precision"], data["linear_term"]
-    count = linear_term.shape[0]
-    offset = np.full(count, float(np.asarray(data["offset"]).ravel()[0]))
-    nodes, floor, top = derived_lattice(np.diag(likelihood_precision), linear_term, offset, _EVIDENCE_TOLERANCE)
+def test_a_halved_lattice_does_not_alias_the_fitted_density():
+    # A search without the engine's certificate found, on the halved lattice, densities narrower than one spacing, which
+    # alias to a few atoms and lifted the objective from 23.59 to 24.27, above any continuous density. The engine's
+    # certified fit must give the same evidence on the lattice and on its halving.
+    likelihood_precision, linear_term, nodes, prior_on = _two_windows()
     values = []
     for lattice in (nodes, np.linspace(nodes[0], nodes[-1], 2 * nodes.shape[0] - 1)):
-        prior = scale_mixture_prior(
-            class_index=np.zeros(count, np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
-            nodes=lattice, floor=floor, top=top,
-        )
+        prior = prior_on(lattice)
         (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], _dense_fixed_points(prior, likelihood_precision, linear_term), 1 << 26, _EVIDENCE_TOLERANCE)
         values.append(fit.step.evidence)
         assert fit.remaining_gain <= _EVIDENCE_TOLERANCE
@@ -1488,15 +1496,8 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     """The outer loop continued from its own certified fit (an annotated search from the base fit, a lattice check's
     refit): its plan's step has zero length, whose joint trial is the state itself, so the remainder is known without
     a trial and the fit certifies, never ending "planned twice from one state" uncertified."""
-    data = np.load(_GAP_CASE)
-    likelihood_precision, linear_term = data["likelihood_precision"], data["linear_term"]
-    count = linear_term.shape[0]
-    offset = np.full(count, float(np.asarray(data["offset"]).ravel()[0]))
-    nodes, floor, top = derived_lattice(np.diag(likelihood_precision), linear_term, offset, _EVIDENCE_TOLERANCE)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(count, np.int64), log_variance_offset=offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
+    likelihood_precision, linear_term, nodes, prior_on = _two_windows()
+    prior = prior_on(nodes)
     # One oracle, warm between the two searches, as the refit's oracle starts at the fit's own fixed point.
     fixed_points = _dense_fixed_points(prior, likelihood_precision, linear_term)
     (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)

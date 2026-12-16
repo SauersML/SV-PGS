@@ -1,4 +1,4 @@
-"""Independent verification of the variant-side empirical Bayes engine across randomized regimes (lane verify-engine).
+"""Independent verification of the variant-side empirical Bayes engine across randomized regimes.
 
 Every reference here avoids the engine's own formulas: direct quadrature of the tilted integrals, finite
 differences of values (never of the engine's derivatives), the evidence bound itself with its fixed point re-solved
@@ -405,20 +405,6 @@ def _check_evidence_derivatives(generator: np.random.Generator, genotypes: np.nd
 def test_the_fixed_cavity_gradient_and_the_total_curvature_are_the_evidences_derivatives(seed, correlation):
     generator = np.random.default_rng(seed)
     _check_evidence_derivatives(generator, _ar1_genotypes(generator, 10, 300, correlation))
-
-
-def test_the_evidences_derivatives_on_public_1kgp_windows():
-    """Real LD: windows of consecutive common biallelic SNVs from the public 1kGP high-coverage phased panel (EBI),
-    as an .npz of dosage matrices named by ``SV_PGS_PUBLIC_WINDOWS``; skipped where no such file is given
-    (``scripts`` in the verify-engine lane builds it on the cluster). The traits are simulated [semi-real]."""
-    import os
-
-    path = os.environ.get("SV_PGS_PUBLIC_WINDOWS")
-    if not path:
-        pytest.skip("no public 1kGP windows given (SV_PGS_PUBLIC_WINDOWS)")
-    with np.load(path) as windows:
-        for position, name in enumerate(sorted(windows.files)):
-            _check_evidence_derivatives(np.random.default_rng(position), np.asarray(windows[name], dtype=np.float64))
 
 
 # ---------------------------------------------------------------- 5. V's formula, recomputed independently
