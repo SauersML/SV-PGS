@@ -5,6 +5,7 @@ import numpy as np
 
 from benchmarks import sv_value
 from benchmarks.prior_study.ceiling import left_by_ridge, linked, posterior_mean
+from benchmarks.prior_study.tagging import products
 
 
 def test_the_posterior_of_linked_records_is_the_enumerated_one():
@@ -61,3 +62,13 @@ def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
     np.testing.assert_allclose(1.0 / posterior[0, 0], 1.0 / variance[0] + gram[0, 0] * q1[0] / noise)
     shrink = np.linalg.inv(np.eye(50) + values[:, 1:] * variance[1:] @ values[:, 1:].T / noise)
     np.testing.assert_allclose(q2[0], np.sum((shrink @ values[:, 0]) ** 2) / gram[0, 0])
+
+
+def test_the_products_are_those_of_the_residuals():
+    rng = np.random.default_rng(6)
+    genotypes, covariates = rng.binomial(2, 0.3, size=(700, 90)).astype(np.float32), np.column_stack([np.ones(90), rng.normal(size=(90, 2))])
+    traits = rng.normal(size=(3, 90))
+    left = np.eye(90) - covariates @ np.linalg.pinv(covariates)
+    square, cross = products(genotypes, traits, covariates)
+    np.testing.assert_allclose(square, genotypes @ left @ genotypes.T, atol=1e-10)
+    np.testing.assert_allclose(cross, genotypes @ left @ traits.T, atol=1e-10)

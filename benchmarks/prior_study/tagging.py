@@ -26,13 +26,19 @@ from scipy import linalg
 
 from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.cohort import SUPERPOPS, draw_donors, read_founders, read_region
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 PENALTIES = (1e-4, 1e-3, 1e-2, 1e-1)
-"""Ridge penalties on standardized records, per person; each SV's is chosen inside the training people."""
+"""Ridge penalties on standardized records, as shares of their squared length; each SV's is chosen inside the training people."""
 WINDOWS = (50_000, 250_000, 10_000_000)
 """Base pairs on each side of an SV whose records may predict it, for the panel's few haplotypes."""
 FOLDS = 10
 SV = 3
+
+
+def all_dosages(cohort: Cohort) -> np.ndarray:
+    """[records, people], read in one go: a memory map fetches a network disk's file page by page."""
+    return np.load(cohort.root / "observed_truth.npy").astype(np.float32) / CODES_PER_DOSAGE
 
 
 def beyond(values: np.ndarray, covariates: np.ndarray) -> np.ndarray:
@@ -41,7 +47,19 @@ def beyond(values: np.ndarray, covariates: np.ndarray) -> np.ndarray:
     return values - (values @ root) @ root.T
 
 
-def ridge(gram: np.ndarray, cross: np.ndarray, count: int, penalty: float) -> np.ndarray:
+def products(values: np.ndarray, others: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``values`` times themselves and times ``others`` [rows, people], both beyond the covariates. Genotypes are 0, 1 and 2,
+    which single precision adds without error up to 16 million; the covariates' part comes off in double precision. Records
+    in full linkage make the first matrix singular, so its digits matter."""
+    root, others = np.linalg.qr(covariates)[0], others.astype(np.float64)
+    blocks = [slice(start, start + 512) for start in range(0, max(len(values), len(others)), 512)]
+    shares = [np.concatenate([part[block].astype(np.float64) @ root for block in blocks if len(part[block])]) for part in (values, others)]
+    square = (values @ values.T).astype(np.float64) - shares[0] @ shares[0].T
+    cross = np.concatenate([values[block].astype(np.float64) @ others.T for block in blocks if len(values[block])]) - shares[0] @ shares[1].T
+    return square, cross
+
+
+def ridge(gram: np.ndarray, cross: np.ndarray, penalty: float) -> np.ndarray:
     scale = np.sqrt(np.maximum(np.diag(gram), 1e-12))
     core = gram / scale[:, None] / scale[None, :]
     core[np.diag_indices_from(core)] += penalty
@@ -54,18 +72,19 @@ def weights_of(tags: np.ndarray, targets: np.ndarray, covariates: np.ndarray) ->
     back = np.random.default_rng(1).random(people) < 0.2
     grams, crosses = [], []
     for part in (~back, back):
-        x, z = beyond(tags[:, part], covariates[part]), beyond(targets[:, part], covariates[part])
-        grams.append((x @ x.T).astype(np.float64))
-        crosses.append((x @ z.T).astype(np.float64))
+        gram, cross = products(tags[:, part], targets[:, part], covariates[part])
+        grams.append(gram)
+        crosses.append(cross)
+        print(f"products of {int(part.sum())} people done", flush=True)
     lost = []
     for penalty in PENALTIES:
-        weights = ridge(grams[0], crosses[0], int((~back).sum()), penalty)
+        weights = ridge(grams[0], crosses[0], penalty)
         lost.append(np.einsum("tk,tk->k", weights, grams[1] @ weights) - 2.0 * np.einsum("tk,tk->k", weights, crosses[1]))
     best = np.argmin(lost, axis=0)
     gram, cross, result = grams[0] + grams[1], crosses[0] + crosses[1], np.empty_like(crosses[0])
     for index, penalty in enumerate(PENALTIES):
         if np.any(best == index):
-            result[:, best == index] = ridge(gram, cross[:, best == index], people, penalty)
+            result[:, best == index] = ridge(gram, cross[:, best == index], penalty)
     return result
 
 
@@ -78,7 +97,10 @@ def cohort_columns(cohort: Cohort) -> dict[str, np.ndarray]:
     rows, others = np.flatnonzero(cohort.variants["cls"] == SV), np.flatnonzero(cohort.variants["cls"] != SV)
     samples = np.load(cohort.root / "samples.npz")
     group, names = samples["group"], [str(name) for name in samples["group_names"]]
-    tags, targets = (cohort.dosages(np.arange(len(cohort.codes)), np.arange(group.size))[part] for part in (others, rows))
+    dosages = all_dosages(cohort)
+    tags, targets = dosages[others], dosages[rows]
+    del dosages
+    print("genotypes read", flush=True)
     out: dict[str, np.ndarray] = {"row": rows, "others": others, "frequency": targets.mean(axis=1) / 2.0}
     held = cohort.test
     for suffix, training in (("", cohort.training), ("_european", cohort.training[group[cohort.training] == names.index("EUR")])):

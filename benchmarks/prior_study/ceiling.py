@@ -29,7 +29,7 @@ import numpy as np
 from scipy import linalg
 
 from benchmarks.prior_study.arms import Cohort, accuracy
-from benchmarks.prior_study.tagging import SV, beyond
+from benchmarks.prior_study.tagging import SV, all_dosages, beyond, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 
 LINKED = 0.2
@@ -183,7 +183,8 @@ def main() -> None:
     names = [str(name) for name in samples["group_names"]]
     rows, others, suffix = tagging["row"], tagging["others"], "_european" if args.european else ""
     structural = cohort.variants["cls"] == SV
-    genotypes = cohort.dosages(slice(None), np.arange(samples["is_test"].size))
+    genotypes = all_dosages(cohort)
+    print("genotypes read", flush=True)
     frequency, spread = cohort.table["frequency"], genotypes[:, cohort.training].var(axis=1)
     if args.draw:
         traits = {(ratio, seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
@@ -209,9 +210,8 @@ def main() -> None:
     out = open(args.out, "a")
     for training in chosen_people:
         covariates = cohort.covariates[training][:, : 4 if args.european else None]
-        values = beyond(genotypes[:, training], covariates)
-        gram = (values @ values.T).astype(np.float64)
-        scores = [(part[:, training] @ values.T).astype(np.float64) for part in (genetic, rest)]
+        gram, scores = products(genotypes[:, training], np.concatenate([genetic, rest])[:, training], covariates)
+        scores = np.split(scores.T, 2)
         transform = np.zeros((rows.size, gram.shape[0]))
         transform[:, others] = guess
         guessed_gram = gram.copy()
