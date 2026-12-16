@@ -44,7 +44,7 @@ from sv_pgs.scale_mixture_ep import (
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _WORKING_BYTES = 1 << 22
@@ -645,23 +645,6 @@ def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_di
 # ---------------------------------------------------------------- 7. the penalty weights' edges
 
 
-def _edge_problem(seed: int, *, annotation_effect: float = 0.0):
-    """One class, ten nodes and one annotation column whose true effect on log u is ``annotation_effect``."""
-    generator = np.random.default_rng(seed)
-    variant_count = 80
-    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
-    position = generator.uniform(-1.0, 1.0, variant_count)
-    offset = np.log(generator.uniform(0.2, 1.0, variant_count))
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=offset, annotation_design=position[:, None],
-        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    precision = generator.uniform(50.0, 400.0, variant_count)
-    effect = np.where(generator.random(variant_count) < 0.4, generator.normal(0.0, 0.25, variant_count), 0.0) * np.exp(0.5 * annotation_effect * position)
-    shift = precision * (effect + generator.standard_normal(variant_count) / np.sqrt(precision))
-    return prior, Cavity(precision=precision, shift=shift)
-
-
 def _laplace_path(prior, cavity, block: int, rhos: np.ndarray, start: np.ndarray):
     """The Laplace V (tolerance 0: at the stationary point) along rho_block, the other weight at 0, each fit warm
     started from the previous one; with each value's rounding bound (dimension times eps times the condition number
@@ -687,7 +670,7 @@ def test_the_infinity_edge_is_the_limit_of_the_evidence(seed, block):
     """V(rho) -> V(lambda = infinity) as rho -> infinity, with V - V_inf = a e^-rho + O(e^-2rho) (V is smooth in
     1/lambda there): Richardson's extrapolation from rho and rho + 2 lands on the edge's V to within its difference
     from the extrapolation one step earlier (whose remainder is e^4 times larger)."""
-    prior, cavity = _edge_problem(seed)
+    prior, cavity = annotated_problem(seed, effect=0.0)
     posterior = INDEPENDENT_EFFECTS
     base = _evidence(prior, np.zeros(2), initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert base is not None
@@ -725,7 +708,7 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
     objective - max of the unpenalized] + 1/2 log|lambda S (B~ + lambda S)^-1| over the block's directions, both
     terms <= 0 (B~ the profiled data curvature there). So V falls without bound toward rho = -infinity (slope
     r_i / 2) while V_0 stays above every interior value [sim-only]."""
-    prior, cavity = _edge_problem(seed)
+    prior, cavity = annotated_problem(seed, effect=0.0)
     posterior = INDEPENDENT_EFFECTS
     base = _evidence(prior, np.zeros(2), initial_hyperparameters(prior).coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert base is not None
@@ -743,7 +726,7 @@ def test_a_null_annotation_is_not_left_unpenalized(seed):
     """An annotation with no effect on the variances: its fitted weight must not sit at the lower end of its
     resolvable range, where the penalty no longer sees the data (the edge the lambda = 0 limit fell to while it was
     evaluated as the unpenalized profile, which bounds every proper-prior V) [sim-only]."""
-    prior, cavity = _edge_problem(seed, annotation_effect=0.0)
+    prior, cavity = annotated_problem(seed, effect=0.0)
     start = initial_hyperparameters(prior)
     lowest = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))[1][0]
     step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
@@ -764,7 +747,7 @@ def test_the_stationarity_certificate_bounds_the_gain_of_nearby_weights(seed):
     a Newton step's reach where V is flat in rho) and compare the best certified V with V there. Each V is certified to
     the tolerance, so the gain may exceed the claimed bound by at most two tolerances. The check's curvature is a
     forward difference of the Laplace gradient, not an upper bound on |V''|: the scan measures what the claim misses."""
-    prior, cavity = _edge_problem(seed, annotation_effect=1.0)
+    prior, cavity = annotated_problem(seed)
     posterior = INDEPENDENT_EFFECTS
     flat = initial_hyperparameters(prior).coefficients
     start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
