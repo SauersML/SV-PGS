@@ -2997,8 +2997,9 @@ _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
 @numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
 def _moving_node_terms(weights, exp_grid, base, P, h2, m, terms, powers):
     """Each node's pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) (``_moving_line_rows``) as terms[k] 2^n, with n added to
-    ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0. No calls, no branches and no sum: it runs in
-    vector instructions."""
+    ``_TO_LOWEST_BITS`` in powers[k]. n stops at -1023, which stands for 2^n = 0; r is larger there, and where its polynomial
+    overflows the node is not finite and ``_moving_exact`` takes the row. No calls, no branches and no sum: it runs in vector
+    instructions."""
     for k in range(exp_grid.shape[0]):
         variance = base * exp_grid[k]
         one_plus = 1.0 + variance * P
@@ -3033,8 +3034,8 @@ def _moving_line_rows(log_density, log_scale_rows, slopes, steps, grid, precisio
     Each (row, step) is summed in linear terms, pi_k (1 + v_k P)^-1/2 exp(h^2 c_k / 2 - m) with pi_k the step's
     density over its largest node (shared by every row), v_k = u e^(g_k) from one exponential per (row, step), and m
     the largest h^2 c_k / 2 (c = v / (1 + v P) grows with v, so it is the top node's): one exponential and one square
-    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before,
-    and all of them in vector instructions (``_moving_node_terms``). A term below the normal range counts as 0.
+    root a node in place of two exponentials and a log (``_moving_exact``'s), each term to a few roundings as before
+    (``_moving_node_terms``). A term below the normal range counts as 0.
     Where a scale leaves the normal range, or the sum falls below ``lost_below`` (where such terms could matter),
     the (row, step) is taken by ``_moving_exact``."""
     rows, count, nodes = log_scale_rows.shape[0], steps.shape[0], grid.shape[0]
