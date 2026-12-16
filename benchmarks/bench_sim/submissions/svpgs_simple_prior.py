@@ -7,4 +7,4 @@ from benchmarks.bench_sim.submissions.svpgs_full import fit_with
 
 
 def fit(train):
-    return fit_with(train, "mean_field", annotated_prior=False)
+    return fit_with(train, annotated_prior=False)

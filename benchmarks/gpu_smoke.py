@@ -337,7 +337,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
             patch.object(engine, "_total_curvature_columns", counted_response):
         fit = full.fit_full_data(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=working_bytes,
-            seed=13, inference="mean_field", sites=[sites],
+            seed=13, sites=[sites],
         )
     _require(int(fit.certificate.outer_iterations[0]) >= 2, f"fewer than two accepted EB steps: {fit.certificate.outer_iterations}")
     _require(observed["responses"] >= 2 and observed["derivatives"] >= 2, f"curvature coverage missing: {observed}")

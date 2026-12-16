@@ -22,7 +22,7 @@ A seed changes where the outer loop starts and skips the nested search from the 
 those of a cold fit, and no seed value is ever reported as a fit. The objective has local maxima, so a warm fit can end
 at another one than a cold fit; its certificate's ``note`` and its checkpoint key (``digest``) therefore name the seed.
 
-Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), a binary model's sites, and an EP fit's.
+Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), and a binary model's sites.
 
 ``start_components`` maps several seeds' mixture components in the same way, to start the mode search
 (``full_data_fit._mode_mixture``) of two matched fits from the same modes. Whether a fit then scores a mode is decided by
@@ -219,7 +219,7 @@ def seeds_from_model(
     """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
     (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
     natural parameters) with at least one member. A binary model (its start is its Polya-Gamma sites, which no artifact
-    holds), an EP or tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
+    holds), a tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether

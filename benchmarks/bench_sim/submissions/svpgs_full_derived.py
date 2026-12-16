@@ -222,7 +222,7 @@ def fit_derived(train, derived: Derived) -> Model:
                 store=store, store_columns=np.arange(train.n_samples, dtype=np.int64), covariates=covariates,
                 covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=phenotype[:, None],
                 training=np.ones((train.n_samples, 1), dtype=bool), trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None,
-                budget=budget, work_dir=work / "fit", seed=20260922, draw_count=DRAW_COUNT, inference="mean_field",
+                budget=budget, work_dir=work / "fit", seed=20260922, draw_count=DRAW_COUNT,
             )
         (scoring,) = fitted.scoring
         profile = {"fit_seconds": time.time() - started, "device": budget.device_kind, "rows": int(np.asarray(scoring.store_rows).shape[0]),

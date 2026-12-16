@@ -1,7 +1,7 @@
 """Stage 2's Gaussian E-step in dual form: every model, fold, probe and draw rides one pass.
 
 A model is a trait on a sample mask. It has likelihood weights w (n,), zero off the mask (1/sigma^2
-for a quantitative trait; the logistic curvature or EP likelihood-site precision, positive because
+for a quantitative trait; the logistic curvature or a bound's site precision, positive because
 the logistic likelihood is log-concave, for a binary one), Gaussian site variances D = 1/Pi (p,)
 >= 0, and the covariates C profiled out in its own weighted metric:
 
