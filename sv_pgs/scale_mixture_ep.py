@@ -5887,6 +5887,9 @@ def fit_hyperparameters(
                         settle_release(model)
                         pending[model] = None
                         continue
+                    if departures[model] is not None:
+                        end_walk(model, entry.step, newton.decrement, "density collapsed to the family's boundary")
+                        continue
                     hyperparameters[model], points[model] = trial, trial_point
                     displaced[model] = False
                     iterations[model] += 1
@@ -5931,7 +5934,7 @@ def fit_hyperparameters(
                 # (a release's polish on dbg_eb7 with six sparse records, decrement 0.002 of 7.94 nats, halved a
                 # 155-unit step eighteen times to a basin 6e-4 wide, 47 fixed points in the stage where 9 do without
                 # the refusal). A step that leaves a saddle may leave the same way. The state it left is kept (``departures``): a walk that ends uncertified from out
-                # there (its no-progress budget, an unmoved fixed point or a numeric fault) returns that state.
+                # there (its no-progress budget, an unmoved fixed point, a collapsed density or a numeric fault) returns that state.
                 departs = bool(
                     trial_state is None and previous_state is not None
                     and np.isfinite(newton.decrement) and np.isfinite(previous_state.decrement) and np.isfinite(previous_state.error)

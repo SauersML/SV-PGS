@@ -2547,16 +2547,16 @@ def test_a_nan_trust_radius_ends_the_local_ascent(monkeypatch, search):
         assert returned is evidence
 
 
-@pytest.mark.parametrize("ending", ["unmoved", "quadratic", "budget"])
+@pytest.mark.parametrize("ending", ["unmoved", "collapsed", "quadratic", "budget"])
 def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypatch, ending):
     """A polish may leave a basin where its decrement is a sliver of the error, but a walk that ends uncertified out
-    there returns the state it left: an unmoved fixed point outside every basin, a numeric fault or the no-progress
-    budget each restore the oracle there before returning."""
+    there returns the state it left: an unmoved fixed point outside every basin, a density collapsed onto a node, a
+    numeric fault or the no-progress budget each restore the oracle there before returning."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
     size = start.coefficients.size
     solved = []
-    state_calls, newton_calls = [], []
+    state_calls, newton_calls, gradient_calls = [], [], []
     state = engine._State(
         value=0.0, rest=0.0, gradient=np.ones(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS,
         error=4.0, decrement=1.0,
@@ -2587,17 +2587,25 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
             total=np.eye(size), eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=1.0,
         )
 
+    def gradient(*arguments):
+        gradient_calls.append(True)
+        return np.zeros(size) if ending == "collapsed" and len(gradient_calls) > 1 else np.ones(size)
+
     monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
     monkeypatch.setattr(engine, "_outer_state", outer_state)
     monkeypatch.setattr(engine, "hyper_step", lambda *arguments, **keywords: step)
     monkeypatch.setattr(engine, "_newton_b", newton)
-    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.ones(size))
+    monkeypatch.setattr(engine, "_penalized_gradient", gradient)
     if ending == "budget":
         monkeypatch.setattr(engine, "EB_STALL_TRIALS", 1)
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert not fit.certified and fit.iterations == 1 and fit.remaining_gain == np.inf
-    assert len(solved) == (4 if ending == "unmoved" else 3)
-    assert {"unmoved": "fixed point unmoved outside every basin", "quadratic": "the departed quadratic failed", "budget": "no certified rise"}[ending] in fit.refusal
+    assert len(solved) == (4 if ending in ("unmoved", "collapsed") else 3)
+    reason = {
+        "unmoved": "fixed point unmoved outside every basin", "collapsed": "density collapsed to the family's boundary",
+        "quadratic": "the departed quadratic failed", "budget": "no certified rise",
+    }[ending]
+    assert reason in fit.refusal
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
