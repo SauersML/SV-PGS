@@ -135,7 +135,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
         "so it was fitted from the prior: the Newton-B step makes no certified progress at the fixed point (the test's)" in refusal
         for refusal in walked.refusals
     )
-    assert any("the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)
+    assert any("the outer loop made no certified progress, and the model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)
     scores = _held_out_scores(arms, walked)
     assert np.all(np.isfinite(scores)) and float(np.std(scores)) > 0.0
 

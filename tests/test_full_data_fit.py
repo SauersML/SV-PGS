@@ -387,7 +387,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     certificate = ended.certificate
     assert not certificate.outer_criterion_met[0]
     assert any(
-        "the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: the Newton-B step makes no "
+        "the outer loop made no certified progress, and the model returns its best-ELBO state, uncertified: the Newton-B step makes no "
         "certified progress at the fixed point (the test's)" in refusal for refusal in certificate.refusals
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
