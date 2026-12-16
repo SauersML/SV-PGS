@@ -1,6 +1,6 @@
 # The contest: SV-PGS against other polygenic score methods
 
-This plan is fixed before the first comparison. A later change is a new commit that says why. The results so far, fit by fit, are in `results/contest/`.
+This plan is fixed before the first comparison. A later change is a new commit that says why. The results so far, fit by fit, are in `results/contest/`; `results/contest_fresh/` waits for the fresh traits.
 
 ## Question
 
@@ -59,20 +59,20 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
   `results/contest/tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **20 to 29** and **40 to 63** give the fresh traits (below).
+- **40 to 63** give the fresh traits (below).
+- **20 to 29** exist for `binary_5` and `binary_20` alone and stay closed. They are kept for one question: how do these two scenarios end once the repair of SV-PGS's yes/no fits that is under way is finished? It takes one commit of SV-PGS, written here before its first fit on them; until then the repair is judged on seeds 0 to 4. Not chosen yet. Some fits of an older commit exist there, from a run that was stopped. Nobody has read a score of them, and they do not count.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` and `prior_study/traits.py` refuse them without `--final`. If SV-PGS changes after that, the next final table takes seeds 30 to 34, and so on; every seed not named above is refused in the same way. Every final table that was drawn is reported, the lost ones too.
 
 ## Fresh traits
 
 Written on 16 December 2026, when the working table was complete, and before any trait of seeds 40 to 63 was drawn.
 
-- **What:** 24 traits for each of the ten scenarios, at heritability 5% with 10,000 training people, true genotypes, every method. They are seeds 40 to 63, and in `binary_5` and `binary_20` seeds 20 to 29 and 40 to 53, because 20 to 29 had been drawn already. All fits of one trait run on the same type of machine.
-- **Why:** with five seeds the interval against the best other method included zero in eight scenarios. The earlier rule gave ten new seeds, SV-PGS and two other methods to such scenarios. This replaces it. All scenarios get the new traits, so none is chosen by its result, and every method is fitted, so none is chosen either.
-- **One commit of SV-PGS** for a scenario's 24 traits, written here before its first fit on them. Whatever it gives is the result; a later commit needs seeds that have never been fitted. For the eight others: not chosen yet. For `binary_5` and `binary_20`: not chosen yet; the repair of the binary fits under way is judged on seeds 0 to 4 alone.
+- **What:** 24 traits for each of the ten scenarios, at heritability 5% with 10,000 training people, true genotypes, every method. They are seeds 40 to 63. All fits of one trait run on the same type of machine.
+- **Why:** with five seeds the interval against the best other method included zero in eight scenarios. The rule before gave such scenarios ten new traits, with SV-PGS and two other methods. Now all scenarios get the new traits, so none is chosen by its result, and every method is fitted, so none is chosen either.
+- **One commit of SV-PGS** for a scenario's 24 traits, written here before its first fit on them. Whatever it gives is the result; a later commit needs seeds that have never been fitted. It is the same for all ten scenarios. Not chosen yet.
 - **A scenario's verdict:** each method's `genetic_r2` less SV-PGS's on the same trait, averaged, with a 95% t interval. SV-PGS is ahead if every method that ran properly lies below zero with its whole interval, behind if one lies above zero with its whole interval, and level otherwise. A fit of SV-PGS that fails or does not finish loses the scenario. With thirteen methods, one of them can look better by chance, and that counts against SV-PGS.
 - **Over all ten scenarios** the words of the final comparison hold (below). The final comparison keeps its own seeds.
-- **Seeds 20 to 29:** some fits of an older commit of SV-PGS exist there. That run was stopped. No score of it was printed or computed. They stay unread until the verdict, are then reported beside it, and do not count.
-- **Expected** is in `results/contest/predicted.tsv`, written at the same time.
+- **Expected** is in `results/contest_fresh/predicted.tsv`, written at the same time.
 
 ## Sizes
 
