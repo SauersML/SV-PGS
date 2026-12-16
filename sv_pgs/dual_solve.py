@@ -341,14 +341,15 @@ def mean_right_hand_side(models: DualModels, working_response: Any, prior_image:
 
 
 def _orthonormal_block(array_module: Any, values: Any) -> Any:
-    """An orthonormal basis of a model's columns (SVQB), dropping directions below float64 resolution."""
+    """An orthonormal basis of a model's columns (SVQB: Stathopoulos and Wu 2002), dropping directions below float64
+    resolution. The columns are scaled to unit norm first: a block's columns are solved to different bounds, and one
+    whose residual is the square root of that resolution below the largest is still a direction of its own."""
     gram = values.T @ values
-    eigenvalues, eigenvectors = array_module.linalg.eigh(0.5 * (gram + gram.T))
-    largest = float(eigenvalues[-1]) if eigenvalues.shape[0] else 0.0
-    resolvable = eigenvalues > largest * values.shape[0] * np.finfo(np.float64).eps
-    if not bool(array_module.any(resolvable)):
-        return values[:, :0]
-    return values @ (eigenvectors[:, resolvable] / array_module.sqrt(eigenvalues[resolvable]))
+    norms = array_module.sqrt(array_module.diag(gram))
+    scale = array_module.where(norms > 0.0, 1.0 / array_module.where(norms > 0.0, norms, 1.0), 0.0)
+    eigenvalues, eigenvectors = array_module.linalg.eigh(0.5 * scale[:, None] * (gram + gram.T) * scale)
+    resolvable = eigenvalues > eigenvalues[-1:] * values.shape[0] * np.finfo(np.float64).eps
+    return values @ (scale[:, None] * eigenvectors[:, resolvable] / array_module.sqrt(eigenvalues[resolvable]))
 
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount) -> Any:
@@ -376,31 +377,6 @@ def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.nda
         if bool(array_module.all(updated == chosen)):
             return _host(array_module.flatnonzero(chosen))
         chosen = updated
-
-
-@dataclass
-class Deflation:
-    """Per model, a basis W (n x k) of its spike directions, S W, F with F F' = (W'SW)^+
-    and the variants W holds.
-
-    Deflated CG (Saad, Yeung, Erhel & Guyomarc'h 2000) keeps every residual orthogonal to W and
-    every direction S-orthogonal to it: the spikes W spans are solved exactly in the k x k system
-    W'SW, and CG sees only the rest of the spectrum.
-    """
-
-    bases: dict
-    images: dict
-    factors: dict
-    indices: dict
-
-    def project_start(self, model: int, solution: Any, residual: Any) -> tuple[Any, Any]:
-        factor = self.factors[model]
-        coefficients = factor @ (factor.T @ (self.bases[model].T @ residual))
-        return solution + self.bases[model] @ coefficients, residual - self.images[model] @ coefficients
-
-    def project_direction(self, model: int, values: Any) -> Any:
-        factor = self.factors[model]
-        return values - self.bases[model] @ (factor @ (factor.T @ (self.images[model].T @ values)))
 
 
 @dataclass
@@ -465,7 +441,7 @@ def certified_block_cg(
     residual_bound: Any,
     count: PassCount,
     operator_scale: float = 1.0,
-    deflation: Deflation | None = None,
+    relaxed: bool = False,
     label: str = "cg",
 ) -> SolveResult:
     """Solve S_m z = b for every column; each model's columns share one block Krylov space.
@@ -483,12 +459,11 @@ def certified_block_cg(
     lambda_max, so the drift bound is an estimate: the certificate is the exact residual each
     restart begins with, and a column that misses it continues.
 
-    With no scale known (operator_scale 1) the first iteration runs exact to find one. The error is
-    relaxed only on a deflated operator: with its spikes still in S, relaxed products delayed CG by
-    3-22 iterations (finite-precision CG re-converges its outlying Ritz values), and on the deflated
-    operator they cost none (measured on the s1M_100k real-haplotype subset). A restart from a zero
-    start needs no product, since then r = b. `deflation` solves each model's spikes exactly and CG
-    the rest.
+    With no scale known (operator_scale 1) the first iteration runs exact to find one. ``relaxed`` is
+    for an operator without spikes (``DualGaussian`` eliminates them exactly, ``ResolvedSites``): with
+    them still in S, relaxed products delayed CG by 3-22 iterations (finite-precision CG re-converges
+    its outlying Ritz values), and without them they cost none (measured on the s1M_100k real-haplotype
+    subset). A restart from a zero start needs no product, since then r = b.
 
     There is no iteration cap; the residual's own progress bounds the loop. float64 cannot resolve a
     residual below the rounding of forming b - S z, eps (||b|| + (n + p) lambda ||z||) (lambda the
@@ -507,7 +482,6 @@ def certified_block_cg(
     relative_errors: list = []
     model_scales: dict[int, float] = {}
     scale_known = operator_scale > 1.0
-    relaxed = deflation is not None
     iterations = 0
     restarts = 0
     zero_start = not bool(array_module.any(solution != 0.0))
@@ -548,11 +522,7 @@ def certified_block_cg(
         for model in np.unique(host_models[open_mask]):
             model = int(model)
             columns = np.flatnonzero((host_models == model) & open_mask)
-            seed = residual[:, columns]
-            if deflation is not None and model in deflation.bases:
-                solution[:, columns], residual[:, columns] = deflation.project_start(model, solution[:, columns], residual[:, columns])
-                seed = deflation.project_direction(model, residual[:, columns])
-            block = _orthonormal_block(array_module, seed)
+            block = _orthonormal_block(array_module, residual[:, columns])
             if block.shape[1]:
                 directions[model] = (columns, block)
         cycle_iterations = 0
@@ -597,8 +567,6 @@ def certified_block_cg(
                 if still.size == 0:
                     continue
                 candidate = residual[:, still]
-                if deflation is not None and model in deflation.bases:
-                    candidate = deflation.project_direction(model, candidate)
                 conjugation = -array_module.linalg.solve(curvature, applied.T @ candidate)
                 orthonormal = _orthonormal_block(array_module, candidate + block @ conjugation)
                 if orthonormal.shape[1]:
@@ -1151,15 +1119,12 @@ class DualGaussian:
         same_resolved = self._resolved.keys() == resolved.keys() and all(np.array_equal(self._resolved[model], resolved[model]) for model in resolved)
         if self._duals is not None and self._duals.shape == stacked.shape and same_resolved:
             start = self._duals
-        # The split removes every spike from the bulk operator, which is what the relaxed operand error
-        # needs (certified_block_cg): an empty deflation says so.
-        spike_free = Deflation({}, {}, {}, resolved)
         iterations = 0
         restarts = 0
         final_models = np.zeros(self.model_count, dtype=bool)
         previous_certificate, previous_open = None, None
         while True:
-            result = certified_block_cg(source, models, stacked, start, array_module.asarray(column_models), bound, self.count, deflation=spike_free, label="gaussian")
+            result = certified_block_cg(source, models, stacked, start, array_module.asarray(column_models), bound, self.count, relaxed=True, label="gaussian")
             iterations += result.iterations
             restarts += result.restarts
             residual = result.residual
@@ -1245,8 +1210,10 @@ class DualGaussian:
         for model in range(self.model_count):
             probe_columns = array_module.asarray(np.flatnonzero(self.probe_models == model))
             probes = self.probes[:, probe_columns]
-            solved = probe_solutions[:, probe_columns]
-            count = float(self.training_counts[model])
+            # The traces are of K_S^-1 on the covariates' complement, where every column of Xt lies (the module's n for
+            # them is its dimension): on the covariates' own span K_S is the identity.
+            solved = models.complement(probe_solutions[:, probe_columns], array_module.asarray(self.probe_models)[probe_columns])
+            count = float(self.training_counts[model]) - int((models.covariate_factor[model] != 0.0).any(axis=0).sum())
             kernel = solved
             core = array_module.zeros((0, 0))
             model_cross = self.windows.empty()
@@ -1310,14 +1277,13 @@ class DualGaussian:
         tolerance = array_module.broadcast_to(array_module.asarray(residual_tolerance, dtype=array_module.float64), (columns,))
         target = array_module.where(image_norms > 0.0, tolerance, 0.0) * image_norms
         bound = target.copy()
-        spike_free = Deflation({}, {}, {}, self._resolved)
         start = array_module.zeros_like(image)
         # A column whose error did not fall across a round is at the accuracy float64 allows it: it stops, and its
         # error, above the request, is returned for the caller to judge (posterior_solve's rule).
         final = np.zeros(columns, dtype=bool)
         previous, open_mask = None, None
         while True:
-            result = certified_block_cg(source, models, image, start, column_models, bound, self.count, deflation=spike_free, label="information")
+            result = certified_block_cg(source, models, image, start, column_models, bound, self.count, relaxed=True, label="information")
             block = state["blocks"].get(model)
             duals = result.solution
             coupling = array_module.zeros((0, columns))
@@ -1344,7 +1310,7 @@ class DualGaussian:
                 tightening = float(array_module.min(shortfall[open_columns]))
                 resolved_columns = array_module.full(int(block.design.shape[1]), model)
                 resolved_bound = tightening * array_module.linalg.norm(block.residual, axis=0)
-                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, deflation=spike_free, label="information-resolved")
+                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, relaxed=True, label="information-resolved")
                 state["blocks"][model] = resolved_block(array_module, block.design, block.precision, refined.solution, refined.residual, self.indefinite_core)
             start = result.solution
         left = models.sample_to_design(duals, column_models)
@@ -1390,7 +1356,6 @@ class DualGaussian:
         rhs = -image
         target = array_module.broadcast_to(array_module.asarray(error_bound, dtype=array_module.float64), (columns,)).copy()
         bound = target.copy()
-        spike_free = Deflation({}, {}, {}, self._resolved)
         block = state["blocks"].get(model)
         start = array_module.zeros_like(rhs) if start is None else array_module.asarray(start, dtype=array_module.float64).copy()
         # A column whose certificate did not fall across a round is at the accuracy float64 allows it: it stops,
@@ -1399,7 +1364,7 @@ class DualGaussian:
         previous, open_mask = None, None
         while True:
             started = time.perf_counter()
-            result = certified_block_cg(source, models, rhs, start, column_models, bound, self.count, deflation=spike_free, label="posterior")
+            result = certified_block_cg(source, models, rhs, start, column_models, bound, self.count, relaxed=True, label="posterior")
             log(f"posterior solve: {columns} columns, {result.iterations} CG iterations, {result.restarts} restarts, {time.perf_counter() - started:.1f} s")
             if block is None:
                 duals, certificate, resolved_values = result.solution, result.residual_norm, None
@@ -1425,7 +1390,7 @@ class DualGaussian:
                     tightening = float(array_module.min(target / array_module.maximum(array_module.linalg.norm(rhs, axis=0), np.finfo(np.float64).tiny)))
                 resolved_columns = array_module.full(int(block.design.shape[1]), model)
                 resolved_bound = tightening * array_module.linalg.norm(block.residual, axis=0)
-                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, deflation=spike_free, label="posterior-resolved")
+                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, relaxed=True, label="posterior-resolved")
                 block = resolved_block(array_module, block.design, block.precision, refined.solution, refined.residual, self.indefinite_core)
                 state["blocks"][model] = block
             bulk_limited = open_mask & ~resolved_limited
@@ -1479,15 +1444,13 @@ class DualGaussian:
         rhs = draw_right_hand_side(source, models, device_models, prior_noise, sample_noise, self.count)
         target = array_module.broadcast_to(array_module.asarray(error_bound, dtype=array_module.float64), (int(rhs.shape[1]),)).copy()
         bound = target.copy()
-        spike_free = Deflation({}, {}, {}, self._resolved)
         start = array_module.zeros_like(rhs)
         # A column whose certificate did not fall across a round is at the accuracy float64 allows it: it stops, and its
         # certificate, above the request, is returned (posterior_solve's rule).
         final = np.zeros(int(rhs.shape[1]), dtype=bool)
         previous, open_mask = None, None
         while True:
-            # the split made S_S spike-free, so the relaxed operand error applies (an empty deflation says so)
-            result = certified_block_cg(source, models, rhs, start, device_models, bound, self.count, deflation=spike_free, label="draws")
+            result = certified_block_cg(source, models, rhs, start, device_models, bound, self.count, relaxed=True, label="draws")
             if any(block.indefinite for block in state["blocks"].values()):
                 raise np.linalg.LinAlgError("an indefinite resolved core is a linear response's, not a Gaussian's: it has no draws.")
             draw_duals, resolved_draws = split_draw_duals(
@@ -1529,7 +1492,7 @@ class DualGaussian:
                 tightening = float(array_module.min(shortfall[array_module.asarray(np.flatnonzero(open_mask & (host_models == model)))]))
                 resolved_columns = array_module.full(int(block.design.shape[1]), int(model))
                 resolved_bound = tightening * array_module.linalg.norm(block.residual, axis=0)
-                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, deflation=spike_free, label="draws-resolved")
+                refined = certified_block_cg(source, models, block.design, block.duals, resolved_columns, resolved_bound, self.count, relaxed=True, label="draws-resolved")
                 state["blocks"][int(model)] = resolved_block(array_module, block.design, block.precision, refined.solution, refined.residual, self.indefinite_core)
             start = result.solution
         left = models.sample_to_design(draw_duals, device_models)
