@@ -197,7 +197,7 @@ def compared() -> list[dict]:
     with_svs, without, guessed = "exact", "exact, without SVs", "exact, guessed SVs"
     gains = [(with_svs, without), (with_svs, guessed), (guessed, without), ("one_density", "one_density, without SVs"), ("full", "full, without SVs")]
     short = [("one_density", with_svs), ("full", with_svs), ("one_density, without SVs", without), ("full, without SVs", without)]
-    return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("", gains + short), ("sv_share", gains)) for pair in pairs]
+    return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("sv_share", gains), ("", short)) for pair in pairs]
 
 
 def label(edges: tuple[float, ...], at: int) -> str:
