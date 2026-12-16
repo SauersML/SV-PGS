@@ -475,11 +475,10 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     # of the same store.
     shutil.copytree(svpgs / "aou-wl5/run/store", svpgs / "aou-wl1/run/store")
 
-    def save(run: str, directory: str, arm: str, laws=("product_mixture",), accepted: bool = True, model_format: str = "svpgs-model v3",
-             scale: float = 1e-3) -> Path:
+    def save(run: str, directory: str, arm: str, accepted: bool = True, model_format: str = "svpgs-model v3", scale: float = 1e-3) -> Path:
         folder = svpgs / run / "run" / directory / "models" / arm / "ldl_cholesterol"
         folder.mkdir(parents=True, exist_ok=True)
-        (folder / "model.json").write_text(json.dumps({"format": model_format, "draw_laws": list(laws), "acceptance": {"accepted": accepted}, "provenance": {}}))
+        (folder / "model.json").write_text(json.dumps({"format": model_format, "acceptance": {"accepted": accepted}, "provenance": {}}))
         _arrays(folder / "arrays.npz", scale)
         return folder
 
@@ -503,16 +502,14 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     shown = planner.render(plan)
     assert "warm snv_indel ldl_cholesterol: svpgs/aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol (a fit not accepted)" in shown
     assert "cold with_sv egfr_ckd_epi_2021: no warm_from run named" in shown
-    # One arm's model on another store, or not a mean-field model: that arm is cold, and the trait's arms would start
-    # unlike, which fails the plan.
+    # One arm's model on another store, or of another format: that arm is cold, and the trait's arms would start unlike,
+    # which fails the plan.
     (svpgs / "aou-wl1/run/store" / planner.COMPLETE).write_text(json.dumps({"key": "another-store"}))
     plan = plan_of()
     assert plan.runs[0]["start"] == ("cold", "no saved model in aou-wl5; aou-wl1's store is not the one this run keeps")
     assert [text for state, text in plan.checks if state == "FAIL"] == [
         "warm starts: each trait's arms start alike, but not ldl_cholesterol: name the run holding the cold arm's model in its warm_from, or [] for both cold"]
     (svpgs / "aou-wl1/run/store" / planner.COMPLETE).write_text(json.dumps({"key": "store-key"}))
-    save("aou-wl1", "fit.partial", "snv_indel", laws=("gaussian",))
-    assert plan_of().runs[0]["start"][1].endswith("aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol holds no mean-field model")
     save("aou-wl1", "fit.partial", "snv_indel", model_format="svpgs-model v2")
     assert plan_of().runs[0]["start"][1].endswith("ldl_cholesterol is a 'svpgs-model v2' model, not 'svpgs-model v3'")
     # After the merge both arms' models are in one run's completed fit: each arm finds two, and the job ranks them.

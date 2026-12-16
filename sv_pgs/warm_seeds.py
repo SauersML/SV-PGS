@@ -1,7 +1,7 @@
 """A fitted model as the start of another fit, in place of the prior's moment start.
 
 A saved model (``artifact.save_model``) holds everything a start needs: each member's store row and standardization
-scale, the noise variance, the hyperparameters and, in the mean-field draw law (``draw_laws.ProductMixtureDraws``), the
+scale, the noise variance, the hyperparameters and, in its draw law (``draw_laws.ProductMixtureDraws``), the
 lattice, every class's log density on it, every member's log prior scale and each mixture component's natural
 parameters, from which the main fixed point's means are exact (``main_means``). A saved mean-field model of a
 quantitative trait can seed (``Seed``) a later fit of that trait on the same store sites (``artifact.sites_digest``),
@@ -213,17 +213,16 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
 def seeds_from_model(
     model: FittedModel, source: str, working_bytes: int, digest: str = "", host_bytes: int = 0, cpu_threads: int = 1,
 ) -> dict[str, Seed]:
-    """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
-    (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
-    natural parameters) with at least one member. A binary model (its start is its sites, which no artifact
-    holds), a tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
-    read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
+    """Each model of ``model`` that can seed a fit, by its name: a quantitative one with at least one member, whose draw
+    law holds its lattice, densities, log scales and its fixed points' natural parameters. A binary model (its start is
+    its sites, which no artifact holds) and the null genetic model (no member) are none. Its components'
+    means are read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # A search that settled is kept only where nothing of the fit ended at a work budget (``FitCertificate``).
     settled = np.asarray(model.certificate["mixture_settled"], dtype=bool) & (np.asarray(model.certificate["budget_unresolved"]) == 0)
     for index, (name, scoring, hyperparameters, noise) in enumerate(zip(model.model_names, model.scoring, model.hyperparameters, np.asarray(model.noise_variance))):
         law = scoring.posterior_draws
-        if scoring.trait_type != TraitType.QUANTITATIVE or getattr(law, "kind", None) != "product_mixture" or scoring.store_rows.shape[0] == 0:
+        if scoring.trait_type != TraitType.QUANTITATIVE or scoring.store_rows.shape[0] == 0:
             continue
         # The law pads a group's shorter mixtures with their first component at weight zero.
         count = int(model.certificate["mixture_components"][index])

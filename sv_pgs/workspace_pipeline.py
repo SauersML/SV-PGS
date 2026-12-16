@@ -182,7 +182,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 8, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "fit": 9, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -3593,14 +3593,14 @@ def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> boo
 
 def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str) -> dict[str, Mapping[str, Any]]:
     """The model.json, by folder, of each saved model ``patterns`` name for this arm and trait that indexes the store's
-    sites (``sites``) and holds a mean-field model; the log says why another starts no fit."""
+    sites (``sites``); the log says why another starts no fit."""
     found: dict[str, Mapping[str, Any]] = {}
     for pattern in patterns:
         for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
             try:
                 metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
-                    raise ValueError("another store's sites, or no mean-field model")
+                if metadata["provenance"]["sites_digest"] != sites:
+                    raise ValueError("another store's sites")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
                 continue
@@ -3616,7 +3616,7 @@ def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
     """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
     ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
-    that indexes this store's sites and holds a mean-field model, in path order, and of each its model of this model's
+    that indexes this store's sites, in path order, and of each its model of this model's
     name where its fit trained on this model's training people alone (``_seed_compatible``), read whole (an unreadable
     one is skipped and logged). The patterns name both arms' models, and the arms share their training people, so the
     two arms' fits get the same starts."""
@@ -3642,8 +3642,7 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
 def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[Seed | None, ...] | None:
     """Each of ``request``'s models' seed (``warm_seeds``) from the saved models ``WorkspaceConfig.warm_start_models``
     names for this ``arm``, or None where none is configured: per trait, every saved model the patterns match that
-    indexes this store's sites (``artifact.sites_digest``, which ``warm_start`` maps rows by) and holds a mean-field
-    model, ranked by ``_seed_rank`` from its ``model.json`` alone. A model takes the best one that holds a model of its
+    indexes this store's sites (``artifact.sites_digest``, which ``warm_start`` maps rows by), ranked by ``_seed_rank`` from its ``model.json`` alone. A model takes the best one that holds a model of its
     own name (the same trait and fold) and whose fit trained on this model's training people alone
     (``_seed_compatible``), read whole; a model with no such seed starts cold. A pattern that names an arm in place of
     ``{arm}`` seeds this arm from that one (with_sv from snv_indel: the shared records' effects, the structural records'

@@ -41,7 +41,7 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from tests.oracles import fit_at_exponent
+from tests.oracles import fit_at_exponent, normal_law
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.store_converter import linear_recalibration, refalt_digest, tr_loci, value_matched_background
 from sv_pgs import workspace_pipeline
@@ -491,7 +491,7 @@ class _Recorder:
             coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
             standardized = (signed[active] - means[active, None]) / scales[active, None]
             effects = standardized @ (target - design @ coefficients) / rows.sum() / len(active)
-            draws = effects[:, None] + np.random.default_rng(model).normal(0.0, 1e-3, (len(active), 4))
+            draws = normal_law(effects, np.full(len(active), 1e-3), 4)
             alpha = np.zeros(1 + covariates.shape[1])
             if trait_type != TraitType.BINARY:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]

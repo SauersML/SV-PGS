@@ -25,6 +25,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from tests.oracles import normal_law
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60
@@ -111,7 +112,7 @@ class _StubDriver:
                     signed_means=means,
                     signed_scales=scales,
                     coefficients=coefficients,
-                    posterior_draws=coefficients[:, None] + generator.normal(scale=np.abs(coefficients).mean(), size=(store.n_variants, _DRAWS)),
+                    posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
                     covariate_covariance=np.zeros((alpha.size, alpha.size)),

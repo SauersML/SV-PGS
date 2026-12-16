@@ -14,11 +14,10 @@ from tests.test_draw_laws import _law
 from tests.test_fit_model import _budget, _certificate
 
 
-def _fit(seed, mixture=False):
+def _fit(seed):
     rng = np.random.default_rng(seed)
-    law = _law(rng, rows=3, draws=8) if mixture else rng.normal(size=(3, 8))
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), law,
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return stage2_wiring._ModelFit(
@@ -42,14 +41,12 @@ def _equal(left, right):
             np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.parametrize("mixture", [False, True])
-def test_checkpoint_preserves_certificates_and_draw_laws(tmp_path, mixture):
-    fit = _fit(42, mixture)
+def test_checkpoint_preserves_certificates_and_draw_laws(tmp_path):
+    fit = _fit(42)
     path = tmp_path / "checkpoints" / "key" / "model0.npz"
     save_checkpoint(path, fit, "key", 12.5)
     loaded = load_checkpoint(path, "key")
     _equal(fit, loaded)
-    assert type(loaded.scoring.posterior_draws) is type(fit.scoring.posterior_draws)
     assert checkpoint_timings(tmp_path) == [{"model_index": 0, "elapsed_seconds": 12.5, "key": "key"}]
     with pytest.raises(ValueError, match="different fitting problem"):
         load_checkpoint(path, "other")
