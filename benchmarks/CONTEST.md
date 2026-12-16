@@ -68,7 +68,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 - **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope (not for MegaPRS, whose program returns a score without a scale), wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
 - **The gain from structural variants** is a method's `all` less its `small`. **The gain from the model** is SV-PGS less another method on the same records.
 
-The time limit is two hours for one fit at 10,000 training people, on 8 cores. A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on.
+The time limit is two hours for one fit at 10,000 training people, on 8 cores. A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on. A fit of SV-PGS that fails or does not finish leaves no pair, which would flatter SV-PGS, so every such scenario counts as lost, and SV-PGS is not called better over all scenarios while there is one.
 
 ## What the times do and do not say
 
