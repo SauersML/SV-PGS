@@ -257,12 +257,14 @@ def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path)
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
+    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: the next test.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        return replaced(module, required="hyper_step" not in values or arm not in ("one_gaussian", "oracle"), **values)
+        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
     scenario = "sv_30" if arm == "svs_given" else "infinitesimal"
@@ -273,6 +275,31 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
+
+
+def test_a_line_past_a_held_density_is_the_objective_itself():
+    # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
+    # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
+    engine, rng = arms.scale_mixture_ep, np.random.default_rng(3)
+    classes = np.repeat([0, 1], [40, 10])
+    effect = rng.normal(-1.0, 0.3, 50)
+    cavity = engine.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
+    with arms.svs_given(lambda: effect, 0.1):
+        prior = arms.stage2_wiring.scale_mixture_prior(
+            class_index=classes, log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
+        )
+        origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
+        weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])
+        line = engine._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
+        direct = []
+        for step in steps:
+            point = origin + step * direction
+            moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
+            direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
+        held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+    np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
+    assert np.abs(np.diff(line)).min() > 0.01
+    np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
