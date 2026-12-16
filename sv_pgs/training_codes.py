@@ -41,6 +41,7 @@ import numpy as np
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
@@ -53,6 +54,13 @@ def _signed_columns(tile, columns, offset, out):
     for row in range(out.shape[0]):
         for position in range(columns.shape[0]):
             out[row, position] = tile[row, columns[position]] - offset
+
+
+@numba.njit(parallel=True, cache=True, nogil=True)
+def _take_rows(codes, positions, out):
+    """The first of out[k] = codes[positions[k]], every worker copying: on the host each pass takes its blocks so."""
+    for k in numba.prange(positions.shape[0]):
+        out[k, : codes.shape[1]] = codes[positions[k]]
 
 
 class TrainingCodes:
@@ -85,6 +93,7 @@ class TrainingCodes:
             weakref.finalize(self, self._lease.release)
         self.codes = np.empty((self.candidates.shape[0], self.columns.shape[0]), dtype=np.int8)
         self.filled = np.zeros(self.candidates.shape[0], dtype=bool)
+        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in the read ``gram_space.pass_costs`` times
         log(f"training codes: {nbytes / 1e9:.2f} GB kept from Stage 0's pass for Stage 2's reads")
 
     def _drop(self, reason: str) -> None:
@@ -128,15 +137,14 @@ class TrainingCodes:
         return contextlib.nullcontext() if self._lease is None else self._lease.in_use()
 
     def copy_rows(self, positions: I64Array, out: np.ndarray) -> bool:
-        """out[k] = the signed codes of the candidate at ``positions[k]`` (ascending, from ``positions``), each run of
-        consecutive ones one copy, the codes held meanwhile; False, with ``out`` untouched, where they are off."""
+        """The first columns of out[k] = the signed codes of the candidate at ``positions[k]`` (from ``positions``), the
+        codes held meanwhile; False, with ``out`` untouched, where they are off. ``out`` is C-contiguous, at least as wide."""
         with self.in_use():
             if self.off is not None:
                 return False
-            cuts = np.flatnonzero(np.diff(positions) != 1) + 1
-            for first, last in zip([0, *cuts.tolist()], [*cuts.tolist(), positions.shape[0]]):
-                start = int(positions[first])
-                out[first:last] = self.codes[start : start + last - first]
+            if out.shape[0] != positions.shape[0] or out.shape[1] < self.codes.shape[1]:
+                raise ValueError(f"out must be [{positions.shape[0]}, at least {self.codes.shape[1]}]")  # the kernel checks no bounds
+            launch(_take_rows, self.codes, positions, out)
         return True
 
     def unsigned(self, rows: I64Array) -> U8Array | None:

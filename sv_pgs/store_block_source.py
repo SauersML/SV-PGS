@@ -316,12 +316,12 @@ class StoreGenotypeBlockSource:
         """Write block ``block_index``'s signed codes into its host slot: copied now from the codes Stage 0's pass kept
         while they hold them, else from the store, whose reads the caller finishes (``store_rows.finish``)."""
         rows = self._block_rows[block_index]
-        slot = slots[block_index % 2][: rows.shape[0], : self._samples]
+        slot = slots[block_index % 2][: rows.shape[0]]
         positions = self._kept()
         if positions is not None and self._codes.copy_rows(positions[block_index], slot):
             return []
         self._origin = "store"
-        return self._reader.start(rows, slot.view(np.uint8), SIGNED_CODE_OFFSET)
+        return self._reader.start(rows, slot[:, : self._samples].view(np.uint8), SIGNED_CODE_OFFSET)
 
     def _iter_read(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
         """The blocks from ``first_block`` on, each loaded (``_load``) while the one before it computes."""
