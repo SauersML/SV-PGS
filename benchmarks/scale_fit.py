@@ -190,7 +190,7 @@ def watch_saddles() -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None, saddles: bool = False, thin: int = 1, seed_model: Path | None = None, orders: int | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring, warm_seeds
@@ -289,6 +289,9 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         models = fit_model.fit_models
         seeds = warm_seeds.read_seeds(seed_model, 2**30)
         fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"seeds": [seeds[trait]]}))
+    if orders is not None:
+        whole = fit_model.fit_models
+        fit_model.fit_models = lambda *given, **named: whole(*given, **(named | {"mode_orders": orders}))
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -314,7 +317,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     model = load_model(out / "model")
     report = {
-        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "orders": orders, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
         "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
         "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
         "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
@@ -379,6 +382,7 @@ if __name__ == "__main__":
     fitting.add_argument("--saddles", action="store_true")
     fitting.add_argument("--thin", type=int, default=1)
     fitting.add_argument("--seed-model", type=Path)
+    fitting.add_argument("--orders", type=int, help="orders the search for other modes tries (all 64 where it is left out); the model then says that its search was short")
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -386,6 +390,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds, given.saddles, given.thin, given.seed_model, given.orders)
     else:
         compare(given.left, given.right)
