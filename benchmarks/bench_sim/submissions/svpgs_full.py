@@ -255,20 +255,20 @@ class Model:
 
 
 def fit(train) -> Model:
-    return fit_with(train, "mean_field")
+    return fit_with(train)
 
 
-def fit_with(train, inference: str, *, annotated_prior: bool = True) -> Model:
-    """The fit by ``inference``'s fixed points (``stage2_wiring.fit_models``), with its profile: time, the process's
+def fit_with(train, *, annotated_prior: bool = True) -> Model:
+    """The fit (``stage2_wiring.fit_models``) with its profile: time, the process's
     peak resident set and the device pool's bytes at the end. A fit that cannot be scored raises; an uncertified one is
     returned, its verdict in the profile."""
-    (outcome,) = fit_phenotypes(train, train.phenotype[:, None], inference, annotated_prior=annotated_prior)
+    (outcome,) = fit_phenotypes(train, train.phenotype[:, None], annotated_prior=annotated_prior)
     if isinstance(outcome, Exception):
         raise outcome
     return outcome
 
 
-def fit_phenotypes(train, phenotypes: np.ndarray, inference: str = "mean_field", *, annotated_prior: bool = True) -> list:
+def fit_phenotypes(train, phenotypes: np.ndarray, *, annotated_prior: bool = True) -> list:
     """One model per column of ``phenotypes`` (the training samples' phenotypes of several scenarios on the same
     genotypes), fitted together: ``fit_models`` fits the models that share training rows, covariates and likelihood as
     one group, so the store, Stage 0's LD blocks and every pass over the codes serve all of them. Each model is
@@ -297,7 +297,6 @@ def fit_phenotypes(train, phenotypes: np.ndarray, inference: str = "mean_field",
                 work_dir=work / "fit",
                 seed=20260922,
                 draw_count=DRAW_COUNT,
-                inference=inference,
                 annotated_prior=annotated_prior,
             )
         seconds = time.time() - started
@@ -322,7 +321,6 @@ def fit_phenotypes(train, phenotypes: np.ndarray, inference: str = "mean_field",
                 "phenotype_variance": float(phenotypes[:, index].var()),
                 "outer_criterion_met": None if certificate.outer_criterion_met is None else bool(np.asarray(certificate.outer_criterion_met)[index]),
                 "remaining_gain": float(np.asarray(certificate.remaining_gain)[index]) if np.asarray(certificate.remaining_gain).size else None,
-                "inference": inference,
                 "refusals": len(refusals),
                 # The outer loop's own record, so an uncertified fit shows how it ended: accepted steps, refused trials, those
                 # with no fixed point, and the remaining gain at its last evaluations.

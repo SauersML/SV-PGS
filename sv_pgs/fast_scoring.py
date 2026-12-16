@@ -13,8 +13,8 @@ store order whatever the blocks, threads or other samples (``_add_products``), s
 the bit in any batch. On CUDA it is the same to fp64 rounding.
 
 Posterior draws. A model carries K draws beta^(k) of its effects from the law its fitting route represents the posterior
-by: the EP routes' Gaussian approximation, or the mean-field route's fitted product approximation, conditional on the
-fitted hyperparameters (``draw_laws``). A direction that mixes members in LD has a variance under the product that is
+by: a Gaussian, or the mean-field route's fitted product approximation, conditional on the fitted hyperparameters
+(``draw_laws``). A direction that mixes members in LD has a variance under the product that is
 neither an upper nor a lower bound on the posterior's. Each draw is one more weight column, and as the mean score is
 known exactly,
 
