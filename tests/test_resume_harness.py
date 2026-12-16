@@ -32,7 +32,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs.units import RECORD
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, _single_model_batches, make_workspace
+from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
@@ -123,7 +123,7 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
         # Several score batches, as the whole-genome workload's memory makes, so the score step has batches to keep.
-        patch.setattr(score_step, "score_batches", _single_model_batches)
+        patch.setattr(score_step, "score_batches", lambda model_bytes, host_bytes: [range(model, model + 1) for model in range(len(model_bytes))])
         bindings = _bindings(_Recorder(), client)
         bindings = dataclasses.replace(bindings, load_model=calls.counted("bindings.load_model", bindings.load_model))
         for step, where, _finished, _kept in STOPS:

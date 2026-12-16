@@ -49,6 +49,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.column_space import column_space
 from sv_pgs.host_kernels import promoted_product
 from sv_pgs.mean_field import tilted_law
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, transient_device_arrays
@@ -854,8 +855,7 @@ def far_field_scale(
         read = StoreRowReader(store, columns).read(rows)
     values = np.array(read.T, dtype=np.float64, order="C")
     design = np.asarray(covariates, dtype=np.float64)
-    left, singular, _ = np.linalg.svd(design, full_matrices=False)
-    basis = left[:, singular > max(design.shape) * np.finfo(np.float64).eps * singular[0]]
+    basis = column_space(design)[0]
     values -= basis @ (basis.T @ values)
     norms = np.linalg.norm(values, axis=0)
     values = values[:, norms > 0.0] / norms[norms > 0.0]

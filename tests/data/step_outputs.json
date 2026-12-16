@@ -403,7 +403,7 @@
 "store/variants/chr22/tr_locus": ["054597f13694"],
 "store/variants/chr22/value_origin": ["592491f6f038"],
 "store/variants/chr22/variant_class": ["0d286caa9204"]}},
-"versions": {"cohort": 1, "direct_sv": 3, "effects": 4, "export": 2, "fit": 17, "measurement": 2, "phenotypes of diseases": 1, "phenotypes of traits": 2, "report": 4, "samples": 1, "score": 2, "store": 2, "store of truth_calls": 2}},
+"versions": {"cohort": 1, "direct_sv": 3, "effects": 4, "export": 2, "fit": 22, "measurement": 2, "phenotypes of diseases": 1, "phenotypes of traits": 2, "report": 4, "samples": 1, "score": 2, "store": 2, "store of truth_calls": 2}},
 "units": {"held": {"band": {"band.json": ["61cc32e724c0"],
 "band_cross.f32": ["8c0322520ea9", 457659.846, -3910.02595],
 "band_within.f32": ["a4e3cdcc25bb", 1793278.89, 135.70531]},
