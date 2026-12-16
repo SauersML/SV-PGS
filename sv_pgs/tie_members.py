@@ -1,5 +1,5 @@
 """Tied columns keep their own effects: members of a tie group (columns exactly equal, or negated, on the training
-samples) each carry their own effect, EP site and class prior, and only the solver sees their signed sum.
+samples) each carry their own effect, site and class prior, and only the solver sees their signed sum.
 
 With independent member sites N(beta_j; mu_j, D_j) (D_j = 1 / t_j, mu_j = nu_j / t_j) and a group's column the
 same x_g for every member up to its sign s_j, the likelihood sees beta_g = sum_j s_j beta_j only. So the solver takes
@@ -60,7 +60,7 @@ class MemberSplit:
 
     The members given their sum are proper exactly when every D_j > 0 (one of them may be infinite), or when one
     D_j < 0 and D_g < 0 (Haynsworth's inertia of diag(t) on s-perp): other sites raise LinAlgError, as a precision that
-    is not positive definite does, so EP halves its negative sites. ``algebraic`` (the mean-field route's) takes any
+    is not positive definite does. ``algebraic`` (the mean-field route's) takes any
     signs, as the block elimination of diag(t) + B'KB needs: its sites t_j = 1/v_j - omega_j are a linear response's, not
     a Gaussian's, and are negative wherever a scale-mixture posterior is wider than its likelihood."""
 
@@ -68,7 +68,7 @@ class MemberSplit:
         precision = np.asarray(precision, dtype=np.float64)
         members = np.flatnonzero(ties.tied)
         self._members = members[np.argsort(ties.group[members], kind="stable")]
-        self._group = group = ties.group[self._members]
+        group = ties.group[self._members]
         opens = np.diff(group, prepend=-1) != 0
         self._starts, self._position = np.flatnonzero(opens), np.cumsum(opens) - 1
         site, self._sign = precision[self._members], ties.sign[self._members]
@@ -98,47 +98,23 @@ class MemberSplit:
         """Each tied member's group total of ``values`` (tied members, ...)."""
         return np.add.reduceat(values, self._starts, axis=0)[self._position] if values.shape[0] else values
 
-    def _coupled(self, values: F64Array, power: int) -> F64Array:
-        """sum_(k != j) (D_j D_k / D_g)^power values_k (tied members x columns): D_j w_k off the reference, w_r D_k on it."""
+    def _coupled(self, values: F64Array) -> F64Array:
+        """sum_(k != j) D_j D_k / D_g values_k (tied members x columns): D_j w_k off the reference, w_r D_k on it."""
         reference, share, variance = (entry[:, None] for entry in (self._reference, self._share, self._variance))
-        shared = share**power * values
-        return np.where(
-            reference, share**power * self._sum(variance**power * values), variance**power * (self._sum(shared) - shared)
-        )
+        shared = share * values
+        return np.where(reference, share * self._sum(variance * values), variance * (self._sum(shared) - shared))
 
     def conditional(self, values: F64Array) -> F64Array:
         """C values, for values (p_members, columns)."""
         result = np.zeros_like(values)
         signed = self._sign[:, None] * values[self._members]
-        result[self._members] = self._sign[:, None] * (self._spread[:, None] * signed - self._coupled(signed, 1))
+        result[self._members] = self._sign[:, None] * (self._spread[:, None] * signed - self._coupled(signed))
         return result
 
     def conditional_variance(self) -> F64Array:
         """diag(C) (p_members,)."""
         result = np.zeros(self.weight.size)
         result[self._members] = self._spread
-        return result
-
-    def squared_covariance(self, values: F64Array, group_variance: F64Array) -> F64Array:
-        """The within-group part of (Cov o Cov) values beyond (w w' Var(beta_g))^2: (C o C + 2 C o w w' Var(beta_g)) values."""
-        result = np.zeros_like(values)
-        share, spread = self._share[:, None], self._spread[:, None]
-        held, marginal = values[self._members], group_variance[self._group][:, None]
-        result[self._members] = (
-            spread * (spread + 2.0 * marginal * share**2) * held + self._coupled(held, 2) - 2.0 * marginal * share * self._coupled(share * held, 1)
-        )
-        return result
-
-    def noise(self, columns: int, generator: np.random.Generator) -> F64Array:
-        """``columns`` draws from N(0, C) (p_members, columns), for proper sites. The members but the reference have
-        covariance D - D s s'D / D_g, which is D^1/2 e - c D s (s'D^1/2 e) with c = 1 / (D_g (1 + w_r^1/2)); the reference
-        closes the sum."""
-        values = np.sqrt(self._variance)[:, None] * generator.standard_normal((self._members.size, columns))
-        held = self._sum(np.where(self._reference, self._share, 0.0))
-        values -= (self._share / (1.0 + np.sqrt(held)))[:, None] * self._sum(values)
-        values = np.where(self._reference[:, None], -self._sum(np.where(self._reference[:, None], 0.0, values)), values)
-        result = np.zeros((self.weight.size, columns))
-        result[self._members] = self._sign[:, None] * values
         return result
 
 
@@ -163,12 +139,3 @@ def member_moments(
     if not (np.all(np.isfinite(mean)) and np.all(np.isfinite(variance))):
         raise np.linalg.LinAlgError("a tie group's member moments are not finite at these sites")
     return mean, variance
-
-
-def member_draws(
-    ties: TieGroups, precision: F64Array, shift: F64Array, group_draws: F64Array, generator: np.random.Generator
-) -> F64Array:
-    """Exact posterior draws of every member (p_members, K) at one model's sites from draws of the groups' effects
-    (p_groups, K): the members given their sum are independent of the data (module docstring)."""
-    split = MemberSplit(ties, precision)
-    return split.conditional(shift[:, None]) + split.weight[:, None] * group_draws[ties.group] + split.noise(group_draws.shape[1], generator)

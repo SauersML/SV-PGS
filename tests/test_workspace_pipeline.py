@@ -83,11 +83,11 @@ from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
+from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
-from tests.oracles import fit_at_exponent
-from tests.test_store_converter import recalibrated_codes
+from tests.oracles import fit_at_exponent, recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
 # (POS, REF, ALT, n_paths, n_paths_total, SVLEN) per popped record, the same layout on each chromosome.
@@ -529,7 +529,7 @@ class _Recorder:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
-        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
+        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models)), **{term: np.zeros(len(models), dtype=np.int64) for term in ENDING_TERMS}}, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
             code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
             problem_digest=fit_model.request_problem(request), prior_digest="synthetic prior",
@@ -1796,14 +1796,10 @@ def test_a_group_without_fitted_people_takes_the_moments_of_all() -> None:
         np.testing.assert_allclose(variances[group], (codes[:, people] / 2).var(axis=1))
 
 
-def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
-    samples = 1000
-    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
-    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
-    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
-    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
-    units = np.array([127, 127, 84, 84, 1])
-    codes = np.stack([rare, common, rare + 2, common + 2, many]) * units[:, None]
+def _two_counts_and_three_copy_numbers(values: list[np.ndarray], units: np.ndarray) -> tuple[np.ndarray, VariantTable]:
+    """The codes of five records, their people's ``values`` at ``units`` codes each, and the table a store would hold of
+    them: two ALT counts, then three copy numbers stored as copies less their mode, 2."""
+    codes = np.stack(values) * units[:, None]
     classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
     count = len(classes)
     table = VariantTable(
@@ -1814,7 +1810,18 @@ def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
         sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
         id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
     )
-    reliability = np.zeros(count)
+    return codes, table
+
+
+def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
+    samples = 1000
+    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
+    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
+    units = np.array([127, 127, 84, 84, 1])
+    codes, table = _two_counts_and_three_copy_numbers([rare, common, rare + 2, common + 2, many], units)
+    reliability = np.zeros(5)
     # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
     assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
     # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
@@ -2437,37 +2444,44 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stop
         run_pipeline(config, bindings, BUDGET, finish=True)
 
 
-@pytest.mark.parametrize("damage", ["missing_directory", "missing_trait", "wrong_key", "wrong_names", "wrong_covariates", "wrong_record", "truncated_file"])
-def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, damage) -> None:
+def test_a_bad_arm_handoff_stops_before_any_fitter_is_called(fitting, tmp_path: Path) -> None:
+    """One arm's models with each damage in turn: the run stops before it fits the other arm and says what is wrong.
+    Undamaged, it goes on to that fit."""
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
-    root = config.run_directory / "fit.partial" / "models" / ARMS[0]
-    folder, record = root / config.diseases[0], root / (config.diseases[0] + ".json")
-    if damage in ("missing_directory", "missing_trait"):
-        shutil.rmtree(folder)
-        if damage == "missing_trait":
-            record.unlink()
-    elif damage in ("wrong_key", "wrong_record", "truncated_file"):
-        content = json.loads(record.read_text())
-        if damage == "wrong_key":
-            content["fit_key"] = "other run"
-        elif damage == "wrong_record":
-            content["models"] = ["other_trait/fold0"]
-        else:
-            content["model_files"] = {"model.pickle": (folder / "model.pickle").stat().st_size + 1}
-        record.write_text(json.dumps(content))
-    else:
+    models = config.run_directory / "fit.partial" / "models" / ARMS[0]
+    folder, record = models / config.diseases[0], models / (config.diseases[0] + ".json")
+    shutil.copytree(models, tmp_path / "whole")
+
+    def hand_over(damage) -> None:
+        shutil.rmtree(models)
+        shutil.copytree(tmp_path / "whole", models)
+        damage()
+        run_pipeline(config, _bindings(_Recorder(fits_before_failing=0), client), BUDGET, through="fit")
+
+    def recorded(**content) -> None:
+        record.write_text(json.dumps({**json.loads(record.read_text()), **content}))
+
+    def saved(field: str, change) -> None:
         model = _load_model(folder)
-        if damage == "wrong_names":
-            model.model_names = tuple("other/" + name for name in model.model_names)
-        else:
-            model.covariate_names = tuple(reversed(model.covariate_names))
+        setattr(model, field, change(getattr(model, field)))
         (folder / "model.pickle").write_bytes(pickle.dumps(model))
-    recorder = _Recorder(fits_before_failing=0)
-    with pytest.raises(ValueError):
-        run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert not recorder.fit_calls and not (config.run_directory / "fit").exists()
+
+    for message, damage in {
+        "has no model directory": lambda: shutil.rmtree(folder),
+        "missing traits": lambda: (shutil.rmtree(folder), record.unlink()),
+        "is not of this fit": lambda: recorded(fit_key="other run"),
+        "names different models from its trait's": lambda: recorded(models=["other_trait/fold0"]),
+        "missing or truncated model.pickle": lambda: recorded(model_files={"model.pickle": 1}),
+        "does not hold its trait's models": lambda: saved("model_names", lambda names: tuple("other/" + name for name in names)),
+        "different covariate names or order": lambda: saved("covariate_names", lambda names: tuple(reversed(names))),
+    }.items():
+        with pytest.raises(ValueError, match=message):
+            hand_over(damage)
+    with pytest.raises(RuntimeError, match="preempted"):
+        hand_over(lambda: None)
+    assert not (config.run_directory / "fit").exists()
 
 
 @pytest.mark.parametrize("all_traits", [False, True])
@@ -2657,18 +2671,8 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
     # Copy numbers with mode 2: a duplication 4 people carry, a homozygous deletion 50 carry, and one person at 254 copies.
     duplication, deletion, outlier = np.repeat([3, 2], [4, 996]), np.repeat([0, 2], [50, 950]), np.repeat([254, 2], [1, 999])
     units = np.array([127, 127, 84, 127, 1])
-    codes = np.stack([common, near_fixed, duplication, deletion, outlier]) * units[:, None]
-    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
-    count = len(classes)
-    table = VariantTable(
-        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
-        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
-        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
-        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
-        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
-        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
-    )
-    fewest = samples * fewest_carriers(table, np.arange(count), samples)
+    codes, table = _two_counts_and_three_copy_numbers([common, near_fixed, duplication, deletion, outlier], units)
+    fewest = samples * fewest_carriers(table, np.arange(5), samples)
     # Half the allele copies' carriers are the fewest for an ALT count; the duplication's 4 carriers stand 84 codes off
     # a mode of 168, the furthest its codes reach; the deletion's and the outlier's stand as far as theirs do.
     np.testing.assert_allclose(fewest, [15.0, 5.0, 4 * (84 / 168) ** 2, 50.0, 1.0], rtol=1e-12)

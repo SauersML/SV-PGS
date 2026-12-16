@@ -449,7 +449,7 @@ def _direct_chromosome_task(merge: _Merge, chromosome: str, gene: GeneIntervals)
     marks it done, and its blocks of rows removed."""
     with DosageStore.open(merge.source_root) as source:
         record = _direct_chromosome(merge, source, chromosome, gene)
-        record_chromosome(merge.directory, chromosome, len(source.half_sample_starts) - 1, record)
+        record_chromosome(merge.directory, chromosome, len(source.half_sample_starts) - 1, record, [f"rows/{chromosome}.npz"])
     remove_own(merge.directory / "blocks" / chromosome, merge.directory)
 
 

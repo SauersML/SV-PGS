@@ -17,6 +17,7 @@ import ctypes
 import platform
 import sys
 import threading
+import weakref
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -49,6 +50,7 @@ class Lease:
     evict: Callable[[], None] | None = None
     live: bool = True
     users: int = 0
+    outlives_eviction: bool = False
 
     @property
     def cache(self) -> bool:
@@ -56,6 +58,19 @@ class Lease:
 
     def release(self) -> None:
         self.broker._release(self)
+
+    def release_with(self, owner: Any) -> None:
+        """Release this lease once ``owner`` is freed. Its finalizer holds the lease weakly: a lease holds its ledger, and the ledger
+        every cache by its ``evict``, which often leads back to ``owner``, so a finalizer that held the lease would keep them all for
+        good. A live lease is held by its ledger."""
+        weakref.finalize(owner, _release_held, weakref.ref(self))
+
+    def keep(self, evict: Callable[[], None]) -> None:
+        """A cache now holds the owner of this mandatory lease (``release_with``), and ``evict`` drops it there. The bytes are charged
+        once: evicted, they stay charged until the last reader lets the owner go."""
+        with self.broker._lock:
+            self.evict = evict
+            self.outlives_eviction = True
 
     @contextmanager
     def in_use(self) -> Iterator["Lease"]:
@@ -73,6 +88,12 @@ class Lease:
 
     def __exit__(self, *_exc: object) -> None:
         self.release()
+
+
+def _release_held(lease: weakref.ref[Lease]) -> None:
+    held = lease()
+    if held is not None:
+        held.release()
 
 
 @dataclass
@@ -123,7 +144,8 @@ class MemoryBroker:
             return min(self.capacities[charged] - self.held(charged) for charged in self._charged(pool))
 
     def reclaimable(self, pool: str) -> int:
-        """What a mandatory lease of ``pool`` could take: the remainder plus every idle cache charged to it."""
+        """What a mandatory lease of ``pool`` could take: the remainder plus every idle cache charged to it. A kept array (``Lease.keep``)
+        counts as idle also while it is read, though its bytes come back only when the reader lets it go."""
         with self._lock:
             self._settle(self._charged(pool))
             return min(
@@ -198,10 +220,14 @@ class MemoryBroker:
                 settle()
 
     def _evict(self, lease: Lease) -> None:
-        self.leases.remove(lease)
-        lease.live = False
-        assert lease.evict is not None
-        lease.evict()
+        evict = lease.evict
+        assert evict is not None
+        if lease.outlives_eviction:
+            lease.evict = None
+        else:
+            self.leases.remove(lease)
+            lease.live = False
+        evict()
 
     # the leases
 

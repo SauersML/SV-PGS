@@ -4,6 +4,7 @@ import json
 import os
 import resource
 from pathlib import Path
+import shutil
 import signal
 import time
 
@@ -491,24 +492,34 @@ def test_an_array_is_one_shard_by_default_and_round_trips(tmp_path: Path) -> Non
     np.testing.assert_array_equal(out, codes)
 
 
-def test_a_store_written_before_the_value_decode_reads_as_alt_counts_unless_it_holds_copy_numbers(tmp_path) -> None:
-    import shutil
+def _without_value_columns(root: Path) -> None:
+    for name in ("codes_per_unit", "value_origin"):
+        shutil.rmtree(variant_column_directory(root, "chr22", name))
 
-    milli_by_half = _two_half_dosage()
+
+def _at_another_compression_level(root: Path) -> None:
+    path = dosage_array_directory(root, 1, "chr22") / "zarr.json"
+    assert '"level": 3' in path.read_text()
+    path.write_text(path.read_text().replace('"level": 3', '"level": 4'))
+
+
+def _with_a_column_in_two_chunks(root: Path) -> None:
+    path = variant_column_directory(root, "chr22", "pos") / "zarr.json"
+    metadata = json.loads(path.read_text())
+    metadata["chunk_grid"]["configuration"]["chunk_shape"] = [1]
+    path.write_text(json.dumps(metadata))
+
+
+def _without_a_codec(root: Path) -> None:
+    path = dosage_array_directory(root, 0, "chr22") / "zarr.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "codecs": []}))
+
+
+@pytest.mark.parametrize("change", [_without_value_columns, _at_another_compression_level, _with_a_column_in_two_chunks, _without_a_codec])
+def test_a_store_in_another_form_than_this_version_writes_is_refused(tmp_path: Path, change) -> None:
     root = tmp_path / "store"
-    _write_store(root, milli_by_half, "raw")
-    chromosomes = list(milli_by_half[0])
-    for chromosome in chromosomes:
-        for name in ("codes_per_unit", "value_origin"):
-            shutil.rmtree(variant_column_directory(root, chromosome, name))
-    with DosageStore.open(root) as store:
-        table = store.variant_table
-        assert np.all(table.codes_per_unit == CODES_PER_DOSAGE) and np.all(table.value_origin == 0)
-    record_count = milli_by_half[0][chromosomes[0]].shape[0]
-    classes = np.zeros(record_count, dtype=np.uint8)
-    classes[0] = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
-    shutil.rmtree(variant_column_directory(root, chromosomes[0], "variant_class"))
-    write_column(variant_column_directory(root, chromosomes[0], "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
-    with pytest.raises(ValueError, match="copy-number records without their value decode"):
-        with DosageStore.open(root) as store:
-            store.variant_table
+    _write_store(root, _two_half_dosage(), "zstd")
+    DosageStore.open(root).close()
+    change(root)
+    with pytest.raises(ValueError, match="convert the store again"):
+        DosageStore.open(root)
