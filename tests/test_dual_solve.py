@@ -514,6 +514,42 @@ def test_a_nearly_singular_core_gets_a_finite_certificate(share: float, relative
     assert np.all(norm(solved - exact) <= certificate + 120 * np.linalg.cond(total) * EPS * size)
 
 
+@pytest.mark.parametrize(
+    ("seed", "gap", "lowest", "relative"), [(2, 1e-4, False, 1e-3), (2, -1e-4, True, 1e-2), (5, -1e-4, True, 1e-2), (4, 1e-4, True, 1e-1)],
+)
+def test_a_first_solve_reaches_its_bound_though_its_certificate_rises_on_the_way(seed: int, gap: float, lowest: bool, relative: float) -> None:
+    """Correlated columns and a core whose lowest eigenvalue is ``gap`` of what the data alone give it, with right sides that live on the
+    eliminated sites. The model's first solve leaves Z_L loose, and a better Z_L brings the core nearer to singular: a certificate that
+    did not fall across a round is not at float64's floor. Read as that, it ended these solves up to 6e4 times above their bounds."""
+    rng = np.random.default_rng(seed)
+    raw = np.zeros((200, 400))
+    state = rng.standard_normal(200)
+    for column in range(400):
+        state = 0.9 * state + np.sqrt(1.0 - 0.9**2) * rng.standard_normal(200)
+        raw[:, column] = state
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + 50) for start in range(0, 400, 50)]
+    precision = 400 * np.exp(rng.standard_normal(400))
+    sites = np.sort(rng.choice(400, 8, replace=False))
+    bulk = np.setdiff1d(np.arange(400), sites)
+    schur = genotypes[:, sites].T @ np.linalg.solve(np.eye(200) + (genotypes[:, bulk] / precision[bulk]) @ genotypes[:, bulk].T, genotypes[:, sites])
+    levels, axes = np.linalg.eigh(0.5 * (schur + schur.T))
+    everywhere = rng.standard_normal((400, 3))[:, : 1 if lowest else 3]
+    precision[sites] = -levels[0] * (1.0 - gap)
+    right = 1e-3 * everywhere
+    right[sites] += axes[:, :1] if lowest else everywhere[sites]
+    bound = relative * np.sqrt(np.square(right).T @ (1.0 / np.maximum(precision + 200, 0.2)))
+    gaussian = _solver(genotypes, bounds, np.ones((200, 1)), np.ones((200, 1)))
+    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, bound)
+    assert np.all(certificate <= bound), certificate / bound
+    total = genotypes.T @ genotypes + np.diag(precision)
+    exact = np.linalg.solve(total, right)
+    error = solved - exact
+    rounding = 400 * np.linalg.cond(total) * EPS * np.sqrt(np.abs(np.sum(right * exact, axis=0)))
+    assert np.all(np.sqrt(np.abs(np.sum(error * (total @ error), axis=0))) <= certificate + rounding)
+
+
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:
     genotypes, bounds, covariates, training, noise, precision, _negative = _gaussian_problem(57)
     gaussian = _solver(genotypes, bounds, covariates, training)
@@ -705,13 +741,19 @@ def test_a_factor_holds_no_more_than_it_charges(monkeypatch, model_count) -> Non
     # 30 sites far above the others, which are too weak to be worth a column each.
     precision = np.full((variant_count, model_count), 10.0 * sample_count)
     precision[:30] /= np.geomspace(1e7, 1e8, 30)[:, None]
+    shape, source = (sample_count, model_count), DenseDualSource(genotypes, bounds)
+    arrays = dict(source=source, training=np.ones(shape), targets=np.zeros(shape), covariates=np.ones((sample_count, 1)))
+    # The first solve of a process compiles its kernels, and tracemalloc would count the compiler's own objects.
+    compiled = dual_solve.DualGaussian(**arrays)
+    compiled.set_sites(site_precision=precision, noise_variance=np.ones(model_count))
+    compiled.posterior_solve(np.ones((variant_count, 1)), 0, 1e-6)
+    del compiled
     broker = MemoryBroker({HOST: 1 << 40})
     monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
-    shape, source = (sample_count, model_count), DenseDualSource(genotypes, bounds)
     uncharged = sum(dual_solve.solve_bytes(source))
     tracemalloc.start()
     try:
-        gaussian = dual_solve.DualGaussian(source=source, training=np.ones(shape), targets=np.zeros(shape), covariates=np.ones((sample_count, 1)))
+        gaussian = dual_solve.DualGaussian(**arrays)
         for strength in (1.0, 3.0):
             tracemalloc.reset_peak()
             gaussian.set_sites(site_precision=precision / strength, noise_variance=np.ones(model_count))

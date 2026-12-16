@@ -2,6 +2,7 @@
 
     python run_commit.py store COHORT WORK                 write the dosage store
     python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; a quantitative one over the samples or the band
+    python run_commit.py whole COHORT WORK PEOPLE CAP      sv-pgs fit of the first PEOPLE training people alone, over the band
     python run_commit.py score COHORT WORK TRAIT           sv-pgs score on the test people
 
 ``benchmarks/compare_commits.py`` runs these as separate processes so that each has its own time and peak memory. It
@@ -74,6 +75,25 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
     sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
 
 
+def whole(cohort: Path, work: Path, count: str, cap: str) -> None:
+    """``benchmarks/speed.py``: the quantitative trait, with LD blocks at most ``cap`` records wide where memory and disk allow wider."""
+    from sv_pgs import stage2_wiring
+    from sv_pgs.cli import main
+
+    widest = stage2_wiring._block_cap
+    stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
+    stage2_wiring.pass_costs = lambda *given: PASS_COSTS["band"]
+    people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
+    rows = np.flatnonzero(people["training"])[: int(count)]
+    covariates = people["covariates"][rows]
+    np.savez(
+        work / "cohort.npz", research_ids=np.array([f"person{person}" for person in rows]), store_columns=rows, covariates=covariates,
+        covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=traits["quantitative"][rows][:, None],
+        training=np.ones((rows.size, 1), dtype=bool), model_names=np.array(["quantitative"]), trait_types=np.array(["quantitative"]),
+    )
+    sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
+
+
 def score(cohort: Path, work: Path, trait: str) -> None:
     from sv_pgs.artifact import write_predictions
     from sv_pgs.cli import main
@@ -87,4 +107,4 @@ def score(cohort: Path, work: Path, trait: str) -> None:
 
 
 if __name__ == "__main__":
-    {"store": store, "fit": fit, "score": score}[sys.argv[1]](Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])
+    {"store": store, "fit": fit, "whole": whole, "score": score}[sys.argv[1]](Path(sys.argv[2]), Path(sys.argv[3]), *sys.argv[4:])

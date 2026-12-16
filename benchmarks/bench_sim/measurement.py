@@ -7,7 +7,7 @@ panel's haplotypes, which no person of the cohort carries, its reference. The ta
 the person's true haplotypes and a wrong heterozygote at random, because phasing the target takes Beagle longer than all
 the rest. So the arm holds no phasing error, and its imputation is slightly too good.
 
-Needs cyvcf2, bgzip and java. Writes observed_beagle.npy, the codes (dosage x 127), and imputation_beagle.npz:
+Needs cyvcf2, bgzip and java; ``benchmarks.fetch FOLDER beagle map`` fetches Beagle and the map. Writes observed_beagle.npy, the codes (dosage x 127), and imputation_beagle.npz:
 Beagle's DR2, nan at called sites, and each record's realized r2 with the truth.
 """
 

@@ -155,8 +155,8 @@ class ProductMixtureDraws:
         grid = int(np.shape(self.log_variance_grid)[0])
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
 
-    def marginal_summary(self, start: int, stop: int, center: F64Array, *, include_negative: bool = False):
-        """Analytic E[(beta-center)^2] and P(beta>0) of the represented mixture.
+    def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Analytic E[(beta-center)^2], P(beta>0) and P(beta<0) of the represented mixture.
 
         Integrates every mixture component and lattice node, including components too
         rare to appear among K draws. This is exact for the represented approximate law,
@@ -187,7 +187,7 @@ class ProductMixtureDraws:
                 positive[local] += weight * np.sum(terms.responsibility * probability, axis=1)
                 probability_negative = np.where(conditional > 0, ndtr(-shift[:, None] * np.sqrt(conditional)), 0.0)
                 negative[local] += weight * np.sum(terms.responsibility * probability_negative, axis=1)
-        return (variance, positive, negative) if include_negative else (variance, positive)
+        return variance, positive, negative
 
     def tile(self, start: int, stop: int) -> F64Array:
         """Rows start..stop-1 of every draw: per component present among the draws and per class present in the rows,

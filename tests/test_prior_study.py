@@ -48,6 +48,13 @@ def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
     assert np.array_equal(often[~svs], causal[~svs]) and np.all(often[causal]) and 0.08 < often[svs].mean() < 0.12
 
 
+def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them():
+    table = _table(5_000, np.random.default_rng(8))
+    variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    for name, (behind, _share) in traits.FEW_CASES.items():
+        np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
+
+
 def test_tail_nodes_give_a_t_distribution():
     from scipy import stats
 
@@ -197,81 +204,132 @@ def test_the_share_of_an_sv_that_a_score_recovers(small_cohort, tmp_path):
     others = np.setdiff1d(np.arange(200), row)
     known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
     predicted = seen @ np.linalg.lstsq(known, cohort.dosages(row, cohort.training)[0], rcond=None)[0]
-    everyone = np.ones(cohort.test.size, dtype=bool)
-    trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), everyone, "infinitesimal_h0.5", 0)
+    trait = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), "all", "infinitesimal_h0.5_s0")
+    everyone, unseen, _genetic, (count, whole, beyond) = trait.groups["all"]
+    record = {
+        "arm": "full", "measurement": "truth", "r2": 0.4, "slope": 1.1, "ancestry": {name: {"r2": 0.3, "slope": 0.9} for name in ("first", "second")},
+        "converged": False, "records": 200, "fit_seconds": 1.0, "peak_rss_gb": 0.5, "cores": 1,
+    }
     for share in (0.0, 0.5, 1.0):
-        np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * trait.unseen[:, 0])
-        svs = trait.scored("C", tmp_path)
-        assert sv_gain.pooled_ratio(svs["variance"] - svs["covariance"], svs["variance"], svs["seed"])[0] == pytest.approx(share, abs=1e-5)
+        np.save(tmp_path / "scores.npy", trait.genetic_value - (1.0 - share) * unseen[:, 0])
         recovered = trait.recovered(tmp_path)
         assert recovered.shape == (3,) and recovered[0] == pytest.approx(share, abs=1e-5)
+        rows = [dict(zip(sv_gain.FIT_COLUMNS, values, strict=True)) for values in trait.fit_rows(record, tmp_path)]
         # The score lacks (1 - share) of the unseen part and nothing else.
-        assert trait.error_shares(tmp_path)["all"] == pytest.approx((1.0 - share) ** 2 * trait.sizes["all"][1], abs=1e-9)
-    assert 0.0 < svs["r2_from_snps"][0] < 1.0
-    assert list(trait.sizes) == [scored for _scenario, _seed, scored, *_rest in trait.in_groups] == ["all", "first", "second"]
-    for _scenario, _seed, scored, record, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.in_groups:
-        assert record == row[0] and share == pytest.approx(trait.sizes[scored][0]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
+        assert rows[0]["error"] == pytest.approx((1.0 - share) ** 2 * beyond, abs=1e-9)
+        assert rows[0]["variants"] == "all" and rows[0]["method"] == "full" and rows[0]["note"] is None
+    assert [(one["scored"], one["r2"], one["converged"]) for one in rows] == [("all", 0.4, "no"), ("first", 0.3, "no"), ("second", 0.3, "no")]
+    assert [rows[0][name] for name in sv_gain.TRAIT] == ["infinitesimal", "0.5", 0, "all", 600] and rows[0]["commit"] is None
+    assert count == 1 and 0.0 < beyond < whole < 1.0
+    assert [one["strength_per_causal"] for one in rows] == [trait.strength_per_causal] * 3 and trait.strength_per_causal == pytest.approx(600 * 0.5 / 200, rel=0.5)
+    failed = [dict(zip(sv_gain.FIT_COLUMNS, values)) for values in trait.fit_rows({**record, "failed": True}, tmp_path / "no scores")]
+    assert [(one["r2"], one["error"], one["note"]) for one in failed] == [(None, None, "ended without a score")] * 3
+    assert [one[0] for one in trait.svs] == ["all", "first", "second"]
+    for scored, record_row, _kind, _frequency, _strength, share, r2_trained, r2_all in trait.svs:
+        assert record_row == row[0] and share == pytest.approx(trait.groups[scored][3][1]) and r2_trained < 1.0 and r2_all == pytest.approx(0.0)
     cohort.codes[1] = cohort.codes[0]  # this process's copy only
-    expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T).T)) > 0.9).sum(axis=0) - 1
+    expected = (np.square(np.corrcoef(trait.beyond(cohort.dosages(np.arange(200), cohort.test).T, everyone).T)) > 0.9).sum(axis=0) - 1
     np.testing.assert_array_equal(sv_gain.close_records(cohort, np.arange(200), everyone), expected)
     assert expected[0] == expected[1] == 1
-    # Trained in one group: only that group's people judge the recovered part.
-    first = sv_gain.held_out_groups(cohort)["first"]
-    at_home = sv_gain.Trait(cohort, row, predicted[None], np.zeros((1, cohort.test.size)), first, "infinitesimal_h0.5", 0)
-    np.save(tmp_path / "scores.npy", np.where(first, at_home.genetic_value, 0.0))
-    svs = at_home.scored("C", tmp_path)
-    assert at_home.unseen.shape == (first.sum(), 1) and svs["covariance"][0] == pytest.approx(0.0, abs=1e-12)
-    whole, beyond, strength = trait.sizes["all"]
-    assert 0.0 < beyond < whole < 1.0 and strength == pytest.approx(600 * 0.5 / 200, rel=0.5)
 
 
-def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path):
-    r2 = {"full_without_svs": (0.10, 0.30, 0.90), "one_density_truth": (0.10, 0.30), "full_truth": (0.15, 0.37)}
-    for prefix, values in r2.items():
-        for seed, value in enumerate(values):
-            folder = tmp_path / f"{prefix}_all_n100" / f"sv_10_h0.05_s{seed}"
-            folder.mkdir(parents=True)
-            (folder / "result.json").write_text(json.dumps({"r2": value, "converged": prefix != "full_truth" or seed == 0, "ancestry": {"EUR": {"r2": 2.0 * value}}}))
-    ((key, fits),) = sv_gain.read_fits(tmp_path).items()
-    assert key == ("all", 100)
-    sizes = {("sv_10_h0.05", seed): (0.2, 0.1, 5.0) for seed in range(3)}
-    for found in fits.values():
-        for record, _folder in found.values():
-            record["error"] = {"all": 1.0 - 2.0 * record["r2"], "EUR": 1.0}
-    (_scenario, scored, _arms, _seeds, _with, without, *_rest), _prior = sv_gain.gain_rows(fits, sizes, "EUR")
-    assert scored == "EUR" and without == pytest.approx(0.4)
-    row, prior = sv_gain.gain_rows(fits, sizes)
-    assert row[2] == "C-A" and prior[2] == "C-B"  # the pairs that need the arm without a fit have no row
-    scenario, _scored, _arms, seeds, _with, _without, gain, gain_error, whole, beyond, strength, per_share, per_share_error, *errors, missing, failed, unconverged = row
-    assert (scenario, seeds, missing, failed, unconverged) == ("sv_10_h0.05", 2, 1, 0, 1)
-    assert gain == pytest.approx(0.06) and gain_error == pytest.approx(0.01)
-    assert (whole, beyond, strength, per_share, per_share_error) == pytest.approx((0.2, 0.1, 5.0, 0.3, 0.05))
-    assert errors == pytest.approx([0.48, 0.6, 0.6, 0.1])
-    first, _second, third = sv_gain.seed_rows(fits, {("sv_10_h0.05", seed): (seed, 0.2) for seed in range(3)}, "EUR")
-    gains = 5 + len(sv_gain.ARMS)
-    endings = gains + len(sv_gain.GAINS)
-    assert first[:5] == ["sv_10_h0.05", 0, "EUR", 0, 0.2] and first[gains] == pytest.approx(0.1) and first[endings:] == ["converged"] * 3 + ["missing"] * 3
-    assert np.isnan(third[gains]) and third[endings:] == ["converged"] + ["missing"] * 5
+def test_a_groups_gain_per_share_is_compared_with_the_training_groups_on_the_same_traits():
+    r2 = {"all": (0.15, 0.37), "without SVs": (0.10, 0.30, 0.90)}
+    fits = [
+        {**dict.fromkeys(sv_gain.FIT_COLUMNS, ""), "scenario": "sv_10", "trained": "all", "method": "full", "variants": variants, "seed": str(seed), "scored": scored, "r2": str(factor * value), "sv_share": str(share)}
+        for variants, values in r2.items() for seed, value in enumerate(values) for scored, factor, share in (("all", 1.0, 0.2), ("EUR", 2.0, 0.25))
+    ]
+    everyone, european = (dict(zip(sv_gain.GROUPS_COLUMNS, values, strict=True)) for values in sv_gain.group_rows([*fits, {**fits[0], "seed": "2", "r2": ""}]))
+    names = "traits", "gain_per_sv_share", "se", "less_training_group", "less_training_group_se"
+    assert [everyone[name] for name in names] == pytest.approx([2, 0.3, 0.05, 0.0, 0.0])
+    # In Europeans the gain is .24 of .5; leaving a trait out gives .40 less .25 and .56 less .35.
+    assert european["scored"] == "EUR" and [european[name] for name in names] == pytest.approx([2, 0.48, 0.08, 0.18, 0.03])
+
+
+def test_the_recovered_part_is_pooled_over_the_svs_of_the_training_group():
+    known = {"scenario": "sv_10", "heritability": "0.05", "trained": "all", "people": 100, "kind": "sv_deletion", "r2_all": 0.5, "close_records": 0}
+    svs = [
+        {name: str({**known, **dict(zip(("seed", "scored", "frequency", "strength", "r2_trained", "recovered full, all"), values))}.get(name, "")) for name in sv_gain.SV_COLUMNS}
+        for values in ((0, "all", 0.2, 20.0, 0.5, 0.8), (0, "all", 0.995, 2.0, 0.0, 0.2), (1, "all", 0.3, 40.0, 0.75, 1.0), (1, "EUR", 0.3, 40.0, 0.75, 9.0))
+    ]
+    rows = {(row["group"], row["value"]): row for row in (dict(zip(sv_gain.RECOVERED_COLUMNS, values, strict=True)) for values in sv_gain.recovered_rows(svs))}
+    every = rows["all", "all"]
+    assert (every["method"], every["variants"], every["svs"]) == ("full", "all", 3)
+    assert every["recovered"] == pytest.approx((10.0 * 0.8 + 2.0 * 0.2 + 10.0) / 22.0) and every["se"] == pytest.approx(0.5 * (1.0 - 8.4 / 12.0))
+    assert rows["minor_allele_frequency", "below 0.01"]["recovered"] == pytest.approx(0.2) and rows["strength", "30 to 100"]["svs"] == 1
+    assert {value for group, value in rows if group == "strength"} == {"1 to 3", "10 to 30", "30 to 100"}
+
+
+def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
+    # Each trait has one SV that Europeans carry and one that they don't. Of the first the fits with SVs learned 80%. In East
+    # Asians the other records' weights are worth less, and the fit without SVs holds half of what they leave.
+    known = {"scenario": "sv_10_often", "heritability": "0.05", "trained": "EUR", "people": "100"}
+    svs, fits = [], []
+    for seed in ("0", "1"):
+        for scored, carried, new in (("EUR", (0.2, 0.3, 0.6, 0.0, 0.8), (0.0, 0.0, "", "", "")), ("EAS", (0.1, 0.2, -1.0, 0.5, 0.9), (0.3, 0.6, 0.0, 0.0, 0.0))):
+            for record, values in (("7", carried), ("9", new)):
+                found = dict(zip(("frequency", "share", "r2_trained", "recovered full, without SVs", "recovered full, all"), values))
+                svs.append({**dict.fromkeys(sv_gain.SV_COLUMNS, ""), **known, "seed": seed, "scored": scored, "record": record, **{name: str(value) for name, value in found.items()}})
+            for variants, error in (("without SVs", 0.7), ("all", 0.5)):
+                share = sum(float(row["share"]) for row in svs if (row["seed"], row["scored"]) == (seed, scored))
+                fits.append({**dict.fromkeys(sv_gain.FIT_COLUMNS, ""), **known, "seed": seed, "scored": scored, "method": "full", "variants": variants, "error": str(error), "sv_share": str(share)})
+    home, abroad = (dict(zip(sv_gain.LEARNED_COLUMNS, values, strict=True)) for values in sv_gain.learned_rows(svs, fits))
+    assert (home["scored"], abroad["scored"], home["traits"], home["svs"], abroad["svs"]) == ("EUR", "EAS", 2, 2, 2)
+    names = "recovered_without", "recovered_with", "learned_share", "se", "less_training_group", "uncarried_share"
+    assert [home[name] for name in names] == pytest.approx([0.0, 0.8, 0.8, 0.0, 0.0, 0.0])
+    assert [abroad[name] for name in names] == pytest.approx([0.5, 0.9, 0.8, 0.0, 0.0, 0.75])
+    assert abroad["recovered_uncarried"] == pytest.approx(0.0) and np.isnan(home["recovered_uncarried"])
+    # Its weights leave .4 of the carried SV in Europeans. In East Asians they leave 2, of an SV with a quarter of the SVs' variance.
+    assert [one["forecast_per_share"] for one in (home, abroad)] == pytest.approx([0.8 * 0.4, 0.8 * 2.0 * 0.25])
+    assert [one["error_per_share"] for one in (home, abroad)] == pytest.approx([0.2 / 0.3, 0.2 / 0.8])
 
 
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
+    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights. The line integrals
+    # that ``svs_given`` replaces are taken only where the Laplace form fails, which this small problem may not need: the next test.
     replaced, names = arms.replaced, []
 
     def required(module, required=True, **values):
         names.extend(values)
-        return replaced(module, required="hyper_step" not in values or arm not in ("one_gaussian", "oracle"), **values)
+        needed = "_lines" not in values and ("hyper_step" not in values or arm not in ("one_gaussian", "oracle"))
+        return replaced(module, required=needed, **values)
 
     monkeypatch.setattr(arms, "replaced", required)
-    options = ["--train", "600", "--scenarios", "infinitesimal", "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
+    scenario = "sv_30" if arm == "svs_given" else "infinitesimal"
+    options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
-    record = json.loads((tmp_path / f"{arm}_truth_all_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
+    record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
+
+
+def test_a_line_past_a_held_density_is_the_objective_itself():
+    # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
+    # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
+    engine, rng = arms.scale_mixture_ep, np.random.default_rng(3)
+    classes = np.repeat([0, 1], [40, 10])
+    effect = rng.normal(-1.0, 0.3, 50)
+    cavity = engine.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
+    with arms.svs_given(lambda: effect, 0.1):
+        prior = arms.stage2_wiring.scale_mixture_prior(
+            class_index=classes, log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
+        )
+        origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
+        weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])
+        line = engine._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
+        direct = []
+        for step in steps:
+            point = origin + step * direction
+            moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
+            direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
+        held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+    np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
+    assert np.abs(np.diff(line)).min() > 0.01
+    np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
 
 
 @pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
@@ -287,6 +345,75 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert seen["truth"] - seen["without_svs"] == svs > 0
     assert not any(record.get("failed") for record in records.values())
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
+
+
+def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):
+    options = ["--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+    priors = {}
+    for arm in ("svs_given", "one_density"):
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        priors[arm] = dict(np.load(tmp_path / f"{arm}_truth_all_n600" / "sv_30_h0.5_s0" / "prior.npz"))
+    truth, given = np.load(small_cohort / "study" / "sv_30_h0.5_s0" / "truth.npz"), priors["svs_given"]
+    svs, held = given["class_index"] == 1, np.exp(given["log_density"][1])
+    np.testing.assert_array_equal(svs, truth["class_index"][given["rows"]] == 1)
+    seen = np.flatnonzero(held > 1e-100)
+    np.testing.assert_allclose(held[seen], [1.0 - truth["weights"][1, -1], truth["weights"][1, -1]])
+    assert seen[0] == 0
+    variance = np.exp(given["log_scale"][svs] + given["nodes"][seen[1]]) / given["deviation"][svs] ** 2
+    np.testing.assert_allclose(variance, np.exp(truth["nodes"][-1] + truth["log_scale"][given["rows"][svs]]))
+    # The other records' density is a learned one: it moved from the start and has no part of the SVs'.
+    others = np.exp(given["log_density"][0])
+    assert others.sum() == pytest.approx(1.0) and np.abs(np.interp(priors["one_density"]["nodes"], given["nodes"], others) - np.exp(priors["one_density"]["log_density"][0])).max() > 1e-4
+
+
+def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(small_cohort, tmp_path, monkeypatch):
+    from benchmarks.prior_study import medium_svs
+
+    fits, out, name = tmp_path / "fits", tmp_path / "table", "sv_30_h0.5_s0"
+    for arm in ("one_density", "oracle"):
+        options = ["--arm", arm, "--train", "600", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0", "--out", str(fits)]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), *options])
+        arms.main()
+    methods = ["exact", "exact_under_oracle", "exact_under_one_density", "exact_under_svs_given", *medium_svs.LEARNING]
+    options = ["--people", "600", "--traits", "sv_30_h0.5", "--seeds", "0", "--methods", *methods, "--sweeps", "4000", "--workers", "2"]
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "exact", "--cohort", str(small_cohort), "--fits", str(fits), *options])
+    medium_svs.main()
+    scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
+    assert set(scores) == {*methods, "one_density", "oracle"} - {"exact_under_svs_given"}  # that fit wasn't made
+    # Two samplers, one prior: one keeps exact zeros and knows the noise, the other has the engine's lattice and its noise.
+    assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
+    learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
+    assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
+    cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)
+    others = np.setdiff1d(np.arange(200), svs)
+    known, seen = (np.column_stack([np.ones(people.size), cohort.dosages(others, people).T]) for people in (cohort.training, cohort.test))
+    np.savez(tmp_path / "tagging.npz", row=svs, predicted=(seen @ np.linalg.lstsq(known, cohort.dosages(svs, cohort.training).T, rcond=None)[0]).T)
+    monkeypatch.setattr(sys, "argv", ["medium_svs", "table", "--cohort", str(small_cohort), "--fits", str(fits), "--people", "600", "--tagging", str(tmp_path / "tagging.npz"), "--commit", "none", "--out", str(out),
+                                      "--beside", "again", str(fits / "oracle_truth_all_n600"), "other"])
+    medium_svs.main()
+    rows = [dict(zip(medium_svs.FITS, line.split("\t"))) for line in (out / "fits.tsv").read_text().splitlines()[1:]]
+    assert {(row["method"], row["scored"]) for row in rows} == {(method, scored) for method in (*scores, "again") for scored in ("all", "first", "second")}
+    assert {(row["method"], row["commit"]) for row in rows} == {("again", "other"), *((method, "none") for method in scores)}
+    assert medium_svs.tables(out)["shares.tsv"] == (out / "shares.tsv").read_text()
+
+
+def test_the_shares_of_the_gap_are_those_of_the_same_traits_and_svs():
+    from benchmarks.prior_study.medium_svs import shares
+
+    same = {"scenario": "sv_10", "heritability": "0.05", "people": "10000"}
+    values = {"exact": (0.7, 0.6), "one_density": (0.5, 0.5), "oracle": (0.65, 0.55), "svs_given": (0.6, "")}
+    fits = [{**same, "seed": str(seed), "method": method, "scored": "all", "r2": str(r2[seed])} for method, r2 in values.items() for seed in (0, 1)]
+    svs = [{**same, "trained": "all", "seed": str(seed), "record": "7", "people_x_h2": "5", "weight": weight, "exact": "0.8", "one_density": "0.2", "oracle": held, "svs_given": ""}
+           for seed, weight, held in ((0, "3", "0.8"), (1, "1", "0.2"))]
+    found = {(row["measure"], row["people_x_h2"], row["made_right"]): row for row in shares(fits, svs)}
+    prior = found["r2", "", "the true prior instead of the learned one"]
+    assert (prior["seeds"], prior["gap"], prior["closed"], prior["share"]) == (2, pytest.approx(0.15), pytest.approx(0.1), pytest.approx(2 / 3))
+    given = found["r2", "", "the SVs' own prior given, the rest learned"]
+    assert (given["seeds"], given["gap"], given["share"]) == (1, pytest.approx(0.2), pytest.approx(0.5))  # only the trait that has it
+    held = found["held of an SV", "3 to 10", "the true prior instead of the learned one"]
+    assert held["svs"] == 2 and held["share"] == pytest.approx(3 * 0.6 / (4 * 0.6))
+    assert ("held of an SV", "10 to 30", "the true prior instead of the learned one") not in found
 
 
 def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():

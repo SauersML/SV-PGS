@@ -1,0 +1,11 @@
+scenario	heritability	measure	traits	best_other	its_mean	svpgs_mean	difference	low	high	svpgs_is	loses_at_most	verdict	nothing_but_ridge_found	without_a_score	did_not_run_properly
+annotated	0.05	r2	5	bayesr	0.5521	0.5670	-0.0149	-0.0371	+0.0073	level	2%	passed	0	sbayesrc:2 sbayesrc_plain:1	sbayesrc
+binary_20	0.05	r2	5	megaprs	0.2549	0.2513	+0.0036	-0.0318	+0.0390	level	22%	open	0	sbayesrc:5 sbayesrc_plain:5	sbayesrc sbayesrc_plain
+binary_5	0.05	r2	5	ldpred2	0.0900	0.0731	+0.0169	-0.0989	+0.1326	level	169%	open	0	lasso:1 sbayesrc:5 sbayesrc_plain:5	sbayesrc sbayesrc_plain
+classes	0.05	r2	5	bayesr	0.6092	0.6389	-0.0297	-0.0586	-0.0008	level	4%	passed	0	sbayesrc:1 sbayesrc_plain:1	
+infinitesimal	0.05	r2	5	ridge	0.4206	0.4009	+0.0197	+0.0045	+0.0348	behind	8%	failed	0	sbayesrc:1	
+sparse	0.05	r2	5	ldpred2	0.7524	0.7746	-0.0222	-0.0690	+0.0245	level	4%	passed	0		
+structured	0.05	r2	5	ldpred2	0.5667	0.5913	-0.0246	-0.0778	+0.0286	level	6%	passed	0	sbayesrc:1 sbayesrc_plain:1	
+sv_per_base	0.05	r2	5	bayesr	0.5531	0.5786	-0.0255	-0.0537	+0.0028	level	10%	passed	0	sbayesrc:2 sbayesrc_plain:2	sbayesrc sbayesrc_plain
+sv_per_record	0.05	r2	5	megaprs_annotated	0.5187	0.5149	+0.0038	-0.0275	+0.0350	level	10%	open	0	sbayesrc:3 sbayesrc_plain:3	sbayesrc sbayesrc_plain
+wrong	0.05	r2	5	bayesr	0.6506	0.6861	-0.0356	-0.1046	+0.0334	level	12%	open	0	ldpred2:1 sbayesrc:2 sbayesrc_plain:2	sbayesrc sbayesrc_plain

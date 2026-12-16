@@ -71,8 +71,8 @@ def level_posterior_at(
     outside the fit, and the exactness checks. ``prior`` supplies the lattice of ``hyperparameters``."""
     model = _Model(occasions, exponent, working_bytes)
     state = _State(np.asarray(fixed_effects, dtype=np.float64), float(level_variance), prior, hyperparameters)
-    expectation = model.expectation(state, louis=False)
-    return _result(model, state, expectation, expectation.log_likelihood)
+    expectation = model.expectation(state, False, None)
+    return _result(model, state, expectation, model.log_likelihood(expectation))
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()
@@ -165,7 +165,7 @@ def _total_curvature(
 ) -> NDArray[np.float64]:
     """B in x: M' B_z M (``_total_curvature_columns`` on every direction)."""
     directions = prior.coefficient_map
-    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)
+    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)[0]
     return 0.5 * (total + total.T)
 
 
@@ -227,6 +227,9 @@ class DenseDualTile:
 
     def weighted_column_squares(self, weights: Any) -> Any:
         return (self.values * self.values).T @ weights
+
+    def weighted_row_squares(self, weights: Any) -> Any:
+        return (self.values * self.values) @ weights
 
     def columns(self, local: Any) -> Any:
         return self.values[:, local]

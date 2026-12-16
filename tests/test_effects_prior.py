@@ -44,7 +44,6 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     reported = [name for name in (*config.diseases, *config.traits) if name not in summaries["score"]["quarantined"]]
     assert reported
     folders = [run / "fit" / "models" / arm / trait for arm in ARMS for trait in reported]
-    assert summaries["effects"]["prior"].startswith(f"the learned prior read from {len(folders)} of {len(folders)} ")
 
     with DosageStore.open(run / summaries["direct_sv"]["store"]) as store:
         codes_per_unit = np.asarray(store.variant_table.codes_per_unit, dtype=np.float64)
@@ -56,6 +55,7 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
             np.testing.assert_allclose(prior_moments(scoring, unit).variance, variance, rtol=1e-12)
 
     lines = output_tables.read_table(run / "effects" / output_tables.PRIOR_ENRICHMENT.name)
+    assert {(line["arm"], line["trait"]) for line in lines} == {(arm, trait) for arm in ARMS for trait in reported}
     structural = [line for line in lines if line["arm"] == "with_sv" and line["variant_class"] == "all_structural"]
     assert len(structural) == len(reported) and all(float(line["prior_enrichment"]) > 0.0 for line in structural)
     assert all(float(line["posterior_enrichment_ci_low"]) <= float(line["posterior_enrichment"]) <= float(line["posterior_enrichment_ci_high"]) for line in structural)

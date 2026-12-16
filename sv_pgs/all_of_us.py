@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import array
 import csv
 import datetime
 import hashlib
@@ -10,14 +9,12 @@ import math
 import os
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 import numpy as np
-from scipy.special import ndtri
-from scipy.stats import norm
 
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
@@ -28,8 +25,8 @@ if TYPE_CHECKING:
 MIN_DISEASE_OCCURRENCES = 2
 # Cases and controls alike need this many distinct condition dates of any kind, so no one is a control only for having no
 # record. The pre-landmark depth, a covariate of every disease fit, counts the condition dates up to EHR_DEPTH_LANDMARK_DAYS
-# after the first observation-period start, but no date with the disease's own diagnosis or procedure evidence, so that a
-# case of the first year does not get a larger value for it.
+# after the first observation-period start that a control can have, so no date with a diagnosis, control-exclusion or
+# procedure code of the disease: a case of the first year does not get a larger value for it.
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
 # Every phenotype adjusts for biological sex (All of Us
@@ -1040,8 +1037,8 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="triglycerides",
         aliases=("tg", "triglyceride"),
         description="Triglycerides, fasting or not (mg/dL); no treatment correction, as in the lipid consortia.",
-        # 12951-0 is fasting; the rows of 14927-8 carry mg/dL labels and values, the "milligram per milliliter" rows
-        # mg/dL values (median 112).
+        # 12951-0 is a calculated value; the rows of 14927-8 carry mg/dL labels and values, the "milligram per
+        # milliliter" rows mg/dL values (median 112).
         loinc_codes=("2571-8", "3043-7", "12951-0", "14927-8"),
         canonical_unit="milligram per deciliter",
         unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per milliliter"),
@@ -1193,26 +1190,13 @@ def resolve_disease_definition(disease: str) -> DiseaseDefinition:
 def build_all_of_us_disease_sql(disease_definition: DiseaseDefinition) -> str:
     """One row per EHR participant: diagnosis dates, exclusion flags, the
     disease's drug and procedure evidence, the EHR depth (all condition dates,
-    and those before the landmark with no diagnosis or case procedure) and the
-    ages the liability target needs. Lab evidence comes from the measurement
+    and those before the landmark that a control can have) and the
+    ages of the first evidence. Lab evidence comes from the measurement
     query (fetch_all_of_us_lab_criterion_rows); the case and control rules are
     applied in _prepare_training_rows."""
     dataset = _require_env("WORKSPACE_CDR")
     return f"""
-WITH primary_consent AS (
-  SELECT
-    observation.person_id,
-    MIN(observation.observation_date) AS primary_consent_date
-  FROM `{dataset}.concept` AS concept
-  JOIN `{dataset}.concept_ancestor` AS concept_ancestor
-    ON concept.concept_id = concept_ancestor.ancestor_concept_id
-  JOIN `{dataset}.observation` AS observation
-    ON concept_ancestor.descendant_concept_id = observation.observation_concept_id
-  WHERE concept.concept_name = 'Consent PII'
-    AND concept.concept_class_id = 'Module'
-  GROUP BY observation.person_id
-),
-ehr_participants AS (
+WITH ehr_participants AS (
   SELECT
     person_id,
     MIN(observation_period_start_date) AS observation_start_date,
@@ -1276,8 +1260,10 @@ case_procedure_days AS (
 condition_summaries AS (
   -- Occurrences are the days with a diagnosis code. The EHR depth counts
   -- condition dates of any kind: all of them, and, for the covariate, those on
-  -- or before the landmark without a diagnosis code or a case procedure, whose
-  -- other codes are there because of the disease (no control has such a day).
+  -- or before the landmark without a diagnosis code, a control-exclusion code
+  -- or a case procedure: no control has such a day, so counting it would raise
+  -- the covariate of cases alone. Where such a code is repeated at visits held
+  -- for other reasons, leaving the day out makes the case look shallower.
   -- Case-medication and lab days stay: a drug only supports a diagnosis, has
   -- other indications and recurs on unrelated visits through medication lists,
   -- and a lab is drawn at visits held whatever its value, so leaving them out
@@ -1292,6 +1278,7 @@ condition_summaries AS (
       condition_days.condition_start_date
         <= DATE_ADD(ehr_participants.observation_start_date, INTERVAL {EHR_DEPTH_LANDMARK_DAYS} DAY)
       AND NOT condition_days.has_disease_code
+      AND NOT condition_days.has_control_exclusion_code
       AND case_procedure_days.person_id IS NULL
     ) AS pre_landmark_condition_dates,
     COUNT(*) AS condition_dates
@@ -1336,7 +1323,6 @@ SELECT
   condition_summaries.first_condition_date,
   ehr_participants.observation_start_date,
   ehr_participants.observation_end_date,
-  primary_consent.primary_consent_date,
   -- year_of_birth is the only birth field OMOP requires; a mid-year birthday
   -- makes the ages unbiased with error at most half a year.
   person.year_of_birth,
@@ -1366,8 +1352,6 @@ LEFT JOIN medication_summaries
   ON medication_summaries.person_id = ehr_participants.person_id
 LEFT JOIN procedure_summaries
   ON procedure_summaries.person_id = ehr_participants.person_id
-LEFT JOIN primary_consent
-  ON primary_consent.person_id = ehr_participants.person_id
 ORDER BY ehr_participants.person_id
 """.strip()
 
@@ -1474,9 +1458,6 @@ def prepare_all_of_us_disease_sample_table(
     lab_evidence = [
         fetch_all_of_us_lab_criterion_rows(criterion, client=client) for criterion in disease_definition.lab_criteria
     ]
-    billing_project = _resolve_billing_project(client)
-    sample_table_path = Path(output_path)
-    sample_table_path.parent.mkdir(parents=True, exist_ok=True)
     training_rows, encoded_categorical_columns, phenotype_counts = _prepare_training_rows(
         disease_definition, rows, lab_evidence
     )
@@ -1487,13 +1468,11 @@ def prepare_all_of_us_disease_sample_table(
         "sample_id",
         "person_id",
         "target",
-        "liability_target",
         "age_at_onset",
         "phenotype_occurrence_count",
         "first_condition_date",
         "observation_start_date",
         "observation_end_date",
-        "primary_consent_date",
         "age_at_first_condition",
         "age_at_observation_end",
         "age_at_observation_end_squared",
@@ -1501,62 +1480,16 @@ def prepare_all_of_us_disease_sample_table(
         "log1p_pre_landmark_condition_dates",
         *encoded_categorical_columns,
     )
-    _write_tsv(sample_table_path, header, training_rows)
-
-    sql_path = sample_table_path.with_suffix(sample_table_path.suffix + ".sql")
-    sql_path.write_text(build_all_of_us_disease_sql(disease_definition) + "\n", encoding="utf-8")
-
-    metadata_path = sample_table_path.with_suffix(sample_table_path.suffix + ".metadata.json")
-    metadata_path.write_text(
-        json.dumps(
-            {
-                "disease": disease_definition.canonical_name,
-                "description": disease_definition.description,
-                "phenotype_fingerprint": phenotype_fingerprint(disease_definition),
-                "covariate_columns": list(disease_covariate_columns()),
-                "case_snomed_codes": list(disease_definition.case_snomed_codes),
-                "control_exclusion_snomed_codes": list(disease_definition.control_exclusion_snomed_codes),
-                "ambiguous_snomed_codes": list(disease_definition.ambiguous_snomed_codes),
-                "case_medication": _medication_metadata(disease_definition.case_medication),
-                "case_medication_minimum_dates": disease_definition.case_medication_minimum_dates,
-                "control_exclusion_medication": _medication_metadata(disease_definition.control_exclusion_medication),
-                "case_procedure_snomed_codes": list(disease_definition.case_procedure_snomed_codes),
-                "case_procedure_cpt4_codes": list(disease_definition.case_procedure_cpt4_codes),
-                "lab_criteria": [
-                    {
-                        "measurement": criterion.measurement,
-                        "qualifies": ("at_or_above" if criterion.qualifies_at_or_above else "below"),
-                        "threshold": criterion.threshold,
-                        "minimum_span_days": criterion.minimum_span_days,
-                    }
-                    for criterion in disease_definition.lab_criteria
-                ],
-                "required_sex": disease_definition.required_sex,
-                "minimum_case_age_years": disease_definition.minimum_case_age_years,
-                "minimum_control_age_years": disease_definition.minimum_control_age_years,
-                "min_occurrences": MIN_DISEASE_OCCURRENCES,
-                "min_condition_dates": MIN_DISEASE_OCCURRENCES,
-                "ehr_depth_landmark_days": EHR_DEPTH_LANDMARK_DAYS,
-                "liability_target_definition": (
-                    "E[liability | status, age] under the age-of-onset threshold model; a case's age is its "
-                    "earliest evidence (diagnosis, case procedure or qualifying lab occasion); cumulative "
-                    "incidence by age from the cohort's own Kaplan-Meier curve within sex at birth"
-                ),
-                "billing_project_env": "GOOGLE_PROJECT",
-                "cdr_dataset_env": "WORKSPACE_CDR",
-                "billing_project": billing_project,
-                "cdr_dataset": _require_env("WORKSPACE_CDR"),
-                **reported,
-                "encoded_categorical_covariates": encoded_categorical_columns,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return AllOfUsPreparedPhenotype(
-        sample_table_path=sample_table_path,
-        sql_path=sql_path,
-        metadata_path=metadata_path,
+    return _write_prepared_phenotype(
+        output_path, disease_definition, build_all_of_us_disease_sql(disease_definition),
+        build_all_of_us_disease_query_parameters(disease_definition), header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": disease_covariate_columns(),
+            "min_condition_dates": MIN_DISEASE_OCCURRENCES,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
     )
 
 
@@ -1573,10 +1506,6 @@ def _reported_disease_counts(raw_row_count: int, row_count: int, phenotype_count
     )
     reported["n_cases_by_evidence"] = reportable_partition(reported["n_cases"], phenotype_counts["n_cases_by_evidence"])
     return reported
-
-
-def _medication_metadata(medication: MedicationClass | None) -> dict[str, Any] | None:
-    return None if medication is None else {"name": medication.name, "atc_codes": list(medication.atc_codes)}
 
 
 def available_measurement_names() -> list[str]:
@@ -1621,15 +1550,17 @@ def ckd_epi_2021(creatinine: np.ndarray, ages: np.ndarray, sex_at_birth: str) ->
 
 def build_all_of_us_measurement_sql() -> str:
     """One parameterized query for every trait; the trait enters only through
-    build_all_of_us_measurement_query_parameters. Returns one row per
-    person-day with at least one analyte row (see the module comment above
-    MEASUREMENT_DEFINITIONS for the per-row rules): the day's row count and
-    per-reason exclusion counts, and when any row is retained, the occasion's
-    value on the linear scale of the canonical unit (same-day repeats
-    averaged), its age and whether it is on treatment. person_occasions
-    groups the rows by person, and a value formula (the CKD-EPI 2021 eGFR of
-    the day's creatinine) is applied to a person's occasions in Python
-    (_possible_readings), which knows the person's sex at birth.
+    build_all_of_us_measurement_query_parameters. Returns one row per person
+    with at least one analyte row (see the module comment above
+    MEASUREMENT_DEFINITIONS for the per-row rules): the row count, the
+    per-reason exclusion counts, and an occasion for each day with a retained
+    row, as two arrays by date: the day, in days from 1970-01-01, and the value
+    on the linear scale of the canonical unit (same-day repeats averaged). An
+    occasion's age and whether it is on treatment follow from the day, the year
+    of birth and the first treatment date (person_occasions), so a vital sign's
+    tens of millions of person-days cross the network as two numbers each. A
+    value formula (the CKD-EPI 2021 eGFR of the day's creatinine) is applied in
+    Python too (_possible_readings).
 
     Each CTE downstream of the measurement scan is referenced once, so
     BigQuery scans `measurement` once (it re-executes a non-recursive CTE at
@@ -1642,7 +1573,9 @@ def build_all_of_us_measurement_sql() -> str:
         f"    COUNTIF(COALESCE(exclusion_reason = '{reason}', FALSE)) AS {reason}_row_count"
         for reason in MEASUREMENT_EXCLUSION_REASONS
     )
-    selected_counts = ",\n".join(f"  person_days.{reason}_row_count" for reason in MEASUREMENT_EXCLUSION_REASONS)
+    person_exclusion_counts = ",\n".join(
+        f"    SUM({reason}_row_count) AS {reason}_row_count" for reason in MEASUREMENT_EXCLUSION_REASONS
+    )
     return f"""
 WITH analyte_concepts AS (
   SELECT concept_id
@@ -1770,8 +1703,7 @@ window_rows AS (
       OR COALESCE(measurement.value_source_value, '') LIKE '%<%'
       OR COALESCE(measurement.value_source_value, '') LIKE '%>%' AS censored,
     measurement.measurement_type_concept_id = {SELF_REPORT_TYPE_CONCEPT_ID} AS self_reported,
-    exclusion_windows.window_priority,
-    COALESCE(measurement.measurement_date >= treatment_starts.first_treatment_date, FALSE) AS on_treatment
+    exclusion_windows.window_priority
   FROM `{dataset}.measurement` AS measurement
   JOIN `{dataset}.person` AS person
     ON person.person_id = measurement.person_id
@@ -1780,8 +1712,6 @@ window_rows AS (
   LEFT JOIN `{dataset}.concept` AS operator
     ON operator.concept_id = measurement.operator_concept_id
     AND operator.concept_id != 0
-  LEFT JOIN treatment_starts
-    ON treatment_starts.person_id = measurement.person_id
   LEFT JOIN exclusion_windows
     ON exclusion_windows.person_id = measurement.person_id
     AND measurement.measurement_date BETWEEN exclusion_windows.window_start AND exclusion_windows.window_end
@@ -1804,8 +1734,7 @@ measurement_rows AS (
     ANY_VALUE(unit_label) AS unit_label,
     ANY_VALUE(censored) AS censored,
     ANY_VALUE(self_reported) AS self_reported,
-    MIN(window_priority) AS exclusion_window,
-    ANY_VALUE(on_treatment) AS on_treatment
+    MIN(window_priority) AS exclusion_window
   FROM window_rows
   GROUP BY measurement_id
 ),
@@ -1837,42 +1766,42 @@ classified_rows AS (
 ),
 person_days AS (
   -- One occasion per person-day: same-day repeats are averaged on the linear
-  -- scale of the canonical unit. age_years and on_treatment are functions of
-  -- the day.
+  -- scale of the canonical unit, NULL on a day with no row retained.
   SELECT
     person_id,
     measurement_date,
-    age_years,
-    on_treatment,
     COUNT(*) AS row_count,
 {day_exclusion_counts},
-    COUNTIF(exclusion_reason IS NULL) AS retained_row_count,
     AVG(IF(exclusion_reason IS NULL, canonical_value, NULL)) AS occasion_value,
-    ARRAY_AGG(
-      DISTINCT IF(exclusion_reason = 'unrecognized_unit', unit_label, NULL) IGNORE NULLS
-    ) AS unrecognized_unit_labels
+    STRING_AGG(DISTINCT IF(exclusion_reason = 'unrecognized_unit', unit_label, NULL), '\\n') AS unrecognized_unit_labels
   FROM classified_rows
-  GROUP BY person_id, measurement_date, age_years, on_treatment
+  GROUP BY person_id, measurement_date
+),
+person_rows AS (
+  SELECT
+    person_id,
+    SUM(row_count) AS row_count,
+{person_exclusion_counts},
+    ARRAY_AGG(IF(occasion_value IS NULL, NULL, UNIX_DATE(measurement_date)) IGNORE NULLS ORDER BY measurement_date) AS occasion_days,
+    ARRAY_AGG(occasion_value IGNORE NULLS ORDER BY measurement_date) AS occasion_values,
+    STRING_AGG(unrecognized_unit_labels, '\\n') AS unrecognized_unit_labels
+  FROM person_days
+  GROUP BY person_id
 )
 SELECT
-  CAST(person_days.person_id AS STRING) AS sample_id,
-  CAST(person_days.person_id AS STRING) AS person_id,
-  person_days.measurement_date,
-  person_days.age_years AS age_at_occasion,
-  person_days.on_treatment AS treated,
-  person_days.row_count,
-{selected_counts},
-  person_days.retained_row_count,
-  person_days.occasion_value,
-  person_days.unrecognized_unit_labels,
+  person_rows.*,
+  treatment_starts.first_treatment_date,
+  person.year_of_birth,
   person.sex_at_birth_concept_id,
   LOWER(sex_concept.concept_name) AS sex_at_birth_name
-FROM person_days
+FROM person_rows
 JOIN `{dataset}.person` AS person
-  ON person.person_id = person_days.person_id
+  ON person.person_id = person_rows.person_id
+LEFT JOIN treatment_starts
+  ON treatment_starts.person_id = person_rows.person_id
 LEFT JOIN `{dataset}.concept` AS sex_concept
   ON sex_concept.concept_id = person.sex_at_birth_concept_id
-ORDER BY person_days.person_id, person_days.measurement_date
+ORDER BY person_rows.person_id
 """.strip()
 
 
@@ -1922,7 +1851,7 @@ def fetch_all_of_us_measurement_rows(
     definition: MeasurementDefinition,
     client: bigquery.Client | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """The trait's person-day rows, streamed (_query_rows): person_occasions reads them once."""
+    """The trait's rows, one per person, streamed (_query_rows)."""
     active_client = _active_bigquery_client(client)
     return _query_rows(
         active_client,
@@ -1933,10 +1862,9 @@ def fetch_all_of_us_measurement_rows(
 
 @dataclass(frozen=True, slots=True)
 class PersonOccasions:
-    """One person's measurement query rows: the retained occasions (linear scale, by date, dates as datetime64[D])
+    """One person's measurement query row: the retained occasions (linear scale, by date, dates as datetime64[D])
     and the row counts."""
 
-    sample_id: str
     person_id: str
     sex_at_birth_concept_id: Any
     sex_at_birth_name: str | None
@@ -1950,61 +1878,24 @@ class PersonOccasions:
 
 
 def person_occasions(rows: Iterable[Mapping[str, Any]]) -> list[PersonOccasions]:
-    """Group the measurement query's person-day rows, in any order, by person, keeping the days with a retained row.
-
-    The rows stream through once and none is kept: each retained day goes into typed columns and each person's counts
-    into running totals, so memory follows the occasions, not the rows. A vital sign has tens of millions of
-    person-days, which held as one dict each would not fit.
-    """
-    positions: dict[str, int] = {}
-    identities: list[tuple[str, Any, str | None]] = []
-    row_counts = array.array("q")
-    excluded = {reason: array.array("q") for reason in MEASUREMENT_EXCLUSION_REASONS}
-    unit_labels: dict[int, set[str]] = {}
-    occasion_persons, occasion_days = array.array("q"), array.array("q")
-    occasion_ages, occasion_values, occasion_treated = array.array("d"), array.array("d"), array.array("b")
+    """The measurement query's rows, one per person, with each occasion's age and whether it is on treatment."""
+    people = []
     for row in rows:
-        position = positions.setdefault(str(row["person_id"]), len(positions))
-        if position == len(identities):
-            identities.append((str(row["sample_id"]), row.get("sex_at_birth_concept_id"), row.get("sex_at_birth_name")))
-            row_counts.append(0)
-            for counts in excluded.values():
-                counts.append(0)
-        row_counts[position] += int(row["row_count"])
-        for reason, counts in excluded.items():
-            counts[position] += int(row[f"{reason}_row_count"])
-        if row.get("unrecognized_unit_labels"):
-            unit_labels.setdefault(position, set()).update(row["unrecognized_unit_labels"])
-        if int(row["retained_row_count"]) > 0:
-            occasion_persons.append(position)
-            occasion_days.append(int(np.datetime64(_as_date(row["measurement_date"]), "D").astype(np.int64)))
-            occasion_ages.append(float(row["age_at_occasion"]))
-            occasion_values.append(float(row["occasion_value"]))
-            occasion_treated.append(bool(row["treated"]))
-    persons = np.asarray(occasion_persons, dtype=np.int64)
-    days = np.asarray(occasion_days, dtype=np.int64)
-    order = np.lexsort((days, persons))
-    bounds = np.searchsorted(persons[order], np.arange(len(identities) + 1))
-    dates = days[order].astype("datetime64[D]")
-    ages = np.asarray(occasion_ages, dtype=np.float64)[order]
-    values = np.asarray(occasion_values, dtype=np.float64)[order]
-    treated = np.asarray(occasion_treated, dtype=np.int8)[order].astype(bool)
-    return [
-        PersonOccasions(
-            sample_id=sample_id,
-            person_id=person_id,
-            sex_at_birth_concept_id=sex_at_birth_concept_id,
-            sex_at_birth_name=sex_at_birth_name,
-            dates=dates[bounds[position]:bounds[position + 1]],
-            ages=ages[bounds[position]:bounds[position + 1]],
-            values=values[bounds[position]:bounds[position + 1]],
-            treated=treated[bounds[position]:bounds[position + 1]],
-            row_count=row_counts[position],
-            excluded_row_counts={reason: counts[position] for reason, counts in excluded.items()},
-            unrecognized_unit_labels=frozenset(unit_labels.get(position, ())),
-        )
-        for position, (person_id, (sample_id, sex_at_birth_concept_id, sex_at_birth_name)) in enumerate(zip(positions, identities, strict=True))
-    ]
+        dates = np.array(row["occasion_days"] or (), dtype="datetime64[D]")
+        first_treatment, labels = row["first_treatment_date"], row["unrecognized_unit_labels"]
+        people.append(PersonOccasions(
+            person_id=str(row["person_id"]),
+            sex_at_birth_concept_id=row["sex_at_birth_concept_id"],
+            sex_at_birth_name=row["sex_at_birth_name"],
+            dates=dates,
+            ages=_age_on(dates, int(row["year_of_birth"])),
+            values=np.array(row["occasion_values"] or (), dtype=np.float64),
+            treated=np.zeros(dates.shape, dtype=bool) if first_treatment is None else dates >= np.datetime64(_as_date(first_treatment)),
+            row_count=int(row["row_count"]),
+            excluded_row_counts={reason: int(row[f"{reason}_row_count"]) for reason in MEASUREMENT_EXCLUSION_REASONS},
+            unrecognized_unit_labels=frozenset(labels.split("\n") if labels else ()),
+        ))
+    return people
 
 
 def _possible_readings(definition: MeasurementDefinition, person: PersonOccasions) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -2023,7 +1914,7 @@ def build_all_of_us_measurement_targets(
     rows: Iterable[Mapping[str, Any]],
     working_bytes: int,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
-    """Turn the measurement query's person-day rows, read once, into one training row per person.
+    """Turn the measurement query's rows, one per person, into training rows.
 
     Returns (training rows, one-hot covariate columns, summary for the metadata).
     A person's readings are their occasions through the trait's value formula,
@@ -2105,7 +1996,7 @@ def build_all_of_us_measurement_targets(
         is_female = person.sex_at_birth_name == "female"
         mean_age = float(occasion_ages.mean())
         training_rows.append({
-            "sample_id": person.sample_id,
+            "sample_id": person.person_id,
             "person_id": person.person_id,
             "target": float(targets[position]),
             "occasion_count": int(occasion_ages.shape[0]),
@@ -2213,9 +2104,6 @@ def prepare_all_of_us_measurement_sample_table(
 ) -> AllOfUsPreparedPhenotype:
     definition = resolve_measurement_definition(trait)
     rows = fetch_all_of_us_measurement_rows(definition, client=client)
-    billing_project = _resolve_billing_project(client)
-    sample_table_path = Path(output_path)
-    sample_table_path.parent.mkdir(parents=True, exist_ok=True)
     training_rows, encoded_categorical_columns, summary = build_all_of_us_measurement_targets(
         definition, rows, detect_compute_budget().host_bytes
     )
@@ -2241,78 +2129,27 @@ def prepare_all_of_us_measurement_sample_table(
         "age_at_measurement_x_female",
         *encoded_categorical_columns,
     )
-    _write_tsv(sample_table_path, header, training_rows)
-
-    sql_path = sample_table_path.with_suffix(sample_table_path.suffix + ".sql")
-    sql_path.write_text(build_all_of_us_measurement_sql() + "\n", encoding="utf-8")
-
-    treatment = definition.treatment
-    metadata_path = sample_table_path.with_suffix(sample_table_path.suffix + ".metadata.json")
-    metadata_path.write_text(
-        json.dumps(
-            {
-                "trait": definition.canonical_name,
-                "description": definition.description,
-                "phenotype_fingerprint": phenotype_fingerprint(definition),
-                "covariate_columns": list(measurement_covariate_columns()),
-                "loinc_codes": list(definition.loinc_codes),
-                "physical_measurement_concept_ids": list(definition.physical_measurement_concept_ids),
-                "canonical_unit": definition.canonical_unit,
-                "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned",
-                "value_formula": definition.value_formula,
-                "treatment": None if treatment is None else {
-                    "medication": treatment.medication.name,
-                    "atc_codes": list(treatment.medication.atc_codes),
-                    "correction": treatment.correction.value,
-                    "amount": treatment.amount,
-                    "citation": treatment.citation,
-                },
-                "clinical_windows": [
-                    {
-                        "name": window.name,
-                        "concepts": [
-                            [concept.domain, concept.vocabulary_id, concept.concept_code]
-                            for concept in window.concepts
-                        ],
-                        "days_before": window.days_before,
-                        "days_after": window.days_after,
-                    }
-                    for window in definition.clinical_windows
-                ],
-                "query_parameters": {
-                    name: value
-                    for name, (_parameter_type, value) in build_all_of_us_measurement_query_parameters(definition).items()
-                },
-                "minimum_age_years": definition.minimum_age_years,
-                "acute_care_window_days": ACUTE_CARE_WINDOW_DAYS,
-                "pregnancy_window_days": [PREGNANCY_WINDOW_DAYS_BEFORE, PREGNANCY_WINDOW_DAYS_AFTER],
-                "self_report_type_concept_id": SELF_REPORT_TYPE_CONCEPT_ID,
-                "target_definition": (
-                    "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
-                    "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-                    "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
-                    "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
-                    if summary["level_variance"] is not None else
-                    "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
-                    "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
-                    "separable here, so the noise stays in the genetic model's residual"
-                ),
-                "billing_project_env": "GOOGLE_PROJECT",
-                "cdr_dataset_env": "WORKSPACE_CDR",
-                "billing_project": billing_project,
-                "cdr_dataset": _require_env("WORKSPACE_CDR"),
-                **summary,
-                **reported,
-                "encoded_categorical_covariates": encoded_categorical_columns,
-            },
-            indent=2,
-        ),
-        encoding="utf-8",
-    )
-    return AllOfUsPreparedPhenotype(
-        sample_table_path=sample_table_path,
-        sql_path=sql_path,
-        metadata_path=metadata_path,
+    return _write_prepared_phenotype(
+        output_path, definition, build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition),
+        header, training_rows,
+        {
+            "billing_project": _resolve_billing_project(client),
+            "covariate_columns": measurement_covariate_columns(),
+            "analysis_scale": f"Box-Cox exponent {summary['box_cox_exponent']:.6g}, learned; in the canonical unit at the readings' geometric mean",
+            "target_definition": (
+                "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
+                "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
+                "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
+                "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female"
+                if summary["level_variance"] is not None else
+                "the mean of each person's Box-Cox-transformed readings, the exponent learned from their marginal "
+                "(phenotype_measurement.marginal_transform), with reliability 1: the level and the noise are not "
+                "separable here, so the noise stays in the genetic model's residual"
+            ),
+            **summary,
+            **reported,
+            "encoded_categorical_covariates": encoded_categorical_columns,
+        },
     )
 
 
@@ -2370,16 +2207,25 @@ def _beside(participants: str, count: int) -> str:
     return str(count) if participants.isdigit() else "suppressed"
 
 
+def _statement(sql: str) -> str:
+    """The query without its comments, and each run of space outside a quoted string as one space."""
+    return re.sub(r"""('[^']*'|"[^"]*"|`[^`]*`)|(?:--[^\n]*|\s)+""", lambda part: part[1] or " ", sql)
+
+
 def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:
-    """SHA-256 over the phenotype's query, its parameters and its definition;
-    a prepared sample table is current exactly when its metadata carries it."""
+    """SHA-256 over the phenotype's queries (their statements, not their comments or layout), their parameters and its
+    definition, a disease's lab criteria and their measurements included; a prepared sample table is current exactly
+    when its metadata carries it."""
+    definitions: list[DiseaseDefinition | MeasurementDefinition] = [definition]
     if isinstance(definition, MeasurementDefinition):
-        sql = build_all_of_us_measurement_sql()
-        parameters = build_all_of_us_measurement_query_parameters(definition)
+        queries = [(build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition))]
     else:
-        sql = build_all_of_us_disease_sql(definition)
-        parameters = build_all_of_us_disease_query_parameters(definition)
-    payload = json.dumps({"sql": sql, "parameters": parameters, "definition": repr(definition)}, sort_keys=True)
+        queries = [(build_all_of_us_disease_sql(definition), build_all_of_us_disease_query_parameters(definition))]
+        for criterion in definition.lab_criteria:
+            definitions.append(resolve_lab_criterion_measurement(criterion))
+            queries.append((build_all_of_us_measurement_sql(), build_all_of_us_lab_criterion_query_parameters(criterion)))
+    statements = [(_statement(sql), parameters) for sql, parameters in queries]
+    payload = json.dumps({"queries": statements, "definitions": repr(definitions)}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -2482,20 +2328,10 @@ def _prepare_training_rows(
             exclusion_counts["n_excluded_age"] += 1
         else:
             training_rows.append(dict(row, target=0, age_at_onset=None))
-    targets = np.array([row["target"] for row in training_rows], dtype=np.float64)
-    event_ages = np.array(
-        [
-            float(row["age_at_onset"] if row["target"] == 1 else row["age_at_observation_end"])
-            for row in training_rows
-        ]
-    )
-    sex_names = [row.get("sex_at_birth_name") for row in training_rows]
-    liability_targets = _liability_targets(targets, event_ages, sex_names)
-    for row, liability_target, sex_name in zip(training_rows, liability_targets, sex_names, strict=True):
+    for row in training_rows:
         age = float(row["age_at_observation_end"])
-        row["liability_target"] = float(liability_target)
         row["age_at_observation_end_squared"] = age * age
-        row["age_at_observation_end_x_female"] = age if sex_name == "female" else 0.0
+        row["age_at_observation_end_x_female"] = age if row.get("sex_at_birth_name") == "female" else 0.0
         row["log1p_pre_landmark_condition_dates"] = math.log1p(int(row["pre_landmark_condition_dates"]))
     encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(
         training_rows, PHENOTYPE_CATEGORICAL_COVARIATES
@@ -2504,8 +2340,8 @@ def _prepare_training_rows(
         training_rows,
         encoded_categorical_columns,
         {
-            "n_cases": int(targets.sum()),
-            "n_controls": int(len(targets) - targets.sum()),
+            "n_cases": case_evidence_counts.total(),
+            "n_controls": len(training_rows) - case_evidence_counts.total(),
             "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
             **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
         },
@@ -2516,67 +2352,10 @@ def _as_date(value: Any) -> datetime.date:
     return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(str(value))
 
 
-def _age_on(date: datetime.date, year_of_birth: int) -> float:
-    """Age in years, taking a mid-year birthday as the disease query does."""
-    return (date - datetime.date(year_of_birth, 7, 1)).days / 365.25
-
-
-def _liability_targets(targets: np.ndarray, event_ages: np.ndarray, sex_names: list[Any]) -> np.ndarray:
-    """E[liability | status, age] under the age-of-onset liability threshold model.
-
-    Liability l ~ N(0, 1); a person becomes a case at the first age a with
-    l >= t(a) = Phi^-1(1 - K(a)), where K is the cumulative incidence by age,
-    so a case diagnosed at age a has l = t(a) and a person unaffected at age c
-    has l < t(c), whose mean is E[l | l < t] = -phi(t) / Phi(t) = -phi(t) / S(c).
-    K is the Kaplan-Meier cumulative incidence of first diagnosis by age
-    (cases: event at the first diagnosis age; controls: censored at the end of
-    observation) within sex at birth, female and male separately and everyone
-    else on the pooled curve. A case's K is the mid-point of the survival step
-    at its own age, so the transform never reaches K = 1. Approximations:
-    no left truncation at EHR entry (first diagnosis dates of prevalent cases
-    are late), and the cohort's own incidence, which a disease-enriched cohort
-    inflates, stands in for the population's (LT-FH++, Pedersen 2022, without
-    family history).
-    """
-    liabilities = np.empty(len(targets))
-    female = np.array([name == "female" for name in sex_names], dtype=bool)
-    male = np.array([name == "male" for name in sex_names], dtype=bool)
-    everyone = np.ones(len(targets), dtype=bool)
-    for members, curve_members in ((female, female), (male, male), (~(female | male), everyone)):
-        event_times, survival = _kaplan_meier_survival(event_ages[curve_members], targets[curve_members])
-        cases = members & (targets == 1)
-        controls = members & (targets == 0)
-        after = _survival_at(event_times, survival, event_ages[cases], strictly_before=False)
-        before = _survival_at(event_times, survival, event_ages[cases], strictly_before=True)
-        liabilities[cases] = ndtri(0.5 * (after + before))
-        control_survival = _survival_at(event_times, survival, event_ages[controls], strictly_before=False)
-        thresholds = ndtri(control_survival)
-        liabilities[controls] = -norm.pdf(thresholds) / control_survival
-    return liabilities
-
-
-def _kaplan_meier_survival(ages: np.ndarray, events: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Distinct event ages and the Kaplan-Meier survival just after each; a
-    person censored at an event age is still at risk there."""
-    event_ages = np.sort(ages[events == 1])
-    event_times = np.unique(event_ages)
-    at_risk = len(ages) - np.searchsorted(np.sort(ages), event_times, side="left")
-    diagnosed = np.searchsorted(event_ages, event_times, side="right") - np.searchsorted(
-        event_ages, event_times, side="left"
-    )
-    return event_times, np.cumprod(1.0 - diagnosed / at_risk)
-
-
-def _survival_at(
-    event_times: np.ndarray,
-    survival: np.ndarray,
-    ages: np.ndarray,
-    *,
-    strictly_before: bool,
-) -> np.ndarray:
-    """S(age) (events at the age included) or S(age-) (excluded)."""
-    steps = np.searchsorted(event_times, ages, side="left" if strictly_before else "right")
-    return np.concatenate([[1.0], survival])[steps]
+def _age_on(date: datetime.date | np.ndarray, year_of_birth: int) -> Any:
+    """Age in years at a date, or at each of an array's, from the mid-year birthday the queries take."""
+    days = np.asarray(date, dtype="datetime64[D]") - np.datetime64(datetime.date(year_of_birth, 7, 1))
+    return days.astype(np.int64) / 365.25
 
 
 def _normalize_name(value: str) -> str:
@@ -2606,10 +2385,37 @@ def _query_rows(
     sql: str,
     job_config: bigquery.QueryJobConfig,
 ) -> Iterator[dict[str, Any]]:
-    """Run the query and stream its rows as BigQuery pages them in, one dict at a time: a measurement query returns a
-    row per person-day, which a caller reads once (person_occasions) rather than holds."""
+    """Run the query and stream its rows, one dict at a time, as BigQuery pages them in."""
     query_job = client.query(sql, job_config=job_config)
     return (dict(row.items()) for row in query_job.result())
+
+
+def _write_prepared_phenotype(
+    output_path: str | Path,
+    definition: DiseaseDefinition | MeasurementDefinition,
+    sql: str,
+    query_parameters: Mapping[str, tuple[str, Any]],
+    header: tuple[str, ...],
+    rows: list[dict[str, Any]],
+    metadata: Mapping[str, Any],
+) -> AllOfUsPreparedPhenotype:
+    """The sample table and, beside it, its query and its metadata: the definition and the query's parameters as they
+    are, the CDR and ``metadata``."""
+    table = Path(output_path)
+    table.parent.mkdir(parents=True, exist_ok=True)
+    written = AllOfUsPreparedPhenotype(table, table.with_name(table.name + ".sql"), table.with_name(table.name + ".metadata.json"))
+    _write_tsv(table, header, rows)
+    written.sql_path.write_text(sql + "\n", encoding="utf-8")
+    record = {
+        "phenotype_fingerprint": phenotype_fingerprint(definition),
+        "definition": asdict(definition),
+        "query_parameters": {name: value for name, (_type, value) in query_parameters.items()},
+        "cdr_dataset": _require_env("WORKSPACE_CDR"),
+        **metadata,
+    }
+    # The one value of a definition JSON does not know is an enum's member.
+    written.metadata_path.write_text(json.dumps(record, indent=2, default=lambda member: member.value), encoding="utf-8")
+    return written
 
 
 def _write_tsv(path: Path, header: tuple[str, ...], rows: list[dict[str, Any]]) -> None:

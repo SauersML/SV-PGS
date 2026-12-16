@@ -23,7 +23,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
-from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
+from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.output_tables import (
@@ -77,7 +77,7 @@ class VariantEffects:
 
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
-    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draws a tile of rows
+    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
     at a time within ``working_bytes``."""
     rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
@@ -87,12 +87,7 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -
     for start in range(0, count, step):
         stop = min(start + step, count)
         tile, mean = slice(start, stop), coefficients[start:stop]
-        if isinstance(law, ProductMixtureDraws):
-            variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean, include_negative=True)
-        else:
-            draws = law.tile(start, stop)
-            variance[tile] = np.mean((draws - mean[:, None]) ** 2, axis=1)
-            positive[tile], negative[tile] = np.mean(draws > 0.0, axis=1), np.mean(draws < 0.0, axis=1)
+        variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
     return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
 
@@ -115,14 +110,12 @@ class PriorMoments:
     absolute_effect: F64Array
 
 
-def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
-    """The prior at each of ``scoring``'s records from its mean-field draw law, ``unit`` its units per standardized genotype. The
+def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments:
+    """The prior at each of ``scoring``'s records from its draw law, ``unit`` its units per standardized genotype. The
     law holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
     has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
-    given per unit. None for dense draws, which hold no prior."""
+    given per unit."""
     law = scoring.posterior_draws
-    if not isinstance(law, ProductMixtureDraws):
-        return None
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     density = np.asarray(law.log_density, dtype=np.float64)
     classes = np.asarray(law.class_index, dtype=np.int64)
@@ -263,10 +256,10 @@ def _prior_values(parts: _RecordParts, prior: PriorMoments, second: F64Array) ->
 
 
 def effect_summaries(
-    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, prior: PriorMoments | None, frequency: F64Array,
+    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, prior: PriorMoments, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file name,
-    from its records in store order; without a learned ``prior``, no prior rows and blank prior columns."""
+    from its records in store order."""
     parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
     def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
@@ -278,16 +271,16 @@ def effect_summaries(
             effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute), np.sqrt(second[member].mean()),
         )
 
-    lines: dict[str, Rows] = {table.name: [] for table in (EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT)}
-    by_length, per_allele = {EFFECTS_BY_CLASS: signs_and_sizes}, None
-    if prior is not None:
-        by_length[PRIOR_BY_LENGTH], of_class = _prior_values(parts, prior, effects.standardized_second_moment)
-        per_allele = prior.variance * effects.unit * effects.unit
-        lines[PRIOR_ENRICHMENT.name] = [PRIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()]
-    for name, level, member, hidden in parts.length_rows(bins):
-        for table, values in by_length.items():
-            lines[table.name].append(table.row(trait, arm, name, level, *_counted(member, hidden, values)))
-    return {**lines, **frequency_dependence(trait, arm, classes, lengths, frequency, second, per_allele)}
+    of_bin, of_class = _prior_values(parts, prior, effects.standardized_second_moment)
+    by_length = list(parts.length_rows(bins))
+    return {
+        **{
+            table.name: [table.row(trait, arm, name, level, *_counted(member, hidden, values)) for name, level, member, hidden in by_length]
+            for table, values in ((EFFECTS_BY_CLASS, signs_and_sizes), (PRIOR_BY_LENGTH, of_bin))
+        },
+        PRIOR_ENRICHMENT.name: [PRIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()],
+        **frequency_dependence(trait, arm, classes, lengths, frequency, second, prior.variance * effects.unit * effects.unit),
+    }
 
 
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -314,7 +307,7 @@ def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Arr
 
 
 def frequency_dependence(
-    trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array | None,
+    trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
     allele's, ``second`` and ``prior`` one allele's posterior second moment and prior variance. The rows are PRIOR_ENRICHMENT's
@@ -330,7 +323,7 @@ def frequency_dependence(
     level = np.searchsorted(FREQUENCY_EDGES[1:-1], np.minimum(frequency, 1.0 - frequency), side="left")
 
     def moments(member: BoolArray) -> Sequence[Any]:
-        return heterozygosity[member].mean(), "" if prior is None else prior[member].mean(), second[member].mean()
+        return heterozygosity[member].mean(), prior[member].mean(), second[member].mean()
 
     by_frequency: Rows = []
     readable = np.zeros(classes.shape[0], dtype=bool)
@@ -358,7 +351,7 @@ def frequency_dependence(
         counts, mixed, moment = sums(np.ones(classes.shape[0])), sums(heterozygosity), sums(second)
         whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
         deleted = frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
-        return np.nan if prior is None else float(frequency_alpha(mixed.sum(axis=0), sums(prior).sum(axis=0), counts.sum(axis=0))), whole, deleted
+        return float(frequency_alpha(mixed.sum(axis=0), sums(prior).sum(axis=0), counts.sum(axis=0))), whole, deleted
 
     snvs = next((member for name, member, hidden in rows if name == PRIOR_REFERENCE_CLASS and not hidden), None)
     _prior, snv_alpha, snv_deleted = (np.nan, np.nan, np.nan) if snvs is None else alphas(snvs & readable)
@@ -513,7 +506,6 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
     probabilities. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
     table, rows = records.table, effects.store_rows
     logistic = scoring.trait_type == TraitType.BINARY
-    analytic = isinstance(scoring.posterior_draws, ProductMixtureDraws)
     codes_per_unit = records.codes_per_unit[rows]
     return pd.DataFrame({
         "chromosome": np.asarray(table.chromosome)[rows].astype(np.int64),
@@ -527,9 +519,6 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
         "posterior_sd": effects.standard_deviation,
         "likelihood": "bernoulli" if logistic else "gaussian",
         "effect_scale": "log_odds" if logistic else "observed_status" if binary else "trait_units",
-        "sign_method": "analytic_represented_mixture" if analytic else "monte_carlo",
-        "sign_draw_count": 0 if analytic else scoring.draw_count,
-        "sign_probability_resolution": 0.0 if analytic else 1.0 / scoring.draw_count,
         "probability_positive": effects.probability_positive,
         "probability_negative": effects.probability_negative,
     })
@@ -560,16 +549,15 @@ def _effects_batch(
             compression={"method": "gzip", "compresslevel": 1},
         )
         classes, bins = records.classes[rows], records.bins[rows]
-        prior = prior_moments(scoring, effects.unit)
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, prior, frequency)
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, prior_moments(scoring, effects.unit), frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(
                 trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
                 locus_classes(classes, bins), effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
             )
-        write_json(folder / "summary.json", {"tables": tables, "prior": prior is not None})
+        write_json(folder / "summary.json", tables)
     return unit.place
 
 
@@ -632,22 +620,18 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any]:
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
         summaries[GENETIC_VARIANCE.name].extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
-    priors = 0
     for arm in ARMS:
         for trait, trait_name in reported:
             table_name = f"{trait_name}.{arm}.tsv.gz"
             saved = batch(arm, trait)
-            record = json.loads((saved / "summary.json").read_text(encoding="utf-8"))
-            for name, lines in record["tables"].items():
+            for name, lines in json.loads((saved / "summary.json").read_text(encoding="utf-8")).items():
                 summaries[name].extend(lines)
-            priors += bool(record["prior"])
             output = directory / table_name
             output.unlink(missing_ok=True)
             os.link(saved / table_name, output)
     return {
         **write_tables(directory, summaries),
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
-        "prior": f"the learned prior read from {priors} of {len(ARMS) * len(reported)} models' draw laws (the full-data fit's mean-field law holds it; a dense law has none)",
     }
 
 

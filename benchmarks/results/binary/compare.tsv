@@ -1,0 +1,27 @@
+first	second	measure	per
+binary 1541bc38	binary 0a85245a	auc	
+binary 1541bc38	binary 0a85245a	excess_log_loss	
+binary 1541bc38	binary 0a85245a	learned_variance	
+binary b5ba8d11	quantitative b5ba8d11	r2	
+binary b5ba8d11	quantitative b5ba8d11	auc	
+binary b5ba8d11	quantitative b5ba8d11	excess_log_loss	
+binary b5ba8d11	ridge	r2	
+binary b5ba8d11	ridge	auc	
+binary b22106ef	binary b5ba8d11	r2	
+binary b22106ef	binary b5ba8d11	auc	
+binary b22106ef	binary b5ba8d11	excess_log_loss	
+binary b22106ef	binary b5ba8d11	learned_variance	
+binary 62a031c8	binary c125e488	r2	
+binary 62a031c8	binary c125e488	auc	
+binary 62a031c8	binary c125e488	excess_log_loss	
+binary 62a031c8	binary c125e488	learned_variance	
+binary b22106ef	ridge	r2	
+binary b22106ef	ridge	auc	
+binary ecc5f118 Cooperlake	binary ecc5f118	r2	
+binary ecc5f118 Cooperlake	binary ecc5f118	learned_variance	
+binary ecc5f118 Sandybridge	binary ecc5f118	r2	
+binary ecc5f118 Sandybridge	binary ecc5f118	learned_variance	
+binary ecc5f118 Nehalem	binary ecc5f118	r2	
+binary ecc5f118 Nehalem	binary ecc5f118	learned_variance	
+binary ecc5f118 40 trials	binary ecc5f118	r2	
+binary ecc5f118 40 trials	binary ecc5f118	learned_variance	
