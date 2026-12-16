@@ -480,6 +480,7 @@ class Evidence:
         if self.name == "finite":
             points = self.points
             self.finite = points.blocks(lambda block: finite_response(self.problem.grams[block], points.noise, *(field[points.spans[block]] for field in (points.mean, points.variance, points.shift))))
+            self.indefinite = linear_response(points)[1]  # past a split the finite form has a value, but it is no estimate of the evidence
             return points.evidence + sum(part[0] for part in self.finite)
         parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
         correction, self.indefinite = linear_response(self.points, parts[self.name]) if self.name in parts else (0.0, 0)
