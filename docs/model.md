@@ -23,11 +23,11 @@ fixed point (`binary_likelihood`).
 
 ## Prior
 
-$$\beta_j\sim\int g_{c(j)}(t)\,N(0,u_je^t)\,dt,\qquad \log u_j=o_j+d_j'\theta,\qquad o_j=\log\big(\kappa_j^2\,\mathrm{Var}D_j\big).$$
+$$\beta_j\sim\int g_{c(j)}(t)\,N(0,u_je^t)\,dt,\qquad \log u_j=o_j+d_j'\theta,\qquad o_j=\log\mathrm{Var}D_j.$$
 
-- $o_j$ puts the prior on the effect per unit of the true genotype ($\kappa_j$: calibration slope, 1 for a calibrated dosage). Its
-  coefficient is exactly 1. Imputation reliability is already in $\mathrm{Var}D_j$; it enters again only through
-  $\log\mathrm{Var}G_j=\log(\kappa_j^2\mathrm{Var}D_j/r_j^2)$, an annotation (`imputation_reliability`).
+- $o_j$ puts the prior on the effect per unit of the true genotype, of which $D_j$ is taken as a calibrated mean
+  (`measurement_model`). Its coefficient is exactly 1. Imputation reliability is already in $\mathrm{Var}D_j$; it enters again
+  only through $\log\mathrm{Var}G_j=\log(\mathrm{Var}D_j/r_j^2)$, an annotation (`imputation_reliability`).
 - Each variant class $c$ has its own density, $\log g_c=\bar\eta+\delta_c$, held on a uniform lattice of spacing $h$ whose weights sum
   to 1. Penalty: $\tfrac12\lambda h^{-5}\lVert D^3\eta\rVert^2$, one $\lambda$ for $\bar\eta$ and one per $\delta_c$. As $\lambda\to\infty$ the
   density becomes log-normal. A deviation's location and width have a Gaussian pooling prior with a learned precision.
@@ -68,7 +68,13 @@ curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\r
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$
 
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
-$\lambda=0$ is not in the model (`scale_mixture_ep`).
+$\lambda=0$ is not in the model (`scale_mixture_ep`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
+scaled to $b'(B+S_\rho)b=1$, its line's exact integral over its Laplace term,
+
+$$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\tfrac12(x-x_\rho)'(B-A)(x-x_\rho)-\tfrac12x'S_\rho x,$$
+
+with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
+Mixed terms between directions are left out.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
 is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at

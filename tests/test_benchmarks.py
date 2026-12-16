@@ -388,3 +388,29 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
         assert contest.measures(cohort, result)["genetic_r2"] > 0.05
     assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])
+
+
+def test_a_result_file_is_put_in_place_whole(tmp_path):
+    def broken_off(path):
+        path.write_text("{")
+        raise RuntimeError
+
+    contest.put(tmp_path / "method.json", lambda path: path.write_text("{}"))
+    with pytest.raises(RuntimeError):
+        contest.put(tmp_path / "method.json", broken_off)
+    assert [(path.name, path.read_text()) for path in tmp_path.iterdir()] == [("method.json", "{}")]
+
+
+def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.25, ("c", "sparse_h0.05_s0", "gmrm"): None, ("c.no_svs", "sparse_h0.05_s0", "ldpred2"): 0.09}, seconds=7.0)
+    header, *lines = (line.split("\t") for line in contest.rows([tmp_path / "c", tmp_path / "c.no_svs"], tmp_path, list(contest.TOOLS), ["*"]).splitlines())
+    failed, ours, without = (dict(zip(header, line, strict=True)) for line in lines)
+    assert (failed["method"], failed["genetic_r2"], failed["note"]) == ("gmrm", "-", "failed: no")
+    assert (ours["scenario"], ours["heritability"], ours["seed"], ours["genetic_r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "0.25", "yes", "7", "-")
+    assert (without["variants"], without["tool"], without["genetic_r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+
+
+def test_the_versions_in_the_rows_are_those_the_installers_pin():
+    installed = "".join((compare_commits.REPOSITORY / "benchmarks" / name).read_text() for name in ("r_environment.sh", "rivals_environment.sh"))
+    assert set(contest.TOOLS) == {*methods.METHODS, *methods.rivals()}
+    assert all(tool.split()[-1] in installed for tool in contest.TOOLS.values() if tool not in ("SV-PGS", "this repository"))
