@@ -1391,8 +1391,8 @@ def compute_figure(grids):
     caption = (
         "Figure 6 | SV-PGS fits take hours and LDpred2-auto's minutes, and SVs add no time. Wall time of one fit on "
         "chromosome 22 per method and training size, pooled over every architecture: median and its distribution-free "
-        f"95% interval ({min(counts)}-{max(counts)} fits each, capped bars, most within the marks). MSI Slurm jobs, one "
-        "fit per job. SV-PGS fits every variant by empirical Bayes (circles and solid line with SVs, squares and dashed "
+        f"95% interval ({min(counts)}-{max(counts)} fits each, capped bars, most within the marks). "
+        "Jobs on a computing cluster, one fit per job. SV-PGS fits every variant by empirical Bayes (circles and solid line with SVs, squares and dashed "
         "line without), LDpred2-auto HapMap3-density SNVs. The results do not record each job's hardware, so the gap "
         "compares the methods as they were run, not on equal resources."
     )

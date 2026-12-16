@@ -23,19 +23,10 @@ if TYPE_CHECKING:
     from google.cloud import bigquery
 
 MIN_DISEASE_OCCURRENCES = 2
-# Symmetric EHR-depth floor: cases and controls alike need at least
-# MIN_DISEASE_OCCURRENCES distinct condition dates of any kind, the record a
-# diagnosis takes, so no one is a control only for having no record. (A floor
-# of five condition dates on or before the first observation-period
-# start plus a year selects on pre-outcome EHR use only, but it kept about one
-# All of Us EHR participant in seven; this one keeps more than half.) The
-# pre-landmark depth, a covariate of every disease fit, counts the distinct
-# condition dates on or before the first observation-period start plus
-# EHR_DEPTH_LANDMARK_DAYS that a control can have: a date with a diagnosis
-# code, a control-exclusion code or a case procedure is left out whatever else
-# was coded on it, so a case diagnosed, worked up or treated in its first EHR
-# year does not get a larger value for it (the query's condition_summaries says
-# why drug and lab dates stay).
+# Cases and controls alike need this many distinct condition dates of any kind, so no one is a control only for having no
+# record. The pre-landmark depth, a covariate of every disease fit, counts the condition dates up to EHR_DEPTH_LANDMARK_DAYS
+# after the first observation-period start that a control can have, so no date with a diagnosis, control-exclusion or
+# procedure code of the disease: a case of the first year does not get a larger value for it.
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
 # Every phenotype adjusts for biological sex (All of Us
@@ -231,20 +222,11 @@ def _screen_disease(name: str, *snomed_codes: str, label: str | None = None, sex
     return DiseaseDefinition(name, (), f"{label} from EHR diagnoses (screen definition).", snomed_codes, required_sex=sex)
 
 
-# The disease panel, 15 diseases. Ten are design-traits' mixed_panel_v1 (over 9
-# organ systems, chosen by power and phenotype quality, never by SV biology).
-# Five come from the study abstract, which applies the model to 15 diseases with
-# hypertension first: hypertension, and four standard high-power PGS targets
-# from the eMERGE / All of Us set of ten clinical polygenic scores (Lennon et
-# al. 2024, Nat Med 30:480), coronary heart disease, asthma,
-# hypercholesterolemia and breast cancer. SNOMED and ATC codes were checked
-# against the SNOMED CT International release (2025-02-01; the five added
-# diseases' codes, on the HL7 terminology server tx.fhir.org, which also
-# carries the US Extension's 1000119-namespace codes) and the WHO ATC index;
-# OMOP concept ids are resolved at query time through `concept` and
-# `concept_ancestor`. Alzheimer's disease follows the panel and is not one of
-# it: it is the outcome of the APOE locus's regional score (a run config's
-# fit_region), whose codes were checked the same way.
+# The disease panel, 15 diseases: ten over 9 organ systems, chosen by power and phenotype quality, never by SV biology, and
+# five of the study's abstract, hypertension and four of the ten clinical scores of Lennon et al. 2024 (Nat Med 30:480).
+# SNOMED and ATC codes were checked against the SNOMED CT International release of 2025-02-01, the HL7 terminology server
+# tx.fhir.org (the five; it carries the US Extension's 1000119-namespace codes) and the WHO ATC index. Alzheimer's disease,
+# after the panel, is no part of it but the outcome of the APOE locus's regional score.
 DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
     DiseaseDefinition(
         canonical_name="hypertension",
@@ -620,35 +602,12 @@ DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
 # Quantitative traits from the OMOP `measurement` table
 # ---------------------------------------------------------------------------
 #
-# One row of `measurement` is one reported value. A trait is built from them
-# in two stages:
-#
-# 1. BigQuery (build_all_of_us_measurement_sql), per row: keep rows whose
-#    standard or source concept is one of the analyte's LOINC concepts or All
-#    of Us physical-measurement (PPI) concepts; convert the row's unit, named
-#    as All of Us names it, to the canonical unit; drop censored results
-#    ("<5"), unrecognized units, nonpositive values, self-reported values,
-#    values taken below the trait's minimum age, values within 30 days of an
-#    inpatient or emergency stay, values inside a pregnancy window and values
-#    inside the trait's clinical exclusion windows; flag values taken on or
-#    after the person's first exposure to the trait's medication class. Rows
-#    are then collapsed to one occasion per person-day (same-day repeats are
-#    one occasion, as for disease codes), averaged on the linear scale of the
-#    canonical unit.
-# 2. Python (build_all_of_us_measurement_targets), per person: apply the
-#    trait's value formula (eGFR from the day's creatinine, at the person's
-#    sex at birth, so a person without one is dropped); keep the untreated
-#    occasions when there are any, otherwise the treated ones by the
-#    trait's TreatmentRule; then the target is E[T_i | occasions] under the
-#    per-occasion measurement model of phenotype_measurement (a learned
-#    Box-Cox transform, a random person level T_i and a learned continuous
-#    noise density, which downweights gross errors instead of a hand-set
-#    plausible range).
-#
-# The catalogue is the panel's 11 quantitative traits (design-traits
-# mixed_panel_v1). Codes and units were read off the public All of Us Data
-# Browser (CDR 2025Q4R5). No participant counts are reproduced here (user rule,
-# 2026-09-19: no AoU-related data outside the permitted environment).
+# BigQuery (build_all_of_us_measurement_sql) keeps the rows of an analyte's LOINC or All of Us physical-measurement concepts,
+# converts their units, drops what the trait excludes, flags values on or after the first exposure to the trait's medication
+# class, and averages each person-day into one occasion. Python (build_all_of_us_measurement_targets) applies the trait's
+# value formula, keeps the untreated occasions or, with none, the treated ones by its TreatmentRule, and takes as target
+# E[T_i | occasions] under phenotype_measurement's model. Codes and units were read off the public All of Us Data Browser
+# (CDR 2025Q4R5).
 
 ADULT_AGE_YEARS = 18
 # Values from an inpatient or emergency stay, or up to 30 days either side of

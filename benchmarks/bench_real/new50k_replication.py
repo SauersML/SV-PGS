@@ -15,7 +15,6 @@ import re
 import numpy as np
 
 OPS = Path('/home/jupyter/workspace/svpgs_ops/svpgs')
-WORK = Path('/home/jupyter/x50k/codex50k')
 
 
 def base_name(name):
@@ -26,27 +25,28 @@ def base_name(name):
     return None
 
 
-def remap(value):
+def remap(value, work):
     prefixes = {
         '/mnt/disks/ops': str(OPS.parent),
         '/mnt/disks/cdr': '/home/jupyter/workspace/vwb-aou-datasets-controlled/v9',
-        '/mnt/disks/imputed': str(WORK / 'mount_imputed'),
-        '/mnt/disks/panel': str(WORK / 'mount_panel'),
+        '/mnt/disks/imputed': str(work / 'mount_imputed'),
+        '/mnt/disks/panel': str(work / 'mount_panel'),
     }
     if isinstance(value, str):
         for before, after in prefixes.items():
             if value == before or value.startswith(before + '/'):
                 return after + value[len(before):]
     if isinstance(value, dict):
-        return {key: remap(item) for key, item in value.items()}
+        return {key: remap(item, work) for key, item in value.items()}
     if isinstance(value, list):
-        return [remap(item) for item in value]
+        return [remap(item, work) for item in value]
     return value
 
 
-def load_run(name):
+def load_run(name, work):
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.workspace_pipeline import WorkspaceConfig, _Run, workspace_bindings
+    from all_of_us.config import WorkspaceConfig, workspace_bindings
+    from all_of_us.run import Run as _Run
     root = OPS / name
     raw = json.loads((root / 'run_config.json').read_text())
     names, queue = [], [name]
@@ -62,7 +62,7 @@ def load_run(name):
         source = config.get('accept_steps_from')
         if source:
             queue.append(source.rstrip('/').split('/')[-2])
-    view = WORK / 'views' / name
+    view = work / 'views' / name
     view.mkdir(parents=True, exist_ok=True)
     # Relative store references (including .bases) retain their original tree.
     for current in names:
@@ -74,11 +74,11 @@ def load_run(name):
             if destination.exists() or destination.is_symlink():
                 continue
             destination.symlink_to(step)
-    config = remap(raw)
+    config = remap(raw, work)
     config['run_directory'] = str(view)
     config.pop('accept_steps_from', None)
-    config['marker_directory'] = str(WORK / 'markers' / name)
-    path = WORK / 'views' / (name + '.json')
+    config['marker_directory'] = str(work / 'markers' / name)
+    path = work / 'views' / (name + '.json')
     path.write_text(json.dumps(config))
     return _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
 
@@ -88,7 +88,9 @@ def saved_fast_pair(name, trait, run):
     from benchmarks.bench_real import aou_fastpgs as fast
     from benchmarks.bench_real.extra_test_people import fast_method_weights
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.workspace_pipeline import _fit_cohort, _final_store, _final_measurement_model, fit_filtered
+    from all_of_us.direct_sv import final_measurement_model as _final_measurement_model, final_store as _final_store
+    from all_of_us.fit import fit_filtered
+    from all_of_us.people import read_cohort as _fit_cohort
 
     config = run.config
     cohort = _fit_cohort(run)
@@ -177,7 +179,7 @@ def original_info(path, chromosome, keys):
 def original_drift(run, table):
     from concurrent.futures import ThreadPoolExecutor
     from benchmarks.bench_real import extra_test_people as extra
-    from sv_pgs.workspace_pipeline import strata_complexity_legend
+    from all_of_us.sites import strata_complexity_legend
     chromosomes, starts, digest = extra.store_layout(run)
     legend = strata_complexity_legend(run.config.popped.strata_directory, chromosomes)
     positions = np.searchsorted(starts, table.rows, side='right') - 1
@@ -205,10 +207,14 @@ def main():
     from benchmarks.bench_real.sv_gain_meta import shown
     from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.workspace_pipeline import _read_cohort, _final_store, structural_records
+    from all_of_us.direct_sv import final_store as _final_store
+    from all_of_us.fit import structural_records
+    from all_of_us.people import read_cohort as _read_cohort
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--map', required=True, type=Path)
+    parser.add_argument('--work', required=True, type=Path, help='Folder with the mounts mount_imputed and mount_panel; the results go there.')
+    parser.add_argument('--callset', required=True, help='Path pattern over {batch} and {chromosome}.')
     parser.add_argument('--workers', type=int, default=8)
     args = parser.parse_args()
     mapping = require_map(args.map)  # Must precede every model/outcome operation.
@@ -218,15 +224,15 @@ def main():
                                                   capture_output=True, text=True, check=True).stdout.strip()
     os.environ['GCS_REQUESTER_PAYS_PROJECT'] = os.environ['GOOGLE_PROJECT']
     extra.OPS = str(OPS)
-    extra.load_run = load_run
-    out = WORK / 'replication'
+    extra.load_run = lambda name: load_run(name, args.work)
+    out = args.work / 'replication'
     out.mkdir(exist_ok=True)
     excluded = frozenset((Path.home() / 'xw/longread_ids.txt').read_text().split())
     specifications = [('chronic_kidney_disease', 'aou-m1p-k'),
                       ('hypothyroidism', 'aou-x3-o1'), ('psoriasis', 'aou-scr-d1')]
-    runs, models, entries, layouts, provenance = {}, [], [], [], {}
+    runs, models, entries, layouts, provenance = {}, [], [], [], {'callset': args.callset}
     for trait, name in specifications:
-        run = load_run(name)
+        run = extra.load_run(name)
         runs[trait] = run
         if trait == 'hypothyroidism':
             pair = [extra.model_weights(extra.model_folder(name, arm, trait)) for arm in ('snv_indel', 'with_sv')]
@@ -247,10 +253,8 @@ def main():
     run = runs['chronic_kidney_disease']
     with DosageStore.open(_final_store(run)) as store:
         structural = structural_records(store.variant_table)[table.rows]
-    pattern = ('gs://long-reads-phase-2-imputation-staging-wb-rapid-tomato-9816/'
-               '50k-tsps-finalized-vcfs/finalized-vcfs/teaspoons_50001_batch_{batch}.{chromosome}.vcf.gz')
     batches = [str(i) for i in range(5)]
-    samples, scores, found, metadata = extra.score_callset(pattern, batches, run, table, args.workers, collect_info=True)
+    samples, scores, found, metadata = extra.score_callset(args.callset, batches, run, table, args.workers, collect_info=True)
     extra.report_found('fixed score records', table, found, [trait + '/' + arm for trait, arm in entries])
     original = original_drift(run, table)
     widths = np.array([len(samples[batch]) for batch in batches])

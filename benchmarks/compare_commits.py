@@ -28,13 +28,14 @@ import tomllib
 from pathlib import Path
 
 import numpy as np
-from scipy.stats import norm, rankdata
+from scipy.stats import norm
 
+from benchmarks import profile_log
 from benchmarks.simulate import SIZES
+from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
 
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"
-TIMING = re.compile(r"timing: (\S+) ([0-9.]+) s")
 ROUTE = re.compile(r"a pass costs .*: (.*) route")
 REFIT = re.compile(r"fitted again (?:alone )?on the sample route")
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -153,15 +154,14 @@ class Commit:
         names and how many band fits were fitted again on the samples."""
         result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *arguments], work / f"{step}.log", self.tree, self.environment, limit)
         phases: dict[str, float] = {}
-        for phase, value in TIMING.findall(text):
-            phases[phase] = phases.get(phase, 0.0) + float(value)
+        for phase in profile_log.parse(text.splitlines()).phases:
+            phases[phase.name] = phases.get(phase.name, 0.0) + phase.seconds
         return {**result, "phases": phases, "routes": ["band" if "band" in route else "samples" for route in ROUTE.findall(text)], "refits": len(REFIT.findall(text))}
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
     """``values`` less their least-squares fit on the intercept and the covariates."""
-    design = np.column_stack([np.ones(values.size), covariates])
-    return values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
+    return residualized(values, np.column_stack([np.ones(values.size), covariates]))
 
 
 def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
@@ -170,28 +170,27 @@ def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
     return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
 
 
-def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
-    """The maximum likelihood intercept and slope of a binary outcome on ``predictor``; nan where there is none, as for a
-    constant predictor or one that separates the outcomes."""
-    design, coefficients = np.column_stack([np.ones(outcome.size), predictor]), np.zeros(2)
-    with np.errstate(over="ignore", invalid="ignore"):
-        for _ in range(50):
-            mean = 1 / (1 + np.exp(-design @ coefficients))
-            try:
-                step = np.linalg.solve((design * (mean * (1 - mean))[:, None]).T @ design, design.T @ (outcome - mean))
-            except np.linalg.LinAlgError:
-                break
-            coefficients += step
-            if np.abs(step).max() < 1e-10:
-                return float(coefficients[0]), float(coefficients[1])
-    return float("nan"), float("nan")
+def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
+    """The logistic intercept and slope of a binary outcome on ``predictor``; nan where there are none, as for a predictor
+    that separates the outcomes, so that one such fit does not end the comparison."""
+    try:
+        intercept, slope = logistic_recalibration_coefficients(predictor, outcome)
+    except ValueError:
+        return float("nan"), float("nan")
+    return float(intercept), float(slope)
 
 
-def trait_of(cohort: Path, trait: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The test people's outcome, genetic value and covariates."""
+def kind_of(outcome: np.ndarray) -> str:
+    """A trait of zeros and ones is binary."""
+    return "binary" if np.isin(outcome, (0, 1)).all() else "quantitative"
+
+
+def trait_of(cohort: Path, trait: str) -> tuple[str, np.ndarray, np.ndarray | None, np.ndarray]:
+    """The trait's kind, and the test people's outcome, genetic value and covariates. A cohort of many traits has a
+    genetic value ``genetic_<trait>`` for each. A measured trait has none that is known."""
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
-    test = ~people["training"]
-    return traits[trait][test], traits["genetic"][test], people["covariates"][test]
+    test, known = ~people["training"], next((name for name in (f"genetic_{trait}", "genetic") if name in traits), None)
+    return kind_of(traits[trait]), traits[trait][test], None if known is None else traits[known][test], people["covariates"][test]
 
 
 def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | None:
@@ -204,33 +203,33 @@ def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray |
     return None
 
 
-def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
-    """An r2 is negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
+def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
+    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. An r2 is
+    negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
     result = {}
     residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
     constant = not predicted.any()
     if trait == "binary":
-        cases = outcome == 1
-        ranks = rankdata(score)
-        result["auc"] = float((ranks[cases].mean() - (cases.sum() + 1) / 2) / (~cases).sum())
+        result["auc"] = auc_components(outcome, predicted).auc
     else:
         along = residual @ predicted
         result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
-    correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
-    result["genetic_r2"] = float(correlation * abs(correlation))
+    if genetic is not None:
+        correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
+        result["genetic_r2"] = float(correlation * abs(correlation))
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result
 
 
 def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
-    (outcome, genetic, covariates), score = trait_of(cohort, trait), scores["genetic_mean"]
-    result = accuracy(trait, outcome, genetic, covariates, score, log_densities(trait, outcome, scores))
-    if trait == "binary" and "predictive_mean" in scores:
+    (kind, outcome, genetic, covariates), score = trait_of(cohort, trait), scores["genetic_mean"]
+    result = accuracy(kind, outcome, genetic, covariates, score, log_densities(kind, outcome, scores))
+    if kind == "binary" and "predictive_mean" in scores:
         mean = scores["predictive_mean"]
-        result["calibration_intercept"], result["calibration_slope"] = logistic(outcome, np.log(mean) - np.log1p(-mean))
+        result["calibration_intercept"], result["calibration_slope"] = recalibration(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
-    elif trait == "quantitative":
+    elif kind == "quantitative":
         predicted = score_beyond(covariates, score)
         if predicted.any():
             result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
@@ -242,12 +241,12 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
 
 def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
     """How far apart two fits' scores are, and their accuracy differences with bootstrap standard errors."""
-    outcome, genetic, covariates = trait_of(cohort, trait)
+    kind, outcome, genetic, covariates = trait_of(cohort, trait)
     change, scale = new["genetic_mean"] - old["genetic_mean"], old["genetic_mean"].std()
-    densities = [log_densities(trait, outcome, scores) for scores in (new, old)]
+    densities = [log_densities(kind, outcome, scores) for scores in (new, old)]
 
     def gains(rows: np.ndarray) -> dict[str, float]:
-        first, second = (accuracy(trait, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
+        first, second = (accuracy(kind, outcome[rows], None if genetic is None else genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
                          for scores, density in zip((new, old), densities))
         return {name: first[name] - second[name] for name in first if name in second}
 
@@ -263,9 +262,10 @@ def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
 
 
 def read_scores(file: Path, people: int) -> dict[str, np.ndarray]:
-    """One trait's scores of the test people. Anything but one finite number for each of them is an error."""
+    """One trait's scores of the test people. Anything but one finite number for each of them is an error, except the variances of
+    a fit that did not converge: they are NaN for everyone and left out, so its table has no density and no coverage."""
     with np.load(file) as arrays:
-        scores = {name: values for name, values in arrays.items() if values.ndim == 2}
+        scores = {name: values for name, values in arrays.items() if values.ndim == 2 and not (name.endswith("_variance") and values.size and np.isnan(values).all())}
     if "genetic_mean" not in scores:
         raise ValueError(f"{file.name} has no genetic_mean")
     for name, values in scores.items():

@@ -45,7 +45,7 @@ def _whole_genome_run() -> list[str]:
     for at in range(1025, 10000, 300):
         if not 4445 < at <= 5345:
             lines.append(_line(at, "stage 0: block done", 20480 if 1745 < at < 4445 else 1000))
-    lines.append((3000, f"{_clock(3000)},123 sv_pgs.workspace_pipeline INFO step stage0 running"))
+    lines.append((3000, f"{_clock(3000)},123 all_of_us.pipeline INFO step stage0 running"))
     for at in range(4565, 5346, 120):
         lines.append(_line(at, "quiet 120 s; main thread at gram_space.py:700 build_band_store < stage2_wiring.py:600 _band < fit_model.py:10 fit < cli.py:5 main < runpy.py:1 run"))
     for at in range(10120, 10801, 120):
@@ -143,12 +143,14 @@ def test_the_report_has_no_clock_time_and_no_extra_outside_its_list() -> None:
     assert "48123" not in report and "samples" not in report
 
 
-def test_a_log_from_before_the_timing_lines_still_times_its_solves(capsys, tmp_path: Path) -> None:
-    log = tmp_path / "progress-task0.log"
-    log.write_text("".join(
-        _line(at, f"mean-field solve: model 0 converged after {sweeps} sweeps in {seconds:.1f} s, 30 passes")[1] + "\n"
-        for at, sweeps, seconds in ((600, 12, 600.0), (700, 3, 90.0))
-    ))
-    assert profile_log.main([str(log)]) == 0
-    solves = _row(capsys.readouterr().out, "mean_field_solve")
-    assert solves[1:3] == ["2", "690.0"] and "per_sweep=40" in solves
+def test_the_command_prints_a_log_file_s_report(capsys, tmp_path: Path) -> None:
+    lines = [line.rstrip("\n") for line in _whole_genome_run()]
+    (tmp_path / "progress-task0.log").write_text("\n".join(lines) + "\n")
+    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
+    assert profile_log.report(profile_log.parse(lines)) == capsys.readouterr().out.rstrip("\n")
+
+
+def test_a_log_without_timing_lines_is_named_as_one(capsys, tmp_path: Path) -> None:
+    (tmp_path / "progress-task0.log").write_text(_line(600, "mean-field solve: model 0 converged after 12 sweeps in 600.0 s, 30 passes")[1] + "\n")
+    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
+    assert capsys.readouterr().out.startswith("This log has no timing lines")

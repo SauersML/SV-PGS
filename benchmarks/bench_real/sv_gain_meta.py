@@ -1,73 +1,15 @@
-"""Whether adding SVs to an SV-PGS fit raises held-out accuracy when every trait's test is combined, how large the gain
-can be (its upper 95% bound), and whether the combination is calibrated.
+"""Whether SVs raise the held-out accuracy of SV-PGS over all traits together, and by how much at most.
 
-Each trait's test compares two separately fitted models of one pairing run, fitted by identical code on the same
-training people: the with_sv arm (every record) against the snv_indel arm (records under 50 bp), scored on the same
-held-out people. Accuracy is partial r^2 given the trait's covariates (``held_out_comparison.weighted_partial_r2``,
-the report's ``_partial_r2`` at unit weights). Only matched pairing runs are valid inputs. A run whose two arms were
-fitted by different code compares the code as well as the SVs. Deleting the SV terms from one joint fit is no test
-either: the SNVs that tag those SVs would have carried their effect in a refit.
+SV_GAIN_PRESPEC.txt is the plan: which pairing runs count, the primary test, its calibration, the secondary results, and
+why each was chosen. A trait's test compares two models fitted apart by the same code on the same training people,
+``with_sv`` on every record and ``snv_indel`` on those under 50 bp, by their partial r^2 in the same held-out people. All
+traits share one family bootstrap (``analyse``), so the people they have in common count in their gains' correlation.
 
-Secondary and descriptive only, ``--contrast ablation``: one with_sv model's held-out score against the same score
-with its SV terms zeroed (``_Scores.held_out_structural`` subtracted), on the same people. This is no measure of SV
-gain, for the reason above. It says how much the joint fit's own SV terms carry, given the SNV weights fitted beside
-them. Its relative gain is against the model's own short-variant part, and its output is labelled ABLATION_LABEL.
+    python -m benchmarks.bench_real.sv_gain_meta RUN [RUN ...] [--exclude IDS] [--permutations N] [--resamples N]
 
-Uncertainty is a family bootstrap (``held_out_comparison.cluster_bootstrap_counts``) drawn once over the union of
-every trait's held-out people. People are matched across runs by research id, and two people share a cluster where
-any run puts them in one family (``union_clusters``). Every trait's gain is read from the same resamples, so the
-correlation R of the traits' gains (shared people, correlated outcomes) is read from them too.
-
-The analysis was fixed on 2026-10-22, before any combined value was computed. The unit is one
-test per trait on all its held-out people. It was amended at 17:40 PDT that day (benchmarks/bench_real/SV_GAIN_PRESPEC.txt),
-when only aou-wl15 (LDL) had been scored, to the primary below. It weights LDL, the one result seen, the most.
-- Primary (amended): the common relative gain g, the gains regressed on the arms' mean partial r^2 through the origin
-  with weights 1 / var(gain): g = sum(a gain) / sum(a r^2), a = r^2 / var(gain) (``common_relative``). g is a
-  fraction of the arms' mean partial r^2, not of the snv_indel arm's. Where every trait gains the same fraction of its
-  accuracy, this is the most precise estimate of that fraction among weightings that ignore the traits' correlation
-  (correlated traits would need GLS weights), and it needs no per-trait ratio, whose denominator can resample near 0.
-  Its standard error comes from the joint resamples with the weights a fixed. Tests (amendment 5): one-sided, g > 0,
-  at 0.05, both reported. The weak-null test of g = 0 is the family-clustered bootstrap z = g / SE, with g's one-sided
-  95% lower and upper bounds. The sharp-null test is the family arm-swap permutation p (Calibration, below). A gain is
-  claimed only if both p are below 0.05. A run's traits each enter once: several matched pairing runs of one trait are
-  averaged per arm first, with their family memberships joined (``merge_pairs``), and people in an excluded list (the
-  long-read panel) are dropped before anything is computed (``main``). A report without that list is printed only
-  with --preliminary, and every one of its lines is then marked PRELIMINARY.
-- Original primary, now secondary: the two-sided Stouffer combination of the per-trait z = gain / bootstrap SE,
-  equal weights, Z = sum(z) / sqrt(1'R1).
-- Secondary:
-  - the Cauchy combination (ACAT; Liu and Xie 2020) of the per-trait two-sided p, calibrated under arbitrary
-    dependence at small levels and powerful when one trait carries the signal;
-  - an omnibus Cauchy combination of the Stouffer and ACAT p;
-  - one-sided p for a gain (above 0);
-  - the random-effects pooled relative gain (gain / the snv_indel arm's partial r^2) by REML with the Hartung-Knapp-
-    Sidik-Jonkman interval on k - 1 degrees of freedom, a sensitivity analysis that treats the traits as independent
-    although they share people;
-  - the gain pooled by generalized least squares under the joint-resample covariance
-    (``held_out_comparison.meta_analysis``), absolute and relative, over all held-out people and within the EUR, AFR
-    and AMR groups, each with its own estimate, SE, 95% interval and one-sided p (gain > 0). The Stouffer Z and its
-    permutation p test a different statistic and are never given as the p of a pooled gain.
-- Every trait and every pooled gain also gets its one-sided upper 95% bound ("SVs add at most"): the estimate plus
-  1.645 standard errors (HKSJ: the t quantile on k - 1 degrees of freedom), absolute and relative to the snv_indel
-  arm's partial r^2.
-
-Calibration: a family arm-swap null. In each replicate one fair coin per union family decides whether every member of
-that family has the two arms' scores exchanged. Every trait reads the same coins, so the traits keep their dependence.
-Where the two arms' scores are exchangeable within families, the swapped data have the observed data's distribution,
-so the replicates give that null of every statistic. It is a sharp null, stronger than g = 0: two scores can be
-equally accurate and still differ in distribution (their covariate loadings or error distributions), and g = 0 allows
-traits whose gains have opposite signs. Each replicate repeats the analysis (PERMUTATION_RESAMPLES bootstrap resamples
-per trait), and the observed statistics the replicates are ranked against are computed from the same resamples, as
-many as each replicate uses. That yields:
-- the null mean and SD of every z, of Z and of the primary's z (near 0 and 1 when the bootstrap SE is right);
-- the share of replicates below 0.05 for each p;
-- the permutation p of the observed statistics.
-
-Inputs: the per-person arrays of ``PairedTrait`` (``analyse``). ``main`` reads them inside the All of Us workspace from
-each named pairing run's cohort and score steps; only aggregates are printed, and every count of people as ``shown``
-writes it.
-
-    python sv_gain_meta.py RUN [RUN ...] [--exclude IDS] [--permutations N] [--resamples N]
+``main`` reads the runs inside the All of Us workspace and prints aggregates only. ``--contrast ablation`` compares one
+model's score with the same score less its SV terms. That is no SV gain: the SNVs that tag those SVs would have carried
+their effect in a refit.
 """
 
 from __future__ import annotations
@@ -220,14 +162,11 @@ def reml_hksj(estimates: np.ndarray, variances: np.ndarray) -> dict[str, float]:
 
 
 def common_relative(estimates: np.ndarray, bases: np.ndarray, draws: np.ndarray, base_draws: np.ndarray) -> dict[str, object]:
-    """The primary (module docstring): the common relative gain g = sum(a gain) / sum(a r^2), a = r^2 / var(gain), its
-    standard error over the joint resamples (resamples x traits) with a fixed, z, one- and two-sided p, 95% interval,
-    one-sided lower and upper 95% bounds, and each trait's share of g: a r^2 / sum(a r^2), the weight its own relative
-    gain gain / r^2 takes in g = sum(share gain / r^2). g is a fraction of r^2, the two arms' mean partial r^2
-    (``bases``, the snv_indel arm's, plus half the gain): it is the same with the arms exchanged, so where they are
-    equally accurate it carries no information on the gain's sign. The snv_indel arm's own r^2 would: it is high
-    exactly where the gain is low, which weights the traits that lost and biases g down. A trait whose gain has no
-    variance (both arms the same score) gets no weight."""
+    """The plan's primary: the common relative gain g = sum(a gain) / sum(a r^2), a = r^2 / var(gain), its standard error
+    over the joint resamples (resamples x traits) with a fixed, and each trait's share of it, a r^2 / sum(a r^2). r^2 is
+    the two arms' mean (``bases``, the snv_indel arm's, plus half the gain). The snv_indel arm's own is high exactly
+    where the gain is low, which would bias g down. A trait whose gain has no variance (both arms the same score) gets no
+    weight."""
     levels, level_draws = bases + estimates / 2.0, base_draws + draws / 2.0
     variances = np.nanvar(draws, axis=0, ddof=1)
     varies = (np.nanmax(draws, axis=0) > np.nanmin(draws, axis=0)) & (variances > 0.0)
@@ -307,7 +246,7 @@ def evaluated(traits: Sequence[PairedTrait], clusters: np.ndarray, weights: np.n
 
 def analyse(traits: Sequence[PairedTrait], clusters: np.ndarray, ancestry: np.ndarray, seed: int, resamples: int = RESAMPLES,
             permutations: int = PERMUTATIONS, permutation_resamples: int = PERMUTATION_RESAMPLES) -> dict[str, object]:
-    """Every pre-specified statistic over ``traits`` (module docstring): ``clusters`` and ``ancestry`` per union person."""
+    """Every statistic of the plan over ``traits``, with ``clusters`` and ``ancestry`` per union person."""
     generator = np.random.default_rng(seed)
     counts = cluster_bootstrap_counts(np.zeros(int(clusters.max()) + 1, dtype=np.int64), resamples, generator)
     weights = counts[:, clusters]
@@ -366,8 +305,9 @@ def analyse(traits: Sequence[PairedTrait], clusters: np.ndarray, ancestry: np.nd
 
 def calibrate(traits: Sequence[PairedTrait], clusters: np.ndarray, weights: np.ndarray, generator: np.random.Generator,
               permutations: int) -> dict[str, object]:
-    """The analysis repeated on family arm swaps (module docstring), each permutation p ranking the observed statistic
-    computed on the same resamples (``weights``) as every swapped one (``reference``)."""
+    """The analysis repeated with the arms exchanged in the families whose coin says so: the null in which the two scores
+    are exchangeable within a family, which is stronger than g = 0. Every trait reads the same coins. Each permutation p
+    ranks the observed statistic from the same resamples (``weights``) as every swapped one (``reference``)."""
     observed = evaluated(traits, clusters, weights)
     z_null, total_null, trait_p_null, common_null = [], [], [], []
     p_null: dict[str, list[float]] = {"p_stouffer": [], "p_acat": [], "p_omnibus": [], "p_stouffer_one_sided": [], "p_common_one_sided": []}
@@ -479,15 +419,13 @@ OPS = "/home/jupyter/workspace/svpgs_ops/svpgs"
 
 
 NULL_VARIANCE = 1e-12
-"""A pair counts only if each arm's genetic score varies over the trait's held-out people by more than this (in the
-trait's units squared; SV_GAIN_PRESPEC.txt, validity). An EB fit that collapsed to the null scores everyone alike: round
-m3's warm-started asthma and CKD pairs had total genetic variances of 1.6e-35 and 1.4e-28. Standardizing such a score
-turns its rounding error into a full-size score, so its "gain" is noise, and it is no null result either."""
+"""A pair counts only if each arm's score varies by more than this over the held-out people (trait units squared). A fit
+that collapsed to the null scores everyone alike, and standardizing would turn its rounding error into a score."""
 
 
 def partners_of(name: str) -> list[str]:
-    """The run that fitted the other arm of a pairing run named ...1 or ...2 (round x3's and m3's layout): the same name
-    ending in the other digit, where that run exists; none otherwise."""
+    """The run that fitted the other arm of a pairing run named ...1 or ...2: the same name ending in the other digit,
+    where that run exists; none otherwise."""
     if name[-1:] not in ("1", "2"):
         return []
     other = name[:-1] + ("2" if name[-1] == "1" else "1")
@@ -495,17 +433,15 @@ def partners_of(name: str) -> list[str]:
 
 
 def validity(name: str, partners: Sequence[str], cohort_trait: str, variances: dict[str, float], summary: dict[str, object]) -> tuple[list[str], list[str]]:
-    """Why a pairing run is not a valid test of SV gain (SV_GAIN_PRESPEC.txt, validity), and its uncertified arms:
-    - an arm whose fit is unscorable (the score step's quarantined) or null (held-out score variance at most NULL_VARIANCE,
-      or a NULL_COLLAPSE.json a round's follower wrote in the run or its partner);
-    - a run that fitted an arm (``partners``) under another fit step key, which holds the fit's code and inputs, or
-      another seed.
-    An uncertified arm (the score step's uncertified) is counted and flagged."""
+    """Why a pairing run is no valid test of SV gain (SV_GAIN_PRESPEC.txt, validity), and its uncertified arms, which are
+    counted and flagged. Not valid are an arm that the score step quarantined or whose fit is null (NULL_VARIANCE, or a
+    NULL_COLLAPSE.json that a round's follower wrote in the run or its partner), and a run that fitted an arm
+    (``partners``) under another fit step key or another seed."""
     reasons = [f"its {cohort_trait} fit cannot be scored ({'; '.join(summary['quarantined'][cohort_trait])})"] if cohort_trait in summary.get("quarantined", {}) else []
     reasons += [f"its {arm} fit is null (held-out genetic score variance {variance:.2g}, at most {NULL_VARIANCE:g})"
                 for arm, variance in variances.items() if not variance > NULL_VARIANCE]
     for marked in (name, *partners):
-        # a round's follower (f7404f6 on) marks each run of a pair where an arm's saved coefficients have mean |b| < 1e-12
+        # a round's follower marks each run of a pair where an arm's saved coefficients have mean |b| < 1e-12
         marker = Path(f"{OPS}/{marked}/run/NULL_COLLAPSE.json")
         if marker.exists():
             reasons.append(f"EB fitted no genetic signal ({marked}/run/NULL_COLLAPSE.json: {json.loads(marker.read_text(encoding='utf-8')).get('why', '')})")
@@ -522,8 +458,7 @@ def validity(name: str, partners: Sequence[str], cohort_trait: str, variances: d
 
 def base_run_of(name: str) -> str | None:
     """The run whose steps before the fit a pairing run's launcher took (run_step.sh's --base gs://.../svpgs/<run>/run),
-    if any: round q8a's pairs ran on a VM disk and pushed only their fit and later steps, so their cohort is the prep
-    run's (aou-q8p-l for aou-q8a-l1/l2), not their accept_steps_from tree's, which belongs to another trait."""
+    if any: such a run holds only its fit and later steps, so its cohort is the base's."""
     for script in sorted(Path(f"{OPS}/{name}/launcher").glob("*/run_step.sh"), reverse=True):
         found = re.search(r'--base "gs://[^"]*/svpgs/([^/"]+)/run"', script.read_text(encoding="utf-8"))
         if found:
@@ -538,7 +473,11 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the runs that fitted its arms, by default ``partners_of``)."""
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
-    from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _fit_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
+    from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
+    from all_of_us.held_out import held_out_rows
+    from all_of_us.people import read_cohort
+    from all_of_us.run import Run
+    from all_of_us.score import read_scores
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)
@@ -567,14 +506,14 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     config["run_directory"], config["marker_directory"] = str(run_directory), f"/tmp/sv_gain_meta_markers_{name}"
     path = f"/tmp/sv_gain_meta_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
-    run = _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
-    cohort, scores = _fit_cohort(run), _read_scores(run)
+    run = Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
+    cohort, scores = read_cohort(run), read_scores(run)
     if scores.held_out_genetic.shape[1] != len(cohort.research_ids):
         raise ValueError(f"{name}: its scores hold {scores.held_out_genetic.shape[1]} people and its cohort {len(cohort.research_ids)}")
     (trait,) = range(len(cohort.trait_names))
     if len(cohort.evaluated_folds(trait, run.config.fold_count)) != 1:
         raise ValueError(f"{name}: the test reads one held-out fold")
-    rows = np.flatnonzero(_held_out_rows(cohort, trait))
+    rows = np.flatnonzero(held_out_rows(cohort, trait))
     variances = {arm: float(np.var(scores.held_out_genetic[ARMS.index(arm), rows, trait])) for arm in ARMS}
     partners = partners_of(name) if partners is None else list(partners)
     invalid, uncertified = validity(name, partners, cohort.trait_names[trait], variances, run.summary("score"))

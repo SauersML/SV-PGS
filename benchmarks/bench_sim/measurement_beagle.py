@@ -1,4 +1,4 @@
-"""bench-sim measurement, option C: Beagle 5 imputation of TR and SV records from called genotypes at simple sites.
+"""The measurement arm "beagle": Beagle 5 imputation of TR and SV records from called genotypes at simple sites.
 
 The same read model as measurement.py (30x gamma-Poisson depth, gVCF hom-ref block rule) turns each
 cohort member's true genotype at SNV and non-TR indel records into a call (the minimum-PL genotype). The

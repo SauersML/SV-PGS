@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=68.0", "setuptools-scm>=8.0"]
+requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -47,9 +47,10 @@ gpu = [
 
 [project.scripts]
 sv-pgs = "sv_pgs.cli:main"
+all-of-us = "all_of_us.cli:main"
 
 [tool.setuptools.packages.find]
-include = ["sv_pgs*", "benchmarks*"]
+include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -59,7 +60,6 @@ markers = [
 
 [dependency-groups]
 dev = [
-    "vulture>=2.16",
     "pytest>=9",
     "pytest-xdist>=3.6",
     # Reference metrics (roc_auc_score, r2_score) in the tests; nothing in sv_pgs imports it.

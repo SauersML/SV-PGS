@@ -6,9 +6,8 @@ is 265 MB per model, and a mixture of components held one such matrix per compon
 once: the scorer reads the store a block of rows at a time and needs only that block's rows of every draw. So a model's
 draws are a law that yields any tile of rows on demand:
 
-- ``DenseDraws``: a rows x K matrix already drawn (the full-data EP route's perturb-and-solve draws, which are joint
-  over every row and so exist only whole; the small-n routes, whose problems the dense router bounds). A tile is a
-  view.
+- ``DenseDraws``: a rows x K matrix already drawn (the small-n routes, whose problems the dense router bounds). A tile
+  is a view.
 - ``ProductMixtureDraws``: the mean-field route's mixture q = sum_c w_c q_c of products q_c = prod_j q_cj, each
   member's q_cj the prior's scale mixture tilted by its pseudo-likelihood (omega_cj, h_cj). Its parameters are
   O(C p), and a tile's draws are generated when asked.

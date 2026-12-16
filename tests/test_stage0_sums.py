@@ -47,7 +47,7 @@ def test_stage0_keeps_the_sums_its_readers_take_from_the_stored_grams(tmp_path: 
     ld = statistics.ld
     widths = np.diff(ld.block_boundaries)
     assert widths.max() > LAG_PROFILE_ROWS and ld.block_count >= 3
-    # The lag profiles, as the EP windows' extent sums them from the stored Grams.
+    # The lag profiles, as the windows' extent sums them from the stored Grams.
     excess, pairs = ld_lag_profiles(block_grams(statistics), statistics.sample_count, 1 << 30)
     stored_excess, stored_pairs = ld.lag_profiles()
     assert np.array_equal(stored_excess, excess) and np.array_equal(stored_pairs, pairs)
@@ -109,8 +109,8 @@ def test_the_summary_band_is_written_when_needed_and_whole_is_the_copied_band(tm
 
 def test_the_cuda_buffer_hands_a_host_array_back_from_to_host() -> None:
     # Stage 0's lag profile is summed on the host (lag_profiles.lag_profile), and _project_block sends every array it
-    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, which failed both arms of
-    # round m1 at Stage 0 ("Argument 'a' has incorrect type"); the fake cupy here refuses one the same way.
+    # returns through the buffer's to_host. CuPy's ascontiguousarray refuses a NumPy array, and so
+    # does the fake cupy here.
     from sv_pgs.genotype_buffers import CudaGenotypeBuffer
 
     def refuse(array):

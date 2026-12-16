@@ -9,7 +9,7 @@ and the far field's columns one record at a time (``gram_space.far_field_scale``
 reads to ``TrainingCodes``, which keeps its training columns (candidates x training samples, int8 on the host: each
 record's row is the resident set's row of it), and Stage 2's reads take their tiles from them while they are held: on a
 device a host copy and an upload per block, every device at once (``device_plan.ShardedDualSource.fill``), so the
-resident set fills in the time of its upload; on the host a copy per block.
+resident set fills in the time of its upload; the host's products read them where they lie.
 
 The codes are the store's own. Stage 0's tile holds each record's codes c as the store decodes them, and the kept code
 is c - SIGNED_CODE_OFFSET narrowed to int8 as the device's gather (``store_block_source``'s kernel) and the host's
@@ -19,12 +19,13 @@ product, solve and fit made from it (tests/test_training_codes.py).
 Memory. The codes are a cache of the host ledger (``memory_broker``): admitted before Stage 0 from what the host has
 left, candidates x training samples bytes (17-44 GB at the whole genome's ~1.0 million HapMap3 records and 17,000-44,000
 training samples, more with the structural variants), evicted whenever a mandatory lease needs the room, after which
-every read is the store's as before (a read in progress takes the blocks it has not reached from the store).
+every read is the store's as before (a device's read in progress takes the blocks it has not reached from the store, and the
+host's, whose tiles are these codes, holds them to its end).
 ``stage2_wiring`` holds them for the group's fit: on the host, where no resident set exists, they serve every read;
 on a device, a resident set a later peak of the device evicts (``store_block_source``) is filled again in seconds, where
 the store's read took minutes. The lease holds the codes only weakly and is released when they are collected.
 
-The restart store (``restart_store``). On a device the fill keeps each block's codes as its restart unit
+Restarts (``units``). On a device the fill keeps each block's codes as its restart unit
 (``StoreGenotypeBlockSource._iter_prepared``), whichever source it read them from, and a read whose every block has its
 unit takes them from the units first: a restarted fit's Stage 0 is its unit's, which reads no tile and so keeps no
 codes, and its devices fill from the units on the local disk. Codes are made only where Stage 0 runs (``_stage0``'s
@@ -41,6 +42,7 @@ import numpy as np
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
+from sv_pgs.host_kernels import launch, workers_for
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
@@ -53,6 +55,13 @@ def _signed_columns(tile, columns, offset, out):
     for row in range(out.shape[0]):
         for position in range(columns.shape[0]):
             out[row, position] = tile[row, columns[position]] - offset
+
+
+@numba.njit(parallel=True, cache=True, nogil=True)
+def _take_rows(codes, positions, out):
+    """The first of out[k] = codes[positions[k]], every worker copying."""
+    for k in numba.prange(positions.shape[0]):
+        out[k, : codes.shape[1]] = codes[positions[k]]
 
 
 class TrainingCodes:
@@ -85,6 +94,7 @@ class TrainingCodes:
             weakref.finalize(self, self._lease.release)
         self.codes = np.empty((self.candidates.shape[0], self.columns.shape[0]), dtype=np.int8)
         self.filled = np.zeros(self.candidates.shape[0], dtype=bool)
+        launch(_take_rows, self.codes[:0], self.candidates[:0], self.codes[:0])  # compiled here, not in the read ``gram_space.pass_costs`` times
         log(f"training codes: {nbytes / 1e9:.2f} GB kept from Stage 0's pass for Stage 2's reads")
 
     def _drop(self, reason: str) -> None:
@@ -128,15 +138,15 @@ class TrainingCodes:
         return contextlib.nullcontext() if self._lease is None else self._lease.in_use()
 
     def copy_rows(self, positions: I64Array, out: np.ndarray) -> bool:
-        """out[k] = the signed codes of the candidate at ``positions[k]`` (ascending, from ``positions``), each run of
-        consecutive ones one copy, the codes held meanwhile; False, with ``out`` untouched, where they are off."""
+        """The first columns of out[k] = the signed codes of the candidate at ``positions[k]`` (from ``positions``), the
+        codes held meanwhile; False, with ``out`` untouched, where they are off. ``out`` is C-contiguous, at least as wide."""
         with self.in_use():
             if self.off is not None:
                 return False
-            cuts = np.flatnonzero(np.diff(positions) != 1) + 1
-            for first, last in zip([0, *cuts.tolist()], [*cuts.tolist(), positions.shape[0]]):
-                start = int(positions[first])
-                out[first:last] = self.codes[start : start + last - first]
+            if out.shape[0] != positions.shape[0] or out.shape[1] < self.codes.shape[1]:
+                raise ValueError(f"out must be [{positions.shape[0]}, at least {self.codes.shape[1]}]")  # the kernel checks no bounds
+            with workers_for(out.size):
+                launch(_take_rows, self.codes, positions, out)
         return True
 
     def unsigned(self, rows: I64Array) -> U8Array | None:

@@ -113,7 +113,7 @@ def collect(local: Path = LOCAL, target: Path = SUMMARY) -> Path:
         counts = cell.setdefault(attempt["arm"], {"completed": 0, "failed": 0, "running": 0})
         counts[attempt["status"]] += 1
     summary = {
-        "source": "benchmarks/power/grid.py on bench-sim v7 chr22 (Beagle arm), MSI",
+        "source": "benchmarks/power/grid.py on bench-sim v7 chr22 (Beagle arm), on a computing cluster",
         "tasks": len(results),
         "coverage": coverage,
         "mean_interval": "Student t 95% interval across completed simulation replicates",
