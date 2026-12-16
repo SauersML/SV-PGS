@@ -36,6 +36,14 @@ The change goes into the package if all of these hold:
 If it does, it is confirmed once on the contest's seeds 7 to 9. If 3 holds and 1 doesn't, one try in the middle of the range isn't enough, or the
 criterion itself rejects the SVs' own density. The criterion over the whole range then decides between the two.
 
+**Added on 2026-12-16, before any of these fits was read: if some are still running.** The decision falls on 2026-12-17 at 10:00 (US Central). It is made on
+the finished pairs if at least 24 of the 32 `sv_10_often` traits and at least 4 of the 5 in each scenario are there, and otherwise it waits. A pair is
+missing only because it hasn't finished, never for its result. Slow fits are the likelier ones to be missing, so a running fit counts in rule 4 with the time
+it has already taken. The missing traits are named. When they are done the table is completed, and if the rules then fail, the change is taken out again.
+
+Every trait gets a line of its own: r2 with both versions and whether each fit converged. A fit is made again on a finer lattice where the first one is too
+coarse. Where that second fit didn't converge, it was dropped so far; the line then also says which of the two has the higher bound, and by how much.
+
 ## What is expected
 
 `predicted.tsv`. Where one density is the truth (`infinitesimal`, `sparse`), nothing should change. Two expectations don't fit into that table: r2 changes by more
