@@ -23,6 +23,7 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
   oscillates with log length, which the spline of a few knots cannot follow.
 - ``structured``: ``annotated``, plus an ancestry effect on the trait worth 5% of its variance.
 - ``binary_5`` and ``binary_20``: ``annotated`` on the liability scale, with 5% and 20% cases.
+- ``null``: no genetic effect at all, whatever heritability the folder names. A fit must find nothing.
 
     python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --seeds 5
 """
@@ -36,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 STUDY_SEED = 20261215
-SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
+SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20", "null")
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -74,7 +75,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
     nodes, tail = np.array([0.0]), np.array([1.0])
     if name == "infinitesimal":
         share[:] = 1.0
-    elif name == "sparse":
+    elif name in ("sparse", "null"):
         share[:] = 0.005
     else:
         scale += ALPHA * log_variance
@@ -145,7 +146,7 @@ def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.nd
     rng = np.random.default_rng([STUDY_SEED, SCENARIOS.index(scenario), seed])
     node = (rng.random(classes.size)[:, None] > np.cumsum(weights, axis=1)[classes][:, :-1]).sum(axis=1)
     effects = rng.standard_normal(classes.size) * np.exp(0.5 * (lattice[node] + scale + level))
-    effects[node == 0] = 0.0
+    effects[(node == 0) | (scenario == "null")] = 0.0
     return {"effects": effects, "nodes": lattice + level, "weights": weights, "log_scale": scale}
 
 
@@ -206,7 +207,7 @@ def main() -> None:
             "summary": {
                 "causal_count": int(causal.size), "genetic_variance": float(genetic[:, column].var()),
                 "variance_by_class": dict(zip(table["class_labels"], by_class.tolist())),
-                "structural_share": float(by_class[[label != "snv" for label in table["class_labels"]]].sum() / by_class.sum()),
+                "structural_share": float(by_class[[label != "snv" for label in table["class_labels"]]].sum() / max(by_class.sum(), 1e-300)),
             },
         }, indent=1))
         print(scenario, heritability, seed, causal.size, round(float(genetic[:, column].var()), 5), flush=True)

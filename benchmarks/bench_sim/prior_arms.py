@@ -288,6 +288,10 @@ def assess(cohort: Path, result: dict, test) -> dict:
     people = group["group"][test._columns]
     outcome = truth["phenotype"][test._columns]
     record = dict(result["meta"])
+    record["score_sd"] = float(scores.means[:, 0].std())
+    if folder.name.startswith("null"):
+        return {**record, "r2": 0.0, "slope": float("nan"), "coverage": float(np.mean((lower[:, 0] <= 0.0) & (upper[:, 0] >= 0.0))),
+                "variance": {"true": 0.0, "learned": float(result["prior_variance"].sum())}}
     record["r2"], record["slope"] = harness.genetic_accuracy(values[:, 0], scores.means[:, 0], test.covariates)
     record["trait_r2"], record["trait_slope"] = harness.incremental_r2(outcome, scores.means[:, 0], test.covariates)
     if np.unique(outcome).size == 2:
@@ -374,7 +378,7 @@ def main() -> None:
             out = args.out / f"{args.arm}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)
             (out / "result.json").write_text(json.dumps(record, indent=1))
-            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "fit_seconds", "peak_rss_gb")}), flush=True)
+            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "score_sd", "fit_seconds", "peak_rss_gb") if name in record}), flush=True)
 
 
 if __name__ == "__main__":

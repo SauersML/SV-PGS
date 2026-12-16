@@ -16,7 +16,7 @@ def _table(count: int, rng: np.random.Generator) -> dict:
     }
 
 
-@pytest.mark.parametrize("scenario", prior_truth.SCENARIOS)
+@pytest.mark.parametrize("scenario", [name for name in prior_truth.SCENARIOS if name != "null"])
 def test_expected_genetic_variance_is_the_heritability(scenario):
     table = _table(400_000, np.random.default_rng(1))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
