@@ -108,6 +108,30 @@ def test_the_chance_ld_between_blocks_follows_from_the_blocks(linked):
             assert value == pytest.approx(free.points.evidence + whole, abs=0.05 * missing)
 
 
+@pytest.mark.parametrize("name", ["corrected", "by_part", "free"])
+def test_the_corrected_evidences_gradient(name):
+    """Against differences, in every parameter of the prior and in the log noise, on linked records with a few large effects."""
+    rng, people, noise = np.random.default_rng(12), 500, 0.6
+    design = rng.normal(size=(people, 4, 50))
+    for index in range(1, 50):
+        design[:, :, index] = 0.8 * design[:, :, index - 1] + 0.6 * design[:, :, index]
+    design = design.reshape(people, -1)
+    target = design @ np.where(rng.random(200) < 0.1, np.sqrt(0.4 / 20) * rng.normal(size=200), 0.0) + np.sqrt(noise) * rng.normal(size=people)
+    with ThreadPoolExecutor(1) as pool:
+        problem = Problem.given([design.T @ design], [design.T @ target], [np.zeros(200, dtype=np.int64)], noise, people, pool)
+        problem.parts, problem.rank, problem.square, problem.degrees = np.split(np.arange(200), 4), float(people), float(target @ target), float(people)
+        family = TwoLogNormalFamily(problem, True)
+        evidence = Evidence(problem, family, name)
+        evidence.points.tolerance = 1e-11
+        at = np.append(family.starts(np.log(0.4 / 200))[1], np.log(0.7))
+        _value, gradient = evidence.with_gradient(at)
+        moves = 1e-3 * np.eye(at.size)
+        differences = np.array([(evidence.value(at + move) - evidence.value(at - move)) / 2e-3 for move in moves])
+        plain = Evidence(problem, family, "bound").with_gradient(at)[1]
+        assert np.abs(gradient - plain).max() > 0.5
+        np.testing.assert_allclose(gradient, differences, atol=2e-3 * np.abs(differences).max())
+
+
 def test_the_chance_ld_leaves_out_ld_across_a_block_border_and_refuses_an_indefinite_response():
     """Ten records at a block's end near copies of the next block's first ten: the blocks alone miss that LD, and hold it
     again once the two are one block. Where a block's part of R is not positive definite there is no number."""
@@ -152,6 +176,8 @@ def test_the_chance_ld_inside_the_sweeps_gives_the_exact_variances_and_evidence(
         assert np.mean(bound.points.variance) < 0.97 * np.mean(variance)
         assert higher == pytest.approx(exact, abs=0.1 * (exact - lower))
         assert np.max(np.abs(inside.points.mean - mean) / np.sqrt(variance)) < 0.3
+        problem.parts = [np.arange(count)]  # one block has no others to hear from: t is 1
+        assert Evidence(problem, family, "inside").value(at) == pytest.approx(Evidence(problem, family, "corrected").value(at), abs=1e-3)
 
 
 @pytest.mark.parametrize("fall", [2.0, 0.15, 0.0, -1.0, -30.0])

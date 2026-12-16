@@ -37,7 +37,7 @@ from benchmarks.exact_blocks import TEST_PEOPLE, mosaic_blocks, simulated_blocks
 from benchmarks.exact_gaussian import fit, negative_evidence, solve
 from benchmarks.gibbs import log_evidence, sample
 from sv_pgs.scale_mixture_ep import (
-    MixtureHyperparameters, _data_objective, class_log_density, derived_lattice, fit_hyperparameters, initial_hyperparameters, log_scale, prior_second_moment, scale_mixture_prior,
+    MixtureHyperparameters, _data_objective, class_log_density, derived_lattice, fit_hyperparameters, initial_hyperparameters, log_scale, prior_second_moment, scale_mixture_prior, tilted_cumulants,
 )
 
 ENRICHMENT = 10.0
@@ -398,12 +398,17 @@ class TwoLogNormalFamily(LogNormalFamily):
 SHAPES = {"one": LogNormalFamily, "two": TwoLogNormalFamily}
 
 
+class Unsettled(ArithmeticError):
+    """Sweeps that go on moving: a fault of the iteration, not of the prior."""
+
+
 class Evidence:
     """One approximation's evidence as a function of the family's parameters, warm from the last call."""
 
     def __init__(self, problem: Problem, family: LogNormalFamily, name: str) -> None:
         self.problem, self.family, self.name = problem, family, name
         self.points, self.calls, self.refused = problem.points("ep" if name == "ep" else "bound"), 0, 0
+        self.unsettled = 0
         self.indefinite = 0  # pieces whose R is not positive definite at the last prior: their correction counts as nothing
         if name in ("free", "inside"):
             self.roots = []
@@ -432,20 +437,76 @@ class Evidence:
             self.points.bound(values)
         self.cavity = self.points.cavity
         if self.name == "free":
-            return self.points.evidence + free_response(self.points, self.problem.parts, self.roots, self.problem.rank)[0]
+            correction, self.scale = free_response(self.points, self.problem.parts, self.roots, self.problem.rank)
+            return self.points.evidence + correction
         parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
         correction, self.indefinite = linear_response(self.points, parts[self.name]) if self.name in parts else (0.0, 0)
         return self.points.evidence + correction
 
     def with_gradient(self, parameters) -> tuple[float, np.ndarray]:
         value = self.value(parameters)
-        if self.name in ("corrected", "by_part", "free", "inside", "modes"):
+        if self.name in ("inside", "modes"):  # not stationary in their fixed points: a gradient at fixed cavities would be wrong
             step = 0.05 if self.name == "modes" else 0.02
             moves = step * np.eye(parameters.shape[0])
             return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
         gradient = _data_objective(self.family.prior, self.family.hyperparameters(parameters).coefficients, self.cavity, BYTES).gradient
+        by_density = gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1)
         by_noise = 0.5 * self.points.residual / self.points.noise - 0.5 * self.problem.degrees if self.family.learns_noise else 0.0
-        return value, self.family.gradient(parameters, gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1), by_noise)
+        if self.name in ("corrected", "by_part", "free"):
+            further, further_noise = self.response_gradient(self.family.hyperparameters(parameters))
+            by_density, by_noise = by_density + further, by_noise + further_noise
+        return value, self.family.gradient(parameters, by_density, by_noise)
+
+    def response_gradient(self, values: MixtureHyperparameters) -> tuple[np.ndarray, float]:
+        """The correction's derivatives in the classes' log densities (classes x nodes) and in the log noise. The correction c
+        depends on the prior through the variances v at the mean field's fixed point. With O = G / noise off the diagonal, k
+        the third cumulants, R = O + diag(1 / v) and D the diagonal of the correction's own inverse in correlation form,
+        w = dc / dv = (D - 1) / 2 v, a mean that moves by dm at a fixed shift moves all others through R, and
+        dc = w'dv + l'dm with l = -(R^-1 O (w k)) / v, dv and dm at fixed shifts. The blocks' t is stationary in c."""
+        points, problem = self.points, self.problem
+        mean, variance, shift, omega = points.mean, points.variance, points.shift, points.squares / points.noise
+        third, excess = tilted_cumulants(points.prior, values, self.cavity, BYTES)
+        root, inverse = np.sqrt(variance), np.ones(mean.size)
+
+        def correlation(block, part, scale=1.0):
+            span = points.spans[block]
+            gram = problem.grams[block] if part is None else problem.grams[block][np.ix_(part, part)]
+            place = np.arange(mean.size)[span] if part is None else part
+            matrix = gram * (scale * root[place] / points.noise)[:, None] * root[place][None, :]
+            matrix[np.diag_indices(place.size)] = 1.0 - (1.0 - scale) * omega[place] * variance[place]
+            return place, matrix
+
+        def one(piece):
+            place, matrix = correlation(*piece)
+            upper, failed = linalg.lapack.dpotrf(matrix, lower=0)
+            if failed == 0:
+                inverse[place] = np.diag(linalg.lapack.dpotri(upper, lower=0)[0])  # else the piece's correction counts as nothing
+
+        blocks = range(len(problem.grams))
+        list(points.pool.map(one, [(block, None) for block in blocks] if self.name == "corrected" else [(0, part, scale) for part, scale in zip(problem.parts, self.scale if self.name == "free" else np.ones(len(problem.parts)))]))
+        by_variance = 0.5 * (inverse - 1.0) / variance
+        weighted = by_variance * third
+
+        def back(block):
+            span = points.spans[block]
+            pushed = root[span] * (problem.grams[block] @ weighted[span] / points.noise - omega[span] * weighted[span])
+            return -linalg.solve(correlation(block, None)[1], pushed, assume_a="sym", check_finite=False) / root[span]
+
+        by_mean = np.concatenate(list(points.pool.map(back, blocks)))
+        node_variance = np.exp(log_scale(points.prior, values.coefficients)[:, None] + points.prior.log_variance_grid[None, :])
+        relative = 1.0 + omega[:, None] * node_variance
+        narrowed = node_variance / relative
+        logs = class_log_density(points.prior, values.coefficients)[problem.class_index] - 0.5 * np.log(relative) + 0.5 * shift[:, None] ** 2 * narrowed
+        share = np.exp(logs - logsumexp(logs, axis=1, keepdims=True))
+        apart = shift[:, None] * narrowed - mean[:, None]
+        moved = share * (by_variance[:, None] * (narrowed + apart**2 - variance[:, None]) + by_mean[:, None] * apart)
+        by_density = np.array([moved[problem.class_index == kind].sum(axis=0) for kind in range(points.prior.class_count)])
+        if not self.family.learns_noise:
+            return by_density, 0.0
+        fourth = excess + 3.0 * variance**2
+        mean_step = -variance * shift + 0.5 * omega * (third + 2.0 * mean * variance)
+        variance_step = -third * shift + omega * (0.5 * (fourth - variance**2) + mean * third)
+        return by_density, float(by_variance @ variance_step + by_mean @ mean_step - by_variance @ variance)
 
     def maximize(self, start) -> np.ndarray:
         if self.name != "modes":
@@ -464,8 +525,8 @@ class Evidence:
         def negative(parameters):
             try:
                 value, gradient = self.with_gradient(parameters)
-            except (ArithmeticError, np.linalg.LinAlgError):  # EP has no solution at this trial prior: the line search turns back
-                self.refused += 1
+            except (ArithmeticError, np.linalg.LinAlgError) as error:  # no solution at this trial prior: the line search turns back
+                self.refused, self.unsettled = self.refused + 1, self.unsettled + isinstance(error, Unsettled)
                 return -start_value + 1e3, np.zeros(parameters.shape[0])
             return -value, -gradient
 
@@ -543,7 +604,9 @@ def inside_evidence(problem: Problem, points: BlockPoints, values: MixtureHyperp
     """The mean field that knows the chance LD between the blocks. What the other blocks leave unexplained acts on a record
     as noise, so its own precision in the sweep is t omega, with ``free_response``'s t at that fixed point; nothing else
     changes. For a Gaussian prior and unlinked records the variances are then the posterior's. The evidence is expectation
-    propagation's with these cavities; at t = 1 it is the bound with its linear response."""
+    propagation's with these cavities; at t = 1 it is the bound with its linear response. For linked records it is not
+    stationary in the variances or in t, so its gradient needs differences of the whole value. The sweeps no longer ascend
+    anything: below t = 1/2 a record with a weak prior can swing, and then they do not settle."""
     log_density = np.ascontiguousarray(class_log_density(points.prior, values.coefficients))
     log_node_variance = log_scale(points.prior, values.coefficients)[:, None] + points.prior.log_variance_grid[None, :]
     node_variance, points.noise = np.exp(log_node_variance), problem.noise_of(values)
@@ -560,14 +623,15 @@ def inside_evidence(problem: Problem, points: BlockPoints, values: MixtureHyperp
             break
         if sweep % 5 == 4 or moved < 1e-6:
             try:
-                response, new = free_response(points, problem.parts, roots, problem.rank, cavity)
+                _response, new = free_response(points, problem.parts, roots, problem.rank, cavity)
             except (ArithmeticError, np.linalg.LinAlgError):
                 if moved < 1e-6:
                     raise
                 continue  # on the way there; at rest it counts
             settled, cavity = np.abs(new - cavity).max() < 1e-8, new
     else:
-        raise ArithmeticError("the sweeps with the chance LD inside do not settle")
+        raise Unsettled("the sweeps with the chance LD inside do not settle")
+    response, _scale = free_response(points, problem.parts, roots, problem.rank, cavity)
     mean, own = points.mean, squares / points.noise
     normalizers = float(points.shift @ mean) - 0.5 * float(own @ (mean**2 + points.variance)) - divergence
     fitted = 0.5 * float(mean @ (gram @ mean)) / points.noise - 0.5 * float(own @ mean**2)
@@ -810,9 +874,9 @@ def learn(problem: Problem, family: LogNormalFamily, name: str, starts) -> tuple
         try:
             end = evidence.maximize(np.clip(start, lower, upper))
             ends.append((evidence.value(end), len(ends), end, evidence.mean, evidence.points.variance.copy(), evidence.indefinite))
-            notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
+            notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, "of_them_unsettled_sweeps": evidence.unsettled, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
         except (ArithmeticError, np.linalg.LinAlgError) as error:
-            notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
+            notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused, "of_them_unsettled_sweeps": evidence.unsettled})
     row = {"from_two_starts": notes, "seconds": time.time() - started}
     if not ends:
         return row, None
