@@ -2224,6 +2224,46 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     np.testing.assert_array_equal(step.hyperparameters.log_smoothing, here + 0.5)
 
 
+def test_a_weight_at_infinity_is_released_wherever_v_is_higher_in_its_range(monkeypatch):
+    """300 quadratic models with five axes each, whose V along the range is known: a hill higher than twice the tolerance is
+    found wherever it lies, one within the tolerance is none, and the way takes few places."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    rng, tolerance = np.random.default_rng(3), _EVIDENCE_TOLERANCE
+    weights, everything = np.zeros(len(prior.smoothing_blocks)), frozenset(range(len(prior.smoothing_blocks)))
+    size = engine._restricted_prior(prior, everything - {0})[1].shape[1]
+    released, off_centre, visited = 0, 0, []
+    for _model in range(300):
+        data, penalty = np.exp(rng.uniform(-3.0, 3.0, 5)), np.exp(rng.uniform(-3.0, 3.0, 5))
+        pull = np.sqrt(data) * rng.normal(size=5) * rng.choice([1.0, 3.0])
+
+        def evidence(rho):
+            total = data + np.exp(rho) * penalty
+            share, sizes = np.exp(rho) * penalty / total, np.exp(rho) * penalty * np.square(pull / total)
+            return SimpleNamespace(
+                value=float(np.sum(0.5 * np.log(share) + 0.5 * np.square(pull) / total)), gradient=np.array([0.5 * np.sum(1.0 - share - sizes)]),
+                penalty_sizes=np.array([np.sum(sizes)]), coefficients=np.zeros(size), responses=np.zeros((size, 1)),
+            )
+
+        places = []
+        monkeypatch.setattr(engine, "_basins", lambda view, at, *arguments: places.append(at[0]) or [evidence(at[0])])
+        monkeypatch.setattr(engine, "_corrected", lambda view, at, basin, *arguments: basin)
+        lower = np.log(np.sqrt(np.finfo(float).eps) * data.max() / penalty.min())
+        upper = np.log(data.max() / (np.sqrt(np.finfo(float).eps) * penalty.max()))
+        found = engine._release(
+            prior, 0, weights, everything, [np.zeros(prior.coefficient_size)], 0.0, lower, upper, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance,
+        )
+        highest = max(evidence(rho).value for rho in np.linspace(lower, upper, 3001))
+        visited.append(len(places))
+        if found is None:
+            assert highest <= 2.0 * tolerance
+        else:
+            assert evidence(found[0]).value > tolerance
+            released += 1
+            off_centre += evidence(0.5 * (lower + upper)).value <= tolerance
+    assert 0 < off_centre < released < 300
+    assert np.mean(visited) < 20.0, visited
+
+
 @pytest.mark.parametrize("fault", ["zero radius", "nan radius", "quadratic", "weights quadratic", "gradient", "spectrum", "proposal", "trial gradient", "boundary", "resolution"])
 def test_an_inner_fault_ends_at_the_held_point_with_a_refusal(monkeypatch, fault):
     """A numeric fault returns an uncertified model with its reason. The oracle's last point is returned, including the
