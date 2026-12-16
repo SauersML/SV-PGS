@@ -44,6 +44,7 @@ DRAWS = 4_000
 MOST_AT_ONCE = 20_000
 """Above so many records the matrices are kept in single precision, and an SV's neighbours are those within ``WINDOW`` base pairs."""
 WINDOW = 250_000
+ALL_GIVEN = np.zeros(0, dtype=np.int64)
 
 
 @numba.njit(cache=True, nogil=True)
@@ -70,17 +71,47 @@ def _change(field, column, step):
 
 
 @numba.njit(cache=True, nogil=True)
-def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed):
-    """The mean of each effect (its exact conditional mean, averaged over the sweeps) and its probability of not being zero."""
-    np.random.seed(seed)
-    records = score.size
-    beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
-    conditional, offset = np.zeros(records), np.full(records, -np.inf)
-    for j in range(records):
+def _terms(gram, noise, causal, variance, conditional, offset):
+    """Each effect's variance given that it isn't zero and all others are known, and the log odds that it isn't, less what its score says."""
+    for j in range(variance.size):
         if variance[j] > 0.0 and causal[j] > 0.0:
             ratio = variance[j] * gram[j, j] / noise
             conditional[j] = variance[j] / (1.0 + ratio)
             offset[j] = np.log(causal[j]) - np.log1p(-causal[j]) - 0.5 * np.log1p(ratio)
+
+
+@numba.njit(cache=True, nogil=True)
+def _learn(beta, group, level, share, size, usual):
+    """Draw each group's share of records with an effect (every share was as likely) and its variance per allele (it was
+    ``usual``, with the weight of two effects) given the effects."""
+    for g in range(share.size):
+        members = effects = 0
+        squares = 0.0
+        for j in range(beta.size):
+            if group[j] == g and level[j] > 0.0:
+                members += 1
+                if beta[j] != 0.0:
+                    effects += 1
+                    squares += beta[j] ** 2 / level[j]
+        share[g] = min(max(np.random.beta(1.0 + effects, 1.0 + members - effects), 1e-12), 1.0 - 1e-12)
+        size[g] = (2.0 * usual + squares) / np.random.chisquare(2.0 + effects)
+
+
+@numba.njit(cache=True, nogil=True)
+def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed, group):
+    """The mean of each effect (its exact conditional mean, averaged over the sweeps), its probability of not being zero, and
+    [groups, 2] the mean share of records with an effect and the mean log of their variance in each group.
+
+    With ``group``, the number of each record's group, these two are not given but learned with the effects, for each group:
+    ``causal`` and ``variance`` are then only where the search starts, and the variances' ratios within a group. With
+    ``ALL_GIVEN`` nothing is learned."""
+    np.random.seed(seed)
+    records, groups = score.size, group.max() + 1 if group.size else 0
+    beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
+    conditional, offset = np.zeros(records), np.full(records, -np.inf)
+    level, usual, causal, variance = variance.copy(), 1.0, causal.copy(), variance.copy()
+    share, size, learned = np.zeros(groups), np.zeros(groups), np.zeros((groups, 2))
+    _terms(gram, noise, causal, variance, conditional, offset)
     room = 1
     for j in range(records):
         room = max(room, starts[j + 1] - starts[j])
@@ -126,7 +157,16 @@ def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn,
             beta[j] = 0.0
             beta[k] = value
             active[place] = k
-    return mean / sweeps, present / sweeps
+        if groups:
+            _learn(beta, group, level, share, size, usual)
+            for j in range(records):
+                if level[j] > 0.0:
+                    causal[j], variance[j] = share[group[j]], size[group[j]] * level[j]
+            _terms(gram, noise, causal, variance, conditional, offset)
+            if sweep >= burn:
+                learned[:, 0] += share
+                learned[:, 1] += np.log(size)
+    return mean / sweeps, present / sweeps, learned / sweeps
 
 
 def linked(gram: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -291,8 +331,8 @@ def main() -> None:
                 score[rows] = transform @ score
             if arm == "without":
                 causal[rows] = 0.0
-            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain) for chain in range(args.chains)]
-            chains, present = np.array([mean for mean, _present in found]), np.mean([present for _mean, present in found], axis=0)
+            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain, ALL_GIVEN) for chain in range(args.chains)]
+            chains, present = np.array([mean for mean, *_rest in found]), np.mean([present for _mean, present, _learned in found], axis=0)
             predicted = []
             for effects in (*chains, chains.mean(axis=0)):
                 shown = effects.astype(np.float32) @ held_values

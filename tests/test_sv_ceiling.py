@@ -4,8 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.special import digamma
 
-from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
+from benchmarks.prior_study.ceiling import ALL_GIVEN, left_by_ridge, linked, one_causal, posterior_mean
 from benchmarks.prior_study.ceiling_tables import recovered, tables
 from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
@@ -30,9 +31,27 @@ def test_the_posterior_of_linked_records_is_the_enumerated_one(storage):
         means.append(mean)
     weights = np.exp(np.array(log_weights) - max(log_weights))
     exact = weights @ np.array(means) / weights.sum()
-    found = posterior_mean(gram.astype(storage), score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1)[0]
+    found = posterior_mean(gram.astype(storage), score, noise, causal, variance, *linked(gram), 1_000, 200_000, 1, ALL_GIVEN)[0]
     np.testing.assert_allclose(found, exact, atol=0.002)
     assert np.abs(exact).max() > 0.1
+
+
+def test_the_sampler_learns_the_share_and_the_variance_of_each_group():
+    # Unlinked records whose effects the data tell exactly: the draws must be those of the two groups' own conjugate posteriors.
+    rng = np.random.default_rng(11)
+    records, people = 600, 1e8
+    group = (np.arange(records) < 150).astype(np.int64)
+    present = np.where(group == 1, np.arange(records) % 5 == 0, np.arange(records) % 50 == 0)
+    level = np.where(group == 1, 1.0, 2.0)
+    effects = np.where(present, np.sign(rng.normal(size=records)) * np.sqrt(level * np.where(group == 1, 9.0, 0.25)), 0.0)
+    gram = np.diag(np.full(records, people))
+    found = posterior_mean(gram, gram @ effects, 1.0, np.full(records, 0.05), level, *linked(gram), 200, 20_000, 2, group)
+    np.testing.assert_allclose(found[0], effects, atol=1e-3)
+    for g, size in ((0, 0.25), (1, 9.0)):
+        members, seen = int(np.sum(group == g)), int(np.sum(present[group == g]))
+        assert found[2][g, 0] == pytest.approx((1 + seen) / (2 + members), rel=0.02)
+        # log of (2 + seen x size) / chi-square with 2 + seen degrees of freedom
+        assert found[2][g, 1] == pytest.approx(np.log(2.0 + seen * size) - digamma(1.0 + seen / 2.0) - np.log(2.0), abs=0.02)
 
 
 def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():

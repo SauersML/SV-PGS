@@ -1,0 +1,251 @@
+"""Why does a fit hold less of a medium-strong SV than the best score does? One thing at a time is made right, on the same traits.
+
+``arms`` makes the fits: ``one_density`` learns its prior, ``oracle`` is given the true one, ``svs_given`` only the SVs'.
+``exact`` here replaces the other half, the approximate posterior, by Gibbs sampling of the same data:
+
+- ``exact``: under the true prior. The best score there is.
+- ``exact_under_ARM``: under the prior that this fit of ``arms`` ended with, and with its noise.
+- ``exact_together`` and ``exact_by_class``: a share of records with an effect and a variance per allele are learned with the
+  effects, for all records together or for the SVs and the others apart. ``exact_by_class_and_frequency`` knows also how the
+  variance falls with the frequency. What is lost here, no better posterior and no better search gives back: there are too few SVs.
+
+    python -m benchmarks.prior_study.arms fit --cohort <cohort/chr22> --arm one_density --train 10000 --scenarios sv_10_often \
+        --heritabilities 0.05 --seeds 0 1 2 --out <fits>          (and with --arm oracle, svs_given)
+    python -m benchmarks.prior_study.medium_svs exact --cohort <cohort/chr22> --fits <fits> --traits sv_10_often_h0.05 --seeds 0 1 2
+    python -m benchmarks.prior_study.medium_svs table --cohort <cohort/chr22> --fits <fits> --tagging <tagging.npz> --commit <the fits'> \
+        --out benchmarks/results/medium_svs
+
+``table`` writes ``fits.tsv``, a row for each fit, and ``svs.tsv``, a row for each causal SV with the part of it that each score
+holds: of what the other records don't predict of the SV, in the held-out people. ``shares.tsv`` is made from these two (``tables``).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import platform
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks.gibbs import sample
+from benchmarks.prior_study.arms import Cohort, accuracy
+from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, processor, read_trait
+from benchmarks.prior_study.ceiling_tables import SETTLED, read, text
+from benchmarks.prior_study.sv_gain import Trait, held_out_groups, pooled_ratio
+from benchmarks.prior_study.tagging import SV, all_counts, products
+from benchmarks.prior_study.traits import ALPHA
+
+UNDER = "exact_under_"
+LEARNING = ("exact_together", "exact_by_class", "exact_by_class_and_frequency")
+START_STRENGTH = 10.0
+"""``LEARNING`` starts from effects that explain so many times what the noise leaves of one, and holds this for as likely as two effects do."""
+SEEN = 1e-14
+"""A node with less than this mass in every class is left out of the sampling."""
+FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
+        "processor", "note", "chains_differ_by", "untried")
+OF_AN_SV = ("scenario", "heritability", "seed", "trained", "people", "record", "people_x_h2", "r2_from_snps", "weight")
+FIT, BEST = "one_density", "exact"
+PARTS = {
+    "the true prior instead of the learned one": ("oracle", FIT),
+    "the exact posterior under the learned prior": (f"{UNDER}{FIT}", FIT),
+    "the SVs' own prior given, the rest learned": ("svs_given", FIT),
+    "the exact posterior, the SVs' own prior given": (f"{UNDER}svs_given", FIT),
+    "the exact posterior, learning SVs and others apart": ("exact_by_class", FIT),
+    "the exact posterior, learning all together": ("exact_together", FIT),
+}
+"""What is made right, and the two scores whose difference it is."""
+STRENGTHS = {"below 3": (0.0, 3.0), "3 to 10": (3.0, 10.0), "10 to 30": (10.0, 30.0), "3 to 30": (3.0, 30.0), "30 and above": (30.0, np.inf)}
+
+
+def under(prior: dict[str, np.ndarray], gram: np.ndarray, score: np.ndarray, sweeps: int, seed: int) -> np.ndarray:
+    """The posterior mean of every effect per allele under a prior that a fit of ``arms`` has kept, from one chain. ``gram`` and
+    ``score`` hold the prior's records only."""
+    density, classes = prior["log_density"], prior["class_index"]
+    seen = np.exp(density).max(axis=0) > SEEN
+    variance = np.exp(prior["log_scale"][:, None] + prior["nodes"][None, seen]) / np.square(prior["deviation"])[:, None]
+    return sample(gram, score, float(prior["noise"]), density[:, seen], classes, variance, sweeps, seed, chains=1, draws=1).mean[0]
+
+
+def learning(method: str, gram: np.ndarray, structural: np.ndarray, frequency: np.ndarray, noise: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Where a method of ``LEARNING`` starts (each record's share and variance), and its groups."""
+    varies = np.diag(gram) > 0
+    level = np.where(varies, np.exp(ALPHA * np.log(2.0 * frequency * (1.0 - frequency), where=varies, out=np.zeros(frequency.size))), 0.0) if method.endswith("frequency") else varies.astype(np.float64)
+    level *= START_STRENGTH * noise / np.mean((level * np.diag(gram))[varies])
+    return np.full(level.size, CAUSAL), level, structural.astype(np.int64) if "by_class" in method else np.zeros(level.size, dtype=np.int64)
+
+
+def exact(args: argparse.Namespace) -> None:
+    cohort = Cohort.open(args.cohort, "truth", args.people)
+    names = [f"{trait}_s{seed}" for trait in args.traits for seed in args.seeds]
+    counts, held = all_counts(cohort), cohort.test
+    phenotypes = np.array([np.load(args.cohort / "study" / name / "truth.npz")["phenotype"] for name in names])
+    gram, scores = products(counts[:, cohort.training], phenotypes[:, cohort.training], cohort.covariates[cohort.training])
+    held_values, held_covariates, groups = counts[:, held].astype(np.float32), cohort.covariates[held], held_out_groups(cohort)
+    single, places, structural = gram.astype(np.float32), linked(gram), cohort.variants["cls"] == SV
+    parts: dict[bytes, np.ndarray] = {}
+    print(f"{cohort.training.size} people, {len(gram)} records: products done", flush=True)
+
+    def prior_of(method: str, name: str) -> dict[str, np.ndarray] | None:
+        path = args.fits / f"{method.removeprefix(UNDER)}_truth_all_n{args.people}" / name / "prior.npz"
+        if not path.exists():
+            print(f"{method} {name}: no fit", flush=True)
+            return None
+        prior = dict(np.load(path))
+        rows = prior["rows"]
+        if rows.tobytes() not in parts:
+            parts[rows.tobytes()] = gram if np.array_equal(rows, np.arange(len(gram))) else gram[np.ix_(rows, rows)]
+        return prior
+
+    def chain(name: str, method: str, prior: dict[str, np.ndarray] | None, number: int) -> tuple[np.ndarray, np.ndarray, float]:
+        started, score, seed = time.perf_counter(), scores[:, names.index(name)], 1000 * int(name.rsplit("_s", 1)[1]) + number
+        noise = 1.0 - float(name.rsplit("_h", 1)[1].rsplit("_s", 1)[0])
+        if prior is not None:
+            effects, learned = np.zeros(len(gram)), np.zeros((0, 2))
+            effects[prior["rows"]] = under(prior, parts[prior["rows"].tobytes()], score[prior["rows"]], args.sweeps, seed)
+            return effects, learned, time.perf_counter() - started
+        if method in LEARNING:
+            causal, variance, group = learning(method, gram, structural, cohort.table["frequency"], noise)
+        else:
+            trait = read_trait(args.cohort / "study" / name)
+            causal, variance, group = trait["causal"], trait["variance"], ALL_GIVEN
+        effects, _present, learned = posterior_mean(single, score, noise, causal, variance, *places, args.sweeps // 5, args.sweeps, seed, group)
+        if learned.size:
+            typical = variance[(np.diag(gram) > 0)].mean()
+            learned[:, 1] += np.log(typical)
+        return effects, learned, time.perf_counter() - started
+
+    def judge(name: str, method: str, chains: list[tuple[np.ndarray, np.ndarray, float]]) -> None:
+        truth = np.load(args.cohort / "study" / name / "truth.npz")["genetic_value"][held]
+        shown = [effects.astype(np.float32) @ held_values for effects, _learned, _seconds in chains]
+        score = np.mean(shown, axis=0, dtype=np.float64)
+        each = [accuracy(truth, one.astype(np.float64), held_covariates)[0] for one in shown]
+        r2, slope = accuracy(truth, score, held_covariates)
+        record = {
+            "arm": method, "scenario": name, "train_count": int(cohort.training.size), "records": len(gram), "r2": r2, "slope": slope, "chains_r2": each,
+            "converged": float(np.ptp(each)) < SETTLED, "fit_seconds": sum(seconds for *_rest, seconds in chains), "cores": 1, "python": platform.python_version(), "processor": processor(),
+            "learned": np.mean([learned for _effects, learned, _seconds in chains], axis=0).tolist(),
+            "ancestry": {group: dict(zip(("r2", "slope"), accuracy(truth[people], score[people], held_covariates[people]))) for group, people in groups.items() if group != "all"},
+        }
+        out = args.fits / f"{method}_truth_all_n{args.people}" / name
+        out.mkdir(parents=True, exist_ok=True)
+        np.save(out / "scores.npy", score)
+        (out / "result.json").write_text(json.dumps(record, indent=1))
+        print(json.dumps({key: record[key] for key in ("arm", "scenario", "r2", "slope", "chains_r2", "learned", "fit_seconds")}), flush=True)
+
+    tasks = [(name, method, prior_of(method, name) if method.startswith(UNDER) else None) for method in args.methods for name in names]
+    tasks = [task for task in tasks if task[2] is not None or not task[1].startswith(UNDER)]
+    with ThreadPoolExecutor(args.workers) as pool:
+        waiting = {pool.submit(chain, *task, number): task[:2] for task in tasks for number in range(args.chains)}
+        ended: dict[tuple[str, str], list] = {}
+        for future in as_completed(waiting):
+            key = waiting[future]
+            ended.setdefault(key, []).append(future.result())
+            if len(ended[key]) == args.chains:
+                judge(*key, ended.pop(key))
+
+
+def measured(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
+    """The rows of ``fits.tsv`` and ``svs.tsv``, from every fit under ``--fits`` of these traits."""
+    cohort, tagging = Cohort.open(args.cohort, "truth", args.people), np.load(args.tagging)
+    everyone, predicted, fits, svs = np.ones(cohort.test.size, dtype=bool), tagging["predicted"], [], []
+    found = {path.parent: json.loads(path.read_text()) for path in sorted(args.fits.glob(f"*_truth_all_n{args.people}/*/result.json"))}
+    for name in sorted({folder.name for folder in found}, key=lambda name: (name.rsplit("_s", 1)[0], int(name.rsplit("_s", 1)[1]))):
+        whole, seed = name.rsplit("_s", 1)
+        scenario, heritability = whole.rsplit("_h", 1)
+        same = {"scenario": scenario, "heritability": heritability, "seed": int(seed), "trained": "all", "people": args.people}
+        trait = Trait(cohort, tagging["row"], predicted, predicted, everyone, whole, int(seed))
+        rows = [{**same, "record": row, "people_x_h2": strength, "r2_from_snps": known, "weight": strength * (1.0 - known)}
+                for _scenario, _seed, scored, row, _kind, _frequency, strength, _share, known, _known_all in trait.in_groups if scored == "all"]
+        for folder, record in found.items():
+            if folder.name != name:
+                continue
+            method, chains = record["arm"], record.get("chains_r2")
+            fit = {**same, "records": record["records"], "variants": "all", "method": method, "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record.get("cores"),
+                   "commit": args.commit, "python": record.get("python"), "processor": record.get("processor"), "chains_differ_by": float(np.ptp(chains)) if chains else None,
+                   "untried": "; ".join(record.get("untried") or [])}
+            if record.get("failed"):
+                fits.append({**fit, "scored": "all", "note": "ended without a score"})
+                continue
+            fit["converged"] = "yes" if record["converged"] else "no"
+            fits.append({**fit, "scored": "all", "r2": float(record["r2"]), "slope": float(record["slope"])})
+            fits += [{**fit, "scored": group, "r2": float(part["r2"]), "slope": float(part["slope"])} for group, part in record["ancestry"].items()]
+            for row, held in zip(rows, trait.recovered(folder)[: len(rows)]):
+                row[method] = float(held)
+        svs += rows
+    return fits, svs
+
+
+def shares(fits: list[dict[str, str]], svs: list[dict[str, str]]) -> Iterator[dict]:
+    """How much of the gap between the best score and the fit each part of ``PARTS`` closes: in r2, and in what is held of the
+    SVs of each strength. The parts are not added up: two of them can close the same piece. Only traits, and SVs, that have
+    all the scores of a line count in it, and the gap is that of the same ones."""
+    r2: dict[tuple, dict[str, float]] = {}
+    for fit in fits:
+        if fit["scored"] == "all" and fit["r2"]:
+            r2.setdefault((fit["scenario"], fit["heritability"], fit["people"], int(fit["seed"])), {})[fit["method"]] = float(fit["r2"])
+    of_svs: dict[tuple, dict[str, float]] = {}
+    for sv in svs:
+        of_svs[sv["scenario"], sv["heritability"], sv["people"], int(sv["seed"]), sv["record"]] = {
+            name: float(value) for name, value in sv.items() if value and name not in ("scenario", "heritability", "people", "trained", "seed", "record")}
+    for setting in sorted({key[:3] for key in r2}):
+        groups = [("r2", "", [(key[3], 1.0, values) for key, values in r2.items() if key[:3] == setting])]
+        for label, (low, high) in STRENGTHS.items():
+            groups.append(("held of an SV", label, [(key[3], values["weight"], values) for key, values in of_svs.items()
+                                                    if key[:3] == setting and low <= values["people_x_h2"] < high and values["weight"] > 0]))
+        for measure, label, members in groups:
+            for part, (first, second) in PARTS.items():
+                chosen = [(seed, weight, values) for seed, weight, values in members if {first, second, FIT, BEST} <= values.keys()]
+                if not chosen:
+                    continue
+                seed, weight = np.array([seed for seed, *_rest in chosen]), np.array([weight for _seed, weight, _values in chosen])
+                value = {name: np.array([values[name] for *_rest, values in chosen]) for name in {first, second, FIT, BEST}}
+                gap, closed = value[BEST] - value[FIT], value[first] - value[second]
+                line = dict(zip(("scenario", "heritability", "people"), setting)) | {"measure": measure, "people_x_h2": label, "made_right": part, "seeds": np.unique(seed).size,
+                                                                                    "svs": len(chosen) if label else None}
+                for name, above, below in (("best", value[BEST], None), ("fit", value[FIT], None), ("gap", gap, None), ("closed", closed, None), ("share", closed, gap)):
+                    line[name], line[f"{name}_se"] = pooled_ratio(weight * above, weight if below is None else weight * below, seed)
+                yield line
+
+
+SHARES = ("scenario", "heritability", "people", "measure", "people_x_h2", "made_right", "seeds", "svs", *(f"{name}{end}" for name in ("best", "fit", "gap", "closed", "share") for end in ("", "_se")))
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """The folder's own table, from its ``fits.tsv`` and ``svs.tsv`` alone."""
+    return {"shares.tsv": text(SHARES, list(shares(read(folder / "fits.tsv"), read(folder / "svs.tsv"))))}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    sampling, table = commands.add_parser("exact"), commands.add_parser("table")
+    for command in (sampling, table):
+        command.add_argument("--cohort", type=Path, required=True)
+        command.add_argument("--fits", type=Path, required=True)
+        command.add_argument("--people", type=int, default=10_000)
+    sampling.add_argument("--traits", nargs="+", required=True, help="scenario and heritability, as in the folders' names: sv_10_often_h0.05")
+    sampling.add_argument("--seeds", type=int, nargs="+", required=True)
+    sampling.add_argument("--methods", nargs="+", default=[BEST, f"{UNDER}{FIT}", f"{UNDER}svs_given", *LEARNING])
+    sampling.add_argument("--sweeps", type=int, default=4_000)
+    sampling.add_argument("--chains", type=int, default=2)
+    sampling.add_argument("--workers", type=int, default=8)
+    table.add_argument("--tagging", type=Path, required=True)
+    table.add_argument("--commit", required=True)
+    table.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    if args.command == "exact":
+        exact(args)
+        return
+    fits, svs = measured(args)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "fits.tsv").write_text(text(FITS, fits))
+    (args.out / "svs.tsv").write_text(text((*OF_AN_SV, *sorted({name for sv in svs for name in sv} - set(OF_AN_SV))), svs))
+    for name, content in tables(args.out).items():
+        (args.out / name).write_text(content)
+
+
+if __name__ == "__main__":
+    main()
