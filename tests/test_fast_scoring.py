@@ -1,8 +1,7 @@
 """One-pass multi-model scoring over dosage codes (sv_pgs.fast_scoring).
 
-References are dense fp64 products of the standardized codes, the posterior-draw
-variance computed densely from the same draws, and the logistic-normal integral
-by adaptive quadrature.
+References are dense fp64 products of the standardized codes, and the posterior-draw
+variance computed densely from the same draws.
 """
 from __future__ import annotations
 
@@ -10,10 +9,10 @@ from dataclasses import replace
 
 import numpy as np
 import pytest
-from scipy.integrate import quad
 from scipy.special import expit
 from threadpoolctl import threadpool_limits
 
+from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy, detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import (
@@ -21,9 +20,6 @@ from sv_pgs.fast_scoring import (
     ScoringPlan,
     _batch_bytes,
     _shared_bytes,
-    _trapezoid_rule,
-    posterior_predictive_probability,
-    predictive_intercept_shift,
     score_genetic,
     score_linear_predictor,
 )
@@ -305,74 +301,6 @@ def test_a_one_draw_binary_model_carries_its_variance_into_the_damped_predictive
                              cpu_budget(plan, sample_count=50, block_rows=16, threads=1))
     with pytest.raises(ValueError, match="finite"):
         posterior_predictive_probability(no_draws.means[:, 0], no_draws.variances[:, 0], 0.0)
-
-
-def exact_predictive(eta: float, variance: float) -> tuple[float, float]:
-    """E[sigmoid(eta + sqrt(v) Z)] by adaptive quadrature over |z| <= 40 (the mass beyond is below 1e-340),
-    split at the sigmoid's transition z = -eta / sqrt(v), with quad's error estimate."""
-    spread = float(np.sqrt(variance))
-
-    def integrand(standard_normal: float) -> float:
-        return expit(eta + spread * standard_normal) * np.exp(-0.5 * standard_normal**2) / np.sqrt(2.0 * np.pi)
-
-    breaks = [-40.0, 40.0] + ([float(np.clip(-eta / spread, -40.0, 40.0))] if spread > 0.0 else [])
-    breaks = sorted(set(breaks))
-    value = error = 0.0
-    for low, high in zip(breaks[:-1], breaks[1:]):
-        part, part_error = quad(integrand, low, high, epsabs=np.finfo(np.float64).eps, epsrel=0.0, limit=1000)
-        value, error = value + part, error + part_error
-    return value, error
-
-
-def predictive_error_bound(variance: np.ndarray) -> np.ndarray:
-    """2 eps of quadrature and truncation (see _trapezoid_rule), plus the rounding of a sum of 2K + 1
-    terms of a few roundings each, all of total mass at most 1."""
-    _step, half_width = _trapezoid_rule(np.asarray(variance, dtype=np.float64))
-    return 2.0 * np.finfo(np.float64).eps + np.array([gamma(2 * int(width) + 9) for width in np.atleast_1d(half_width)])
-
-
-def test_the_predictive_is_the_logistic_normal_integral_at_every_variance():
-    linear_predictor = np.array([-4.0, -1.3, 0.0, 0.7, 3.2, -2.5, -3.0, 0.3, 2.0, -0.7])
-    for variance_value in (0.0, 0.01, 0.5, 1.7, 4.0, 5.0, 30.0, 1e4):
-        variance = np.full(linear_predictor.shape, variance_value)
-        probability = posterior_predictive_probability(linear_predictor, variance, 0.25)
-        bound = predictive_error_bound(variance)
-        for eta, value, entry_bound in zip(linear_predictor + 0.25, probability, bound, strict=True):
-            exact, quadrature_error = exact_predictive(float(eta), variance_value)
-            assert abs(value - exact) <= entry_bound + quadrature_error
-
-
-def test_the_predictive_completes_for_single_draw_variances_and_refuses_nan():
-    random_generator = np.random.default_rng(12)
-    linear_predictor = random_generator.normal(-1.5, 1.0, size=100_000)
-    variance = 0.25 * random_generator.chisquare(1, size=100_000)
-    probability = posterior_predictive_probability(linear_predictor, variance, 0.0)
-    assert probability.shape == linear_predictor.shape
-    assert np.all(np.isfinite(probability)) and np.all((probability > 0.0) & (probability < 1.0))
-    with pytest.raises(ValueError, match="not finite"):
-        posterior_predictive_probability(np.array([0.0, np.nan]), np.array([1.0, 1.0]), 0.0)
-
-
-def test_predictive_intercept_shift_anchors_the_damped_mean_on_the_prevalence():
-    random_generator = np.random.default_rng(6)
-    linear_predictor = random_generator.normal(-1.5, 1.0, size=2000)
-    variance = random_generator.uniform(0.0, 2.0, size=2000)
-    targets = random_generator.binomial(1, 0.2, size=2000).astype(np.float64)
-
-    shift = predictive_intercept_shift(linear_predictor, variance, targets)
-    probability = posterior_predictive_probability(linear_predictor, variance, shift)
-
-    # brentq resolves the shift to xtol + rtol |shift|, and sigmoid' <= 1/4 carries that to the mean
-    eps = np.finfo(np.float64).eps
-    prevalence = float(np.mean(targets))
-    resolution = 4.0 * eps * min(prevalence, 1.0 - prevalence) + 4.0 * eps * abs(shift)
-    bound = 0.25 * resolution + float(np.max(predictive_error_bound(variance))) + gamma(2000)
-    assert abs(float(np.mean(probability)) - prevalence) <= bound
-
-
-def test_predictive_intercept_shift_needs_cases_and_controls():
-    with pytest.raises(ValueError, match="both cases and controls"):
-        predictive_intercept_shift(np.zeros(4), np.zeros(4), np.zeros(4))
 
 
 @pytest.mark.skipif(_try_import_cupy() is None, reason="needs a CUDA device")
