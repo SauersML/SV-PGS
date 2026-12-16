@@ -1079,7 +1079,7 @@ class _Model:
         """The log weights double precision resolves: below lambda s = K eps ||D|| the weakest penalized direction is
         lost in the K x K matrix D's rounding, and above lambda s = ||D|| / sqrt(eps) every penalized coefficient is
         frozen to half of double precision. At the lower end itself, a direction the data do not identify can put the
-        evidence off by about log(2) / 2."""
+        evidence off by about log(2) / 2, which is within EVIDENCE_TOLERANCE."""
         mapping = state.prior.coefficient_map[: state.prior.grid_size]
         data = mapping.T @ self.observed_information(state, expectation) @ mapping
         block = state.prior.smoothing_blocks[0]
