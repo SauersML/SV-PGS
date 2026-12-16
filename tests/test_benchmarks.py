@@ -290,6 +290,14 @@ def test_the_table_shows_what_structural_variants_add_to_a_method(tmp_path):
     assert "| 0.05 | svpgs, all | svpgs, without SVs and repeats | 1 of 1 | 3 of 3 | +0.0500 (+0.0500 to +0.0500) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
 
 
+def test_a_cohort_is_written_with_and_without_its_repeats_and_structural_variants(tmp_path):
+    codes, classes, rows = np.arange(24, dtype=np.uint8).reshape(6, 4), np.array([0, 3, 1, 2, 0, 3]), np.array([1, 2, 3, 4, 5])
+    contest.write_cohort(tmp_path / "c", lambda part: codes[part], rows, {"position": np.arange(6), "class_names": np.array(["snv"])}, classes, np.zeros((4, 1)), ["age"], 3, {"t": np.zeros(4)})
+    for ending, kept in (("", [1, 2, 3, 4, 5]), (".small", [2, 4]), (".no_svs", [2, 3, 4])):
+        np.testing.assert_array_equal(np.load(tmp_path / f"c{ending}" / "codes.npy"), codes[kept])
+        np.testing.assert_array_equal(np.load(tmp_path / f"c{ending}" / "records.npz")["position"], kept)
+
+
 def test_the_table_counts_scores_that_are_the_same_for_everyone(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1, ("c", "sparse_h0.05_s1", "svpgs"): 0.0})
     assert "| sparse_h0.05 | all | svpgs | 2 (1 without a score) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
@@ -310,7 +318,7 @@ def test_the_table_says_when_another_method_left_fits_unfinished(tmp_path):
 
 
 def test_the_traits_of_the_final_comparison_are_not_fitted_by_accident(tmp_path):
-    np.savez(tmp_path / "traits.npz", **{"sparse_h0.05_s1": np.zeros(3), "sparse_h0.05_s12": np.zeros(3)})
+    np.savez(tmp_path / "traits.npz", **{"sparse_h0.05_s1": np.zeros(3), "sparse_h0.05_s12": np.zeros(3), "another_h0.05_s12": np.zeros(3)})
     with pytest.raises(SystemExit, match="1 of these traits belong to the final comparison"):
         contest.fit([tmp_path], ["ridge"], ["*_s1*"], 1, 60.0, "HEAD", tmp_path / "out")
 

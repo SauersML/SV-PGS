@@ -32,7 +32,7 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 - People are mosaics of the public 1000 Genomes high-coverage haplotypes on chromosome 22 (`prior_study/cohort.py`), with five ancestry groups. All seeds share these people. An interval over seeds therefore says what other traits would give in these people, and nothing about other people.
 - Genotypes are true, so methods that read hard calls lose nothing. A second table has repeats and structural variants measured with error, where they do lose something.
 - Traits are the ten scenarios of `prior_study/traits.py` that have a genetic value. Every scenario stays in the table, whoever wins it. In all of them the effects come from a mixture of Gaussians of different sizes, which is the family of SV-PGS's own prior and of BayesR's.
-- `all` has every record. `small` has no structural variant and no tandem repeat, while the trait still depends on them.
+- `all` has every record. `small` has no structural variant and no tandem repeat, `no_svs` no structural variant (50 bp or more), while the trait still depends on them.
 - Methods that take annotations get the class, length, gene and exon membership, distance to the nearest gene start and four columns of noise. None gets the prior the effects came from.
 
 ## Measured outcomes
@@ -59,7 +59,8 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
   `contest_tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` and `prior_study/traits.py` refuse them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds. Every final table that was drawn is reported, the lost ones too.
+- **20 to 29** decide the scenarios that end close. That is a scenario of the working table in which the 95% interval of SV-PGS against the best other method, the one with the highest mean, includes zero. There SV-PGS, that method and the next best get these ten seeds, on the commit of the working table. The verdict rests on the ten new seeds alone, because the first five chose the scenario. No scenario is extended a second time. This was written on 16 December 2026, when `binary_20` was complete, and `annotated` on an older commit and two seeds of `binary_5` had been seen.
+- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` and `prior_study/traits.py` refuse them without `--final`. If SV-PGS changes after that, the next final table takes seeds 30 to 34, and so on. Every final table that was drawn is reported, the lost ones too.
 
 ## Sizes
 
@@ -72,7 +73,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 - **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. Each heritability has its own, because a seed has the same effects and the same noise at both. A method is called better or worse only when that interval excludes zero.
 - **By scenario:** the same difference within one scenario. There are hundreds of these intervals, and one in twenty misses its true value, so a single one is a lead and not a verdict.
 - **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope (not for MegaPRS, whose program returns a score without a scale), wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
-- **The gain from structural variants** is a method's `all` less its `small`. **The gain from the model** is SV-PGS less another method on the same records.
+- **The gain from structural variants** is a method's `all` less its `no_svs`, and with repeats counted too, less its `small`. **The gain from the model** is SV-PGS less another method on the same records.
 
 The time limit is two hours for one fit at 10,000 training people, on 8 cores. A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on. A fit of SV-PGS that fails or does not finish leaves no pair, which would flatter SV-PGS, so every such scenario counts as lost, and SV-PGS is not called better over all scenarios while there is one.
 

@@ -5,7 +5,7 @@
     python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
-``COHORT.small`` the same without structural variants and repeats. ``benchmarks/expression.py`` does this with measured
+``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
 that fails is recorded as such. ``table`` gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
@@ -33,13 +33,14 @@ import numpy as np
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods
+from benchmarks.prior_study.traits import CONTEST, FINAL_SEEDS
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
-STRUCTURAL = 2  # the study's classes from here on are repeats and structural variants
 NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on which accuracy has no meaning
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
-FINAL_SEEDS = {"10", "11", "12", "13", "14"}  # CONTEST.md
+RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
+"""The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
 
 
 def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
@@ -55,9 +56,9 @@ def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarra
 
 def write_cohort(folder: Path, codes_of: Callable[[np.ndarray], np.ndarray], rows: np.ndarray, records: dict[str, np.ndarray], classes: np.ndarray,
                  covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray]) -> None:
-    """The records ``rows`` as ``folder``, and those that are no repeat or structural variant as ``folder``.small. The training people come first."""
+    """The records ``rows`` as ``folder``, and beside it a cohort for each other set of ``RECORDS``. The training people come first."""
     people = covariates.shape[0]
-    for target, chosen in ((folder, rows), (folder.with_name(f"{folder.name}.small"), rows[classes[rows] < STRUCTURAL])):
+    for target, chosen in ((folder.with_name(folder.name + ending), rows[classes[rows] < lacking]) for ending, (_, lacking) in RECORDS.items()):
         target.mkdir(parents=True)
         codes = np.lib.format.open_memmap(target / "codes.npy", mode="w+", dtype=np.uint8, shape=(chosen.size, people))
         for start in range(0, chosen.size, methods.CHUNK):
@@ -117,7 +118,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
                     kinds.add(compare_commits.kind_of(traits[name]))
     if not chosen:
         raise SystemExit(f"no trait matches {' '.join(patterns)}")
-    if not final and (kept := {name for _, name in chosen if name.rpartition("_s")[2] in FINAL_SEEDS}):
+    if not final and (kept := {name for _, name in chosen if name.rpartition("_h")[0] in CONTEST and int(name.rpartition("_s")[2]) in FINAL_SEEDS}):
         raise SystemExit(f"{len(kept)} of these traits belong to the final comparison (CONTEST.md) and need --final")
     places: SimpleQueue[set[int]] = SimpleQueue()
     for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
@@ -157,8 +158,8 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     have a result, each cohort paired with itself. The differences are in ``genetic_r2`` where the genetic value is known."""
     runs: dict[tuple[str, str, str], dict[tuple[str, str], dict]] = {}
     fits: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    records = {"": "all", ".small": "without SVs and repeats"}
-    for cohort, (ending, kind) in product(sorted({cohort.name.removesuffix(".small") for cohort in cohorts}), records.items()):
+    folders = sorted({next(cohort.name.removesuffix(ending) for ending in (*filter(None, RECORDS), "") if cohort.name.endswith(ending)) for cohort in cohorts})
+    for cohort, (ending, (kind, _)) in product(folders, RECORDS.items()):
         for path in sorted(path for path in (out / f"{cohort}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
             runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = json.loads(path.read_text())
@@ -193,8 +194,9 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     for scenario in scenarios:
         levels.setdefault(scenario.rpartition("_h")[2] if "_h" in scenario else "-", []).append(scenario)
     lines = [f"| Heritability | Method | Less | Scenarios | Pairs of fits | Difference in {measure}, over these scenarios |", "|" + "---|" * 6]
-    everything, small = records.values()
-    compared = [((kind, name), (kind, reference)) for kind, name in product(records.values(), names[1:])] + [((everything, name), (small, name)) for name in names]
+    everything, *others = (kind for kind, _ in RECORDS.values())
+    fewer = [kind for kind in others if any(tried == kind for tried, _ in fits)]
+    compared = [((kind, name), (kind, reference)) for kind, name in product((everything, *fewer), names[1:])] + [((everything, name), (kind, name)) for kind, name in product(fewer, names)]
     for (level, members), (one, another) in product(levels.items(), compared):
         found = [pairs for scenario in members if (pairs := differences(scenario, one, another))]
         expected = sum(len(fits.get((one[0], scenario), set()) | fits.get((another[0], scenario), set())) for scenario in members)
@@ -205,7 +207,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
             verdict += f"Only on the fits that {one[1]} finished. "
         lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {verdict}{interval([by_seed(pairs) for pairs in found])} |")
     lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
-    for scenario, kind, name in product(scenarios, records.values(), names):
+    for scenario, kind, name in product(scenarios, (everything, *fewer), names):
         found = runs.get((kind, scenario, name), {})
         good = [run for run in found.values() if "failed" not in run]
         cells = []
@@ -217,6 +219,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
             notes += f" ({constant} without a score)"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
         lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{notes} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
+    lines += [f"\nNot run: every method {kind}." for kind in others if kind not in fewer]
     return "\n".join(lines)
 
 
