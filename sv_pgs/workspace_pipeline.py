@@ -127,7 +127,7 @@ from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, require_scorable, unscorable_codes
-from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2
+from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2, residualized
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -5223,16 +5223,11 @@ PARTICIPANT_COUNT_COLUMNS = ("n", "cases")
 """The report columns that count participants, which the All of Us rule never lets show 1 to 20."""
 
 
-def _residualized(values: F64Array, covariates: F64Array) -> F64Array:
-    """``values`` less their least-squares projection on ``covariates`` (whose span holds the intercept)."""
-    return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
-
-
 def _partial_r2(target: F64Array, score: F64Array, covariates: F64Array) -> float:
     """The squared correlation of a score with a target after both are residualized on the covariates."""
     if not target.size or not all(np.all(np.isfinite(values)) for values in (target, score, covariates)):
         return float("nan")
-    target_residual, score_residual = _residualized(target, covariates), _residualized(score, covariates)
+    target_residual, score_residual = residualized(target, covariates), residualized(score, covariates)
     if np.std(target_residual) == 0.0 or np.std(score_residual) == 0.0:
         return float("nan")
     return float(np.corrcoef(target_residual, score_residual)[0, 1] ** 2)
@@ -5453,9 +5448,7 @@ def _paired(
     if metric == "delta_pgs_auc":
         return paired_delta_auc(targets, genetic[baseline], genetic[candidate], families)
     if metric == "delta_pgs_partial_r2":
-        return paired_delta_r2(
-            _residualized(targets, covariates), _residualized(genetic[baseline], covariates), _residualized(genetic[candidate], covariates), families
-        )
+        return paired_delta_r2(targets, genetic[baseline], genetic[candidate], covariates, families)
     raise ValueError(f"unknown comparison {metric!r}")
 
 
@@ -5470,11 +5463,7 @@ def _primary_influence(
     if metric == "delta_auc":
         return held_out_comparison.delta_auc_influence(targets, linear[baseline], linear[candidate])[1]
     if metric == "delta_pgs_partial_r2":
-        outcome = _residualized(targets, covariates)
-        _delta, influence = held_out_comparison.delta_r2_influence(
-            outcome, _residualized(genetic[baseline], covariates), _residualized(genetic[candidate], covariates)
-        )
-        return influence / outcome.shape[0]
+        return held_out_comparison.delta_r2_influence(targets, genetic[baseline], genetic[candidate], covariates)[1]
     raise ValueError(f"no primary influence for {metric!r}")
 
 
@@ -6274,7 +6263,7 @@ _STEPS = (
         ("cohort", "score"),
         _report_inputs,
         (
-            _report_step, _read_scores, _split_cohort, _Cohort.evaluated_folds, _proper_folds, _evaluated_counts, _residualized, held_out_cells, _held_out_rows,
+            _report_step, _read_scores, _split_cohort, _Cohort.evaluated_folds, _proper_folds, _evaluated_counts, held_out_cells, _held_out_rows,
             _cells, _partition_hidden, _scored_folds, _held_out_metric, _paired, _fold_combined, _fold_weighted, _partial_r2, _shown, _cases_text, _primary_influence,
             _panel_rows, _hidden_counts, _number, HeldOutTrait, method_pairs, stacked_scores,
             partial_r2_tables, _training_digest,

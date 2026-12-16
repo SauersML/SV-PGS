@@ -13,7 +13,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
 
 
-@pytest.mark.parametrize("metric", [comparison.paired_delta_auc, comparison.paired_delta_r2, paired_frozen_gain])
+@pytest.mark.parametrize("metric", [comparison.paired_delta_auc, lambda *scores: comparison.paired_delta_r2(*scores, np.ones((6, 1))), paired_frozen_gain])
 def test_identical_nonconstant_scores_have_no_evidence_of_improvement(metric):
     labels = np.array([0., 1., 0., 1., 0., 1.])
     score = np.array([0., 2., 1., 3., 4., 5.])
