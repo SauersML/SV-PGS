@@ -121,6 +121,10 @@ def build_parser() -> argparse.ArgumentParser:
             "arm's), making no step before the fit, fitting nothing and reading no store (run_pipeline)."
         ),
     )
+    workspace_parser.add_argument(
+        "--refit", action="store_true",
+        help="Set aside a finished fit that these inputs, this config or this code would not give, and fit again. Without it the run stops there.",
+    )
 
     mirror_parser = subparsers.add_parser(
         "run-mirror",
@@ -219,7 +223,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
             sample_quiet_stacks(float(os.environ[QUIET_STACK_SECONDS]))
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, finish=args.finish,
+            fit_arms=args.fit_arm, finish=args.finish, refit=args.refit,
         )
         for step in summaries:
             print(f"{step}\tcomplete")

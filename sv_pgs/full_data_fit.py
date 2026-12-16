@@ -328,8 +328,10 @@ class FitCertificate:
     outer_criterion_met: BoolArray | None = None
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
-    # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: solves and
-    # mixture searches that ended at their derived work budgets (a nonzero count also leaves the criterion unmet);
+    # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
+    # search's solves that ended at their derived work budgets, and one where the empirical Bayes spent its allowance
+    # of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's solve is in ``unresolved`` only,
+    # since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
     # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
     # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
@@ -3180,7 +3182,7 @@ def fit_full_data(
     decrement, prediction move) withheld as NaN and its outer criterion unmet, since they describe the state the loop
     ended at, and ``restored_best`` says so; the fixed-point terms (mean move, noise gain) are the returned mixture's,
     the largest over its components (each measured at its own fixed point); ``mixture_components`` counts them,
-    ``budget_unresolved`` counts the solves and mixture searches that ended at their derived work budgets, and
+    ``budget_unresolved`` counts the mode search's solves that ended at their derived work budgets and a spent allowance, and
     ``state_digest`` is the SHA-256 of the returned mean, hyperparameters, noise, components, weights and covariate
     coefficients (``state_digest``).
 
@@ -3413,7 +3415,7 @@ def fit_full_data(
         member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
         mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
         component_count = mixture.counts
-        budget_unresolved += np.asarray(mean_field.unresolved, dtype=np.int64) + mixture.unresolved
+        budget_unresolved += allowance_spent + mixture.unresolved
         refusals.extend(mixture.refusals)
     covariate_coefficients = None if mean_field is None else np.column_stack(
         [mean_field.covariate_coefficients(model, member_mean[:, model]) for model in range(mean_field.model_count)]

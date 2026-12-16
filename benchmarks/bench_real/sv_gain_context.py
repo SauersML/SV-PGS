@@ -3,7 +3,7 @@ pre-specified families (SV_GAIN_PRESPEC.txt, FASTPGS_SCREEN_PRESPEC.txt); every 
 
 - ``screen``: the wide screen's one-sided per-trait p (LDpred2-auto, with_sv against snv_indel) against the uniform
   law they follow when no trait gains: a Q-Q plot, and the count below 0.05 against its binomial expectation. Input is
-  a TSV of trait, gain text, one-sided p and BH q, typed from ~/fp/screen/screen_result.txt (aggregates only, no counts).
+  a TSV of trait, gain text, one-sided p and BH q, typed from the screen's result (aggregates only, no counts).
 - ``cap``: how predictive the part of the with_sv score that the snv_indel score does not explain must be for a given
   gain. With both scores standardized after the covariates, write the with_sv score a = rho b + s e, s = sqrt(1 - rho^2),
   e uncorrelated with the snv_indel score b. Then r_a = rho r_b + s r_e exactly, so the relative gain in partial r^2 is

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import textwrap
 import warnings
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -394,6 +395,15 @@ def test_the_start_scales_the_deviations_of_the_repeated_occasions_only():
         warnings.simplefilter("error")
         state = model.start()
     assert np.all(np.isfinite(state.hyperparameters.coefficients))
+
+
+def test_a_speculative_point_whose_level_variance_underflowed_is_refused():
+    """SQUAREM extrapolates log tau^2, and its exponential is 0 far enough down."""
+    person_index, values, _gross, design, _mask = _simulated(60, 4.0, 1.0, 15)
+    model = _Model(_as_recorded(person_index, values, design), 1.0, WORKING_BYTES)
+    start = model.start()
+    assert model.trial(start, True, model.grid) is not None
+    assert model.trial(replace(start, level_variance=float(np.exp(-800.0))), True, model.grid) is None
 
 
 def test_the_fit_recovers_gaussian_data_within_sampling_error():
