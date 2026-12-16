@@ -12,7 +12,7 @@ the tiny cohort compiles the kernels and is not counted.
 The table gives, for each commit and their difference:
 
 - seconds of the fit (the fastest repeat), of each phase the fit logs (``timing:`` lines; phases nest, so they do not add
-  up), and of scoring; the peak resident memory of each process;
+  up), and of scoring; the peak resident memory of each step;
 - accuracy on the test people: the R2 beyond the covariates (quantitative) or the AUC (binary), and the squared
   correlation with the simulated genetic value;
 - calibration: the slope of the outcome on the score (1 is right), the share of outcomes inside the 90% predictive
@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -51,16 +52,41 @@ def git(*arguments: str) -> str:
     return subprocess.run(["git", "-C", str(REPOSITORY), *arguments], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def resident_gb(process: int) -> float:
+    """The memory of a process and its descendants now, shared pages counted once."""
+    total, pending = 0, [process]
+    while pending:
+        folder = Path(f"/proc/{pending.pop()}")
+        try:
+            total += int(re.search(r"^Pss:\s+(\d+)", (folder / "smaps_rollup").read_text(), re.MULTILINE)[1])
+            for thread in (folder / "task").iterdir():
+                pending += map(int, (thread / "children").read_text().split())
+        except (FileNotFoundError, ProcessLookupError):  # it ended meanwhile
+            continue
+    return total / 1e6
+
+
 def measured(command: list[str], log: Path, folder: Path, environment: dict[str, str]) -> tuple[dict[str, float], str]:
-    """Run ``command`` in ``folder``: its seconds and the peak resident GB of its largest process, and what it printed."""
+    """Run ``command`` in ``folder``: its seconds, its peak GB and what it printed. The peak is that of all its processes
+    together, read every half second, or that of its largest one where that is higher."""
+    peaks, ended = [0.0], threading.Event()
+
+    def watch(process: int) -> None:
+        while not ended.wait(0.5):
+            peaks.append(resident_gb(process))
+
     started = time.perf_counter()
     with open(log, "w") as handle:
         process = subprocess.Popen(command, stdout=handle, stderr=handle, cwd=folder, env=environment)
+        watcher = threading.Thread(target=watch, args=(process.pid,))
+        watcher.start()
         _, status, usage = os.wait4(process.pid, 0)
     seconds, text = time.perf_counter() - started, log.read_text()
+    ended.set()
+    watcher.join()
     if status:
         raise RuntimeError(f"{' '.join(command)} ended with status {os.waitstatus_to_exitcode(status)}:\n" + "\n".join(text.splitlines()[-40:]))
-    return {"seconds": seconds, "peak_gb": usage.ru_maxrss / 1e6}, text
+    return {"seconds": seconds, "peak_gb": max(*peaks, usage.ru_maxrss / 1e6)}, text
 
 
 class Commit:
@@ -121,6 +147,14 @@ def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
     raise ValueError("the calibration regression did not converge")
 
 
+def trait_of(cohort: Path, trait: str) -> tuple[str, np.ndarray, np.ndarray]:
+    """Whether a trait is quantitative or binary (0 and 1), and everyone's outcome and genetic value. A cohort of many
+    traits has a genetic value ``genetic_<trait>`` for each."""
+    traits = np.load(cohort / "traits.npz")
+    outcome, own = traits[trait], f"genetic_{trait}"
+    return "binary" if np.isin(outcome, (0, 1)).all() else "quantitative", outcome, traits[own if own in traits else "genetic"]
+
+
 def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | None:
     """The log predictive density of each test person's outcome; None where the method makes no such prediction."""
     if trait == "binary" and "predictive_mean" in scores:
@@ -147,15 +181,15 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: n
 
 
 def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
-    people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
+    people, (kind, outcome, genetic) = np.load(cohort / "people.npz"), trait_of(cohort, trait)
     test = ~people["training"]
-    outcome, covariates, score = traits[trait][test], people["covariates"][test], scores["genetic_mean"]
-    result = accuracy(trait, outcome, traits["genetic"][test], covariates, score, per_person(trait, outcome, scores))
-    if trait == "binary" and "predictive_mean" in scores:
+    outcome, covariates, score = outcome[test], people["covariates"][test], scores["genetic_mean"]
+    result = accuracy(kind, outcome, genetic[test], covariates, score, per_person(kind, outcome, scores))
+    if kind == "binary" and "predictive_mean" in scores:
         mean = scores["predictive_mean"]
         result["calibration_intercept"], result["calibration_slope"] = logistic(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
-    elif trait == "quantitative":
+    elif kind == "quantitative":
         predicted = beyond(covariates, score)
         result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
         if "predictive_variance" in scores:
@@ -166,15 +200,15 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
 
 def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
     """How far apart the two commits' scores are, and the accuracy differences' bootstrap standard errors."""
-    people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
+    people, (kind, outcome, genetic) = np.load(cohort / "people.npz"), trait_of(cohort, trait)
     test = np.flatnonzero(~people["training"])
-    outcome, genetic, covariates = traits[trait][test], traits["genetic"][test], people["covariates"][test]
+    outcome, genetic, covariates = outcome[test], genetic[test], people["covariates"][test]
     change, scale = new["genetic_mean"] - old["genetic_mean"], old["genetic_mean"].std()
-    densities = [per_person(trait, outcome, scores) for scores in (new, old)]
+    densities = [per_person(kind, outcome, scores) for scores in (new, old)]
     rng, draws = np.random.default_rng(0), []
     for _ in range(BOOTSTRAPS):
         rows = rng.integers(test.size, size=test.size)
-        first, second = (accuracy(trait, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
+        first, second = (accuracy(kind, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
                          for scores, density in zip((new, old), densities))
         shared = [name for name in first if name in second]
         draws.append([first[name] - second[name] for name in shared])

@@ -19,7 +19,7 @@ covariates projected out, which is the best case for them: no reference panel mi
 ``benchmarks/rivals.py`` run by name only and have an installer of their own.
 
 Time is the wall time of the whole fit and scoring from the dosages, summary statistics and linkage disequilibrium
-included. Memory is the largest process of the method.
+included. Memory is the peak of all the method's processes together.
 """
 from __future__ import annotations
 
@@ -92,7 +92,7 @@ def genetic_blocks(records: dict[str, np.ndarray]) -> np.ndarray:
 
 def annotation_table(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """The annotations SV-PGS reads, as columns of numbers; a constant one says nothing and some methods refuse it."""
-    table = {"log_length": np.log10(records["sv_length"]), **{name: records[name].astype(float) for name in ("log_tss_distance", "in_gene", "in_exon")}}
+    table = {"log_length": np.log10(records["sv_length"]), **{str(name): records[str(name)].astype(float) for name in records["annotation_names"]}}
     table |= {str(name): (records["kind"] == kind).astype(float) for kind, name in enumerate(records["class_names"]) if name != "snv"}
     return {name: values for name, values in table.items() if np.ptp(values) > 0}
 
@@ -161,8 +161,7 @@ def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outc
         annotations = annotation_table(records)
         with open(folder / "annotations.txt", "w") as handle:
             handle.write("\t".join(["SNP", "Intercept", *annotations]) + "\n")
-            for name, values in zip(names, np.column_stack(list(annotations.values()))):
-                handle.write(f"{name}\t1\t" + "\t".join(f"{value:.6g}" for value in values) + "\n")
+            handle.writelines(f"{name}\t1\t" + "\t".join(f"{value:.6g}" for value in values) + "\n" for name, values in zip(names, np.column_stack(list(annotations.values()))))
         run_r("sbayesrc", folder, 1, cores)
         return means, np.fromfile(folder / "beta.bin", dtype="<f8")
 
@@ -172,8 +171,7 @@ def lasso(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, binary
     with tempfile.TemporaryDirectory(prefix="lasso.", ignore_cleanup_errors=True) as directory:
         folder = pathlib.Path(directory)
         with open(folder / "codes.bk", "wb") as handle:  # row by row, which R reads as [people, records] column by column
-            for start in range(0, codes.shape[0], CHUNK):
-                handle.write(np.ascontiguousarray(codes[start : start + CHUNK]).tobytes())
+            handle.writelines(np.ascontiguousarray(codes[start : start + CHUNK]).tobytes() for start in range(0, codes.shape[0], CHUNK))
         covariates.T.astype("<f8").tofile(folder / "covariates.bin")
         outcome.astype("<f8").tofile(folder / "outcome.bin")
         (folder / "meta.txt").write_text(f"{codes.shape[1]} {codes.shape[0]} {int(binary)}\n")
@@ -222,7 +220,7 @@ def rivals() -> dict:
 def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> dict[str, np.ndarray]:
     """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
-    outcome, training = np.load(cohort / "traits.npz")[trait], people["training"]
+    (kind, outcome, _), training = compare_commits.trait_of(cohort, trait), people["training"]
     codes = np.load(cohort / "codes.npy", mmap_mode="r")
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
@@ -233,12 +231,12 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
         fit, floor = outside[method]
         frequency = np.concatenate([codes[start : start + CHUNK, :fitted].mean(axis=1) for start in range(0, rows.size, CHUNK)]) / 254
         rows = np.flatnonzero(np.minimum(frequency, 1 - frequency) >= floor)
-        kept = {name: values if name == "class_names" else values[rows] for name, values in records.items()}
+        kept = {name: values if name in ("class_names", "annotation_names") else values[rows] for name, values in records.items()}
     intercept = None
     if method in outside:
         means, effects = fit(lambda part: codes[rows[part], :fitted], kept, covariates, outcome[:fitted], cores)
     elif method == "lasso":
-        effects, intercept = lasso(codes[:, :fitted], covariates, outcome[:fitted], trait == "binary", cores)
+        effects, intercept = lasso(codes[:, :fitted], covariates, outcome[:fitted], kind == "binary", cores)
         means = np.zeros(rows.size)
     else:
         means, effects = ridge(codes[:, :fitted], covariates, outcome[:fitted])
@@ -249,7 +247,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     result = {"genetic_mean": score}
     if intercept is not None:
         linear = intercept[0] + test_covariates @ intercept[1:] + score
-        result["predictive_mean"] = 1 / (1 + np.exp(-linear)) if trait == "binary" else linear
+        result["predictive_mean"] = 1 / (1 + np.exp(-linear)) if kind == "binary" else linear
     return result
 
 

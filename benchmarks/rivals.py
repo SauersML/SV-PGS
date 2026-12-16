@@ -30,7 +30,13 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.methods import CHUNK, Marginal, annotation_table, covariate_basis, genetic_blocks
+from benchmarks.methods import (
+    CHUNK,
+    Marginal,
+    annotation_table,
+    covariate_basis,
+    genetic_blocks,
+)
 
 PRUNING = ("--maf", "0.0002", "--indep-pairwise", "1000kb", "0.8")  # Orliac et al. 2022; Depope et al. 2026
 CHAINS, ITERATIONS, KEPT, THIN = 2, 5_000, 2_000, 5
@@ -71,8 +77,7 @@ def write_plink(prefix: Path, codes, records: dict[str, np.ndarray], people: int
             pairs.reshape(part.size, -1)[:, :people] = np.array([3, 2, 0], dtype=np.uint8)[calls]
             bed.write((pairs @ np.array([1, 4, 16, 64], dtype=np.uint8)).tobytes())
     with open(f"{prefix}.bim", "w") as bim:
-        for row, (chromosome, centimorgans, position) in enumerate(zip(records["chromosome"], records["centimorgans"], records["position"])):
-            bim.write(f"{chromosome}\tv{row}\t{centimorgans:.6f}\t{position}\tA\tC\n")
+        bim.writelines(f"{chromosome}\tv{row}\t{centimorgans:.6f}\t{position}\tA\tC\n" for row, (chromosome, centimorgans, position) in enumerate(zip(records["chromosome"], records["centimorgans"], records["position"])))
     with open(f"{prefix}.fam", "w") as fam:
         fam.writelines(f"{person} {person} 0 0 0 -9\n" for person in range(people))
     return deviations
@@ -80,8 +85,7 @@ def write_plink(prefix: Path, codes, records: dict[str, np.ndarray], people: int
 
 def write_people(path: Path, values: np.ndarray) -> None:
     with open(path, "w") as handle:
-        for person, row in enumerate(values.reshape(values.shape[0], -1)):
-            handle.write(f"{person} {person} " + " ".join(f"{value:.10g}" for value in row) + "\n")
+        handle.writelines(f"{person} {person} " + " ".join(f"{value:.10g}" for value in row) + "\n" for person, row in enumerate(values.reshape(values.shape[0], -1)))
 
 
 def residual(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:
@@ -102,7 +106,7 @@ def pruned(folder: Path, codes, records: dict[str, np.ndarray], covariates: np.n
     finish(run(folder, "plink2", "--bfile", "all", "--extract", "pruned.prune.in", "--make-bed", "--threads", cores, "--out", "fit"))
     left = residual(covariates, outcome)
     write_people(folder / "outcome.phen", left)
-    rows = np.array([int(line.split()[1][1:]) for line in open(folder / "fit.bim")])
+    rows = np.array([int(line.split()[1][1:]) for line in (folder / "fit.bim").read_text().splitlines()])
     print(f"kept {rows.size} of {deviations.size} records after pruning", flush=True)
     return rows, left.std(ddof=1) / deviations[rows]
 
@@ -256,7 +260,7 @@ def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome
                          f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
         effects = np.zeros(count)
         for path in folder.glob("fit_pst_eff_*_phiauto_chr*.txt"):
-            for line in open(path):
+            for line in path.read_text().splitlines():
                 _, name, _, _, _, effect = line.split()
                 effects[int(name[1:])] = float(effect)
         return means, effects * scale
@@ -290,7 +294,7 @@ def main() -> None:
     outcome = 3 + covariates @ [0.5, -0.5] + (genetic + rng.normal(size=people + new))[:people]
     records = {"chromosome": np.repeat([1, 2], count // 2), "position": 1 + 50_000 * np.tile(np.arange(count // 2), 2), "centimorgans": 0.05 * np.tile(np.arange(count // 2), 2),
                "kind": np.arange(count) % 3, "class_names": np.array(["snv", "str_vntr_repeat", "sv_deletion"]), "sv_length": 1 + np.arange(count) % 97,
-               "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
+               "annotation_names": np.array(["log_tss_distance", "in_gene", "in_exon"]), "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
     design = np.column_stack([np.ones(people), covariates, genotypes[:, :people].T])
 
     def held_out(values: np.ndarray) -> tuple[float, float]:

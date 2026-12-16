@@ -189,7 +189,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
     age, sex = rng.normal(size=people), rng.integers(0, 2, people).astype(float)
     centred = scale * (genetic - genetic.mean())
     trait = centred + 0.2 * age + 0.2 * (sex - 0.5) + np.sqrt(1 - size.heritability) * rng.normal(size=people)
-    np.savez(out / "records.npz", class_names=np.array(CLASSES), **{name: np.concatenate([table[name] for table in tables]) for name in tables[0]})
+    np.savez(out / "records.npz", class_names=np.array(CLASSES), annotation_names=np.array(["log_tss_distance", "in_gene", "in_exon"]), **{name: np.concatenate([table[name] for table in tables]) for name in tables[0]})
     np.savez(out / "people.npz", covariates=np.column_stack([age, sex, components]), covariate_names=np.array(["age", "sex", *[f"pc{k + 1}" for k in range(PRINCIPAL_COMPONENTS)]]),
              training=np.arange(people) < size.training)
     np.savez(out / "traits.npz", quantitative=trait, binary=(trait > np.quantile(trait, 1 - PREVALENCE)).astype(float), genetic=centred)
