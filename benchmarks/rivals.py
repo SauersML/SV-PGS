@@ -260,7 +260,7 @@ def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome
             finish(*(run(folder, program / "bin" / "python", program / "src" / "PRScs" / "PRScs.py", f"--ref_dir={panel}", f"--bim_prefix={folder / 'target'}", f"--sst_file={folder / 'gwas.txt'}",
                          f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
         effects = np.zeros(count)
-        for path in folder.glob("fit_pst_eff_*_phiauto_chr*.txt"):
+        for path in folder.glob("fit_pst_eff_*_chr*.txt"):
             for line in path.read_text().splitlines():
                 _, name, _, _, _, effect = line.split()
                 effects[int(name[1:])] = float(effect)
