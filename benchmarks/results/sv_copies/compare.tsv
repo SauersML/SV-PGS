@@ -2,9 +2,3 @@ first	second	measure	per
 exact	exact, without SVs	r2	sv_share
 exact	exact, guessed SVs	r2	sv_share
 exact, guessed SVs	exact, without SVs	r2	sv_share
-one_density	one_density, without SVs	r2	sv_share
-full	full, without SVs	r2	sv_share
-one_density	exact	r2	
-full	exact	r2	
-one_density, without SVs	exact, without SVs	r2	
-full, without SVs	exact, without SVs	r2	

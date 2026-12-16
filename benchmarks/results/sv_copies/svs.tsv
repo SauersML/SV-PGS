@@ -1,4 +1,4 @@
-scenario	seed	heritability	trained	people	record	people_x_h2	r2_from_snps	near_copies	others_causal	weight	recovered	effect_held	one_density	density_per_class	strength_alone	one_causal_record	averaged_neighbours
+scenario	seed	heritability	trained	people	record	people_x_h2	r2_from_snps	near_copies	others_causal	weight	recovered	effect_held	one_density	full	strength_alone	one_causal_record	averaged_neighbours
 sv_10	101	0.05	all	10000	3634	0.082645	0.43826	1	0	4.6425e-06	0.14348				0.028613	0.024108	0.02831
 sv_10	101	0.05	all	10000	8931	1.0259	0.52058	0	0	4.9183e-05	0.037657				0.04986	0.04986	0.047994
 sv_10	102	0.05	all	10000	6160	1.8019	0.96546	2	0	6.2233e-06	0.46178				0.06549	0.045687	0.060028

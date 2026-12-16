@@ -2,7 +2,7 @@
 
 **Answer.** Given the genotypes of the structural variants (SVs), the best possible score reaches an r2 of .64 instead of .42 where 10% of the SVs have an
 effect, and .60 instead of .55 where 1% do. The package's fit loses SVs of medium strength: where people x (share of the trait's variance that the SV
-explains) is 3 to 10, it holds .18 (standard error .10) of an SV and the best score .53 (.08); at 10 to 30 it holds .52 (.18) against .74 (.12). From 30 on
+explains) is 3 to 10, it holds .17 (standard error .05) of an SV and the best score .53 (.06); at 10 to 30 it holds .53 (.08) against .79 (.06). From 30 on
 both hold all of it, and below 3 there is little to hold. With a signal about as weak as a real trait's (heritability .0008 here), the best score's r2 is
 .062 instead of .013 where 10% of the SVs have an effect; where 1% do, the gain of .027 (.018) isn't clear of chance.
 
@@ -30,7 +30,7 @@ traits of each kind, each at heritability 0.05 and again with a weaker signal, 0
   trait's genetic variance that its causal SVs explain. An exact score counts as converged where its two chains differ by less than .005 in r2.
 - `svs.tsv`: a row for each causal SV of each trait. `people_x_h2` is its strength, `r2_from_snps` how well the other records predict it. `recovered` is
   how much the best score holds of the part that they don't predict, `one_density` and `full` how much the fits hold; 1 is all of it.
-- `fitted.tsv`: the SVs that have both, by strength and by `r2_from_snps`: 159 SVs of nine traits. The errors are over the traits.
+- `fitted.tsv`: the SVs that have both, by strength and by `r2_from_snps`: 345 SVs of 24 traits. The errors are over the seeds.
 - `recovered.tsv`: all SVs with an exact score, grouped the same way and by near copies.
 
 **The measure was corrected once.** The recovered part is measured in the held-out people on what the neighbours don't predict of the SV. Where they
