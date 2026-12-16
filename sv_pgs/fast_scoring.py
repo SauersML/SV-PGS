@@ -12,16 +12,13 @@ Exactness. Codes are exact in fp64, and weights and sums are fp64. On the CPU ea
 store order whatever the blocks, threads or other samples (``_add_products``), so a person's mean score is the same to
 the bit in any batch. On CUDA it is the same to fp64 rounding.
 
-Posterior draws. A model carries K draws beta^(k) of its effects from the law its fitting route represents the posterior
-by: a Gaussian, or the mean-field route's fitted product approximation, conditional on the fitted hyperparameters
-(``draw_laws``). A direction that mixes members in LD has a variance under the product that is
-neither an upper nor a lower bound on the posterior's. Each draw is one more weight column, and as the mean score is
-known exactly,
+Posterior draws. A model carries K draws beta^(k) of its effects by Gibbs sweeps of their posterior, conditional
+on the fitted hyperparameters (``draw_laws``). Each draw is one more weight column, and as the mean score is known,
 
     v_i = (1 / K) sum_k (g_i^(k) - g_i)^2
 
-is an unbiased estimate of the score's variance under that law, with relative standard error sqrt(2 / K) where the law
-is Gaussian. Mean scores alone generate no draw.
+is an estimate of the score's posterior variance, with relative standard error sqrt(2 / K) for independent draws of a
+Gaussian. Mean scores alone read no draw.
 
 Memory. Nothing of the size (store rows x columns) is formed: a block's weights and draws are made for that block and
 dropped. Models are scored in the widest batches whose sums (columns x samples) fit, since each batch is another read of
@@ -46,7 +43,7 @@ from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_import_cupy
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
-from sv_pgs.draw_laws import DenseDraws, DrawLaw
+from sv_pgs.draw_laws import SweepDraws
 from sv_pgs.memory_broker import HOST, broker_for, device_pool
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -80,17 +77,16 @@ class ScoringModel:
 
     ``coefficients`` are the posterior-mean effects of the standardized columns at
     ``store_rows``, tied variants each with their own, and ``posterior_draws`` the law of
-    K draws of the same effects (the module docstring); a matrix [rows, K] given here is
-    held as ``draw_laws.DenseDraws``. ``alpha`` are the covariate coefficients with the
-    intercept first. ``predictive_intercept_shift`` calibrates the damped binary
-    predictive (0.0 for quantitative models).
+    K draws of the same effects (the module docstring). ``alpha`` are the covariate
+    coefficients with the intercept first. ``predictive_intercept_shift`` calibrates the
+    damped binary predictive (0.0 for quantitative models).
     """
 
     store_rows: I64Array
     signed_means: F64Array
     signed_scales: F64Array
     coefficients: F64Array
-    posterior_draws: DrawLaw
+    posterior_draws: SweepDraws
     alpha: F64Array
     trait_type: TraitType
     predictive_intercept_shift: float
@@ -111,20 +107,15 @@ class ScoringModel:
                 raise ValueError(f"{name} must be finite.")
         if np.any(self.signed_scales <= 0.0):
             raise ValueError("signed_scales must be positive; inactive rows carry no model column.")
-        if isinstance(self.posterior_draws, np.ndarray):
-            values = self.posterior_draws
-            if values.ndim != 2 or values.dtype != np.float64:
-                raise ValueError("posterior_draws must be float64 [store rows, draws].")
-            object.__setattr__(self, "posterior_draws", DenseDraws(values))
-        draws = self.posterior_draws
-        if not hasattr(draws, "tile") or len(draws.shape) != 2 or draws.shape[0] != rows.shape[0]:
-            raise ValueError("posterior_draws must be a draw law (or float64 matrix) of [store rows, draws].")
-        if self.trait_type == TraitType.BINARY and draws.shape[1] == 0:
+        members, draw_count = self.posterior_draws.shape
+        if members != rows.shape[0]:
+            raise ValueError("posterior_draws must have one member per store row.")
+        if self.trait_type == TraitType.BINARY and draw_count == 0:
             raise ValueError("a binary model needs posterior draws for its predictive.")
         alpha = np.asarray(self.alpha)
         if alpha.ndim != 1 or alpha.size < 1 or alpha.dtype != np.float64 or not np.all(np.isfinite(alpha)):
             raise ValueError("alpha must be a finite float64 vector with the intercept first.")
-        if self.covariate_draws.shape != (alpha.size, draws.shape[1]) or not np.all(np.isfinite(self.covariate_draws)):
+        if self.covariate_draws.shape != (alpha.size, draw_count) or not np.all(np.isfinite(self.covariate_draws)):
             raise ValueError("covariate_draws must be finite [covariates, draws] conditional means paired with posterior_draws.")
         if self.covariate_covariance.shape != (alpha.size, alpha.size) or not np.all(np.isfinite(self.covariate_covariance)):
             raise ValueError("covariate_covariance must be finite [covariates, covariates].")
@@ -214,12 +205,9 @@ def _shared_bytes(plan: ScoringPlan, samples: int, reader_threads: int) -> int:
 def _batch_bytes(plan: ScoringPlan, batch: Sequence[int], samples: int, rows: int, variances: bool) -> int:
     """Host bytes of one batch's read in blocks of ``rows`` rows: its sums and as much again for the draws' deviations
     or a device's sums on their way back; and per block row the block in use and the one being read, the weights and the
-    widest draw tile with its working rows."""
+    widest draw tile."""
     columns = plan.column_count(batch, variances)
-    tile = max(
-        (_FLOAT64_BYTES * plan.draw_count(model, variances) + plan.models[model].posterior_draws.tile_row_bytes() for model in batch if variances),
-        default=0,
-    )
+    tile = _FLOAT64_BYTES * max((plan.draw_count(model, variances) for model in batch), default=0)
     return 2 * _FLOAT64_BYTES * columns * samples + rows * (2 * samples + _FLOAT64_BYTES * columns + tile)
 
 

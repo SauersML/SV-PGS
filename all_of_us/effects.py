@@ -23,7 +23,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
-from sv_pgs.draw_laws import SweepDraws, tile_rows
+from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.output_tables import (
@@ -112,14 +112,12 @@ class PriorMoments:
     absolute_effect: F64Array
 
 
-def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
-    """The prior at each of ``scoring``'s records from its mean-field draw law, ``unit`` its units per standardized genotype. The
-    law holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
+def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments:
+    """The prior at each of ``scoring``'s records beside its draws, ``unit`` its units per standardized genotype. It
+    holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
     has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
-    given per unit. None for dense draws, which hold no prior."""
+    given per unit."""
     law = scoring.posterior_draws
-    if not isinstance(law, SweepDraws):
-        return None
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     density = np.asarray(law.log_density, dtype=np.float64)
     classes = np.asarray(law.class_index, dtype=np.int64)

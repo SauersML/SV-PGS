@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 
 from sv_pgs.artifact import (
-    CERTIFICATE_STATUS,
     MODEL_FORMAT,
     FittedModel,
     NonFinitePredictions,
@@ -38,9 +37,9 @@ from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
-from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.model_acceptance import ENDING_TERMS
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from tests.oracles import normal_law
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
 
@@ -63,7 +62,7 @@ def _scoring(generator: np.random.Generator, trait_type: TraitType, rows: np.nda
         signed_means=generator.normal(size=rows.shape[0]),
         signed_scales=generator.uniform(10.0, 60.0, size=rows.shape[0]),
         coefficients=generator.normal(size=rows.shape[0]),
-        posterior_draws=generator.normal(size=(rows.shape[0], _DRAWS)),
+        posterior_draws=normal_law(generator.normal(size=rows.shape[0]), np.ones(rows.shape[0]), _DRAWS),
         alpha=alpha,
         covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
         covariate_covariance=np.zeros((alpha.size, alpha.size)),
@@ -90,11 +89,11 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             MixtureHyperparameters(coefficients=generator.normal(size=9), log_smoothing=generator.normal(size=3)) for _model in range(2)
         ),
         certificate={
+            **{name: np.zeros(2) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)},
             "remaining_gain": np.array([0.01, 0.02]),
             "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
             "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
@@ -132,8 +131,8 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
     assert loaded.refusals == model.refusals
     np.testing.assert_array_equal(loaded.noise_variance, model.noise_variance)
     for original, restored in zip(model.scoring, loaded.scoring, strict=True):
-        for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "posterior_draws", "alpha", "covariate_draws", "covariate_covariance"):
-            np.testing.assert_array_equal(np.asarray(getattr(restored, field_name)), np.asarray(getattr(original, field_name)))
+        for field_name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+            np.testing.assert_array_equal(getattr(restored, field_name), getattr(original, field_name))
         assert restored.predictive_intercept_shift == original.predictive_intercept_shift
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
         np.testing.assert_array_equal(restored.coefficients, original.coefficients)
@@ -143,8 +142,7 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
         np.testing.assert_array_equal(loaded.certificate[name], values)
 
 
-def test_the_sweeps_draws_are_saved_with_the_fixed_point_they_started_from(tmp_path: Path, store_root: Path) -> None:
-    """The mean-field route's draws (``draw_laws.SweepDraws``) come back as they were saved, float32, with their fixed point."""
+def test_the_draws_are_saved_with_their_prior(tmp_path: Path, store_root: Path) -> None:
     from sv_pgs.draw_laws import SweepDraws
 
     model = _model(np.random.default_rng(3), store_root)
@@ -158,35 +156,27 @@ def test_the_sweeps_draws_are_saved_with_the_fixed_point_they_started_from(tmp_p
     )
     save_model(tmp_path / "model", replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:])))
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
-    assert isinstance(loaded, SweepDraws) and loaded.values.dtype == np.float32
+    assert loaded.values.dtype == np.float32
     for name, values in law.arrays().items():
         np.testing.assert_array_equal(getattr(loaded, name), values)
 
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
     """I12: the leading dimension alone let an empty mapping, a mapping without the fit's status, and an object array
-    all pass. The status term is the one ``full_data_fit.FitCertificate`` records for every route."""
+    all pass."""
     model = _model(np.random.default_rng(9), store_root)
-    assert CERTIFICATE_STATUS in {field.name for field in dataclasses.fields(FitCertificate)}
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        replace(model, certificate={})
-    for missing in (CERTIFICATE_STATUS, *ENDING_TERMS):
-        with pytest.raises(ValueError, match=missing):
-            replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing})
+    for missing in ("outer_criterion_met", *ENDING_TERMS):
+        with pytest.raises(KeyError, match=missing):
+            save_model(tmp_path / "model", replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing}))
+    with pytest.raises(KeyError, match="outer_criterion_met"):
+        save_model(tmp_path / "model", replace(model, certificate={}))
+    assert not (tmp_path / "model").exists()
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
     padded = replace(model, certificate=model.certificate | {"stationarity_steps": np.array([[0.5, np.nan], [0.25, 0.125]])})
     save_model(tmp_path / "model", padded)
     assert np.isnan(load_model(tmp_path / "model").certificate["stationarity_steps"][0, 1])
-
-
-def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_record() -> None:
-    """I12: ``certified`` defaulted to None and reached ``int(None)``; a term a route leaves unrecorded is now named."""
-    certificate = _certificate(2, np.random.default_rng(11))
-    assert certificate_parts(certificate, 2).terms[CERTIFICATE_STATUS].shape == (2,)
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        certificate_parts(replace(certificate, **{CERTIFICATE_STATUS: None}), 2)
 
 
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
@@ -201,9 +191,9 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
     metadata_path = tmp_path / "model" / "model.json"
     metadata = json.loads(metadata_path.read_text())
-    metadata["format"] = "svpgs-model v0"
+    metadata["format"] = "svpgs-model v3"
     metadata_path.write_text(json.dumps(metadata))
-    with pytest.raises(ValueError, match="is not a"):
+    with pytest.raises(InputError, match="fit it again with this version"):
         load_model(tmp_path / "model")
     metadata["format"] = MODEL_FORMAT
     metadata["arrays"] = metadata["arrays"][1:]
@@ -231,7 +221,7 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
         whole_path.write_text(json.dumps({key: value for key, value in whole.items() if key != name}))
         with pytest.raises(InputError, match="whole"):
             load_model(tmp_path / "whole")
-    for name, value in (("trait_types", ["quantitative", "ordinal"]), ("trait_types", ["quantitative"]), ("draw_laws", ["dense", "gamma"]),
+    for name, value in (("trait_types", ["quantitative", "ordinal"]), ("trait_types", ["quantitative"]),
                         ("model_names", ["one", "one"]), ("model_names", ["one"]), ("provenance", {}), ("arrays", 3)):
         whole_path.write_text(json.dumps(whole | {name: value}))
         with pytest.raises(InputError, match="model.json is damaged"):
@@ -279,7 +269,7 @@ def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path:
     for index, scoring in enumerate(model.scoring):
         standardized = (signed[scoring.store_rows][:, samples] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
         genetic = standardized.T @ scoring.coefficients
-        draw_scores = standardized.T @ np.asarray(scoring.posterior_draws)
+        draw_scores = standardized.T @ scoring.posterior_draws.tile(0, scoring.store_rows.shape[0])
         variance = np.mean(np.square(draw_scores - genetic[:, None]), axis=1)
         linear = genetic + scoring.alpha[0] + covariates @ scoring.alpha[1:]
         rounding = np.finfo(np.float64).eps * (np.abs(standardized.T) @ np.abs(scoring.coefficients) + np.abs(linear)) * store.n_variants
@@ -308,7 +298,8 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     assert part.model_names == ("t2d/fold0/kept",) and part.provenance == model.provenance
     assert part.trait_types == (TraitType.BINARY,) and np.array_equal(part.covariate_columns, model.covariate_columns[[1]])
     assert np.array_equal(part.scoring[0].store_rows, whole.store_rows[kept[whole.store_rows]])
-    np.testing.assert_array_equal(np.asarray(part.scoring[0].posterior_draws), np.asarray(whole.posterior_draws)[kept[whole.store_rows]])
+    of_part = kept[whole.store_rows]
+    np.testing.assert_array_equal(part.scoring[0].posterior_draws.tile(0, of_part.sum()), whole.posterior_draws.tile(0, of_part.size)[of_part])
     assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
     prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, _budget())
@@ -492,10 +483,11 @@ def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -
         code = store.read_codes(0, 1)[0].astype(np.float64)
         mean, scale = (code - 127.).mean(), code.std()
         standardized = (code - 127. - mean) / scale
-        beta_draws = np.array([[-10., -5., 5., 10.]])
+        law = normal_law(np.zeros(1), np.full(1, 15.), 4)
+        beta_draws = law.tile(0, 1)
         scoring = ScoringModel(
             store_rows=np.array([0], dtype=np.int64), signed_means=np.array([mean]), signed_scales=np.array([scale]),
-            coefficients=np.zeros(1), posterior_draws=beta_draws, alpha=np.zeros(3), trait_type=TraitType.QUANTITATIVE,
+            coefficients=np.zeros(1), posterior_draws=law, alpha=np.zeros(3), trait_type=TraitType.QUANTITATIVE,
             predictive_intercept_shift=0., covariate_draws=np.vstack([np.zeros(4), -beta_draws, np.zeros(4)]),
             covariate_covariance=np.diag([0.2, 0.3, 0.]),
         )

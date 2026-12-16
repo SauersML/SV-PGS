@@ -1,11 +1,7 @@
-"""A scoring model's K posterior draws, read a tile of rows at a time.
+"""A scoring model's K posterior draws (``SweepDraws``) and the numbers they are drawn with.
 
-A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the score),
-and the scorer needs only one block's rows of every draw at a time:
-
-- ``DenseDraws``: a rows x K matrix (the small-n routes').
-- ``SweepDraws``: the full-data route's, its effects after evenly spaced Gibbs sweeps
-  (``full_data_fit._FullDataMeanField.gibbs``), with the learned prior.
+A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the score):
+its effects after evenly spaced Gibbs sweeps (``full_data_fit._FullDataMeanField.gibbs``), with the learned prior.
 
 Reproducibility. The sweeps' uniforms come from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random
 numbers: as easy as 1, 2, 3"), a counter-based generator: the 128-bit output is a fixed function of the key (the model's
@@ -16,8 +12,8 @@ the normal's (by the inverse normal CDF).
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
-from typing import Protocol
 
 import numpy as np
 import numba
@@ -75,65 +71,9 @@ def seed_key(*keys: int) -> tuple[int, int]:
     return int(words[0]), int(words[1])
 
 
-class DrawLaw(Protocol):
-    """K draws of a model's effects over its rows, read by tiles of rows."""
-
-    kind: str
-
-    @property
-    def shape(self) -> tuple[int, int]: ...
-
-    def tile(self, start: int, stop: int) -> F64Array:
-        """Rows start..stop-1 of every draw, (stop - start) x K."""
-
-    def tile_row_bytes(self) -> int:
-        """Working bytes per row of a tile beyond the tile itself."""
-
-    def subset(self, rows: np.ndarray) -> "DrawLaw":
-        """The law of ``rows`` (indices or a mask), drawing for each the numbers the whole law draws for it."""
-
-    def arrays(self) -> dict[str, np.ndarray]:
-        """The law's parameters, by name (``artifact``)."""
-
-
-@dataclass(frozen=True)
-class DenseDraws:
-    """Draws already drawn, rows x K."""
-
-    values: F64Array
-    kind: str = "dense"
-
-    def __post_init__(self) -> None:
-        values = np.asarray(self.values)
-        if values.ndim != 2 or values.dtype != np.float64:
-            raise ValueError("dense draws must be a float64 [rows, draws] matrix.")
-        if not np.all(np.isfinite(values)):
-            raise ValueError("posterior draws must be finite.")
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return (int(self.values.shape[0]), int(self.values.shape[1]))
-
-    def tile(self, start: int, stop: int) -> F64Array:
-        return self.values[start:stop]
-
-    def tile_row_bytes(self) -> int:
-        return 0
-
-    def subset(self, rows: np.ndarray) -> "DenseDraws":
-        """The draws of ``rows`` (indices or a mask)."""
-        return DenseDraws(np.ascontiguousarray(self.values[rows]))
-
-    def arrays(self) -> dict[str, np.ndarray]:
-        return {"values": self.values}
-
-    def __array__(self, dtype=None, copy=None) -> np.ndarray:
-        return np.asarray(self.values, dtype=dtype)
-
-
 @dataclass(frozen=True)
 class SweepDraws:
-    """A mean-field model's draws: its effects after evenly spaced Gibbs sweeps (``values``, members x K, float32: its
+    """A model's draws: its effects after evenly spaced Gibbs sweeps (``values``, members x K, float32: its
     rounding is far below the draws' own scatter), with the learned prior: per member ``class_index`` and ``log_scale``
     log u_j, and per class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``."""
 
@@ -142,7 +82,6 @@ class SweepDraws:
     log_density: F64Array
     log_variance_grid: F64Array
     values: np.ndarray
-    kind: str = "sweeps"
 
     def __post_init__(self) -> None:
         values, density = np.asarray(self.values), np.asarray(self.log_density)
@@ -161,30 +100,21 @@ class SweepDraws:
     def tile(self, start: int, stop: int) -> F64Array:
         return np.asarray(self.values[start:stop], dtype=np.float64)
 
-    def tile_row_bytes(self) -> int:
-        return 0
-
     def subset(self, rows: np.ndarray) -> "SweepDraws":
         """The draws of ``rows`` (indices or a mask)."""
         members = {name: np.asarray(getattr(self, name))[rows] for name in ("class_index", "log_scale", "values")}
         return replace(self, **members)
 
     def arrays(self) -> dict[str, np.ndarray]:
+        """The draws and their prior, by name (``artifact``)."""
         return {name: np.asarray(getattr(self, name)) for name in ("class_index", "log_scale", "log_density", "log_variance_grid", "values")}
 
-    def __array__(self, dtype=None, copy=None) -> np.ndarray:
-        return np.asarray(self.values, dtype=np.float64 if dtype is None else dtype)
+    @classmethod
+    def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> "SweepDraws":
+        """The draws whose ``arrays`` these are."""
+        return cls(**arrays)
 
 
-def law_from_arrays(kind: str, arrays: dict[str, np.ndarray]) -> DenseDraws | SweepDraws:
-    """A law from ``DrawLaw.arrays`` (``artifact.load_model``)."""
-    laws = {"dense": DenseDraws, "sweeps": SweepDraws}
-    if kind not in laws:
-        raise ValueError(f"no draw law {kind!r}")
-    return laws[kind](**arrays)
-
-
-def tile_rows(law: DrawLaw, working_bytes: int) -> int:
-    """Rows per tile whose draws and working intermediates fit ``working_bytes`` (at least one)."""
-    per_row = law.tile_row_bytes() + _FLOAT64_BYTES * law.shape[1]
-    return max(1, int(working_bytes) // max(per_row, 1))
+def tile_rows(law: SweepDraws, working_bytes: int) -> int:
+    """Rows per tile whose draws fit ``working_bytes`` (at least one)."""
+    return max(1, int(working_bytes) // max(_FLOAT64_BYTES * law.shape[1], 1))

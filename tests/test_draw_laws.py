@@ -6,7 +6,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.draw_laws import DenseDraws, SweepDraws, law_from_arrays, sweep_uniforms, tile_rows
+from sv_pgs.draw_laws import SweepDraws, sweep_uniforms, tile_rows
 
 
 def _philox4x32(counter, key):
@@ -58,13 +58,12 @@ def test_the_sweeps_draws_are_the_same_numbers_by_tile_by_subset_and_from_their_
     law = _law()
     whole = law.tile(0, 97)
     np.testing.assert_array_equal(whole, np.concatenate([law.tile(start, min(start + 10, 97)) for start in range(0, 97, 10)]))
-    np.testing.assert_array_equal(np.asarray(law), whole)
     chosen = np.array([3, 40, 41, 96])
     part = law.subset(chosen)
     np.testing.assert_array_equal(part.tile(0, 4), whole[chosen])
     np.testing.assert_array_equal(part.log_scale, law.log_scale[chosen])
-    np.testing.assert_array_equal(np.asarray(law_from_arrays(law.kind, law.arrays())), whole)
-    assert tile_rows(law, 1) == 1 and tile_rows(DenseDraws(whole), 8 * 13 * 5) == 5
+    np.testing.assert_array_equal(SweepDraws.from_arrays(law.arrays()).tile(0, 97), whole)
+    assert tile_rows(law, 1) == 1 and tile_rows(law, 8 * 13 * 5) == 5
 
 
 def test_the_sweeps_draws_are_checked_when_they_are_made():

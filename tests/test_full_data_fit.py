@@ -403,8 +403,8 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # refresh is solved, none refused: all a refusal may name is that the outer loop stalled, which is the expected failure below.
     assert all("ended uncertified" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
-    assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE])
+    assert fit.member_mean.shape == (member_count, 1)
     scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]

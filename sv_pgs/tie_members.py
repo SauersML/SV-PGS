@@ -58,13 +58,11 @@ class MemberSplit:
     C_rr = D_r (1 - w_r) then cancels every digit; it is w_r sum_(k != r) D_k, which also holds for a flat site (t_r = 0,
     w_r = 1): one flat member takes whatever the others leave of the sum.
 
-    The members given their sum are proper exactly when every D_j > 0 (one of them may be infinite), or when one
-    D_j < 0 and D_g < 0 (Haynsworth's inertia of diag(t) on s-perp): other sites raise LinAlgError, as a precision that
-    is not positive definite does. ``algebraic`` (the mean-field route's) takes any
-    signs, as the block elimination of diag(t) + B'KB needs: its sites t_j = 1/v_j - omega_j are a linear response's, not
-    a Gaussian's, and are negative wherever a scale-mixture posterior is wider than its likelihood."""
+    The sites may have any signs, as the block elimination of diag(t) + B'KB takes them: the mean-field route's
+    t_j = 1/v_j - omega_j are a linear response's, not a Gaussian's, and are negative wherever a scale-mixture posterior is
+    wider than its likelihood. Two flat members in one group, or variances D_j that sum to zero, raise LinAlgError."""
 
-    def __init__(self, ties: TieGroups, precision: F64Array, algebraic: bool = False) -> None:
+    def __init__(self, ties: TieGroups, precision: F64Array) -> None:
         precision = np.asarray(precision, dtype=np.float64)
         members = np.flatnonzero(ties.tied)
         self._members = members[np.argsort(ties.group[members], kind="stable")]
@@ -83,9 +81,8 @@ class MemberSplit:
         # A member with no variance (t_j infinite) takes nothing, in a group with none at all too.
         ratios = np.where(self._reference, np.where(site < 0.0, -1.0, 1.0), np.where(np.isinf(smallest), 0.0, smallest) * self._variance)
         total = self._sum(ratios)
-        negative = self._sum((site < 0.0).astype(np.float64))
-        if np.any(total == 0.0) or (not algebraic and np.any((negative > 1.0) | ((negative == 1.0) & (total > 0.0)))):
-            raise np.linalg.LinAlgError("a tie group's member sites are not positive definite on their difference directions")
+        if np.any(total == 0.0):
+            raise np.linalg.LinAlgError("a tie group's member variances sum to zero: the group has no site")
         self._share = ratios / total
         self._spread = np.where(self._reference, self._share * self._sum(self._variance), self._variance * (1.0 - self._share))
         self.weight = np.array(ties.sign, copy=True)
@@ -118,10 +115,10 @@ class MemberSplit:
         return result
 
 
-def group_sites(ties: TieGroups, precision: F64Array, shift: F64Array, algebraic: bool = False) -> tuple[F64Array, F64Array]:
+def group_sites(ties: TieGroups, precision: F64Array, shift: F64Array) -> tuple[F64Array, F64Array]:
     """The groups' sites (precision, shift) from the members' (p_members, models): the law of beta_g = sum_j s_j beta_j
     under them, t_g = 1 / sum_j D_j and nu_g = sum_j s_j w_j nu_j."""
-    splits = [MemberSplit(ties, column, algebraic) for column in np.asarray(precision).T]
+    splits = [MemberSplit(ties, column) for column in np.asarray(precision).T]
     shifts = [np.bincount(ties.group, weights=split.weight * column, minlength=ties.group_count) for split, column in zip(splits, np.asarray(shift).T)]
     return np.column_stack([split.group_precision for split in splits]), np.column_stack(shifts)
 

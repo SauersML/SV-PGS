@@ -46,7 +46,7 @@ from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, SiteAscent, covariate_evidence, predictive_intercept_shift
 from sv_pgs.draw_laws import SweepDraws, seed_key, sweep_uniforms
-from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _host, column_squares
+from sv_pgs.dual_solve import DualGaussian, DualModels, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -127,15 +127,14 @@ def block_grams(
     """Stage 0's projected Grams, R_b within each block and R_{b,b+1} between neighbours (zero across a chromosome's
     end), as the stored float32 arrays themselves: memory-mapped views, no copy. A model's metric W = training /
     sigma^2 enters as ``scale = 1 / noise``; every model of a fit shares the arrays through
-    ``dataclasses.replace(grams, scale=...)``, and ``marginal_variances`` promotes one window at a time to float64.
+    ``dataclasses.replace(grams, scale=...)``.
     (Building float64 copies per model and refresh held about 12 GB of each kind per model at p = 466k and ran
     e2e-scale's chr22 fit out of host memory at 45 GB.)
 
     With ``working_bytes`` the blocks are cut into parts no wider than the data's LD reaches (``ld_extent``) and
     whose leave-block-out windows fit the budget (``window_width`` on ``array_module``): a window of three whole Stage 0
     blocks is sized only by Stage 0's budget (256 GB of float64 working set at bench-sim's 28k-column blocks), not by
-    the fit's, and its cost, |W|^3 per window, is set by its width. The dual solver and the
-    marginal variances must be given the same partition."""
+    the fit's, and its cost, |W|^3 per window, is set by its width."""
     ld = statistics.ld
     blocks = tuple(np.asarray(ld.block(block_index).reduced_columns, dtype=np.int64) for block_index in range(ld.block_count))
     within = tuple(ld.block(block_index).projected_gram for block_index in range(ld.block_count))
@@ -238,7 +237,6 @@ class FitCertificate:
       (their ratio taken as the sweeps' contraction), against ``draw_tolerance`` = 1 / K, i.e. at most 1 / (2K) nats;
       ``noise_gain``: the noise update's evidence gain there, or for a binary model an estimate of the gain its site updates
       have left, which can be several times too low (``SiteAscent``);
-    - ``mean_error``: always 0, since the sweeps solve no linear system whose error it would hold;
     - ``effective_effects``: p_eff = sum_j omega_j v_j;
     - ``outer_iterations``, ``halvings`` and ``unresolved``: accepted outer steps, refused trials, and those refused for
       having no fixed point, whose reasons ``refusals`` keeps; ``outer_history``: each model's decrement plus remaining
@@ -257,7 +255,6 @@ class FitCertificate:
     mean_move: F64Array
     draw_tolerance: F64Array
     noise_gain: F64Array
-    mean_error: F64Array
     effective_effects: F64Array
     outer_iterations: I64Array
     halvings: I64Array
@@ -275,54 +272,47 @@ class FitCertificate:
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming. None where a route does not record it.
-    outer_criterion_met: BoolArray | None = None
+    # has to know that rule to avoid overclaiming.
+    outer_criterion_met: BoolArray
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
     # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: one
     # where the empirical Bayes spent its allowance of sweeps (it also leaves the criterion unmet; a refused trial's solve
     # is in ``unresolved`` only, since the state returned is one whose own solve converged);
-    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``). None where a route
-    # does not record them, which an artifact refuses. ``averaged_sweeps``: the Gibbs sweeps the model's mean averages
-    # (``_FullDataMeanField.gibbs``), 0 for a model that has none. The certificate speaks for the learned prior and its fixed
-    # point; the sweeps are a fixed number.
-    restored_best: BoolArray | None = None
-    budget_unresolved: I64Array | None = None
-    averaged_sweeps: I64Array | None = None
-    state_digest: np.ndarray | None = None
+    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
+    # ``averaged_sweeps``: the Gibbs sweeps the model's mean averages (``_FullDataMeanField.gibbs``), 0 for a model that has
+    # none. The certificate speaks for the learned prior and its fixed point; the sweeps are a fixed number.
+    restored_best: BoolArray
+    budget_unresolved: I64Array
+    averaged_sweeps: I64Array
+    state_digest: np.ndarray
     # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
     # nats, a stage ended below an earlier place of its own, 0 where none did.
-    open_stages: I64Array | None = None
-    penalty_weights: I64Array | None = None
-    never_tried: I64Array | None = None
-    refused_releases: I64Array | None = None
-    fell: F64Array | None = None
+    open_stages: I64Array
+    penalty_weights: I64Array
+    never_tried: I64Array
+    refused_releases: I64Array
+    fell: F64Array
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
-    far_field: F64Array | None = None
-    # Per model, the far-field scale a fit on the band alone would have measured into its likelihood: 0, since no route
-    # leaves the far field out; ``model_acceptance`` refuses an artifact that reports one.
-    far_field_scale: F64Array | None = None
-    far_field_scale_error: F64Array | None = None
+    far_field: F64Array
 
 
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
-    site_precision: F64Array
-    site_shift: F64Array
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise_variance: F64Array
     certificate: FitCertificate
     # Each member's posterior mean by the Gibbs sweeps, its q_j's at the fixed point for a model that has none; the fixed
     # point's pseudo-likelihoods (omega, shift); and the covariate coefficients at that mean.
-    member_mean: F64Array | None = None
-    member_shift: F64Array | None = None
-    member_omega: F64Array | None = None
-    covariate_coefficients: F64Array | None = None
+    member_mean: F64Array
+    member_shift: F64Array
+    member_omega: F64Array
+    covariate_coefficients: F64Array
     working_bytes: int = 0
     # Per model with sweeps, its draws (members x K, float32), and a binary one's covariate terms at its mean and draws
     # (``_FullDataMeanField.binary_covariates``); None for any other.
@@ -523,11 +513,11 @@ def _relative_solve(
 
 
 def _member_solve(
-    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array, algebraic: bool = False
+    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R over the tie members from the solver's over the groups (``tie_members``): Sigma_members = C + W Sigma_groups W',
     with W the members' signed shares and C their covariance given their groups' sums."""
-    split = MemberSplit(ties, member_precision, algebraic)
+    split = MemberSplit(ties, member_precision)
     weight = split.weight[:, None]
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
@@ -777,7 +767,6 @@ class _FullDataMeanField:
         self.effective = np.full(model_count, float(count))
         self.mean_move = np.full(model_count, np.inf)
         self.noise_gain = np.full(model_count, np.inf)
-        self.mean_error = np.zeros(model_count)
         self.elbo = np.full(model_count, -np.inf)
         self.refusals: list[str] = []
         self.refreshes = 0
@@ -1527,9 +1516,8 @@ class _FullDataMeanField:
         columns = np.arange(self.model_count) if only is None else np.array([only])
         group_precision = np.full((self.ties.group_count, self.model_count), np.inf)
         group_shift = np.zeros_like(group_precision)
-        # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (``MemberSplit``).
         group_precision[:, columns], group_shift[:, columns] = group_sites(
-            self.ties, site_precision[:, columns], site_shift[:, columns], algebraic=True,
+            self.ties, site_precision[:, columns], site_shift[:, columns],
         )
         self._sync()
         started, passes = time.perf_counter(), self.gaussian.count.passes
@@ -1614,10 +1602,11 @@ class _FullDataMeanField:
 
     def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[_ModelState] | None:
         """The models ``solving`` each at the fixed point of the higher ELBO between the solve from the carried state and,
-        after this oracle's first call, the solve from the start, every other model left as it is; the solved models'
-        entry states (which a refusal of the call puts back), or None where some model reaches no fixed point (the trial
-        is refused whole, and every one is put back). The models' carried solves run side by side, then their cold solves (``_solve_models``: on a device each round's sweeps are one pass over
-        the store), each reaching what it reaches alone, in as many of its own passes (``model_passes``).
+        after this oracle's first call, the solve from the start, every other model left as it is; the solved models' entry
+        states (which a refusal of the call puts back), or None where some model reaches no fixed point (the trial is
+        refused whole, and every one is put back). The models' carried solves run side by side, then their cold solves
+        (``_solve_models``: on a device each round's sweeps are one pass over the store), each reaching what it reaches
+        alone, in as many of its own passes (``model_passes``).
 
         The cold solve gets the carried solve's own count of passes, and no more, so where the cold
         start is known to need more it can only be abandoned at that count: it is then not run, and the carried solve's
@@ -1745,7 +1734,7 @@ class _FullDataMeanField:
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
         reached: list[float] = []
         solve = _member_solve(
-            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau, algebraic=True,
+            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau,
         )
         noise_solve: tuple[F64Array, float] | None = None
 
@@ -1796,7 +1785,7 @@ class _FullDataMeanField:
 
         posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
         if self.solver_band is not None:
-            split = MemberSplit(self.ties, tau, algebraic=True)
+            split = MemberSplit(self.ties, tau)
 
             def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
                 try:
@@ -2399,8 +2388,6 @@ def _sampled_fit(
     shift, omega = fixed_points.shift.copy(), fixed_points.member_squares / fixed_points.noise[None, :]
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mean[:, model]) for model in range(model_count)])
     far_field = np.zeros(model_count)
-    far_field_scale = np.zeros(model_count)
-    far_field_scale_error = np.zeros(model_count)
     if gram_route:
         far_field = np.array([fixed_points.far_field(model, mean[:, model]) for model in range(model_count)])
         log(f"gram space: far-field variance ratio {', '.join(f'{value:.3g}' for value in far_field)} (chance LD beyond the band, per unit noise)")
@@ -2414,8 +2401,6 @@ def _sampled_fit(
     ])
     return FullDataFit(
         gaussian=gaussian,
-        site_precision=fixed_points.site_precision,
-        site_shift=fixed_points.site_shift,
         member_mean=mean,
         draws=draws,
         binary_terms=terms,
@@ -2434,7 +2419,6 @@ def _sampled_fit(
             mean_move=fixed_points.mean_move.copy(),
             draw_tolerance=np.full(gaussian.model_count, 1.0 / draw_count),
             noise_gain=fixed_points.noise_gain.copy(),
-            mean_error=fixed_points.mean_error,
             effective_effects=fixed_points.effective,
             outer_iterations=np.array([fit.iterations for fit in fits], dtype=np.int64),
             halvings=np.array([fit.halvings for fit in fits], dtype=np.int64),
@@ -2456,8 +2440,6 @@ def _sampled_fit(
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
             far_field=far_field,
-            far_field_scale=far_field_scale,
-            far_field_scale_error=far_field_scale_error,
         ),
     )
 
@@ -2473,7 +2455,6 @@ def scoring_models(
     members' signed group map and alpha the coefficients at the mean m; a binary model's in its sites' metric
     (``_FullDataMeanField.binary_covariates``)."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    assert fit.member_mean is not None and fit.covariate_coefficients is not None
     loading = np.concatenate([statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)], axis=0).T
     member_loading = (statistics.covariate_gram_pseudo_inverse @ loading)[:, ties.group] * ties.sign[None, :]
     scoring = []

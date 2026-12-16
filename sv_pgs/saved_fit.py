@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.config import TraitType
-from sv_pgs.draw_laws import DenseDraws, SweepDraws, law_from_arrays
+from sv_pgs.draw_laws import SweepDraws
 
 MODEL = "model.npz"
 
@@ -27,8 +27,6 @@ def save_fit(folder: Path, fit: Any) -> None:
                 raise ValueError("a saved model's arrays cannot contain Python objects")
             arrays[name] = value
             return {"array": name}
-        if isinstance(value, (DenseDraws, SweepDraws)):
-            return {"law": value.kind, "arrays": {name: encode(array) for name, array in value.arrays().items()}}
         if dataclasses.is_dataclass(value):
             return {"class": type(value).__name__, "fields": {field.name: encode(getattr(value, field.name)) for field in dataclasses.fields(value)}}
         if isinstance(value, tuple):
@@ -50,7 +48,7 @@ def load_fit(folder: Path) -> Any:
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters
     from sv_pgs.stage2_wiring import _ModelFit
 
-    classes = {cls.__name__: cls for cls in (_ModelFit, ScoringModel, FitCertificate, MixtureHyperparameters)}
+    classes = {cls.__name__: cls for cls in (_ModelFit, ScoringModel, SweepDraws, FitCertificate, MixtureHyperparameters)}
     with np.load(folder / MODEL, allow_pickle=False) as archive:
 
         def decode(value: Any) -> Any:
@@ -62,8 +60,6 @@ def load_fit(folder: Path) -> Any:
                 return TraitType(value["trait_type"])
             if "tuple" in value:
                 return tuple(decode(entry) for entry in value["tuple"])
-            if "law" in value:
-                return law_from_arrays(value["law"], {name: decode(array) for name, array in value["arrays"].items()})
             return classes[value["class"]](**{name: decode(entry) for name, entry in value["fields"].items()})
 
         return decode(json.loads(str(archive["fit"])))
