@@ -172,7 +172,7 @@ def small_cohort(tmp_path_factory):
     return root
 
 
-@pytest.mark.parametrize("arm", arms.ARMS)
+@pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
     # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
