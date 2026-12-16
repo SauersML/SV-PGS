@@ -3483,7 +3483,8 @@ def test_a_search_started_just_beside_its_maximum_certifies(count, signals, size
 
 def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     """Each solve of one place gives a cavity whose V is a nat lower and whose offset is a nat higher, so the evidence stands
-    still. The first plan only finds x at its maximum; the next has to compare V at the cavity the state was made at."""
+    still. The first plan leaves the weights unsettled, and its trial solves the place again; the next plan has to compare V at
+    the cavity the state was made at."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = initial_hyperparameters(prior)
     size, solved, planned = start.coefficients.size, [], []
@@ -3502,7 +3503,7 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
         planned.append(value(at))
         return engine.HyperStep(
             hyperparameters=hyperparameters, evidence=planned[-1], evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0),
-            stationarity_errors=np.zeros(0), stationarity_gain=1.0 if len(planned) == 1 else 0.0,
+            stationarity_errors=np.zeros(0), stationarity_gain=1.0 if len(planned) == 1 else 0.0, tighten=lambda budget: None,
         )
 
     monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
