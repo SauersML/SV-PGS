@@ -29,12 +29,15 @@ import numpy as np
 from scipy import linalg
 
 from benchmarks.prior_study.arms import Cohort, accuracy
-from benchmarks.prior_study.tagging import SV, all_dosages, beyond, products
+from benchmarks.prior_study.tagging import SV, all_counts, beyond, blocks, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 
 LINKED = 0.2
 """The correlation from which one record can take another's effect over in one move."""
 CAUSAL = 0.01
+MOST_AT_ONCE = 20_000
+"""Above so many records the matrices are kept in single precision, and an SV's neighbours are those within ``WINDOW`` base pairs."""
+WINDOW = 250_000
 
 
 @numba.njit(cache=True, nogil=True)
@@ -127,12 +130,16 @@ def linked(gram: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.cumsum([0, *map(len, lists)]), np.concatenate(lists)
 
 
-def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, penalty: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, penalty: np.ndarray, near: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray]:
     """What a ridge regression on ``others``, with a penalty for each, leaves of the ``targets``: Q1 = z'Az and Q2 = z'AAz
     over z'z, A = (I + X D X')^-1. With D the others' effect variances over the noise, people x variance x Q1 / noise is
-    what the data say about a target's own effect once the others' effects are averaged over."""
-    cross, square = gram[np.ix_(others, targets)], np.diag(gram)[targets]
-    core = gram[np.ix_(others, others)]
+    what the data say about a target's own effect once the others' effects are averaged over. ``near``: for each target the
+    places in ``others`` that count, where all of them are too many for one factorization."""
+    if near is not None:
+        found = [left_by_ridge(gram, targets[index : index + 1], others[usable], penalty[usable]) for index, usable in enumerate(near)]
+        return np.concatenate([q1 for q1, _q2 in found]), np.concatenate([q2 for _q1, q2 in found])
+    cross, square = gram[np.ix_(others, targets)].astype(np.float64), np.diag(gram)[targets].astype(np.float64)
+    core = gram[np.ix_(others, others)].astype(np.float64)
     core[np.diag_indices_from(core)] += penalty
     weights = linalg.cho_solve(linalg.cho_factor(core, lower=True, overwrite_a=True, check_finite=False), cross, check_finite=False)
     explained = np.einsum("ok,ok->k", cross, weights)
@@ -183,24 +190,24 @@ def main() -> None:
     names = [str(name) for name in samples["group_names"]]
     rows, others, suffix = tagging["row"], tagging["others"], "_european" if args.european else ""
     structural = cohort.variants["cls"] == SV
-    genotypes = all_dosages(cohort)
+    counts, position, large = all_counts(cohort), cohort.variants["pos"], len(cohort.codes) > MOST_AT_ONCE
     print("genotypes read", flush=True)
-    frequency, spread = cohort.table["frequency"], genotypes[:, cohort.training].var(axis=1)
+    frequency, spread = cohort.table["frequency"], np.concatenate([counts[block][:, cohort.training].var(axis=1) for block in blocks(len(counts))])
     if args.draw:
         traits = {(ratio, seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
                   for ratio in args.ratios for seed in range(args.first_seed, args.first_seed + args.draw)}
     else:
         traits = {(folder.name.rsplit("_", 2)[0], int(folder.name.rsplit("_s", 1)[1])): read_trait(folder) for folder in args.traits}
     keys = list(traits)
-    genetic = np.column_stack([trait["effects"] for trait in traits.values()]).astype(np.float32).T @ genotypes
+    effects_of_all = np.array([trait["effects"] for trait in traits.values()])
+    genetic = sum(effects_of_all[:, block].astype(np.float32) @ counts[block].astype(np.float32) for block in blocks(len(counts)))
     rest = np.array([trait.get("rest", None) if "rest" in trait else np.sqrt(1.0 - args.traits_heritability)
                      * np.random.default_rng([STUDY_SEED, 7_001, seed]).standard_normal(samples["is_test"].size) for (_name, seed), trait in traits.items()], dtype=np.float32)
     held, guess = cohort.test, tagging[f"weights{suffix}"].astype(np.float32)
     held_covariates, held_group = cohort.covariates[held], samples["group"][held]
-    held_values = genotypes[:, held]
-    held_guessed = held_values.copy()
-    held_guessed[rows] = guess @ held_values[others]
-    unique = beyond(held_values[rows] - held_guessed[rows], held_covariates)
+    held_values = counts[:, held].astype(np.float32)
+    held_guessed = guess @ held_values[others]
+    unique = beyond(held_values[rows] - held_guessed, held_covariates)
     if args.european:
         europeans = samples["group"] == names.index("EUR")
         pool = np.flatnonzero(europeans & ~samples["is_test"])
@@ -210,9 +217,9 @@ def main() -> None:
     out = open(args.out, "a")
     for training in chosen_people:
         covariates = cohort.covariates[training][:, : 4 if args.european else None]
-        gram, scores = products(genotypes[:, training], np.concatenate([genetic, rest])[:, training], covariates)
+        gram, scores = products(counts[:, training], np.concatenate([genetic, rest])[:, training], covariates, np.float32 if large else np.float64)
         scores = np.split(scores.T, 2)
-        transform = np.zeros((rows.size, gram.shape[0]))
+        transform = np.zeros((rows.size, gram.shape[0]), dtype=gram.dtype)
         transform[:, others] = guess
         guessed_gram = gram.copy()
         guessed_gram[rows] = transform @ gram
@@ -230,7 +237,8 @@ def main() -> None:
                 trait = next(trait for (other, _seed), trait in traits.items() if other == name)
                 variance = trait["variance"] * heritability / args.traits_heritability
                 usable = others[(variance[others] > 0) & (np.diag(gram)[others] > 0)]
-                averaged[name, heritability] = left_by_ridge(gram, rows, usable, (1.0 - heritability) / (trait["causal"][usable] * variance[usable]))
+                near = [np.flatnonzero(np.abs(position[usable] - position[row]) <= WINDOW) for row in rows] if large else None
+                averaged[name, heritability] = left_by_ridge(gram, rows, usable, (1.0 - heritability) / (trait["causal"][usable] * variance[usable]), near)
                 out.write(json.dumps({"arm": "prior", "trait": name, "heritability": heritability, "people": int(training.size), "european": args.european,
                                       "causal": trait["causal"][rows].tolist(), "explains": (variance[rows] * seen).tolist(), "beyond": (unseen / np.maximum(seen, 1e-12)).tolist(),
                                       "q1": averaged[name, heritability][0].tolist(), "q2": averaged[name, heritability][1].tolist()}) + "\n")
@@ -242,7 +250,7 @@ def main() -> None:
             genetic_part, noise_part = np.sqrt(louder), np.sqrt((1.0 - heritability) / (1.0 - args.traits_heritability))
             score = genetic_part * scores[0][index] + noise_part * scores[1][index]
             variance, causal, noise = trait["variance"] * louder, trait["causal"].copy(), 1.0 - heritability
-            matrix, (bounds, partners), test = (gram, places["with"], held_values) if arm == "with" else (guessed_gram, places["guessed"], held_guessed)
+            matrix, (bounds, partners) = (gram, places["with"]) if arm == "with" else (guessed_gram, places["guessed"])
             if arm != "with":
                 noise += float(np.sum(causal[rows] * variance[rows] * unseen))
                 score = score.copy()
@@ -251,7 +259,12 @@ def main() -> None:
                 causal[rows] = 0.0
             chains = np.array([posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain)[0]
                                for chain in range(args.chains)])
-            predicted = [(effects.astype(np.float32) @ test).astype(np.float64) for effects in (*chains, chains.mean(axis=0))]
+            predicted = []
+            for effects in (*chains, chains.mean(axis=0)):
+                shown = effects.astype(np.float32) @ held_values
+                if arm != "with":
+                    shown += effects[rows].astype(np.float32) @ (held_guessed - held_values[rows])
+                predicted.append(shown.astype(np.float64))
             truth = genetic_part * genetic[index, held].astype(np.float64)
             judged = [accuracy(truth, prediction, held_covariates) for prediction in predicted]
             row = {"trait": name, "seed": seed, "heritability": heritability, "people": int(training.size), "european": args.european, "arm": arm,
@@ -261,7 +274,7 @@ def main() -> None:
             carriers = np.flatnonzero(effects[rows])
             around = others[effects[others] != 0]
             known = left_by_ridge(gram, rows[carriers], around, noise / variance[around]) if arm == "with" and carriers.size else (np.zeros(carriers.size),) * 2
-            row["svs"] = [{"sv": int(k), "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
+            row["svs"] = [{"sv": int(k), "record": int(rows[k]), "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
                            "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row
