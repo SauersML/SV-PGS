@@ -10,7 +10,6 @@ from scipy.special import expit, log_expit, logsumexp
 
 from benchmarks.gibbs import log_evidence, sample
 from sv_pgs.binary_likelihood import BernoulliSites, GaussianPriorStep, bernoulli_ascent
-from sv_pgs.config import ModelConfig
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataFixedPoints, _FullDataMeanField, block_grams
@@ -71,7 +70,7 @@ def _problem(root, linked: bool):
     _write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], ModelConfig(), _budget(), 64, root / "ld",
+        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], _budget(), 64, root / "ld",
     )
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(

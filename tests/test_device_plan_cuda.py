@@ -88,7 +88,6 @@ def test_map_reduce_sums_every_block_within_the_reassociation_bound() -> None:
 
 def test_stage0_writes_the_same_bits_on_one_and_two_devices(tmp_path) -> None:
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import ModelConfig
     from sv_pgs.genotype_statistics import compute_genotype_statistics
     from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
 
@@ -101,11 +100,10 @@ def test_stage0_writes_the_same_bits_on_one_and_two_devices(tmp_path) -> None:
         budget, device_ids=budget.device_ids[:2], device_names=budget.device_names[:2],
         device_bytes=budget.device_bytes[:2], device_compute_capabilities=budget.device_compute_capabilities[:2],
     )
-    config = ModelConfig(minimum_minor_allele_frequency=0.01)
     results = []
     for label, device_budget in (("one", one), ("two", two)):
         source, training, covariates, targets = _statistics_dataset(21)
-        results.append(compute_genotype_statistics(source, training, covariates, targets, config, device_budget, BLOCK_CAP, tmp_path / label))
+        results.append(compute_genotype_statistics(source, training, covariates, targets, device_budget, BLOCK_CAP, tmp_path / label))
     first, second = results
     np.testing.assert_array_equal(first.active_rows, second.active_rows)
     np.testing.assert_array_equal(first.ld.block_boundaries, second.ld.block_boundaries)
