@@ -79,7 +79,6 @@ from sv_pgs.scale_mixture_ep import (
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
-_HALF_PRECISION = _EPSILON ** 0.5
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The sweeps a model's empirical Bayes may spend over the stages of one ``fit_full_data`` (the nested search's base and
@@ -462,10 +461,9 @@ def _relative_solve(
         duals = None
         start = None if held is None else held[:, live]
         while live.size:
-            solved, certified = gaussian.posterior_solve(values[:, live], model, bound, start)
+            solved, certified, last = gaussian.posterior_solve(values[:, live], model, bound, start)
             solves += 1
             if memory is not None:
-                last = gaussian.last_posterior_duals
                 if duals is None:
                     duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
                 duals[:, live] = last
@@ -486,7 +484,7 @@ def _relative_solve(
             live = live[~done]
             # A tighter certificate continues the solve just made, including where no cross-call cache is open.
             # ``held`` belongs to the preceding fixed point; retrying it discarded this call's Krylov progress.
-            start = gaussian.last_posterior_duals[:, np.flatnonzero(~done)] if live.size else None
+            start = last[:, np.flatnonzero(~done)] if live.size else None
         if memory is not None and duals is not None:
             _hold_start(starts, memory, duals)
         # Each posterior solve logs its CG; this line is the response's whole, with each solve's image and solution reads and,
@@ -1129,13 +1127,13 @@ class _FullDataMeanField:
         """(the projector, the root weights (n, M)): the current metric's, or a fixed point's own held one."""
         return (self.models, self.root) if metric is None else metric
 
-    def _projected(self, tile, local: I64Array, model: int, metric: tuple | None = None) -> F64Array:
-        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered)."""
-        models, root = self._metric(metric)
+    def _projected(self, tile, local: I64Array, model: int) -> F64Array:
+        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered). The columns are weighted where they
+        lie, so beside the projection no other array of its size is held (``_pieces``)."""
         xp = self.gaussian.array_module
-        dense = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
-        masked = dense * xp.asarray(root[:, model])[:, None]
-        projected = models.complement(masked, xp.full(local.shape[0], model, dtype=xp.int64))
+        columns = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
+        columns *= xp.asarray(self.root[:, model])[:, None]
+        projected = self.models.complement(columns, xp.full(local.shape[0], model, dtype=xp.int64))
         return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
 
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
@@ -1198,17 +1196,13 @@ class _FullDataMeanField:
         factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
         factored = time.perf_counter()
         models, root = metric
-        xp, weight = self.gaussian.array_module, root[:, model][:, None]
+        source, xp = self.gaussian.source, self.gaussian.array_module
+        weight = xp.asarray(root[:, model])[:, None]
 
         def product(values: F64Array) -> F64Array:
-            image = np.zeros((self.sample_count, values.shape[1]))
-            for start, stop, tile in self.gaussian.source.blocks():
-                image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-            projected = weight * np.asarray(_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
-            result = precision[:, None] * values
-            for start, stop, tile in self.gaussian.source.blocks():
-                result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
-            return result
+            image = _times(source, values)
+            projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
+            return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
         timing(
@@ -1246,7 +1240,8 @@ class _FullDataMeanField:
         residual = self.residual[model]
         noise = float(self.noise[model])
         for tile, rows, local in self._member_pieces():
-                projected = np.asfortranarray(self._projected(tile, local, model) * self.sign[rows][None, :])
+                projected = self._projected(tile, local, model)
+                projected *= self.sign[rows]
                 log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_node_variance)
@@ -2631,8 +2626,6 @@ def _mode_mixture(
             ),
             sites=list(main.sites),
         )
-        # The ridge's solve took the shared solver from the main fixed point, whose next response factors again.
-        main._solver_version[:] = -1
         if ridge._solved(list(hyperparameters), searching) is not None:
             admit(ridge, searching)
             average = [weighted(model)[0] for model in range(count)]

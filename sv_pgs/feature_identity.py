@@ -40,7 +40,6 @@ def layout_digest(root, manifest) -> str:
     root = Path(root)
     identity = root / IDENTITY_FILE
     layout = {"format": FORMAT, "chromosomes": manifest["chromosomes"], "counts": manifest["record_counts"],
-              "recalibrated": manifest["attributes"].get("recalibrated", False),
               "feature_identity": file_digest(identity) if identity.exists() else None, "columns": {}}
     # Bind the actual stored decoder and row ordering as well as the source alleles.
     for chrom in manifest["chromosomes"]:

@@ -400,7 +400,7 @@ def test_posterior_solve_is_the_dense_inverse_with_negative_sites() -> None:
     for model in range(MODEL_COUNT):
         posterior_precision = _dense_precision(genotypes, covariates, training, noise, precision, model)
         bound = np.sqrt(EPS) * _energy(posterior_precision, np.linalg.solve(posterior_precision, right))
-        solved, certificate = gaussian.posterior_solve(right, model, bound)
+        solved, certificate, _duals = gaussian.posterior_solve(right, model, bound)
         assert np.all(certificate <= bound)
         _check_solve(posterior_precision, right, solved, certificate)
 
@@ -441,7 +441,7 @@ def test_solves_sharing_z_l_refine_it_only_where_it_limits_the_certificate() -> 
     after_first = refinements()
     for power in range(1, 60):
         scale = 0.5**power
-        solved, certificate = gaussian.posterior_solve(scale * right, 0, scale * bound)
+        solved, certificate, _duals = gaussian.posterior_solve(scale * right, 0, scale * bound)
         assert np.all(certificate <= scale * bound)
         _check_solve(posterior_precision, scale * right, solved, certificate)
     assert refinements() == after_first
@@ -469,13 +469,49 @@ def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None
     on_sites[sites] = everywhere[sites]
     posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
     gaussian = _solver(genotypes, bounds, np.ones((sample_count, 1)), np.ones((sample_count, 1)))
+    # Where such a right side is the model's first, its bound is far above its own dual right side and asks nothing of Z_L.
     for right in (everywhere, on_sites, on_sites + 1e-9 * everywhere):
-        gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
-        for values, relative in ((everywhere[:, :1], 1e-2), (right, 1e-5)):
-            bound = relative * _energy(posterior_precision, np.linalg.solve(posterior_precision, values))
-            solved, certificate = gaussian.posterior_solve(values, 0, bound)
-            assert np.all(certificate <= bound)
-            _check_solve(posterior_precision, values, solved, certificate)
+        for first in ((everywhere[:, :1], 1e-2), (right, 0.1)):
+            gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
+            for values, relative in (first, (right, 1e-5)):
+                bound = relative * _energy(posterior_precision, np.linalg.solve(posterior_precision, values))
+                solved, certificate, _duals = gaussian.posterior_solve(values, 0, bound)
+                assert np.all(certificate <= bound)
+                _check_solve(posterior_precision, values, solved, certificate)
+
+
+@pytest.mark.parametrize("share", [1e-2, 1e-4, -1e-4])
+@pytest.mark.parametrize("relative", [0.1, 1e-6])
+def test_a_nearly_singular_core_gets_a_finite_certificate(share: float, relative: float) -> None:
+    """One site whose precision nearly cancels what the data say: its core is ``share`` of the column's square. The answer is then
+    large beside its dual right side, so a Z_L no better than the bound asks says nothing about the core."""
+    rng = np.random.default_rng(5)
+    genotypes = rng.standard_normal((60, 120))
+    genotypes -= genotypes.mean(0)
+    precision = 120 * np.exp(rng.standard_normal((120, 1)))
+    others, column = genotypes[:, 1:], genotypes[:, 0]
+    precision[0] = share * (column @ column) - column @ np.linalg.solve(np.eye(60) + (others / precision[1:, 0]) @ others.T, column)
+    gaussian = _solver(genotypes, [(0, 60), (60, 120)], np.ones((60, 1)), np.ones((60, 1)))
+    gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
+    total = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    values = rng.standard_normal((120, 3))
+    exact = np.linalg.solve(total, values)
+    # The certificate's norm: the bulk's own, and |core| on the eliminated sites.
+    sites = gaussian._resolved[0]
+    assert 0 in sites
+    others = np.setdiff1d(np.arange(120), sites)
+    rest = total[np.ix_(others, others)]
+    across = np.linalg.solve(rest, total[np.ix_(others, sites)])
+    levels, axes = np.linalg.eigh(total[np.ix_(sites, sites)] - total[np.ix_(sites, others)] @ across)
+
+    def norm(difference: np.ndarray) -> np.ndarray:
+        bulk = difference[others] + across @ difference[sites]
+        return np.sqrt(np.sum(bulk * (rest @ bulk), axis=0) + np.abs(levels) @ np.square(axes.T @ difference[sites]))
+
+    size = norm(exact)
+    solved, certificate, _duals = gaussian.posterior_solve(values, 0, relative * size)
+    assert np.all(certificate <= relative * size)
+    assert np.all(norm(solved - exact) <= certificate + 120 * np.linalg.cond(total) * EPS * size)
 
 
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:
@@ -484,7 +520,7 @@ def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certifica
     gaussian.set_sites(site_precision=precision, noise_variance=noise)
     posterior_precision = _dense_precision(genotypes, covariates, training, noise, precision, 0)
     right = np.random.default_rng(60).standard_normal((genotypes.shape[1], 2))
-    solved, certificate = gaussian.posterior_solve(right, 0, np.zeros(2))
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, np.zeros(2))
     # No solve certifies a zero error; the answer is float64's best, with the certificate it has.
     assert np.all(np.isfinite(certificate)) and np.all(certificate > 0.0)
     assert np.all(certificate <= np.sqrt(EPS) * _energy(posterior_precision, np.linalg.solve(posterior_precision, right)))
@@ -571,7 +607,7 @@ def test_the_dual_gaussian_takes_rank_losing_covariates_and_missing_targets_off_
     gaussian.set_sites(site_precision=precision, noise_variance=noise)
     right = np.random.default_rng(23).standard_normal((genotypes.shape[1], 2))
     for model in range(MODEL_COUNT):
-        solved, certificate = gaussian.posterior_solve(right, model, np.sqrt(EPS))
+        solved, certificate, _duals = gaussian.posterior_solve(right, model, np.sqrt(EPS))
         assert np.all(certificate <= np.sqrt(EPS))
         _check_solve(_dense_precision(genotypes, covariates, training, noise, precision, model), right, solved, certificate)
 
@@ -615,7 +651,7 @@ def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
         gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
         assert gaussian.resolved_count == len(outliers)
         right = rng.standard_normal((variant_count, 2))
-        _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-9)))
+        _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-9))[:2])
 
 
 def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
@@ -638,7 +674,7 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     def solver(model_count):
         return _solver(genotypes, [(0, 50), (50, variant_count)], np.ones((sample_count, 1)), np.ones((sample_count, model_count)), ReservingSource)
 
-    gaussian = solver(1)
+    gaussian, twins = solver(1), solver(2)
     gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
     assert gaussian.resolved_count == 40
     pass_bytes, column_bytes = dual_solve.solve_bytes(gaussian.source)
@@ -646,36 +682,36 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
     gaussian.set_sites(site_precision=precision, noise_variance=np.ones(1))
     np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
-    twins = solver(2)
+    right = rng.standard_normal((variant_count, 2))
+    _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-6))[:2])
+    with pytest.raises(MemoryError):  # every site must go, and there is room for three
+        gaussian.set_sites(site_precision=-precision, noise_variance=np.ones(1))
     # Room for the 40 columns that one model alone would take: two models get their three far sites each, not one all and one none.
     ledger.append(MemoryBroker({HOST: pass_bytes + 40 * column_bytes}))
     twins.set_sites(site_precision=np.repeat(precision, 2, axis=1), noise_variance=np.ones(2))
     assert [twins._resolved[model].tolist() for model in range(2)] == [[37, 38, 39], [37, 38, 39]]
-    ledger.pop()
-    right = rng.standard_normal((variant_count, 2))
-    _check_solve(genotypes.T @ genotypes + np.diag(precision[:, 0]), right, *gaussian.posterior_solve(right, 0, np.full(2, 1e-6)))
-    with pytest.raises(MemoryError):  # every site must go, and there is room for three
-        gaussian.set_sites(site_precision=-precision, noise_variance=np.ones(1))
 
 
 @pytest.mark.parametrize("model_count", [1, 2])
 def test_a_factor_holds_no_more_than_it_charges(monkeypatch, model_count) -> None:
     """Two factors in a row, the second after a move of the sites, each formed by the first response that reads it: their
-    peak, and what stays, as tracemalloc counts them (every NumPy allocation), against the shared ledger's. A pass's
-    bytes, and those of a response's own column, are the caller's to charge."""
+    peak, and what stays, as tracemalloc counts them (every NumPy allocation), against the shared ledger's, the
+    solver's own arrays included. A pass's bytes, and those of a response's own column, are the caller's to charge."""
     rng = np.random.default_rng(71)
     sample_count, variant_count, block = 6000, 48, 24
     raw = rng.standard_normal((sample_count, variant_count))
     genotypes = (raw - raw.mean(0)) / raw.std(0)
     bounds = [(start, start + block) for start in range(0, variant_count, block)]
-    precision = np.full((variant_count, model_count), float(sample_count))
+    # 30 sites far above the others, which are too weak to be worth a column each.
+    precision = np.full((variant_count, model_count), 10.0 * sample_count)
     precision[:30] /= np.geomspace(1e7, 1e8, 30)[:, None]
     broker = MemoryBroker({HOST: 1 << 40})
     monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
-    gaussian = _solver(genotypes, bounds, np.ones((sample_count, 1)), np.ones((sample_count, model_count)))
-    own, uncharged = broker.held(HOST), sum(dual_solve.solve_bytes(gaussian.source))
+    shape, source = (sample_count, model_count), DenseDualSource(genotypes, bounds)
+    uncharged = sum(dual_solve.solve_bytes(source))
     tracemalloc.start()
     try:
+        gaussian = dual_solve.DualGaussian(source=source, training=np.ones(shape), targets=np.zeros(shape), covariates=np.ones((sample_count, 1)))
         for strength in (1.0, 3.0):
             tracemalloc.reset_peak()
             gaussian.set_sites(site_precision=precision / strength, noise_variance=np.ones(model_count))
@@ -683,8 +719,8 @@ def test_a_factor_holds_no_more_than_it_charges(monkeypatch, model_count) -> Non
                 gaussian.posterior_solve(np.ones((variant_count, 1)), model, 1e-6)
             kept, peak = tracemalloc.get_traced_memory()
             assert gaussian.resolved_count == 30 * model_count
-            assert peak <= broker.peak(HOST) - own + uncharged
-            assert kept <= broker.held(HOST) - own + uncharged
+            assert peak <= broker.peak(HOST) + uncharged
+            assert kept <= broker.held(HOST) + uncharged
     finally:
         tracemalloc.stop()
     del gaussian
@@ -704,7 +740,7 @@ def test_an_identity_bulk_operator_is_solved_in_one_exact_step() -> None:
     gaussian.set_sites(site_precision=precision, noise_variance=noise)
     assert gaussian._resolved[0].size == variant_count
     right = rng.standard_normal((variant_count, 4))
-    solved, certificate = gaussian.posterior_solve(right, 0, np.sqrt(EPS))
+    solved, certificate, _duals = gaussian.posterior_solve(right, 0, np.sqrt(EPS))
     assert np.all(certificate <= np.sqrt(EPS))
     _check_solve(_dense_precision(genotypes, covariates, training, noise, precision, 0), right, solved, certificate)
 
@@ -724,6 +760,7 @@ def test_an_indefinite_resolved_core_is_solved_exactly() -> None:
     np.testing.assert_allclose(dual_solve._core_solve(np, block, right), np.linalg.solve(block.core, right), rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(block.factor @ np.diag(block.signs) @ block.factor.T, block.core, rtol=1e-12, atol=1e-12)
     lowest, _residual_norm, delta = dual_solve.core_bounds(np, block)
+    assert dual_solve.core_bounds(np, block) is block.bounds  # once per block
     assert lowest == pytest.approx(float(np.min(np.abs(np.linalg.eigvalsh(block.core)))), rel=1e-12)
     assert delta == 0.0
     # A positive definite core keeps its Cholesky factor and no signs, and a singular one has no solve.
@@ -733,7 +770,7 @@ def test_an_indefinite_resolved_core_is_solved_exactly() -> None:
 
 
 def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_iterations() -> None:
-    """``posterior_solve`` started from a previous solve's duals (``last_posterior_duals``) for the same right-hand
+    """``posterior_solve`` started from a previous solve's duals for the same right-hand
     sides at nearby sites: the answer meets its certificate against the dense inverse as a cold solve does, in no more
     CG iterations than the cold one."""
     genotypes, bounds, covariates, training, noise, precision, _negative = _gaussian_problem(57)
@@ -745,12 +782,12 @@ def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_ite
         posterior_precision = _dense_precision(genotypes, covariates, training, noise, sites, 0)
         bound = np.sqrt(EPS) * _energy(posterior_precision, np.linalg.solve(posterior_precision, right))
         # The first solve at the sites also solves their factor, which both compared solves then share.
-        gaussian.posterior_solve(right, 0, bound)
-        held = gaussian.last_posterior_duals.copy() if held is None else held
+        _solved, _certificate, duals = gaussian.posterior_solve(right, 0, bound)
+        held = duals if held is None else held
     passes = []
     for start in (None, held):
         before = gaussian.count.passes
-        solved, certificate = gaussian.posterior_solve(right, 0, bound, start)
+        solved, certificate, _duals = gaussian.posterior_solve(right, 0, bound, start)
         passes.append(gaussian.count.passes - before)
         assert np.all(certificate <= bound)
         _check_solve(posterior_precision, right, solved, certificate)
@@ -773,7 +810,7 @@ def test_the_first_solve_at_the_sites_solves_their_factor_with_its_own_columns()
             posterior_precision = _dense_precision(genotypes, covariates, training, noise, sites, model)
             for width in (gaussian._resolved[model].size, 0):
                 before = len(gaussian.count.records)
-                solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
+                solved, certificate, _duals = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
                 records = gaussian.count.records[before:]
                 assert records[0][:2] == ("posterior:start", width + right.shape[1])
                 assert records[-1][:2] == ("posterior:exact", width + right.shape[1])
