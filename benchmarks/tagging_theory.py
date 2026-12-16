@@ -78,10 +78,12 @@ def predict(taught: np.ndarray, targets: np.ndarray, own: np.ndarray | None, par
     """Each target's R2 and slope in every part. ``taught`` [records, haplotypes] are the tags, ``own`` the targets' rows
     among them if they are records themselves, and ``parts`` the other people's tags and targets by name. The penalty, or
     the best single tag instead of all, is the choice that does best in the part ``choosing``."""
-    centre, spread = taught.mean(axis=1, keepdims=True), taught.std(axis=1, keepdims=True)
-    x = ((taught - centre) / spread).astype(np.float32)
-    y = (targets - targets.mean(axis=1, keepdims=True)).astype(np.float32)
-    gram, cross = (x @ x.T).astype(np.float64) / x.shape[1], (x @ y.T).astype(np.float64) / x.shape[1]
+    many = taught.shape[1]
+    centre, middle = taught.mean(axis=1, dtype=np.float64)[:, None], targets.mean(axis=1, dtype=np.float64)[:, None]
+    # Counts of at most a few million are exact in single precision, so the covariances are exact in double.
+    gram, cross = (taught @ taught.T).astype(np.float64) / many - centre * centre.T, (taught @ targets.T).astype(np.float64) / many - centre * middle.T
+    spread = np.sqrt(np.diag(gram))[:, None]
+    gram, cross = gram / spread / spread.T, cross / spread
     candidates = []
     for penalty in PENALTIES:
         if own is None:
@@ -91,7 +93,7 @@ def predict(taught: np.ndarray, targets: np.ndarray, own: np.ndarray | None, par
         else:
             weights = left_out(gram, own, penalty) * spread[own, 0]
         candidates.append(weights)
-    columns, single = np.arange(len(y)), np.abs(cross)
+    columns, single = np.arange(len(targets)), np.abs(cross)
     if own is not None:
         single[own, columns] = 0.0
     best = np.argmax(single, axis=0)
