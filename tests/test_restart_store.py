@@ -223,12 +223,12 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
 def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's sixth call; its
+    """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's eighth call; its
     restart store is pushed to a mirror and restored into a fresh run directory, where the same request runs again in a
     fresh work directory: Stage 0, the far field and the band are read, not made, and the fit is the undisturbed one to
-    the last bit. (Continued from its best state alone, this fit ended at another optimum, its fitted values 0.42 noise
-    variances away in squared length.) A third run finds the completed model checkpointed, and a fit whose engine
-    changed is made again with the change logged."""
+    the last bit. (Continued from its best state alone, a fit stopped at the eighth call ended at another optimum, its
+    coefficients correlating 0.998 with these; stopped before the eighth, it still ended here.) A third run finds the
+    completed model checkpointed, and a fit whose engine changed is made again with the change logged."""
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
     from tests.test_full_data_fit import _store
@@ -255,7 +255,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     def preempted(self, hyperparameters):
         points = original_call(self, hyperparameters)
         calls.append(len(calls))
-        if len(calls) == 6:
+        if len(calls) == 8:
             raise RuntimeError("preempted mid-EB")
         return points
 
