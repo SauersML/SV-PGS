@@ -249,6 +249,9 @@ class BernoulliSites:
         """The sites at q's predictor moments ``mean`` and ``variance`` (n,), or ``beyond`` them."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
         ahead, wider, tilt = (0.0, 0.0, 0.0) if beyond is None else beyond
+        if np.any(spread + wider < 0.0):
+            row = int(np.argmin(spread + wider))
+            raise FloatingPointError(f"row {row}: the bound and its correction together leave the linear predictor a negative variance")
         chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center + ahead, spread + wider), 0.0)
         pull = outcome - chance + weights * center + tilt
         intercept = outcome * (center + ahead) - softplus + (tilt - pull) * center + 0.5 * weights * (center * center + spread)

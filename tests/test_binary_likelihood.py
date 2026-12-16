@@ -10,6 +10,7 @@ from scipy.special import expit, log_expit, logit
 
 from sv_pgs.binary_likelihood import (
     BernoulliSites,
+    Beyond,
     GaussianStep,
     SeparatedLabels,
     _trapezoid_rule,
@@ -114,6 +115,13 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
         assert sites.pull[row] - sites.weights[row] * m == pytest.approx(by_mean, rel=1e-6)
         assert -0.5 * sites.weights[row] == pytest.approx(by_variance, rel=1e-5)
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
+
+
+def test_sites_beyond_the_moments_refuse_a_negative_variance() -> None:
+    ones = np.ones(3)
+    beyond = Beyond(mean=0.0 * ones, variance=np.array([0.0, -2.0, 0.0]), pull=0.0 * ones)
+    with pytest.raises(FloatingPointError, match="row 1: .* negative variance"):
+        BernoulliSites.at(np.array([0.0, 1.0, 1.0]), ones > 0.0, 0.0 * ones, ones, beyond)
 
 
 def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
