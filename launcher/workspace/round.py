@@ -54,6 +54,10 @@ round (follow/lease.json and a lock on its machine), and every action goes to it
 follow/follow.log). launcher/workspace/follow.sh runs it detached on the workspace app, and starts it again when the
 app restarts.
 
+What a stopped fit loses: the mirror holds its Stage 0, each finished model, and each finished stage of an empirical
+Bayes and order of a mode search. The next attempt runs only the part that was under way again, so a model cannot finish
+by resubmission, and ends as stuck, only where one stage alone needs longer than an attempt's cap (max_run_hours).
+
 ROUND.json:
   {"round": "r7", "source_commit": "<sha>",
    "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...],

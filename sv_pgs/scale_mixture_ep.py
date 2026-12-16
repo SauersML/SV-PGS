@@ -3253,13 +3253,10 @@ def _lines(
 
 
 def _line_log_integrals(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float,
-    limits: F64Array,
+    prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
 ) -> F64Array:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
-    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log. It raises where the objective
-    rises more than the direction's ``limits`` above ``value`` at a node: the integral is then another hill's, or the
-    local model's own (an indefinite C lets its quadratic climb without end), and x is no maximum along that line.
+    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3309,9 +3306,6 @@ def _line_log_integrals(
             lows, highs, signs = intervals[column]
             halves = 0.5 * (highs - lows)
             points = points_of[column]
-            rise = float(np.max(evaluated[column])) - value
-            if rise > limits[column]:
-                raise FloatingPointError(f"the objective rises {rise:.3g} past its value at x along a direction, where x has at most {limits[column]:.3g} left to gain")
             with np.errstate(over="ignore", invalid="ignore"):
                 folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
                 kronrod_value = folded @ kronrod
@@ -3459,7 +3453,7 @@ def _laplace_corrections_once(
     standardized = _standardized(prior, log_smoothing, evidence.coefficients, cavity, working_bytes)
     if standardized is None:
         raise FloatingPointError("the Schur complement of -H is not positive definite at x")
-    value, terms, directions, gains = standardized
+    value, terms, directions = standardized
     corrections = np.zeros(directions.shape[1])
     order = np.argsort(-np.abs(terms))
     # Remaining sums from the smallest term up: the replaced set is the shortest prefix of ``order`` whose
@@ -3468,23 +3462,20 @@ def _laplace_corrections_once(
     replaced = order[: int(np.argmax(remaining <= 0.5 * tolerance))]
     share = 0.5 * tolerance / max(replaced.shape[0], 1)
     if replaced.shape[0]:
-        corrections[replaced] = _line_log_integrals(
-            prior, log_smoothing, evidence.coefficients, directions[:, replaced], value, cavity, working_bytes, share, gains[replaced] + tolerance,
-        )
+        corrections[replaced] = _line_log_integrals(prior, log_smoothing, evidence.coefficients, directions[:, replaced], value, cavity, working_bytes, share)
     return corrections, terms, directions
 
 
 def _standardized(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int
-) -> tuple[float, F64Array, F64Array, F64Array] | None:
-    """(penalized value, Tierney-Kadane terms, standardized directions, remaining gains) at x: the eigenvectors of -H's Schur
+) -> tuple[float, F64Array, F64Array] | None:
+    """(penalized value, Tierney-Kadane terms, standardized directions) at x: the eigenvectors of -H's Schur
     complement on the complement of the profiled null space, each moved with the null coordinates' first-order
     response and scaled to unit curvature, and each one's O(1) term k4/8 + 5 k3^2/24 from exact third and fourth
-    derivatives, and ``_remaining_gains`` along each. None where the Schur complement is not positive definite (x is not
-    inside a basin)."""
+    derivatives. None where the Schur complement is not positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
-    value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+    value, _gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
     negative = -hessian
     null_basis = prior.null_basis
     complement = np.linalg.svd(np.eye(negative.shape[0]) - null_basis @ null_basis.T)[0][:, : negative.shape[0] - null_basis.shape[1]]
@@ -3501,34 +3492,23 @@ def _standardized(
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
     directions = moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
     third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, _remaining_gains(directions.T @ gradient, third, fourth)
-
-
-def _remaining_gains(slopes: F64Array, third: F64Array, fourth: F64Array) -> F64Array:
-    """How far a line of unit curvature rises from its value at x to its own hill's top, to fourth order in its slope s:
-    the top of s t - t^2 / 2 + k3 t^3 / 6 + k4 t^4 / 24 lies s^2 / 2 + k3 s^3 / 6 + (k4 / 24 + k3^2 / 8) s^4 above x. The
-    signed terms are taken at their size, so a skewed hill is not cut short. Zero at a maximum."""
-    size = np.abs(slopes)
-    return size**2 / 2.0 + np.abs(third) * size**3 / 6.0 + (np.abs(fourth) / 24.0 + third**2 / 8.0) * size**4
+    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions
 
 
 def _correction_value(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, count: int, share: float, tolerance: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, count: int, share: float
 ) -> float | None:
     """The corrections' sum at x with the ``count`` largest terms replaced (``_corrected``'s rule at a fixed count),
-    each line integral resolved to ``share`` in its log, on a line that rises at most V's ``tolerance`` past x's own
-    remaining gain; None where x is not inside a basin or an integral fails."""
+    each line integral resolved to ``share`` in its log; None where x is not inside a basin or an integral fails."""
     standardized = _standardized(prior, log_smoothing, coefficients, cavity, working_bytes)
     if standardized is None:
         return None
-    value, terms, directions, gains = standardized
+    value, terms, directions = standardized
     if count == 0:
         return 0.0
     chosen = np.argsort(-np.abs(terms))[:count]
     try:
-        return float(np.sum(_line_log_integrals(
-            prior, log_smoothing, coefficients, directions[:, chosen], value, cavity, working_bytes, share, gains[chosen] + tolerance,
-        )))
+        return float(np.sum(_line_log_integrals(prior, log_smoothing, coefficients, directions[:, chosen], value, cavity, working_bytes, share)))
     except FloatingPointError:
         return None
 
@@ -3586,9 +3566,7 @@ def _correction_slopes(
             # The outer stall check cannot interrupt this loop [real, aou-wh6: seven-hour silence, cause unconfirmed].
             slopes[position], errors[position] = 0.0, np.inf
             continue
-        # The tolerance V itself was corrected to (``_corrected``'s split of it).
-        tolerance = 2.0 * count * evidence.replaced_share
-        centre = _correction_value(view, weights, evidence.coefficients, cavity, working_bytes, count, share, tolerance)
+        centre = _correction_value(view, weights, evidence.coefficients, cavity, working_bytes, count, share)
         if centre is None:
             slopes[position], errors[position] = 0.0, np.inf
             continue
@@ -3597,7 +3575,7 @@ def _correction_slopes(
             for multiple in (-1.0, -0.5, 0.5, 1.0):
                 length = multiple * step
                 values[multiple] = _correction_value(
-                    view, weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], cavity, working_bytes, count, share, tolerance
+                    view, weights + length * unit, evidence.coefficients + length * evidence.responses[:, position], cavity, working_bytes, count, share
                 )
             if all(values[multiple] is not None for multiple in values):
                 differences = [(values[1.0] - values[-1.0]) / (2.0 * step), (values[0.5] - values[-0.5]) / step]
@@ -5163,20 +5141,14 @@ def fit_hyperparameters(
     # joint step stands where x's certified V at the freed weights, once polished, is above the state's it left by
     # more than the tolerance and both errors (``_rises``). ``anchors`` holds that state (and the step's predicted gain) until
     # then, and ``refused_releases`` the blocks a model was returned from, which its next hyper steps hold at their
-    # edge (``hyper_step``'s ``held_edges``): the interior there was measured at its own fixed point and lost, or has
-    # no certified value to measure (``unjudged``).
+    # edge (``hyper_step``'s ``held_edges``): the interior there was measured at its own fixed point and lost.
     anchors: list[tuple[MixtureHyperparameters, FixedPoint, CurvatureCorrection, _State, float] | None] = [None] * count
-    # What each model's last plan was made from (``plan``: a plan made twice from the same ends the fit): the
-    # hyperparameters, whether x was polished there, and the blocks held at their edge and off it.
-    planned_at: list[tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None] = [None] * count
+    # The hyperparameters each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
+    planned_at: list[tuple[F64Array, F64Array, bool] | None] = [None] * count
     refused_releases: list[set[frozenset[int]]] = [set() for _model in range(count)]
     # The blocks a model's hyper step moved to their edge and the joint trial refused at its own fixed point: its
     # next hyper steps keep them finite (``hyper_step``'s ``held_finite``).
     refused_edges: list[set[int]] = [set() for _model in range(count)]
-    # The gain promised by a model's moves to or from an edge whose trial had no fixed point, or no certified value at
-    # it. Such a move is not planned again, but nothing has shown that its gain is not there: it stays in the
-    # remaining gain, so the fit cannot certify.
-    unjudged = [0.0] * count
     # Each model's last evaluated hyper step: the certificate an uncertified return at the family's boundary reports.
     last_steps: list[HyperStep | None] = [None] * count
     # The realized gains of each model's consecutive accepted inner steps at its current weights (``_State.tail``).
@@ -5262,46 +5234,6 @@ def fit_hyperparameters(
         newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
-    def leave_open(model: int, blocks: frozenset[int], predicted: float) -> None:
-        if predicted <= 0.0:
-            return
-        unjudged[model] += predicted
-        log(
-            f"eb outer: model {model} the move of blocks {sorted(blocks)} to or from their edge has no certified value: "
-            f"its promised gain {predicted:.4g} stays open"
-        )
-
-    def certify(model: int, entry: _OuterTrial, trial_point: FixedPoint, remaining: float, at_trial: bool) -> bool:
-        """Ends the model's search where the trial moves q's mean within the certificate's budget, 1 / K in q's metric in
-        every block, with ``remaining`` of V's gain left: at the trial, whose fixed point the oracle holds, or at the
-        state. A gain no trial could measure (``unjudged``) adds to it, and the fit then ends there uncertified."""
-        current, state = points[model], states[model]
-        assert state is not None and entry.step is not None
-        move = float(np.max(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64)))
-        if not move <= 2.0 * tolerance:
-            return False
-        if at_trial:
-            hyperparameters[model], points[model], displaced[model] = entry.hyperparameters, trial_point, False
-        remaining += unjudged[model]
-        certified = remaining <= tolerance
-        fits[model] = OuterFit(
-            hyperparameters=hyperparameters[model], step=entry.step, newton_decrement=state.decrement, remaining_gain=remaining,
-            prediction_move=move, prediction_tolerance=2.0 * tolerance, iterations=iterations[model], halvings=halvings[model],
-            unresolved=unresolved[model], history=tuple(histories[model]), certified=certified,
-            refusal="" if certified else (
-                f"model {model}: a penalty weight's move to or from its edge promised a gain and had no certified value to judge it by; "
-                "the fit returns the best state it could judge, uncertified"
-            ),
-        )
-        pending[model] = None
-        return True
-
-    def refuse_release(model: int, freed: MixtureHyperparameters, held: MixtureHyperparameters, unmeasured: float | None) -> None:
-        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(freed.log_smoothing) & ~np.isfinite(held.log_smoothing)))
-        refused_releases[model].add(blocks)
-        if unmeasured is not None:
-            leave_open(model, blocks, unmeasured)
-
     def settle_release(model: int) -> None:
         """x polished at the freed weights: the release stands where its certified V is above the state's it left by
         more than the tolerance and both errors (``_rises``; its realized gain measured against the step's prediction);
@@ -5320,16 +5252,17 @@ def fit_hyperparameters(
         else:
             realized = polished_state.value - anchor_state.value
             resolution = polished_state.error + anchor_state.error
+        remainders[model] = abs(realized - predicted) if np.isfinite(realized) else np.inf
         anchors[model] = None
         if polished_state is not None and _rises(realized, resolution, polished_state, tolerance):
-            remainders[model] = abs(realized - predicted)
             states[model] = replace(polished_state, polished=True)
             progressed(model)
             return
-        refuse_release(model, hyperparameters[model], anchor_hyperparameters, None if np.isfinite(realized) else predicted)
+        refused_releases[model].add(frozenset(
+            int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing))
+        ))
         hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
-        # The next plan holds these blocks: how far the model erred on their release is no remainder of that plan's.
-        displaced[model], radii[model], remainders[model] = True, None, np.inf
+        displaced[model], radii[model] = True, None
         inner_gains[model] = anchor_gains[model]
 
     def end_walk(model: int, step: HyperStep | None, newton_decrement: float, reason: str) -> None:
@@ -5443,10 +5376,6 @@ def fit_hyperparameters(
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
-        if state is not None and not state.polished and max(state.decrement, tail_of(model)) <= polish_tolerances[model]:
-            # x is at its maximum already, so a polish would take no step (``inner``). Planned as unpolished, the state is
-            # planned again once its trials are refused, and those trials are solved a second time.
-            state = states[model] = replace(state, polished=True, tail=tail_of(model))
         planned = weight_tolerances[model]
         # Keep the polish's contraction history when planning again at the same state. A new
         # accepted joint state or a provisional release starts a new history below.
@@ -5502,16 +5431,14 @@ def fit_hyperparameters(
         # With whether x was polished there: a polish before the trial (below) that finds x already at its maximum
         # takes no step and marks the state polished, and the state is planned again with no trial between. That plan
         # is a new one (a polished state's hyper step may free the edges an unpolished one holds, and no trial from it
-        # has been refused), not the repeated plan the guard below stops. Nor is the plan after a refused move to or from
-        # an edge, which holds that block where the refused one moved it.
+        # has been refused), not the repeated plan the guard below stops.
         planned_at[model] = (
             hyperparameters[model].coefficients.copy(), np.array(hyperparameters[model].log_smoothing, dtype=np.float64, copy=True), state.polished,
-            held, frozenset(refused_edges[model]),
         )
         if (
             remaining > tolerance and previous is not None
             and np.array_equal(previous[0], planned_at[model][0]) and np.array_equal(previous[1], planned_at[model][1])
-            and previous[2:] == planned_at[model][2:]
+            and previous[2] == planned_at[model][2]
         ):
             # The plan is made from the very state its predecessor was made from: the trial it led to was refused
             # and nothing moved, its pieces cannot be tightened further (``decide``: a piece that cannot reach its
@@ -5584,7 +5511,7 @@ def fit_hyperparameters(
             f"{unresolved[model]} unresolved; remaining gain {entry.remaining:.4g}, decrement {newton_decrement:.4g}; plans' remaining gains [{tail}]"
         )
         fits[model] = OuterFit(
-            hyperparameters=hyperparameters[model], step=step, newton_decrement=newton_decrement, remaining_gain=entry.remaining + unjudged[model],
+            hyperparameters=hyperparameters[model], step=step, newton_decrement=newton_decrement, remaining_gain=entry.remaining,
             prediction_move=np.inf, prediction_tolerance=2.0 * tolerance, iterations=iterations[model], halvings=halvings[model],
             unresolved=unresolved[model], history=tuple(histories[model]), certified=False,
             refusal=f"model {model}: its empirical Bayes ended ({reason}); it returns where it stood, uncertified",
@@ -5681,8 +5608,10 @@ def fit_hyperparameters(
                 assert entry.step is not None
                 if trial_point is None:
                     unresolved[model] += 1
-                    anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, predicted = anchors[model]
-                    refuse_release(model, trial, anchor_hyperparameters, predicted)
+                    anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, _predicted = anchors[model]
+                    refused_releases[model].add(frozenset(
+                        int(position) for position in np.flatnonzero(np.isfinite(trial.log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing))
+                    ))
                     hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
                     anchors[model], radii[model], pending[model] = None, None, None
                     inner_gains[model] = anchor_gains[model]
@@ -5698,8 +5627,26 @@ def fit_hyperparameters(
                 # The joint trial.
                 state = states[model]
                 assert state is not None and entry.step is not None
-                if trial_point is not None and entry.certifying and entry.fraction == 1.0 and certify(model, entry, trial_point, entry.remaining, True):
-                    continue
+                if trial_point is not None and entry.certifying and entry.fraction == 1.0:
+                    current = points[model]
+                    moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                    allowed = np.full(moves.shape[0], 2.0 * tolerance)
+                    # Reported as the most-used share of a block's budget, in that block's units.
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        shares = np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))
+                    worst = int(np.argmax(shares))
+                    if bool(np.all(moves <= allowed)):
+                        # The oracle's state is the trial's certified fixed point: the fit returns the trial, so its
+                        # hyperparameters and its fixed point are one model. The certificate covers
+                        # the move: V's remaining gain at the state, and q's mean moved by at most 1 / K in its metric.
+                        hyperparameters[model], points[model], displaced[model] = trial, trial_point, False
+                        fits[model] = OuterFit(
+                            hyperparameters=trial, step=entry.step, newton_decrement=state.decrement, remaining_gain=entry.remaining,
+                            prediction_move=float(moves[worst]), prediction_tolerance=float(allowed[worst]), iterations=iterations[model],
+                            halvings=halvings[model], unresolved=unresolved[model], history=tuple(histories[model]),
+                        )
+                        pending[model] = None
+                        continue
                 gain, no_value = -np.inf, False
                 previous_remainder = remainders[model]
 
@@ -5748,8 +5695,19 @@ def fit_hyperparameters(
                             # followed by a polish: from a state whose step predicted no gain, bench-real's refused
                             # trials (realized 1e-7 against a resolution of 0.004) polished x along B + S's negative
                             # curvature for hours [real, bench-finish loso runs, c4d92b29].
-                            histories[model].append(float(measured))
-                            if certify(model, entry, trial_point, float(measured), True):
+                            current = points[model]
+                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            allowed = np.full(moves.shape[0], 2.0 * tolerance)
+                            if bool(np.all(moves <= allowed)):
+                                worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, np.where(moves > 0.0, np.inf, 0.0))))
+                                histories[model].append(float(measured))
+                                hyperparameters[model], points[model], displaced[model] = trial, trial_point, False
+                                fits[model] = OuterFit(
+                                    hyperparameters=trial, step=entry.step, newton_decrement=state.decrement, remaining_gain=float(measured),
+                                    prediction_move=float(moves[worst]), prediction_tolerance=float(allowed[worst]), iterations=iterations[model],
+                                    halvings=halvings[model], unresolved=unresolved[model], history=tuple(histories[model]),
+                                )
+                                pending[model] = None
                                 continue
                         # The remaining gain to any certifiable point along the step: the most any fraction up to this
                         # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
@@ -5768,22 +5726,30 @@ def fit_hyperparameters(
                             # gain bound is the remaining gain to any certifiable point along the step, and the fit
                             # certifies where it is within the tolerance and the fraction's trial moves q's mean within
                             # the certificate's budget.
-                            if certify(model, entry, trial_point, fraction_remaining, False):
+                            current = points[model]
+                            moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
+                            allowed = np.full(moves.shape[0], 2.0 * tolerance)
+                            if bool(np.all(moves <= allowed)):
+                                worst = int(np.argmax(np.where(allowed > 0.0, moves / allowed, 0.0)))
+                                fits[model] = OuterFit(
+                                    hyperparameters=hyperparameters[model], step=entry.step, newton_decrement=state.decrement,
+                                    remaining_gain=fraction_remaining, prediction_move=float(moves[worst]),
+                                    prediction_tolerance=float(allowed[worst]), iterations=iterations[model], halvings=halvings[model],
+                                    unresolved=unresolved[model], history=tuple(histories[model]),
+                                )
+                                pending[model] = None
                                 continue
                 halvings[model] += 1
                 target = entry.step.hyperparameters
                 segment = target.coefficients - hyperparameters[model].coefficients
                 fraction = 0.5 * entry.fraction
                 same_edges = np.array_equal(target.log_smoothing == np.inf, hyperparameters[model].log_smoothing == np.inf)
-                # A block the step moved to its edge: the move lost at its own fixed point, or had no certified value
-                # there (``unjudged``), so the next hyper step keeps it finite (``refused_edges``); a first such
-                # refusal replans from the state.
+                # A block the step moved to its edge: the move lost at its own fixed point, so the next hyper step
+                # keeps it finite (``refused_edges``); a first such refusal replans from the state.
                 edged = {
                     int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(target.log_smoothing))
                 }
                 newly_refused_edge = bool(edged - refused_edges[model])
-                if newly_refused_edge and not np.isfinite(gain):
-                    leave_open(model, frozenset(edged), entry.predicted)
                 refused_edges[model] |= edged
                 longer = fraction * float(np.linalg.norm(segment)) > _HALF_PRECISION * (1.0 + float(np.max(np.abs(hyperparameters[model].coefficients))))
                 # A halving at rho-hat tends to (x_k, rho-hat) as the fraction falls, not to the certified state, so where
@@ -5887,9 +5853,6 @@ def fit_hyperparameters(
                         settle_release(model)
                         pending[model] = None
                         continue
-                    if departures[model] is not None:
-                        end_walk(model, entry.step, newton.decrement, "density collapsed to the family's boundary")
-                        continue
                     hyperparameters[model], points[model] = trial, trial_point
                     displaced[model] = False
                     iterations[model] += 1
@@ -5934,7 +5897,7 @@ def fit_hyperparameters(
                 # (a release's polish on dbg_eb7 with six sparse records, decrement 0.002 of 7.94 nats, halved a
                 # 155-unit step eighteen times to a basin 6e-4 wide, 47 fixed points in the stage where 9 do without
                 # the refusal). A step that leaves a saddle may leave the same way. The state it left is kept (``departures``): a walk that ends uncertified from out
-                # there (its no-progress budget, an unmoved fixed point, a collapsed density or a numeric fault) returns that state.
+                # there (its no-progress budget, an unmoved fixed point or a numeric fault) returns that state.
                 departs = bool(
                     trial_state is None and previous_state is not None
                     and np.isfinite(newton.decrement) and np.isfinite(previous_state.decrement) and np.isfinite(previous_state.error)

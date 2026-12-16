@@ -1572,9 +1572,6 @@ class _FullDataMeanField:
     # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
     # common ones: a subclass's own (``_GramMeanField``'s band).
     _siblings: dict = {}
-    # The fit's monitor (``eb_monitor``), shown each call that returns fixed points (``__call__``); a sibling oracle has
-    # none. Nothing of the oracle reads it.
-    monitor: Any = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -2511,8 +2508,6 @@ class _FullDataMeanField:
             if self.elbo[model] > self.best_elbo[model]:
                 state = self._state(model)
                 self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], state, hyperparameters[model]
-        if self.monitor is not None and reached:
-            self.monitor.observe(self, hyperparameters, reached)
         return [
             self._held[model][2] if model in held else self._fixed_point(model, hyperparameters[model]) if model in reached else None
             for model in range(self.model_count)
@@ -3018,7 +3013,6 @@ def fit_empirical_bayes(
     start_mean: F64Array | None = None,
     band: GramBand | None = None,
     null_scale: float = 1.0,
-    monitor: Any = None,
     keep: Any = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
@@ -3031,7 +3025,6 @@ def fit_empirical_bayes(
     - ``starts``, ``start_noise``, ``start_mean``: continue an earlier fit (``EmpiricalBayesFit.continuation``) from its
       hyperparameters carried to this prior, in place of the nested search.
     - ``band``: sweep on the banded Gram (``_GramMeanField``).
-    - ``monitor`` (``eb_monitor.MonitorView``) is shown each outer call; nothing here reads it.
     - ``keep`` (``restart_store.Kept``, the mean-field route's): each stage and each order of the mode search is read from
       there where it was finished before a stop. Both depend on their start alone, so the fit is the undisturbed one.
     - ``mixture_start``, ``mode_orders``: where the mode search starts and how many orders it tries (``_mode_mixture``).
@@ -3068,7 +3061,7 @@ def fit_empirical_bayes(
 
     def solve(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
-        start_sites: Sequence[BernoulliSites | None], stage: str,
+        start_sites: Sequence[BernoulliSites | None],
     ):
         # A stage is a function of its start alone, so one begun again from a saved start is the same to the bit.
         gaussian.forget()
@@ -3076,9 +3069,6 @@ def fit_empirical_bayes(
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
         oracle.pass_allowance = allowance.copy()
-        if monitor is not None:
-            monitor.stage(stage)
-            oracle.monitor = monitor
         try:
             with device_scope(device):
                 return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
@@ -3111,7 +3101,7 @@ def fit_empirical_bayes(
     def stage(name: str, stage_prior: ScaleMixturePrior, *start: Any) -> Stage:
         """What ``solve`` from ``start`` hands on, or that as an earlier run kept it."""
         def run() -> Stage:
-            oracle, fits = solve(stage_prior, *start, name)
+            oracle, fits = solve(stage_prior, *start)
             chosen, restored = tuple(fit.hyperparameters for fit in fits), np.zeros(len(fits), dtype=bool)
             if name != "base":
                 chosen, restored = oracle.restore_best(chosen, 0.5 / draw_count)
@@ -3453,8 +3443,9 @@ def _mode_mixture(
         return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
 
     def admitted(oracle: "_FullDataMeanField", models: Iterable[int]) -> tuple[tuple[int, int, tuple], ...]:
-        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
-        component's panel Grams are released: its order's panels are no other component's."""
+        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes,
+        each weighted by its own mass once); the repeat of the higher evidence is kept. The component's panel Grams are
+        released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
         changes = []
         for model in models:

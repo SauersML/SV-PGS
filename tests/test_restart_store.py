@@ -15,7 +15,7 @@ import pytest
 
 from sv_pgs import full_data_fit, restart_store
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.restart_store import REQUEST, RestartStore, facts, load_statistics, save_statistics, unit_key
 from sv_pgs.step_code import SOURCE_TREE, UNIT_ROOTS, code_digests, unit_digests
@@ -187,7 +187,7 @@ def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tm
 
     def stage0():
         return stage2_wiring._stage0(
-            store, np.arange(store.n_variants), rows, covariates, targets[rows, None], ModelConfig(minimum_minor_allele_frequency=0.0),
+            store, np.arange(store.n_variants), rows, covariates, targets[rows, None],
             _budget(), tmp_path, restart, "model0", "store",
         )
 
@@ -205,7 +205,7 @@ def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> Non
     from tests.test_genotype_statistics import BLOCK_CAP, _cpu_budget, _statistics_dataset
 
     source, training, covariates, targets = _statistics_dataset(21)
-    expected = compute_genotype_statistics(source, training, covariates, targets, ModelConfig(), _cpu_budget(), BLOCK_CAP, tmp_path / "ld")
+    expected = compute_genotype_statistics(source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "ld")
     save_statistics(tmp_path, expected)
     with np.load(tmp_path / restart_store.STATISTICS, allow_pickle=False) as archive:
         assert all(not archive[name].dtype.hasobject for name in archive.files)

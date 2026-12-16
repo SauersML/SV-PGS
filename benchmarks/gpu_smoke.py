@@ -400,7 +400,6 @@ def _worker(root):
         store, covariates, targets = problem
         host_budget = replace(budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), cpu_threads=2)
         from sv_pgs.binary_likelihood import BernoulliSites
-        from sv_pgs.config import ModelConfig
         from sv_pgs.device_sweep import PANEL
         from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
         from sv_pgs.memory_broker import memory_scope
@@ -412,7 +411,7 @@ def _worker(root):
                 response = BernoulliSites.start(target).response if binary else target
                 statistics = compute_genotype_statistics(
                     DosageStoreTileSource(store, np.arange(store.n_variants)), np.arange(TRAINING), covariates, response[:, None],
-                    ModelConfig(), host_budget, 3 * PANEL + 7, root / label,
+                    host_budget, 3 * PANEL + 7, root / label,
                 )
                 widths = [statistics.ld.block(index).reduced_columns.size for index in range(statistics.ld.block_count)]
                 _require(len(widths) >= 3 and sum(width > PANEL + 7 for width in widths) >= 2,

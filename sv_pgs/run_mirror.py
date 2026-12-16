@@ -1068,8 +1068,8 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
         if prefix in local or prefix not in receipt or (arms is not None and prefix.split("/")[1] not in arms):
             continue
         if failed:
-            # A unit is released once what replaces it is saved (a completed model's checkpoint for its group's EB
-            # starts and Stage 0): while a unit of this push was not sent, the released ones stay on the mirror.
+            # A unit is released once what replaces it is saved (a completed model's checkpoint for its group's
+            # Stage 0): while a unit of this push was not sent, the released ones stay on the mirror.
             LOGGER.info("run mirror: restart unit %s is kept on the mirror while %d units are not pushed", prefix, len(failed))
             local.add(prefix)
             continue

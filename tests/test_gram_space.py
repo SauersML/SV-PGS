@@ -9,7 +9,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.config import ModelConfig
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -95,7 +94,7 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     assert ld.block_count > 2
@@ -125,7 +124,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     training = np.arange(_TRAINING)
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], ModelConfig(), _budget(),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], _budget(),
         block_cap, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
@@ -292,7 +291,7 @@ def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     band_store = summary_band(ld, statistics.sample_count, tmp_path / "band", 1.0 / 64)

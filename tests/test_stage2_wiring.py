@@ -386,7 +386,6 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
 
 
 def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path) -> None:
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.stage2_wiring import stage0_candidates
@@ -400,14 +399,13 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig(minimum_minor_allele_frequency=0.0))
+    candidates = stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig())
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), ModelConfig(), _budget(), 256, tmp_path / "ld"
+        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), _budget(), 256, tmp_path / "ld"
     )
-    assert set(np.asarray(statistics.active_rows).tolist()) <= set(candidates.tolist())
+    np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
 
@@ -458,6 +456,28 @@ def _three_traits(root: Path):
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
 
 
+def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
+    """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
+    from sv_pgs import stage2_wiring
+
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
+    expected = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
+    stopped = tmp_path / "kept" / "model0" / "band"
+    stopped.mkdir(parents=True)
+    (stopped / "half.bin").write_bytes(b"half")
+
+    def busy(path, **keywords):
+        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+
+    monkeypatch.setattr(os, "rmdir", busy)
+    capsys.readouterr()
+    kept = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
+    assert capsys.readouterr().err.count("could not remove") >= 3
+    np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
+    np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
+
+
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
@@ -491,28 +511,6 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, m
     for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
         np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
     assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
-
-
-def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
-    """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
-    from sv_pgs import stage2_wiring
-
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
-    expected = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
-    stopped = tmp_path / "kept" / "model0" / "band"
-    stopped.mkdir(parents=True)
-    (stopped / "half.bin").write_bytes(b"half")
-
-    def busy(path, **keywords):
-        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
-
-    monkeypatch.setattr(os, "rmdir", busy)
-    capsys.readouterr()
-    kept = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
-    assert capsys.readouterr().err.count("could not remove") >= 3
-    np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
-    np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
 # Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
