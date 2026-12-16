@@ -309,13 +309,6 @@ class FitCertificate:
     mixture_components: I64Array | None = None
     mixture_settled: BoolArray | None = None
     state_digest: np.ndarray | None = None
-    # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
-    # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
-    far_field: F64Array | None = None
-    # Per model, the far-field scale a fit on the band alone would have measured into its likelihood: 0, since no route
-    # leaves the far field out; ``model_acceptance`` refuses an artifact that reports one.
-    far_field_scale: F64Array | None = None
-    far_field_scale_error: F64Array | None = None
 
 
 @dataclass(frozen=True)
@@ -2955,14 +2948,13 @@ class _GramMeanField(_FullDataMeanField):
         self._last_residual_square, self._last_rounding = residual_square, rounding
         return value, rounding
 
-    def far_field(self, model: int, mean: F64Array | None = None) -> float:
-        """The far field the fit left out: none, since the refinement corrects it from the samples. ``GramBand.far_field_ratio``
-        at this state (E beta_g^2 = mbar_g^2 + its members' variances), what the band alone would leave out, is logged."""
-        grouped = self._grouped(self.mean[:, model] if mean is None else mean)
+    def log_far_field(self, model: int, mean: F64Array) -> None:
+        """Logs what the band alone would leave out (``GramBand.far_field_ratio`` at E beta_g^2 = mbar_g^2 + its members'
+        variances). The fit leaves nothing out: the refinement corrects the far field from the samples."""
+        grouped = self._grouped(mean)
         spread = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
         ratio = self.band.far_field_ratio(grouped * grouped + spread, float(self.noise[model]))
         log(f"gram space: the band alone would leave out a far field of ratio {ratio:.3g}; corrected by {self.refinements} refinement rounds")
-        return 0.0
 
 
 def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
@@ -3222,13 +3214,10 @@ def _searched_fit(
     covariate_coefficients = None if mean_field is None else np.column_stack(
         [mean_field.covariate_coefficients(model, member_mean[:, model]) for model in range(mean_field.model_count)]
     )
-    far_field = np.zeros(model_count)
-    far_field_scale = np.zeros(model_count)
-    far_field_scale_error = np.zeros(model_count)
     if gram_route:
         assert mean_field is not None and member_mean is not None
-        far_field = np.array([mean_field.far_field(model, member_mean[:, model]) for model in range(model_count)])
-        log(f"gram space: far-field variance ratio {', '.join(f'{value:.3g}' for value in far_field)} (chance LD beyond the band, per unit noise)")
+        for model in range(model_count):
+            mean_field.log_far_field(model, member_mean[:, model])
     withheld = np.where(restored, np.nan, 1.0)
     returned_mean = member_mean if member_mean is not None else np.asarray(_host(gaussian.mean), dtype=np.float64)
     digests = np.stack([
@@ -3293,9 +3282,6 @@ def _searched_fit(
             mixture_components=component_count,
             mixture_settled=np.zeros(model_count, dtype=bool) if mean_field is None else np.asarray(mixture.settled, dtype=bool),
             state_digest=digests,
-            far_field=far_field,
-            far_field_scale=far_field_scale,
-            far_field_scale_error=far_field_scale_error,
         ),
     )
 
