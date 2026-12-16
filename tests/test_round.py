@@ -26,6 +26,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
+from tests.fake_gcloud import install
 from tests.test_study_budget import _UV, _configured, _fake_cloud, _refused, _staged, _submitted, _task_run
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
@@ -33,116 +34,11 @@ TRAITS = [("ldl_cholesterol", "l"), ("egfr_ckd_epi_2021", "e"), ("hypertension",
           ("gout", "g"), ("copd", "o"), ("coronary_artery_disease", "c"), ("hypothyroidism", "y"), ("psoriasis", "s"), ("cataract", "k")]
 BUCKET = "ops-bucket"
 
-FAKE_GCLOUD = r'''
-import json, os, shutil, sys, time
-from pathlib import Path
-root = Path(os.environ["FAKE_GCS"])
-args = sys.argv[1:]
-with (root / "calls.log").open("a") as log:
-    log.write(" ".join(args) + "\n")
-def local(url):
-    return root / "gcs" / url[len("gs://"):] if url.startswith("gs://") else Path(url)
-def files(path):
-    return sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else []
-def show(path):
-    return "gs://" + path.relative_to(root / "gcs").as_posix()
-def absent(what="The following URLs matched no objects or files"):
-    sys.exit(f"ERROR: (gcloud.{'.'.join(args[:2])}) {what}")
-# Each object's generation, as Cloud Storage keeps it: one written outside this gcloud is at generation 1.
-generations = root / "generations.json"
-def generation(path):
-    return json.loads(generations.read_text()).get(str(path), 1) if generations.is_file() and path.is_file() else (1 if path.is_file() else 0)
-def written(path):
-    known = json.loads(generations.read_text()) if generations.is_file() else {}
-    known[str(path)] = max(known.values(), default=1) + 1
-    generations.write_text(json.dumps(known))
-def matches(path):
-    wanted = [value.split("=", 1)[1] for value in args if value.startswith("--if-generation-match=")]
-    if wanted and int(wanted[0]) != generation(path):
-        sys.exit("ERROR: (gcloud.storage) HTTPError 412: At least one of the pre-conditions you specified did not hold.")
-if os.environ.get("FAKE_GCLOUD_DOWN"):
-    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: ('Failed to retrieve http://metadata.google.internal/token from the Google Compute Engine metadata service. Status: 404 Response: Not Found')")
-if args[:2] == ["storage", "cat"]:
-    paths = [local(url) for url in args if url.startswith("gs://")]
-    if not all(path.is_file() for path in paths):
-        absent()
-    if "-r" in args:
-        first, last = args[args.index("-r") + 1].split("-")
-        sys.stdout.buffer.write(paths[0].read_bytes()[int(first):int(last) + 1])
-    else:
-        sys.stdout.write("".join(path.read_text() for path in paths))
-elif args[:3] == ["storage", "objects", "describe"]:
-    path = local(args[3])
-    if not path.is_file():
-        absent(f"{args[3]} not found: 404.")
-    print(json.dumps({"name": args[3], "generation": str(generation(path)), "size": path.stat().st_size}))
-elif args[:2] == ["storage", "ls"]:
-    url = args[-1]
-    path = local(url)
-    if "-l" in args:
-        listed = files(path) if url.endswith("/") and "-r" in args else [path] if path.is_file() else []
-        if not listed:
-            absent("One or more URLs matched no objects.")
-        for item in listed:
-            written = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(item.stat().st_mtime))
-            print(f"{item.stat().st_size:>10}  {written}  {show(item)}")
-        print(f"TOTAL: {len(listed)} objects")
-    elif "*" in url:
-        matched = sorted(item for item in (root / "gcs").glob(url[len("gs://"):]) if item.is_file())
-        if not matched:
-            absent("One or more URLs matched no objects.")
-        for item in matched:
-            print(show(item))
-    else:
-        if not path.is_dir() or not any(path.iterdir()):
-            absent("One or more URLs matched no objects.")
-        for item in sorted(path.iterdir()):
-            print(show(item) + ("/" if item.is_dir() else ""))
-elif args[:2] == ["storage", "cp"] and "-r" in args:
-    # A directory into a destination ending in "/" lands under its own name, as gcloud storage cp -r does.
-    source, target = [value for value in args[2:] if not value.startswith("-")]
-    assert target.endswith("/"), target
-    into = local(target.rstrip("/")) / local(source).name
-    if not files(local(source)):
-        sys.exit(1)
-    for item in files(local(source)):
-        (into / item.relative_to(local(source))).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(item, into / item.relative_to(local(source)))
-elif args[:2] == ["storage", "cp"]:
-    source, target = [local(value) for value in args[2:] if not value.startswith("-")]
-    if not source.is_file():
-        absent()
-    matches(target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, target)
-    written(target)
-    if os.environ.get("FAKE_GCLOUD_TWICE"):
-        # The write arrived, was sent again, and the second was refused.
-        matches(target)
-elif args[:3] == ["batch", "jobs", "describe"]:
-    # A job's file holds its state, of a job that ran an hour, or its whole record as JSON.
-    state = root / "jobs" / args[3]
-    if not state.is_file():
-        absent(f"Could not fetch resource: Resource 'jobs/{args[3]}' was not found.")
-    text = state.read_text().strip()
-    record = json.loads(text) if text.startswith("{") else {
-        "status": {"state": text, "runDuration": "3600s"}, "createTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "taskGroups": [{"taskCount": "1"}],
-        "allocationPolicy": {"instances": [{"policy": {"machineType": "a2-highgpu-1g", "provisioningModel": "SPOT"}}]},
-    }
-    print(json.dumps(record) if "--format=json" in args else record["status"]["state"])
-elif args[:3] == ["batch", "jobs", "list"]:
-    print("[]")
-elif args[:3] == ["batch", "tasks", "list"]:
-    tasks = root / "jobs" / (next(value.split("=", 1)[1] for value in args if value.startswith("--job=")) + ".tasks")
-    print(tasks.read_text() if tasks.is_file() else "[]")
-else:
-    sys.exit(f"unexpected gcloud {args}")
-'''
 FAKE_SUBMIT = """#!/bin/bash
 python3 -c 'import json, os, sys; print(json.dumps({name: os.environ.get(name, "") for name in sys.argv[1:]}))' \
   RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS PARTNER_RUN MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL \
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_GCS/submitted.jsonl"
-echo "$1" >> "$FAKE_GCS/commands.log"
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_CLOUD/submitted.jsonl"
+echo "$1" >> "$FAKE_CLOUD/commands.log"
 """
 VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes of traits": 4, "cohort": 3, "measurement": 1, "direct_sv": 1, "fit": 1}
 """The versions of what each step writes by the commit's source."""
@@ -221,12 +117,11 @@ def cloud(tmp_path, monkeypatch):
     """The fake gcloud on PATH and the workspace's settings in the environment."""
     tools = tmp_path / "tools"
     tools.mkdir()
-    (tools / "gcloud").write_text(f"#!{sys.executable}\n{FAKE_GCLOUD}")
-    (tools / "gcloud").chmod(0o755)
+    install(tools)
     (tools / "submit.sh").write_text(FAKE_SUBMIT)
     (tmp_path / "fake").mkdir()
     monkeypatch.setenv("PATH", f"{tools}{os.pathsep}{os.environ['PATH']}")
-    monkeypatch.setenv("FAKE_GCS", str(tmp_path / "fake"))
+    monkeypatch.setenv("FAKE_CLOUD", str(tmp_path / "fake"))
     for name in planner.WORKSPACE_ENVIRONMENT:
         monkeypatch.setenv(name, BUCKET if name == "OPS_BUCKET" else "x")
     return tools
@@ -472,7 +367,7 @@ def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_mak
 
     def planned(where: str, **versions):
         _bucket(tmp_path / where, repository, "l", **versions)
-        monkeypatch.setenv("FAKE_GCS", str(tmp_path / where / "fake"))
+        monkeypatch.setenv("FAKE_CLOUD", str(tmp_path / where / "fake"))
         plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
         return plan.runs[0], [text for found, text in plan.checks if found == "FAIL"]
 

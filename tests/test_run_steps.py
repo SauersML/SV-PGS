@@ -1,5 +1,5 @@
 """What submit.sh says of a run's steps before it starts a job (launcher/workspace/run_steps.py), and its question before a
-finished fit is run again, against tests/test_study_budget.py's fake gcloud."""
+finished fit is run again, against tests/fake_gcloud.py."""
 import json
 from pathlib import Path
 
@@ -7,28 +7,24 @@ import pytest
 
 from launcher.workspace import round as planner
 from tests import test_study_budget as study_budget
+from tests.fake_gcloud import put, stored
 from tests.test_study_budget import HOURLY, _fake_cloud, _ledger
 
 
 @pytest.fixture
 def cloud(tmp_path):
     environment = _fake_cloud(tmp_path)
-    objects = json.loads((tmp_path / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"diseases": ["gout"]})
-    (tmp_path / "objects.json").write_text(json.dumps(objects))
+    put(tmp_path, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"]}))
     return tmp_path, environment
 
 
 def _finish(root: Path, run: str, steps, **versions) -> None:
     """``steps`` finished in ``run``'s mirror by this source's versions but for ``versions``."""
-    objects = json.loads((root / "objects.json").read_text())
-    source = next(text for name, text in objects.items() if name.endswith("all_of_us/run.py"))
-    current = {**planner.step_versions(source), **versions}
+    current = {**planner.step_versions(stored(root, "gs://workspace/svpgs/study/source/all_of_us/run.py").read_text()), **versions}
     for step in steps:
         name = step.rpartition("/")[2]
         record = {"key": f"{step}-key", "versions": {part: current[part] for part in current if part in (name, f"{name} of diseases")}}
-        objects[f"gs://workspace/svpgs/{run}/run/{step}/_COMPLETE.json"] = json.dumps(record)
-    (root / "objects.json").write_text(json.dumps(objects))
+        put(root, f"gs://workspace/svpgs/{run}/run/{step}/_COMPLETE.json", json.dumps(record))
 
 
 def _submit(environment: dict, answer=None, **changes) -> tuple:
@@ -57,9 +53,7 @@ def test_a_job_lists_the_steps_it_keeps_and_runs_and_asks_nothing_while_no_finis
     assert f"can cost at most ${9 * HOURLY:.2f}" in text
     assert submitted and _shown(text) == {**{step: "kept, finished in base" for step in planner.PREPARED}, **dict.fromkeys(("fit", "score", "report"), "runs: not finished")}
     # Models a stopped fit left: only the job can see whether they are of this version, so the list says what it will do.
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run/fit.partial/models/with_sv/gout/model.json"] = "{}"
-    (root / "objects.json").write_text(json.dumps(objects))
+    put(root, "gs://workspace/svpgs/study/run/fit.partial/models/with_sv/gout/model.json", "{}")
     submitted, text = _submit(environment, BASE_RUN="base", BUDGET_SLOT="train-2")
     assert submitted and "goes on from the models saved so far, or stops" in _shown(text)["fit"]
     # A fit finished by this version is kept; the score's version was raised, so it and the report run.
@@ -77,7 +71,7 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
         assert not submitted and "A finished fit of study would have to be run again" in text and f"can cost at most ${9 * HOURLY:.2f}" in text
         assert _ledger(root)["jobs"] == {}
     submitted, text = _submit(environment, "yes")
-    script = json.loads((root / "objects.json").read_text())["gs://workspace/svpgs/study/launcher/pilot/run_step.sh"]
+    script = stored(root, "gs://workspace/svpgs/study/launcher/pilot/run_step.sh").read_text()
     assert submitted and '[ "1" != 1 ] || refit=(--refit)' in script
     # A fit this list would keep, whose config changed: the job stops at it, and REFIT=1 asks here.
     _finish(root, "study", ("fit",))
@@ -89,10 +83,8 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
 
 def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run_config.json"] = json.dumps({"diseases": ["gout"], "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]})
-    objects["gs://workspace/svpgs/study/run/regions/hla/fit.partial/models/with_sv/gout/model.json"] = "{}"
-    (root / "objects.json").write_text(json.dumps(objects))
+    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]}))
+    put(root, "gs://workspace/svpgs/study/run/regions/hla/fit.partial/models/with_sv/gout/model.json", "{}")
     _finish(root, "study", (*planner.PREPARED, "regions/apoe/fit"))
     submitted, text = _submit(environment, THROUGH="fit")
     assert submitted and _region_fits(text) == {
@@ -114,9 +106,7 @@ def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(clou
 def test_a_finished_store_of_another_version_or_none_stops_the_job_before_it_starts(cloud, record, why):
     root, environment = cloud
     _finish(root, "study", planner.PREPARED)
-    objects = json.loads((root / "objects.json").read_text())
-    objects["gs://workspace/svpgs/study/run/store/_COMPLETE.json"] = json.dumps(record)
-    (root / "objects.json").write_text(json.dumps(objects))
+    put(root, "gs://workspace/svpgs/study/run/store/_COMPLETE.json", json.dumps(record))
     submitted, text = _submit(environment, "yes")
     assert not submitted and f"svpgs/study/run/store is not kept {why}" in text and _ledger(root)["jobs"] == {}
 

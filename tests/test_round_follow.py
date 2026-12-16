@@ -224,12 +224,12 @@ def test_a_failed_read_decides_nothing_and_a_failed_pass_is_tried_again(tmp_path
     _set(fake, "svpgs-aou-r7-l1-train-1", "FAILED", [50001], hours=1)
     _set(fake, "svpgs-aou-r7-l2-train-1", "RUNNING", hours=1)
     # The cloud does not answer: neither chain is ended or resubmitted.
-    monkeypatch.setenv("FAKE_GCLOUD_DOWN", "1")
+    monkeypatch.setenv("FAKE_NO_LOGIN", " ")
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     with pytest.raises(planner.Unavailable, match="auth tokens"):
         follower.resubmit()
     assert not follower.ended and not _submitted(fake)
-    monkeypatch.delenv("FAKE_GCLOUD_DOWN")
+    monkeypatch.delenv("FAKE_NO_LOGIN")
     follower.forget()
     follower.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]

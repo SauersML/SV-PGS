@@ -14,6 +14,7 @@ import time
 import pytest
 
 from launcher.workspace import budget_guard as guard
+from tests.fake_gcloud import install, put, stored
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
 LEDGER = f"gs://workspace/svpgs/{guard.LEDGER}"
@@ -34,79 +35,16 @@ def test_render_preserves_runtime_variables_and_refuses_shell_injection(tmp_path
 
 
 def _fake_cloud(tmp_path, cap_usd=3000, before_usd=0):
-    """A local fake gcloud (objects with generations, Batch jobs and tasks; one command at a time, as each is atomic),
-    the study's ledger opened with ``cap_usd``, and the launcher's environment pointing at them."""
-    executable = tmp_path / "gcloud"
-    executable.write_text(f"#!{sys.executable}\n" + '''
-import fcntl, fnmatch, json, os, signal, sys, time
-from pathlib import Path
-root = Path(os.environ["FAKE_CLOUD"])
-lock = (root / "lock").open("w")
-fcntl.flock(lock, fcntl.LOCK_EX)
-def held(name):
-    path = root / name
-    return json.loads(path.read_text()) if path.exists() else {}
-objects, generations, jobs = held("objects.json"), held("generations.json"), held("jobs.json")
-args = sys.argv[1:]
-option = {value.split("=", 1)[0]: value.split("=", 1)[1] for value in args if value.startswith("--") and "=" in value}
-no_login = os.environ.get("FAKE_NO_LOGIN")
-if no_login and no_login in " ".join(args):
-    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: ('Failed to retrieve http://metadata.google.internal/token from the Google Compute Engine metadata service. Status: 404 Response: Not Found')")
-if args[:2] == ["storage", "cp"]:
-    source, target = args[2:4]
-    if "--if-generation-match" in option and int(option["--if-generation-match"]) != generations.get(target, int(target in objects)):
-        sys.exit("ERROR: (gcloud.storage.cp) HTTPError 412: At least one of the pre-conditions you specified did not hold.")
-    objects[target] = Path(source).read_text()
-    generations[target] = generations.get(target, 1) + 1
-    (root / "objects.json").write_text(json.dumps(objects))
-    (root / "generations.json").write_text(json.dumps(generations))
-elif args[:3] == ["storage", "objects", "describe"]:
-    if args[3] not in objects:
-        sys.exit(f"ERROR: (gcloud.storage.objects.describe) {args[3]} not found: 404.")
-    print(json.dumps({"generation": str(generations.get(args[3], 1))}))
-elif args[:2] == ["storage", "cat"]:
-    if not set(args[2:]) <= set(objects):
-        sys.exit(f"ERROR: (gcloud.storage.cat) The following URLs matched no objects or files: {args[2:]}")
-    print("".join(objects[name] for name in args[2:]))
-elif args[:2] == ["storage", "ls"]:
-    # As gcloud's, a * is part of one name: it matches no slash.
-    alike = lambda name: name.count("/") == args[-1].count("/") and fnmatch.fnmatchcase(name, args[-1])
-    listed = [name for name in objects if alike(name) or name.startswith(args[-1].rstrip("/") + "/")]
-    if not listed:
-        sys.exit("ERROR: (gcloud.storage.ls) One or more URLs matched no objects.")
-    print("\\n".join(f"{len(objects[name])}  2026-12-01T00:00:00Z  {name}" if "-l" in args else name for name in listed))
-elif args[:3] == ["batch", "jobs", "list"]:
-    print(json.dumps(list(jobs.values())))
-elif args[:3] == ["batch", "jobs", "describe"]:
-    if args[3] not in jobs:
-        sys.exit(f"ERROR: (gcloud.batch.jobs.describe) Could not fetch resource: Resource 'jobs/{args[3]}' was not found.")
-    print(json.dumps(jobs[args[3]]))
-elif args[:3] == ["batch", "tasks", "list"]:
-    print(json.dumps(held("tasks.json").get(option["--job"], [])))
-elif args[:3] == ["batch", "jobs", "submit"]:
-    if os.environ.get("FAKE_SUBMIT") == "dies":
-        os.kill(os.getppid(), signal.SIGKILL)
-        sys.exit(1)
-    if os.environ.get("FAKE_SUBMIT") == "refused":
-        sys.exit("ERROR: (gcloud.batch.jobs.submit) PERMISSION_DENIED")
-    spec = json.loads(Path(option["--config"]).read_text())
-    created = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-    jobs[args[3]] = {**spec, "name": f"projects/p/locations/r/jobs/{args[3]}", "createTime": created, "status": {"state": "QUEUED"}}
-    (root / "jobs.json").write_text(json.dumps(jobs))
-    with (root / "submitted.jsonl").open("a") as output:
-        output.write(json.dumps(spec) + "\\n")
-    if os.environ.get("FAKE_SUBMIT") == "unanswered":
-        sys.exit("ERROR: (gcloud.batch.jobs.submit) DEADLINE_EXCEEDED")
-else:
-    raise RuntimeError(args)
-''')
-    executable.chmod(0o755)
+    """The fake gcloud (tests/fake_gcloud.py), the study's ledger opened with ``cap_usd``, and the launcher's environment
+    pointing at them."""
+    install(tmp_path)
     ledger = {"cap_usd": cap_usd, "before_usd": before_usd, "opened_at": time.time() - 86400, "jobs": {}}
     source = (LAUNCHER.parents[1] / "all_of_us/run.py").read_text(encoding="utf-8")
     # Each run's staged source, as far as submit.sh reads it: the versions of what the steps write.
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
-    staged = {f"gs://workspace/svpgs/{run}/source/all_of_us/run.py": versions for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7")}
-    (tmp_path / "objects.json").write_text(json.dumps({LEDGER: json.dumps(ledger), **staged}))
+    for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7"):
+        put(tmp_path, f"gs://workspace/svpgs/{run}/source/all_of_us/run.py", versions)
+    put(tmp_path, LEDGER, json.dumps(ledger))
     # The launcher calls python3: the one that runs the test, not a system's old one.
     environment = dict(os.environ, PATH=os.pathsep.join([str(tmp_path), os.path.dirname(sys.executable), os.environ["PATH"]]), FAKE_CLOUD=str(tmp_path))
     environment.update(
@@ -122,7 +60,7 @@ else:
 
 
 def _ledger(root: Path) -> dict:
-    return json.loads(json.loads((root / "objects.json").read_text())[LEDGER])
+    return json.loads(stored(root, LEDGER).read_text())
 
 
 def _run(command: list, environment: dict, answers=None) -> subprocess.CompletedProcess:
@@ -152,7 +90,7 @@ def _submitted(environment: dict, **changes: str) -> tuple[dict, str]:
     ran = _submit(environment, **changes)
     assert ran.returncode == 0, ran.stderr
     root, slot = Path(environment["FAKE_CLOUD"]), {**environment, **changes}["BUDGET_SLOT"]
-    script = json.loads((root / "objects.json").read_text())[f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh"]
+    script = stored(root, f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh").read_text()
     return json.loads((root / "submitted.jsonl").read_text().splitlines()[-1]), script
 
 
@@ -161,15 +99,16 @@ def _guard(environment: dict, *arguments: str, answers=None) -> subprocess.Compl
 
 
 def _end(root: Path, name: str, state: str, *attempts: tuple) -> None:
-    """The job ``name`` ended, its one task on a VM from hour ``first`` to hour ``last`` in each attempt, with its exit."""
-    jobs = json.loads((root / "jobs.json").read_text())
-    jobs[name]["status"] = {"state": state}
-    (root / "jobs.json").write_text(json.dumps(jobs))
+    """The job ``name`` ended, its one task on a VM from hour ``first`` to hour ``last`` in each attempt, with its exit; Batch
+    lists no task where there is no attempt."""
+    record = root / "jobs" / name
+    record.write_text(json.dumps({**json.loads(record.read_text()), "status": {"state": state}}))
     events = []
     for first, last, code in attempts:
         for hour, shown, execution in ((first, "ASSIGNED", {}), (last, "SUCCEEDED" if code == 0 else "FAILED", {"taskExecution": {"exitCode": code}})):
             events.append({"eventTime": f"2026-12-01T{hour:02d}:00:00Z", "taskState": shown, **execution})
-    (root / "tasks.json").write_text(json.dumps({name: [{"status": {"state": state, "statusEvents": events}}]}))
+    if events:
+        record.with_name(f"{name}.tasks").write_text(json.dumps([{"status": {"state": state, "statusEvents": events}}]))
 
 
 def _job(machine="a2-highgpu-1g", tasks=1, retries=0, duration="28800s"):
@@ -208,11 +147,10 @@ def test_an_ended_job_counts_at_what_its_vms_ran_and_every_other_at_the_most_it_
         assert _submit(environment, RUN_ID=run, MAX_RETRIES="1").returncode == 0
     _end(tmp_path, "svpgs-unlisted-pilot", "SUCCEEDED")
     _end(tmp_path, "svpgs-dead-pilot", "FAILED", (0, 2, 50001), (3, 6, 1))
-    jobs = json.loads((tmp_path / "jobs.json").read_text())
     # A job started without the launcher counts too; one that had ended before the ledger was opened is in the 400.
-    jobs["other"] = {**_job(), "createTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-    jobs["old"] = {**_job(), "name": "projects/p/locations/r/jobs/old", "createTime": "2026-10-01T00:00:00Z", "status": {"state": "SUCCEEDED"}}
-    (tmp_path / "jobs.json").write_text(json.dumps(jobs))
+    (tmp_path / "jobs/other").write_text(json.dumps({**_job(), "createTime": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}))
+    (tmp_path / "jobs/old").write_text(json.dumps(
+        {**_job(), "name": "projects/p/locations/r/jobs/old", "createTime": "2026-10-01T00:00:00Z", "status": {"state": "SUCCEEDED"}}))
     shown = _guard(environment, "show")
     assert shown.returncode == 0, shown.stderr
     spent, reserved = 400 + 5 * HOURLY, 2 * 18 * HOURLY + 9 * HOURLY
@@ -263,10 +201,11 @@ def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_type
     # Batch shows no such job, which does not say that it cost nothing: neither it nor another run starts on its dollars.
     _refused(environment, "a job's name is used once")
     _refused(environment, "more than is left", RUN_ID="other")
-    (tmp_path / "jobs.json").write_text(json.dumps({"svpgs-study-pilot": {"status": {"state": "RUNNING"}}}))
+    (tmp_path / "jobs").mkdir()
+    (tmp_path / "jobs/svpgs-study-pilot").write_text("RUNNING")
     running = _guard(environment, "settle", "--job", "svpgs-study-pilot", answers=["0"])
     assert running.returncode != 0 and "is RUNNING in Batch" in running.stderr
-    (tmp_path / "jobs.json").unlink()
+    (tmp_path / "jobs/svpgs-study-pilot").unlink()
     settled = _guard(environment, "settle", "--job", "projects/p/locations/r/jobs/svpgs-study-pilot", answers=["0"])
     assert settled.returncode == 0, settled.stderr
     assert _submit(environment, RUN_ID="other").returncode == 0
@@ -293,27 +232,27 @@ def test_no_script_starts_a_job_past_the_ledger():
 
 def test_nothing_starts_while_the_ledger_cannot_be_read(tmp_path):
     environment = _fake_cloud(tmp_path)
-    opened = json.loads((tmp_path / "objects.json").read_text())[LEDGER]
-    for objects, changes in (
-        ({}, {}), ({LEDGER: "{}"}, {}), ({LEDGER: opened[:40]}, {}), ({LEDGER: opened.replace("3000", "NaN")}, {}), ({LEDGER: opened.replace("3000", "-1")}, {}),
-        ({LEDGER: opened.replace('"jobs": {}', '"jobs": {"a": {}}')}, {}), ({LEDGER: opened}, {"FAKE_NO_LOGIN": "storage"}),
+    opened = stored(tmp_path, LEDGER).read_text()
+    stored(tmp_path, LEDGER).unlink()
+    for ledger, changes in (
+        (None, {}), ("{}", {}), (opened[:40], {}), (opened.replace("3000", "NaN"), {}), (opened.replace("3000", "-1"), {}),
+        (opened.replace('"jobs": {}', '"jobs": {"a": {}}'), {}), (opened, {"FAKE_NO_LOGIN": "storage"}),
     ):
-        (tmp_path / "objects.json").write_text(json.dumps(objects))
+        if ledger is not None:
+            put(tmp_path, LEDGER, ledger)
         _refused(environment, "what it has spent is unknown and nothing is started", **changes)
         assert not (tmp_path / "submitted.jsonl").exists()
 
 
 def test_only_a_person_at_a_terminal_opens_the_ledger_or_raises_the_cap(tmp_path):
     environment = _fake_cloud(tmp_path)
-    objects = json.loads((tmp_path / "objects.json").read_text())
-    del objects[LEDGER]
-    unopened = json.dumps(objects)
-    (tmp_path / "objects.json").write_text(unopened)
+    stored(tmp_path, LEDGER).unlink()
     # No option gives an amount, and a script's input is not a terminal.
     refused = _guard(environment, "cap")
-    assert refused.returncode != 0 and "typed by a person" in refused.stderr and (tmp_path / "objects.json").read_text() == unopened
+    assert refused.returncode != 0 and "typed by a person" in refused.stderr and not stored(tmp_path, LEDGER).exists()
     # A job that is running when the ledger is opened is counted; what the study cost before is what the person says.
-    (tmp_path / "jobs.json").write_text(json.dumps({"other": _job()}))
+    (tmp_path / "jobs").mkdir()
+    (tmp_path / "jobs/other").write_text(json.dumps(_job()))
     opened = _guard(environment, "cap", answers=["1200.5", "2000"])
     assert opened.returncode == 0, opened.stderr
     assert f"$1200.50 spent, ${9 * HOURLY:.2f} reserved for 1 jobs" in opened.stdout and "left of the study's $2000.00" in opened.stdout
