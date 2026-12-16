@@ -444,14 +444,15 @@ def test_the_dosage_store_source_reads_a_tile_at_once_as_the_serial_reads_did(tm
     """A zstd store's scattered candidates (singletons, several in one chunk, runs across chunks and across a
     chromosome's end) read as the tile source reads them, its reads at once, are each candidate's own codes, and every
     ``read_codes`` it makes is a run of candidates or lies inside one of the store's chunks."""
-    from benchmarks.stage0_bench import write_store
     from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource
+    from tests.test_dosage_store import _write_store
 
     rng = np.random.default_rng(29)
     counts = {"chr21": 1500, "chr22": 900}
     codes = {name: rng.integers(0, 255, size=(count, 70), dtype=np.uint8) for name, count in counts.items()}
-    write_store(tmp_path / "store", {name: (lambda start, stop, name=name: codes[name][start:stop]) for name in counts}, counts, 70)
+    milli = {name: np.rint(values / 127.0 * 1000.0).astype(np.int64) for name, values in codes.items()}
+    _write_store(tmp_path / "store", [{name: values[:, half] for name, values in milli.items()} for half in (slice(35), slice(35, 70))], "zstd")
     store = DosageStore.open(tmp_path / "store")
     store.reader_threads = reader_threads
     scattered = np.sort(rng.choice(2400, size=150, replace=False))

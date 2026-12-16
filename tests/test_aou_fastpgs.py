@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from benchmarks import methods
 from benchmarks.bench_real import aou_fastpgs
-from benchmarks.bench_sim.submissions import ldpred2_auto_allvar
 from sv_pgs.workspace_pipeline import _partial_r2
 from tests.test_full_data_fit import _SAMPLES, _store
 
@@ -25,6 +25,23 @@ def _view(generator: np.random.Generator, records: int, people: int) -> aou_fast
     return view
 
 
+def _ldpred2_inputs(view: aou_fastpgs.MemoryView, cm: np.ndarray, monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, np.ndarray], list[np.ndarray]]:
+    """The GWAS and the band ``methods.ldpred2`` hands its R script for the records of ``view`` alone."""
+    found: dict[str, np.ndarray] = {}
+    bands: list[np.ndarray] = []
+
+    def keep(method: str, folder: Path, cores: int, threads: int) -> None:
+        found["beta"], found["se"] = np.fromfile(folder / "sumstats.bin").reshape(-1, 2).T
+        found["ld_scores"] = np.fromfile(folder / "ld_scores.bin")
+        found["lo"], found["hi"] = (np.fromfile(folder / f"ld_{end}.bin", dtype="<i4") for end in ("lo", "hi"))
+        bands.extend(_read_band(folder, found["lo"], found["hi"]))
+        np.zeros(cm.size).tofile(folder / "beta.bin")
+
+    monkeypatch.setattr(methods, "run_r", keep)
+    found["means"], _ = methods.ldpred2(view.codes, cm, view.covariates, view.phenotype, 1)
+    return found, bands
+
+
 def _read_band(folder: Path, lo: np.ndarray, hi: np.ndarray) -> list[np.ndarray]:
     values = np.fromfile(folder / "ld_values.bin", dtype="<f4")
     offsets = np.r_[0, np.cumsum(hi - lo)]
@@ -34,7 +51,7 @@ def _read_band(folder: Path, lo: np.ndarray, hi: np.ndarray) -> list[np.ndarray]
 
 def test_the_snv_band_and_gwas_are_those_of_a_pass_over_its_records_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(aou_fastpgs, "CHUNK", 32)
-    monkeypatch.setattr(ldpred2_auto_allvar, "CHUNK", 32)
+    monkeypatch.setattr(methods, "CHUNK", 32)
     generator = np.random.default_rng(1)
     view = _view(generator, 300, 160)
     cm = view.variants["cm"]
@@ -46,28 +63,21 @@ def test_the_snv_band_and_gwas_are_those_of_a_pass_over_its_records_alone(tmp_pa
     arms = aou_fastpgs.gwas_and_bands(view, part, cm, short, folders)
 
     alone = aou_fastpgs.MemoryView(view.all_codes[short], np.arange(160), view.covariates, view.phenotype)
-    alone.variants = {"cm": cm[short]}
-    (tmp_path / "alone").mkdir()
-    means, beta, se, lo, hi, scores = ldpred2_auto_allvar.write_band(alone, np.arange(int(short.sum())), tmp_path / "alone")
+    expected, bands = _ldpred2_inputs(alone, cm[short], monkeypatch)
     snv = arms["snv_indel"]
-    np.testing.assert_array_equal(snv["lo"], lo)
-    np.testing.assert_array_equal(snv["hi"], hi)
-    for found, expected in zip(_read_band(folders["snv_indel"], snv["lo"], snv["hi"]), _read_band(tmp_path / "alone", lo, hi)):
-        np.testing.assert_allclose(found, expected, atol=2e-6)
-    for name, expected in (("means", means), ("beta", beta), ("se", se), ("ld_scores", scores)):
-        np.testing.assert_allclose(snv[name], expected, rtol=1e-5, atol=1e-6)
-    part_alone = aou_fastpgs.Adjuster(aou_fastpgs.MemoryView(view.all_codes[short], np.arange(0, 160, 2), view.covariates[::2], view.phenotype[::2]))
-    _, beta_part, se_part, _, _ = part_alone.block(np.arange(int(short.sum())))
-    np.testing.assert_allclose(snv["beta_part"], beta_part, rtol=1e-5)
-    np.testing.assert_allclose(snv["se_part"], se_part, rtol=1e-5)
+    for found, band in zip(_read_band(folders["snv_indel"], snv["lo"], snv["hi"]), bands, strict=True):
+        np.testing.assert_allclose(found, band, atol=2e-6)
+    for name, values in expected.items():
+        np.testing.assert_allclose(snv[name], values, rtol=1e-5, atol=1e-6)
+    part_alone = aou_fastpgs.MemoryView(view.all_codes[short], np.arange(0, 160, 2), view.covariates[::2], view.phenotype[::2])
+    expected, _ = _ldpred2_inputs(part_alone, cm[short], monkeypatch)
+    np.testing.assert_allclose(snv["beta_part"], expected["beta"], rtol=1e-5)
+    np.testing.assert_allclose(snv["se_part"], expected["se"], rtol=1e-5)
 
     wide = arms["with_sv"]
-    (tmp_path / "wide").mkdir()
-    view_all = aou_fastpgs.MemoryView(view.all_codes, np.arange(160), view.covariates, view.phenotype)
-    view_all.variants = {"cm": cm}
-    *_, lo_all, hi_all, _ = ldpred2_auto_allvar.write_band(view_all, np.arange(300), tmp_path / "wide")
-    for found, expected in zip(_read_band(folders["with_sv"], wide["lo"], wide["hi"]), _read_band(tmp_path / "wide", lo_all, hi_all)):
-        np.testing.assert_allclose(found, expected, atol=2e-6)
+    _, bands = _ldpred2_inputs(view, cm, monkeypatch)
+    for found, band in zip(_read_band(folders["with_sv"], wide["lo"], wide["hi"]), bands, strict=True):
+        np.testing.assert_allclose(found, band, atol=2e-6)
 
 
 def test_without_svs_the_arms_are_one_fit(tmp_path: Path) -> None:

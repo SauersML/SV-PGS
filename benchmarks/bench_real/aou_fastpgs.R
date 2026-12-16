@@ -1,6 +1,6 @@
 # LDpred2-auto and lassosum2 on one arm's summary statistics and 3 cM band, which aou_fastpgs.py wrote to the directory
-# in argv[1]. The compact SFBM is built as ldpred2_auto_allvar.R builds it (bigsnpr 1.12.21). LDpred2-auto reads the
-# GWAS of every training row (sumstats.bin) at ldpred2_auto_allvar.R's settings; lassosum2 reads the GWAS of the
+# in argv[1]. The compact SFBM is built as benchmarks/methods.R builds it (bigsnpr 1.12.21). LDpred2-auto reads the
+# GWAS of every training row (sumstats.bin) at methods.R's settings; lassosum2 reads the GWAS of the
 # training rows outside the tuning slice (sumstats_part.bin) at snp_lassosum2's default grid. Writes beta_auto.bin (NaN
 # where no chain passes the tutorial's filter), beta_lasso.bin (variants x grid, column-major) and lasso_grid.tsv. A
 # sixth meta.txt field of 0 skips lassosum2 (aou_fastpgs.py --methods without it).
