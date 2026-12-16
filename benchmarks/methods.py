@@ -15,7 +15,8 @@ held-out people. The methods run as their authors run them:
 
 LDpred2 and SBayesRC take the training people's own summary statistics and linkage disequilibrium, both with the
 covariates projected out, which is the best case for them: no reference panel mismatch. They fit a binary trait as 0 and
-1. ``benchmarks/r_environment.sh FOLDER`` installs R and the packages; put FOLDER/bin on the PATH.
+1. ``benchmarks/r_environment.sh FOLDER`` installs R and the packages; put FOLDER/bin on the PATH. The methods of
+``benchmarks/rivals.py`` run by name only and have an installer of their own.
 
 Time is the wall time of the whole fit and scoring from the dosages, summary statistics and linkage disequilibrium
 included. Memory is the largest process of the method.
@@ -84,6 +85,18 @@ class Marginal:
         return means, effects, errors, dosages
 
 
+def genetic_blocks(records: dict[str, np.ndarray]) -> np.ndarray:
+    """The number of each record's block of ``BLOCK_CM``, counted along the genome."""
+    return np.unique(np.column_stack([records["chromosome"], records["centimorgans"] // BLOCK_CM]), axis=0, return_inverse=True)[1].ravel()
+
+
+def annotation_table(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
+    """The annotations SV-PGS reads, as columns of numbers; a constant one says nothing and some methods refuse it."""
+    table = {"log_length": np.log10(records["sv_length"]), **{name: records[name].astype(float) for name in ("log_tss_distance", "in_gene", "in_exon")}}
+    table |= {str(name): (records["kind"] == kind).astype(float) for kind, name in enumerate(records["class_names"]) if name != "snv"}
+    return {name: values for name, values in table.items() if np.ptp(values) > 0}
+
+
 def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
     """The mean dosages and LDpred2-auto's effects of records in genetic order. ``codes(rows)`` gives their codes
     (dosage x 127) for the training people. The band of correlations goes to disk a block of columns at a time."""
@@ -122,7 +135,7 @@ def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np
 def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
     """The mean dosages and SBayesRC's effects of records in genetic order, from the files its package reads."""
     count, centimorgans, marginal = records["centimorgans"].size, records["centimorgans"], Marginal(codes, covariates, outcome)
-    blocks = np.unique(np.column_stack([records["chromosome"], centimorgans // BLOCK_CM]), axis=0, return_inverse=True)[1].ravel()
+    blocks = genetic_blocks(records)
     names = np.array([f"v{row}" for row in range(count)])
     means = np.empty(count)
     with tempfile.TemporaryDirectory(prefix="sbayesrc.", ignore_cleanup_errors=True) as directory:
@@ -145,9 +158,7 @@ def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outc
                         info.write(f"{chromosome}\t{names[row]}\t{centimorgans[row]:.6f}\t{records['position'][row]}\tA\tC\t{means[row] / 2:.8f}\t{outcome.size}\n")
                         gwas.write(f"{names[row]}\tA\tC\t{means[row] / 2:.8f}\t{effect:.10g}\t{error:.10g}\tNA\t{outcome.size}\n")
                 index.write(f"{block + 1}\t{chromosome}\t{rows[0]}\t{names[rows[0]]}\t{rows[-1]}\t{names[rows[-1]]}\t{rows.size}\n")
-        annotations = {"log_length": np.log10(records["sv_length"]), **{name: records[name].astype(float) for name in ("log_tss_distance", "in_gene", "in_exon")}}
-        annotations |= {str(name): (records["kind"] == kind).astype(float) for kind, name in enumerate(records["class_names"]) if name != "snv"}
-        annotations = {name: values for name, values in annotations.items() if np.ptp(values) > 0}  # the package refuses a constant
+        annotations = annotation_table(records)
         with open(folder / "annotations.txt", "w") as handle:
             handle.write("\t".join(["SNP", "Intercept", *annotations]) + "\n")
             for name, values in zip(names, np.column_stack(list(annotations.values()))):
@@ -201,6 +212,13 @@ def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray) -> tup
     return means, effects
 
 
+def rivals() -> dict:
+    """The methods of benchmarks/rivals.py, which itself builds on this module."""
+    from benchmarks.rivals import RIVALS
+
+    return RIVALS
+
+
 def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> dict[str, np.ndarray]:
     """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
@@ -209,15 +227,16 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
     rows = np.arange(codes.shape[0])
-    if method in ("ldpred2", "sbayesrc"):
+    outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR), **rivals()}
+    outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR)
+    if method in outside:
+        fit, floor = outside[method]
         frequency = np.concatenate([codes[start : start + CHUNK, :fitted].mean(axis=1) for start in range(0, rows.size, CHUNK)]) / 254
-        rows = np.flatnonzero(np.minimum(frequency, 1 - frequency) >= MINOR_ALLELE_FLOOR)
+        rows = np.flatnonzero(np.minimum(frequency, 1 - frequency) >= floor)
         kept = {name: values if name == "class_names" else values[rows] for name, values in records.items()}
     intercept = None
-    if method == "ldpred2":
-        means, effects = ldpred2(lambda part: codes[rows[part], :fitted], kept["centimorgans"] + CHROMOSOME_SPACING_CM * kept["chromosome"], covariates, outcome[:fitted], cores)
-    elif method == "sbayesrc":
-        means, effects = sbayesrc(lambda part: codes[rows[part], :fitted], kept, covariates, outcome[:fitted], cores)
+    if method in outside:
+        means, effects = fit(lambda part: codes[rows[part], :fitted], kept, covariates, outcome[:fitted], cores)
     elif method == "lasso":
         effects, intercept = lasso(codes[:, :fitted], covariates, outcome[:fitted], trait == "binary", cores)
         means = np.zeros(rows.size)
@@ -257,13 +276,13 @@ def main() -> None:
         np.savez(out, **fit_and_score(method, trait, pathlib.Path(cohort), int(cores)))
         return
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("methods", nargs="*", default=list(METHODS), help="a selection of " + ", ".join(METHODS))
+    parser.add_argument("methods", nargs="*", default=list(METHODS), help="a selection of " + ", ".join([*METHODS, *rivals()]))
     parser.add_argument("--size", choices=tuple(SIZES), default="small")
     parser.add_argument("--trait", choices=("quantitative", "binary", "both"), default="both")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--out", type=pathlib.Path, help="also write every number to this JSON file")
     arguments = parser.parse_args()
-    if unknown := set(arguments.methods) - set(METHODS):
+    if unknown := set(arguments.methods) - {*METHODS, *rivals()}:
         parser.error(f"unknown methods {sorted(unknown)}")
     traits, cores = ("quantitative", "binary") if arguments.trait == "both" else (arguments.trait,), len(os.sched_getaffinity(0))
     with tempfile.TemporaryDirectory(prefix="svpgs-bench.", ignore_cleanup_errors=True) as scratch:

@@ -1,0 +1,314 @@
+"""Other polygenic score methods for benchmarks/methods.py, each run as its authors recommend.
+
+- ``gmrm``: grouped BayesR by Gibbs sampling on the individuals (Orliac et al. 2022, PNAS). Every group of records has
+  its own mixture: location or class, by three frequency bins, by low or high linkage disequilibrium. Two chains of
+  5,000 iterations, the last 2,000 of each averaged, on records pruned at r^2 0.8 within 1 Mb.
+- ``bayesr``: the same sampler with one group.
+- ``gvamp``: approximate message passing with a mixture of 23 Gaussians on the individuals (Depope et al. 2026, Cell
+  Genomics), with the settings of its README, on the same pruned records.
+- ``elastic``: LDAK's elastic net on the individuals (Hof and Speed 2025), at its defaults, on every record.
+- ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
+  authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler.
+- ``prscs``: PRS-CS-auto (Ge et al. 2019, Nature Communications) at its defaults, on blocks of 4 cM.
+
+gmrm, gVAMP and LDAK read hard calls, so they get each dosage rounded. The summary statistics are those of
+``methods.Marginal``. A binary trait is fitted as 0 and 1. ``benchmarks/rivals_environment.sh FOLDER`` installs the
+programs; put FOLDER/bin on the PATH after the Python that runs this.
+
+    uv run --with h5py python -m benchmarks.rivals
+
+checks each of them on a small case with a known answer.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks.methods import CHUNK, Marginal, annotation_table, covariate_basis, genetic_blocks
+
+PRUNING = ("--maf", "0.0002", "--indep-pairwise", "1000kb", "0.8")  # Orliac et al. 2022; Depope et al. 2026
+CHAINS, ITERATIONS, KEPT, THIN = 2, 5_000, 2_000, 5
+MIXTURE = "0 0.00001 0.0001 0.001 0.01 0.1"
+FREQUENCY_BINS = (0.01, 0.05)
+LD_SCORE_PEOPLE = 5_000  # enough for a median split of the LD scores
+LD_SCORE_WINDOW = 1_000_000
+GVAMP_WEIGHTS = np.concatenate([[0.97], 0.03 * 0.5 ** np.arange(1, 23) / (0.5 ** np.arange(1, 23)).sum()])
+GVAMP_VARIANCES = ("0,0.0000001,0.0000002238,0.0000005,0.00000112,0.00000251,0.00000561,0.000012565,0.00002812,0.0000629,0.0001408448,0.0003152106,"
+                   "0.0007054413,0.001578778,0.001578778,0.003533305,0.007907536,0.01769706,0.03960603,0.0886383,0.1983725,0.4439577,0.9935773")
+
+
+def run(folder: Path, *command: object) -> subprocess.Popen:
+    """Start a program in ``folder`` on one thread a process. MPI must not see the batch system: it would ask it for places."""
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("SLURM_")}
+    return subprocess.Popen([str(part) for part in command], cwd=folder, env={**environment, "OMP_NUM_THREADS": "1"})
+
+
+def finish(*processes: subprocess.Popen) -> None:
+    for process in processes:
+        if process.wait():
+            raise subprocess.CalledProcessError(process.returncode, process.args)
+
+
+def write_plink(prefix: Path, codes, records: dict[str, np.ndarray], people: int) -> np.ndarray:
+    """Write the dosages' hard calls as a PLINK file set that counts the first allele; the calls' standard deviations."""
+    count = records["position"].size
+    calls_of = np.rint(np.arange(256) / 127).astype(np.uint8)  # the code of a dosage is 127 times it
+    deviations = np.empty(count)
+    with open(f"{prefix}.bed", "wb") as bed:
+        bed.write(bytes([0x6C, 0x1B, 0x01]))
+        for start in range(0, count, CHUNK):
+            part = np.arange(start, min(start + CHUNK, count))
+            calls = calls_of[codes(part)]
+            ones, twos = np.count_nonzero(calls == 1, axis=1), np.count_nonzero(calls == 2, axis=1)
+            deviations[part] = np.sqrt((ones + 4 * twos - (ones + 2 * twos) ** 2 / people) / (people - 1))
+            pairs = np.zeros((part.size, -(-people // 4), 4), dtype=np.uint8)
+            pairs.reshape(part.size, -1)[:, :people] = np.array([3, 2, 0], dtype=np.uint8)[calls]
+            bed.write((pairs @ np.array([1, 4, 16, 64], dtype=np.uint8)).tobytes())
+    with open(f"{prefix}.bim", "w") as bim:
+        for row, (chromosome, centimorgans, position) in enumerate(zip(records["chromosome"], records["centimorgans"], records["position"])):
+            bim.write(f"{chromosome}\tv{row}\t{centimorgans:.6f}\t{position}\tA\tC\n")
+    with open(f"{prefix}.fam", "w") as fam:
+        fam.writelines(f"{person} {person} 0 0 0 -9\n" for person in range(people))
+    return deviations
+
+
+def write_people(path: Path, values: np.ndarray) -> None:
+    with open(path, "w") as handle:
+        for person, row in enumerate(values.reshape(values.shape[0], -1)):
+            handle.write(f"{person} {person} " + " ".join(f"{value:.10g}" for value in row) + "\n")
+
+
+def residual(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:
+    basis = covariate_basis(covariates)
+    return outcome - basis @ (basis.T @ outcome)
+
+
+def mean_dosages(codes, count: int) -> np.ndarray:
+    return np.concatenate([codes(np.arange(start, min(start + CHUNK, count))).mean(axis=1) for start in range(0, count, CHUNK)]) / 127
+
+
+def pruned(folder: Path, codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    """Write ``fit.bed`` with the pruned records and ``outcome.phen``; the records' rows, and what turns an effect of a
+    standardized record on the standardized outcome into one of a dosage on the outcome."""
+    people = outcome.size
+    deviations = write_plink(folder / "all", codes, records, people)
+    finish(run(folder, "plink2", "--bfile", "all", *PRUNING, "--threads", cores, "--out", "pruned"))
+    finish(run(folder, "plink2", "--bfile", "all", "--extract", "pruned.prune.in", "--make-bed", "--threads", cores, "--out", "fit"))
+    left = residual(covariates, outcome)
+    write_people(folder / "outcome.phen", left)
+    rows = np.array([int(line.split()[1][1:]) for line in open(folder / "fit.bim")])
+    print(f"kept {rows.size} of {deviations.size} records after pruning", flush=True)
+    return rows, left.std(ddof=1) / deviations[rows]
+
+
+def ld_scores(codes, records: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """Each of ``rows``' sum of squared correlations, corrected for chance, with the others within the window."""
+    dosages = np.asarray(codes(rows)[:, :LD_SCORE_PEOPLE], dtype=np.float32)
+    dosages -= dosages.mean(axis=1, keepdims=True)
+    dosages /= np.maximum(np.linalg.norm(dosages, axis=1, keepdims=True), 1e-6)
+    place = records["position"][rows] + records["chromosome"][rows].astype(np.int64) * 10**10  # no window reaches the next chromosome
+    lo, hi = np.searchsorted(place, place - LD_SCORE_WINDOW), np.searchsorted(place, place + LD_SCORE_WINDOW, side="right")
+    scores = np.empty(rows.size)
+    for start in range(0, rows.size, CHUNK):
+        stop = min(start + CHUNK, rows.size)
+        first, last = lo[start], hi[stop - 1]
+        squares = (dosages[start:stop] @ dosages[first:last].T) ** 2
+        position = np.arange(first, last)
+        inside = (position >= lo[start:stop, None]) & (position < hi[start:stop, None])
+        scores[start:stop] = np.where(inside, squares - (1 - squares) / (dosages.shape[1] - 2), 0.0).sum(axis=1)
+    return scores
+
+
+def groups_of(codes, records: dict[str, np.ndarray], rows: np.ndarray) -> np.ndarray:
+    """The groups of Orliac et al. 2022, with a location of its own for repeats and one for structural variants."""
+    names, kind = records["class_names"][records["kind"][rows]], records["kind"][rows]
+    place = np.select([np.char.startswith(names, "sv_"), np.char.endswith(names, "_repeat"), records["in_exon"][rows], records["in_gene"][rows]], [4, 3, 2, 1], 0)
+    frequency = mean_dosages(lambda part: codes(rows[part]), kind.size) / 2
+    bins = np.digitize(np.minimum(frequency, 1 - frequency), FREQUENCY_BINS)
+    groups, scores = place * 3 + bins, ld_scores(codes, records, rows)
+    high = np.zeros(kind.size, dtype=np.int64)
+    for group in np.unique(groups):
+        members = groups == group
+        high[members] = scores[members] > np.median(scores[members])
+    return np.unique(groups * 2 + high, return_inverse=True)[1]
+
+
+def mixture_sampler(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int, grouped: bool) -> tuple[np.ndarray, np.ndarray]:
+    count = records["position"].size
+    with tempfile.TemporaryDirectory(prefix="gmrm.", ignore_cleanup_errors=True) as directory:
+        folder = Path(directory)
+        rows, scale = pruned(folder, codes, records, covariates, outcome, cores)
+        groups = groups_of(codes, records, rows) if grouped else np.zeros(rows.size, dtype=np.int64)
+        print(f"groups of {np.bincount(groups).tolist()} records", flush=True)
+        (folder / "groups.txt").write_text("".join(f"v{row} {group}\n" for row, group in zip(rows, groups)))
+        (folder / "mixtures.txt").write_text(f"{MIXTURE}\n" * (groups.max() + 1))
+        (folder / "dimensions.txt").write_text(f"{outcome.size} {rows.size}\n")
+        chains = []
+        for chain in range(CHAINS):
+            (folder / f"chain{chain}").mkdir()
+            chains.append(run(folder, "mpirun", "--oversubscribe", "--bind-to", "none", "-np", max(cores // CHAINS, 1), "gmrm", "--bed-file", "fit.bed", "--dim-file", "dimensions.txt",
+                              "--phen-files", "outcome.phen", "--group-index-file", "groups.txt", "--group-mixture-file", "mixtures.txt", "--shuffle-markers", 1,
+                              "--seed", 171_014 + chain, "--iterations", ITERATIONS, "--output-thin-rate", THIN, "--out-dir", f"chain{chain}"))
+        finish(*chains)
+        draws = np.dtype([("iteration", "<u4"), ("effects", "<f8", (rows.size,))])
+        posterior = [np.memmap(folder / f"chain{chain}" / "outcome.bet", dtype=draws, mode="r", offset=4) for chain in range(CHAINS)]
+        means = np.stack([chain["effects"][-(KEPT // THIN):].mean(axis=0) for chain in posterior])
+        print(f"{posterior[0].size} draws a chain; the chains' mean effects correlate at {np.corrcoef(means)[0, 1]:.4f}", flush=True)
+        effects = np.zeros(count)
+        effects[rows] = means.mean(axis=0) * scale
+        return mean_dosages(codes, count), effects
+
+
+def gvamp(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    count = records["position"].size
+    with tempfile.TemporaryDirectory(prefix="gvamp.", ignore_cleanup_errors=True) as directory:
+        folder = Path(directory)
+        rows, scale = pruned(folder, codes, records, covariates, outcome, cores)
+        finish(run(folder, "mpirun", "--oversubscribe", "--bind-to", "none", "-np", cores, "gvamp", "--bed-file", folder / "fit.bed", "--phen-files", folder / "outcome.phen", "--N", outcome.size, "--Mt", rows.size,
+                   "--out-dir", f"{folder}/", "--out-name", "fit", "--iterations", 35, "--num-mix-comp", GVAMP_WEIGHTS.size, "--CG-max-iter", 100, "--probs", ",".join(f"{weight:.12e}" for weight in GVAMP_WEIGHTS),
+                   "--vars", GVAMP_VARIANCES, "--model", "linear", "--run-mode", "infere", "--store-pvals", 0, "--learn-vars", 1, "--rho", 0.1))
+        last = max(int(path.stem.rsplit("_", 1)[1]) for path in folder.glob("fit_it_*.bin") if path.stem.count("_") == 2)
+        print(f"stopped after {last} iterations", flush=True)
+        effects = np.zeros(count)
+        effects[rows] = np.fromfile(folder / f"fit_it_{last}.bin", dtype="<f8") * scale
+        return mean_dosages(codes, count), effects
+
+
+def ldak_effects(path: Path, count: int) -> np.ndarray:
+    effects = np.zeros(count)
+    with open(path) as handle:
+        next(handle)
+        for name, first, _, _, effect in map(str.split, handle):
+            effects[int(name[1:])] = float(effect) if first == "A" else -float(effect)
+    return effects
+
+
+def elastic(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    count = records["position"].size
+    with tempfile.TemporaryDirectory(prefix="elastic.", ignore_cleanup_errors=True) as directory:
+        folder = Path(directory)
+        write_plink(folder / "all", codes, records, outcome.size)
+        write_people(folder / "outcome.phen", outcome)
+        write_people(folder / "covariates.txt", covariates)
+        finish(run(folder, "ldak", "--elastic", "fit", "--bfile", "all", "--pheno", "outcome.phen", "--covar", "covariates.txt", "--LOCO", "NO", "--max-threads", cores))
+        return mean_dosages(codes, count), ldak_effects(folder / "fit.effects", count)
+
+
+def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int, annotated: bool) -> tuple[np.ndarray, np.ndarray]:
+    count, marginal = records["position"].size, Marginal(codes, covariates, outcome)
+    means = np.empty(count)
+    with tempfile.TemporaryDirectory(prefix="megaprs.", ignore_cleanup_errors=True) as directory:
+        folder = Path(directory)
+        write_plink(folder / "all", codes, records, outcome.size)
+        write_people(folder / "covariates.txt", covariates)
+        with open(folder / "gwas.txt", "w") as gwas:
+            gwas.write("Predictor A1 A2 n BETA SE A1Freq\n")
+            for start in range(0, count, CHUNK):
+                part = np.arange(start, min(start + CHUNK, count))
+                means[part], effects, errors, _ = marginal(part)
+                gwas.writelines(f"v{row} A C {outcome.size} {effect:.10g} {error:.10g} {mean / 2:.8f}\n" for row, effect, error, mean in zip(part, effects, errors, means[part]))
+        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-threads", cores))
+        prior: list[object] = []
+        if annotated:
+            table = annotation_table(records)
+            for number, values in enumerate(table.values(), start=1):
+                (folder / f"annotation{number}").write_text("".join(f"v{row} {value:.6g}\n" for row, value in enumerate(values)))
+            prior = ["--annotation-number", len(table), "--annotation-prefix", "annotation"]
+        finish(run(folder, "ldak", "--mega-prs", "fit", "--summary", "gwas.txt", "--cors", "cors", "--MCMC-solve", "YES", *prior, "--max-threads", cores))
+        return means, ldak_effects(folder / "fit.effects", count)
+
+
+def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+    import h5py
+
+    count, marginal, blocks = records["position"].size, Marginal(codes, covariates, outcome), genetic_blocks(records)
+    means, scale = np.empty(count), np.empty(count)
+    chromosomes = np.unique(records["chromosome"])
+    with tempfile.TemporaryDirectory(prefix="prscs.", ignore_cleanup_errors=True) as directory:
+        folder = Path(directory)
+        panel = folder / "ldblk_1kg_training"  # the program tells the panel's format from "1kg" in its name
+        panel.mkdir()
+        with open(folder / "gwas.txt", "w") as gwas, open(panel / "snpinfo_1kg_hm3", "w") as index, open(folder / "target.bim", "w") as target:
+            gwas.write("SNP A1 A2 BETA SE\n")
+            index.write("CHR SNP BP A1 A2 MAF\n")
+            for chromosome in chromosomes:
+                with h5py.File(panel / f"ldblk_1kg_chr{chromosome}.hdf5", "w") as store:
+                    for number, block in enumerate(np.unique(blocks[records["chromosome"] == chromosome]), start=1):
+                        rows = np.flatnonzero(blocks == block)
+                        means[rows], effects, errors, unit = marginal(rows)
+                        scale[rows] = np.sqrt(marginal.degrees * errors**2 + effects**2)  # the outcome's deviation over the dosage's
+                        group = store.create_group(f"blk_{number}")
+                        group["ldblk"] = (unit @ unit.T).astype(np.float64)
+                        group["snplist"] = np.array([f"v{row}" for row in rows], dtype="S")
+                        for row, effect, error in zip(rows, effects, errors):
+                            gwas.write(f"v{row} A C {effect:.10g} {error:.10g}\n")
+                            index.write(f"{chromosome} v{row} {records['position'][row]} A C {means[row] / 2:.8f}\n")
+                            target.write(f"{chromosome} v{row} 0 {records['position'][row]} A C\n")
+        program = Path(shutil.which("plink2")).parents[1]
+        for start in range(0, chromosomes.size, cores):
+            finish(*(run(folder, program / "bin" / "python", program / "src" / "PRScs" / "PRScs.py", f"--ref_dir={panel}", f"--bim_prefix={folder / 'target'}", f"--sst_file={folder / 'gwas.txt'}",
+                         f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
+        effects = np.zeros(count)
+        for path in folder.glob("fit_pst_eff_*_phiauto_chr*.txt"):
+            for line in open(path):
+                _, name, _, _, _, effect = line.split()
+                effects[int(name[1:])] = float(effect)
+        return means, effects * scale
+
+
+# Each method and the lowest minor allele frequency it is given: MegaPRS's default, PRS-CS's common variants.
+RIVALS = {
+    "gmrm": (lambda *data: mixture_sampler(*data, grouped=True), 0.0),
+    "bayesr": (lambda *data: mixture_sampler(*data, grouped=False), 0.0),
+    "gvamp": (gvamp, 0.0),
+    "elastic": (elastic, 0.0),
+    "megaprs": (lambda *data: mega(*data, annotated=False), 0.005),
+    "megaprs_annotated": (lambda *data: mega(*data, annotated=True), 0.005),
+    "prscs": (prscs, 0.01),
+}
+
+
+def main() -> None:
+    """With 8 people a record and 1 causal record in 20, a method that reads its inputs right and has its effects read
+    back right predicts new people on the right scale and better than least squares, which knows no prior."""
+    rng = np.random.default_rng(1)
+    people, new, count, cores = 4_000, 4_000, 500, len(os.sched_getaffinity(0))
+    frequency = np.repeat(rng.uniform(0.05, 0.5, count // 2), 2)[:, None]
+    haplotypes = rng.random((count, 2 * (people + new))) < frequency
+    haplotypes[1::2] = np.where(rng.random(haplotypes[1::2].shape) < 0.8, haplotypes[::2], haplotypes[1::2])  # neighbours correlate
+    genotypes = (haplotypes[:, ::2] + haplotypes[:, 1::2].astype(np.uint8)).astype(np.uint8)
+    effects = np.where(np.arange(count) % 20 == 3, rng.normal(size=count), 0.0) / np.sqrt(genotypes.var(axis=1))
+    genetic = effects @ genotypes
+    effects, genetic = effects / genetic.std(), genetic / genetic.std()
+    covariates = rng.normal(size=(people, 2))
+    outcome = 3 + covariates @ [0.5, -0.5] + (genetic + rng.normal(size=people + new))[:people]
+    records = {"chromosome": np.repeat([1, 2], count // 2), "position": 1 + 50_000 * np.tile(np.arange(count // 2), 2), "centimorgans": 0.05 * np.tile(np.arange(count // 2), 2),
+               "kind": np.arange(count) % 3, "class_names": np.array(["snv", "str_vntr_repeat", "sv_deletion"]), "sv_length": 1 + np.arange(count) % 97,
+               "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
+    design = np.column_stack([np.ones(people), covariates, genotypes[:, :people].T])
+
+    def held_out(values: np.ndarray) -> tuple[float, float]:
+        score, truth = values @ genotypes[:, people:], genetic[people:]
+        return float(np.corrcoef(score, truth)[0, 1] ** 2), float(np.cov(score, truth)[0, 1] / score.var(ddof=1))
+
+    least_squares, _ = held_out(np.linalg.lstsq(design, outcome, rcond=None)[0][3:])
+    print(f"least squares: r2 with the genetic value {least_squares:.4f}")
+    wrong = []
+    for name in sys.argv[1:] or RIVALS:
+        _, found = RIVALS[name][0](lambda rows: 127 * genotypes[rows, :people], records, covariates, outcome, cores)
+        r2, slope = held_out(found)
+        print(f"{name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
+        if r2 <= least_squares or abs(slope - 1) > 0.1:
+            wrong.append(name)
+    if wrong:
+        raise SystemExit(f"wrong on the known case: {', '.join(wrong)}")
+
+
+if __name__ == "__main__":
+    main()
