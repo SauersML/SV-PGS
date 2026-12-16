@@ -1,6 +1,6 @@
 """LDpred2-auto beside an All of Us run's fit: the summary-statistic baseline on the run's own cohort, store and split.
 
-The run decides the training and held-out people, the covariates, the recalibrated dosages and the records, which are the
+The run decides the training and held-out people, the covariates, the dosages and the records, which are the
 snv_indel arm's. The GWAS, the LD and LDpred2-auto's settings are those of bench_sim's ldpred2_auto_allvar.py.
 
 Only aggregates leave the workspace. Each held-out person's score stays in it: ``--scores`` keeps them by cohort row for
