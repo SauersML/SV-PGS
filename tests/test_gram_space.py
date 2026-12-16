@@ -5,6 +5,7 @@ band agrees with the fit on the samples where the band is the whole Gram."""
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -36,6 +37,29 @@ def _banded_design(generator: np.random.Generator, widths: list[int], segment: i
     return np.column_stack(columns)
 
 
+def _band(design: np.ndarray, outcome: np.ndarray, widths: list[int], working_bytes: int) -> GramBand:
+    """The band of a design in blocks of ``widths`` for one outcome and no covariates, its Grams read from memory in place of
+    Stage 0's files."""
+    gram, samples = design.T @ design, design.shape[0]
+    spans = [slice(end - width, end) for width, end in zip(widths, np.cumsum(widths))]
+
+    def read(rows: slice, columns: slice, out: np.ndarray) -> np.ndarray:
+        out[:] = gram[rows, columns]
+        return out
+
+    ld = SimpleNamespace(
+        block_count=len(widths), block_width=lambda block: widths[block], has_adjacent=lambda block: block > 0,
+        ld_diagonal=lambda: np.diagonal(gram) / samples,
+        block=lambda block: SimpleNamespace(projected_score=design[:, spans[block]].T @ outcome[:, None], covariate_cross=np.zeros((widths[block], 0))),
+        read_gram=lambda block, out: read(spans[block], spans[block], out),
+        read_adjacent=lambda block, out: read(spans[block - 1], spans[block], out),
+    )
+    return GramBand(SimpleNamespace(
+        ld=ld, sample_count=samples, covariate_rank=0, target_gram=np.array([[outcome @ outcome]]), covariate_target=np.zeros((0, 1)),
+        covariate_gram_pseudo_inverse=np.zeros((0, 0)),
+    ), working_bytes)
+
+
 def _prior_arrays(generator: np.random.Generator, members: int):
     grid = np.linspace(-6.0, 1.0, 9)
     weights = generator.dirichlet(np.ones(grid.shape[0]))
@@ -51,15 +75,9 @@ def test_band_sweep_is_the_sample_sweep_where_the_band_holds_all_the_ld() -> Non
     # A tie: the last group's column appears twice more, once negated, as members of its block.
     groups = np.concatenate([np.arange(design.shape[1]), [design.shape[1] - 1, design.shape[1] - 1]])
     signs = np.concatenate([np.ones(design.shape[1]), [1.0, -1.0]])
-    gram = design.T @ design
     starts = np.concatenate([[0], np.cumsum(widths)])
     outcome = design @ (generator.normal(size=design.shape[1]) * 0.4) + generator.normal(size=design.shape[0])
-    band = GramBand.from_arrays(
-        within=[gram[starts[b]:starts[b + 1], starts[b]:starts[b + 1]] for b in range(len(widths))],
-        cross=[gram[starts[b]:starts[b + 1], starts[b + 1]:starts[b + 2]] for b in range(len(widths) - 1)],
-        scores=design.T @ outcome, target_square=float(outcome @ outcome), sample_count=design.shape[0],
-        residual_dimension=float(design.shape[0]), working_bytes=1 << 20,
-    )
+    band = _band(design, outcome, widths, 1 << 20)
     grid, log_density, scales = _prior_arrays(generator, groups.shape[0])
     block_of_group = np.searchsorted(starts, groups, side="right") - 1
     member_blocks = tuple(generator.permutation(np.flatnonzero(block_of_group == b)) for b in range(len(widths)))

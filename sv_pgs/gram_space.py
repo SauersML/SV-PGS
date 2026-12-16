@@ -207,48 +207,11 @@ class GramBand:
              + (int(widths[block + 1]) if block + 1 < self.block_count and self.linked[block] else 0)
              for block in range(self.block_count)), default=0,
         )
-        self._arrays: dict | None = None
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
         self.read_bytes = 0
         # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
         self.far_scale = 1.0
-
-    @classmethod
-    def from_arrays(
-        cls, within: list, cross: list, scores: F64Array, target_square: float, sample_count: int, residual_dimension: float, working_bytes: int,
-        covariate_cross: F64Array | None = None, covariate_target: F64Array | None = None, covariate_pseudo_inverse: F64Array | None = None,
-    ) -> "GramBand":
-        """A band held in memory: ``within[b]`` R_b and ``cross[b]`` R_{b,b+1} (None where no Gram links the blocks),
-        the rest as ``__init__`` reads it from Stage 0 for one target (tests, and callers with their own Grams)."""
-        band = cls.__new__(cls)
-        widths = np.array([np.shape(values)[0] for values in within], dtype=np.int64)
-        band.ld = None
-        band.block_count = len(within)
-        band.starts = np.concatenate([[0], np.cumsum(widths)]).astype(np.int64)
-        band.group_count = int(band.starts[-1])
-        band.linked = np.array([values is not None for values in cross], dtype=bool)
-        band.sample_count = int(sample_count)
-        band.residual_dimension = float(residual_dimension)
-        band.working_bytes = int(working_bytes)
-        band.scores = np.asarray(scores, dtype=np.float64)[:, None]
-        band.squares = np.concatenate([np.asarray(_host(values.diagonal()), dtype=np.float64) for values in within])
-        band.target_square = np.array([target_square], dtype=np.float64)
-        band.covariate_cross = np.zeros((band.group_count, 0)) if covariate_cross is None else np.asarray(covariate_cross, dtype=np.float64)
-        band.covariate_target = np.zeros((0, 1)) if covariate_target is None else np.asarray(covariate_target, dtype=np.float64)[:, None]
-        band.covariate_pseudo_inverse = np.zeros((0, 0)) if covariate_pseudo_inverse is None else np.asarray(covariate_pseudo_inverse, dtype=np.float64)
-        band.band_width = max(
-            (int(widths[block]) + (int(widths[block - 1]) if block and band.linked[block - 1] else 0)
-             + (int(widths[block + 1]) if block + 1 < band.block_count and band.linked[block] else 0)
-             for block in range(band.block_count)), default=0,
-        )
-        band._arrays = {("within", block): values for block, values in enumerate(within)}
-        band._arrays.update({("cross", block): values for block, values in enumerate(cross) if values is not None})
-        band._broker = current_broker()
-        band._cache = {}
-        band.read_bytes = 0
-        band.far_scale = 1.0
-        return band
 
     # blocks
 
@@ -265,14 +228,6 @@ class GramBand:
             return None
         return self._block(("cross", block), array_module)
 
-    def _read(self, key: tuple) -> np.ndarray:
-        kind, block = key
-        if self._arrays is not None:
-            return self._arrays[key]
-        values = read_block(self.ld, kind, block)
-        self.read_bytes += int(values.nbytes)
-        return values
-
     def _block(self, key: tuple, array_module: Any) -> Any:
         on_device = array_module is not np
         place = (key, "device" if on_device else "host")
@@ -280,8 +235,11 @@ class GramBand:
         if held is not None:
             return held[0]
         host = self._cache.get((key, "host"))
-        values = host[0] if host is not None else self._read(key)
-        if host is None and self._arrays is None:
+        if host is not None:
+            values = host[0]
+        else:
+            values = read_block(self.ld, *key)
+            self.read_bytes += int(values.nbytes)
             # Kept on the host as well where the fit runs on a device: a block the device cannot hold is then uploaded
             # from memory at the next pass, not read from the disk again.
             self._keep((key, "host"), values, HOST)
