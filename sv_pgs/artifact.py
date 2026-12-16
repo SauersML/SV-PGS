@@ -32,7 +32,7 @@ from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws, law_from_arrays
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -402,12 +402,21 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_laws"], strict=True)
         )
     )
+    noise_variance = arrays["noise_variance"]
+    if "noise_variance_of" not in metadata:
+        # Saved when a fit returned its first mode's noise: the mixture's is sum_c w_c r_c times that.
+        factors = np.array([
+            law.weights @ law.noise_ratios() if model.trait_type == TraitType.QUANTITATIVE and isinstance(law := model.posterior_draws, ProductMixtureDraws) else 1.0
+            for model in scoring
+        ])
+        noise_variance = noise_variance * factors
+        scoring = tuple(replace(model, covariate_covariance=model.covariate_covariance * factor) for model, factor in zip(scoring, factors))
     return FittedModel(
         model_names=tuple(metadata["model_names"]),
         covariate_names=tuple(metadata["covariate_names"]),
         covariate_columns=arrays["covariate_columns"],
         scoring=scoring,
-        noise_variance=arrays["noise_variance"],
+        noise_variance=noise_variance,
         hyperparameters=tuple(
             MixtureHyperparameters(
                 coefficients=arrays[f"hyperparameters/{index}/coefficients"],
