@@ -17,7 +17,7 @@ from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store, _two_trait_oracle
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -157,32 +157,6 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic
-
-
-def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
-    """Against the standardized training codes X and least squares, on both routes: ||Xp d||^2 from the residuals a solve
-    starts and ends with (the samples' r, the band route's fields Xp'r), and the covariates' coefficients of y - X m from
-    Stage 0's X'C."""
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.full_data_fit import _GramMeanField
-
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    samples = oracle_of([0, 1])
-    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, _DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
-    store = DosageStore.open(tmp_path / "store")
-    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :_TRAINING].astype(np.float64) - 127.0
-    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
-    covariates, targets = (np.asarray(values)[:_TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
-    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
-    for oracle in (samples, band):
-        began = [values.copy() for values in oracle.residual]
-        assert oracle._solved(starts, [0, 1]) is not None, oracle.refusals
-        for model in range(2):
-            dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
-            assert dense > 1.0
-            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
-            alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
-            np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
 
 
 def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
