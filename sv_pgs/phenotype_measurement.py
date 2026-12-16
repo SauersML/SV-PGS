@@ -217,11 +217,10 @@ class PastMemoryBudget(MemoryError):
     does not hold."""
 
 
-# The rows x K float64 matrices live at once, at most: in the engine's prior (the sum-to-zero basis, the roughness
-# factor, the coefficient map, the penalty and its eigenvectors) and, beside it, a least-squares refit of its
-# coefficients (the matrix's copy and its two singular-vector factors), K x K each; in the tables (the exponents, the
-# probabilities, their relative slope, the three derivatives stacked and a product's two temporaries), points x K.
-_LATTICE_MATRICES = 8
+# The rows x K float64 matrices live at once, at most, in the tables (a component's share, its relative slope, its value
+# and two derivatives before and after they are stacked, the midpoints' shares, interpolated and exact, and a sum's two
+# temporaries), points x K. The engine's prior and a refit of its coefficients hold eight, K x K.
+_LATTICE_MATRICES = 12
 
 
 def _check_lattice(rows: int, node_count: int, working_bytes: int) -> None:
@@ -250,31 +249,40 @@ class _NoiseTables(NamedTuple):
     envelopes: F64Array  # log sum_k pi_k e^(b^2 / (2 s_k)) N(e; 0, s_k), falling and convex in e^2: strips x points
 
 
-def _log_density_table(log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int) -> tuple[float, F64Array, F64Array]:
-    """h, e^2 and log f = log sum_k e^(log_heights_k - rates_k e^2) at the points up to past ``extent``, each with its
-    derivatives. h shrinks until the interpolated log f meets the exact one within ``tolerance`` (or the rounding of
-    its K terms) at every cell's midpoint, where a Hermite interpolant errs most: by its order, error ~ h^6, and at
-    least by half."""
+def _component_tables(
+    log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int
+) -> tuple[float, F64Array, F64Array, F64Array]:
+    """h, and at the points up to past ``extent`` e^2, log f = log sum_k e^(log_heights_k - rates_k e^2) and each
+    component's share of f, each with its derivatives. h shrinks until log f and the shares, interpolated at every
+    cell's midpoint, where a Hermite interpolant errs most, meet the exact ones within ``tolerance`` (or the rounding
+    of their K terms): by the interpolant's order, error ~ h^6, and at least by half."""
     spacing, floor = 1.0, 0.5 / rates[0]
 
-    def exponents(squares: F64Array) -> F64Array:
-        return log_heights - squares[:, None] * rates
+    def exact(squares: F64Array) -> tuple[F64Array, F64Array]:
+        terms = log_heights - squares[:, None] * rates
+        value = _logsumexp(terms, axis=1)
+        return value, np.exp(terms - value[:, None])
+
+    def interpolated(table: F64Array) -> F64Array:
+        near, far = table[:-1], table[1:]
+        return 0.5 * (near[:, 0] + far[:, 0]) + 5.0 / 32.0 * (near[:, 1] - far[:, 1]) + (near[:, 2] + far[:, 2]) / 64.0
 
     while True:
         points = spacing * np.arange(np.ceil(np.arcsinh(extent / np.sqrt(floor)) / spacing) + 2.0)
         _check_lattice(points.shape[0], rates.shape[0], working_bytes)
         squares = floor * np.stack([np.square(np.sinh(points)), spacing * np.sinh(2.0 * points), 2.0 * spacing * spacing * np.cosh(2.0 * points)], axis=1)
-        terms = exponents(squares[:, 0])
-        value = _logsumexp(terms, axis=1)
-        probabilities = np.exp(terms - value[:, None])
-        mean = probabilities @ rates
-        spread = probabilities @ np.square(rates) - np.square(mean)
-        slope, bend = -squares[:, 1] * mean, np.square(squares[:, 1]) * spread - squares[:, 2] * mean
-        middle = _logsumexp(exponents(floor * np.square(np.sinh(points[:-1] + 0.5 * spacing))), axis=1)
-        interpolated = 0.5 * (value[:-1] + value[1:]) + 5.0 / 32.0 * (slope[:-1] - slope[1:]) + (bend[:-1] + bend[1:]) / 64.0
-        excess = float(np.max(np.abs(interpolated - middle) / (tolerance + rates.shape[0] * _EPSILON * (1.0 + np.abs(middle)))))
+        value, share = exact(squares[:, 0])
+        mean = share @ rates
+        slope = -squares[:, 1] * mean
+        bend = np.square(squares[:, 1]) * (share @ np.square(rates) - np.square(mean)) - squares[:, 2] * mean
+        relative = -squares[:, 1:2] * rates - slope[:, None]
+        log_density = np.stack([value, slope, bend], axis=1)
+        shares = np.stack([share, share * relative, share * (np.square(relative) - squares[:, 2:] * rates - bend[:, None])], axis=1)
+        middle, middle_share = exact(floor * np.square(np.sinh(points[:-1] + 0.5 * spacing)))
+        errors = np.maximum(np.abs(interpolated(log_density) - middle), np.max(np.abs(interpolated(shares) - middle_share), axis=1))
+        excess = float(np.max(errors / (tolerance + rates.shape[0] * _EPSILON * (1.0 + np.abs(middle)))))
         if excess <= 1.0:
-            return spacing, squares, np.stack([value, slope, bend], axis=1)
+            return spacing, squares, log_density, shares
         spacing *= min(0.5, excess ** (-1.0 / 6.0))
 
 
@@ -290,14 +298,11 @@ def _noise_tables(
     log_masses: F64Array, variances: F64Array, extent: float, strips: F64Array, tolerance: float, louis: bool, working_bytes: int
 ) -> _NoiseTables:
     log_heights, rates = log_masses - 0.5 * (_LOG_TWO_PI + np.log(variances)), 0.5 / variances
-    spacing, squares, log_density = _log_density_table(log_heights, rates, extent, tolerance, working_bytes)
-    rho = np.exp(log_heights - squares[:, :1] * rates - log_density[:, :1])
-    relative = -squares[:, 1:2] * rates - log_density[:, 1:2]
-    probabilities = np.stack([rho, rho * relative, rho * (np.square(relative) - squares[:, 2:] * rates - log_density[:, 2:])], axis=1)
+    spacing, squares, log_density, probabilities = _component_tables(log_heights, rates, extent, tolerance, working_bytes)
     mean = probabilities @ rates
     directions, features = np.zeros((0, variances.shape[0])), np.zeros((squares.shape[0], 3, 0))
     if louis:
-        eigenvalues, vectors = np.linalg.eigh(rho.T @ rho)
+        eigenvalues, vectors = np.linalg.eigh(probabilities[:, 0].T @ probabilities[:, 0])
         directions = vectors[:, eigenvalues > _EPSILON * variances.shape[0] * eigenvalues[-1]].T
         score = _product(squares, mean) - np.array([0.5, 0.0, 0.0])
         spread = _product(_product(squares, squares), probabilities @ np.square(rates) - _product(mean, mean))
@@ -338,7 +343,6 @@ def _hermite(place):
 
 @numba.njit(cache=True, error_model="numpy", inline="always")
 def _interpolated(table, cell, weights):
-    # By index: a row's view would count a reference to the shared table, in every worker at once.
     near = weights[0] * table[cell, 0] + weights[1] * table[cell, 1] + weights[2] * table[cell, 2]
     return near + weights[3] * table[cell + 1, 0] + weights[4] * table[cell + 1, 1] + weights[5] * table[cell + 1, 2]
 
@@ -1071,7 +1075,7 @@ class _Model:
         while True:
             log_masses = class_log_density(state.prior, state.hyperparameters.coefficients)[0]
             rates = 0.5 * np.exp(-state.prior.log_variance_grid)
-            spacing, _squares, table = _log_density_table(
+            spacing, _squares, table, _shares = _component_tables(
                 log_masses + 0.5 * np.log(rates / np.pi), rates, float(np.max(np.abs(residuals))), _HALF_PRECISION * self.relative_tolerance, self.working_bytes
             )
             launch(_interpolate, residuals, float(np.sqrt(0.5 / rates[0])), 1.0 / spacing, table, log_densities)

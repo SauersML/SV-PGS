@@ -2,6 +2,7 @@
 the evidence, and gross errors. The simulations check the algebra ([sim-only])."""
 from __future__ import annotations
 
+import dataclasses
 import os
 import subprocess
 import sys
@@ -24,6 +25,7 @@ from sv_pgs.phenotype_measurement import (
     PastMemoryBudget,
     _Model,
     _density_prior,
+    _interpolate,
     _log_moduli,
     _noise_tables,
     box_cox,
@@ -133,6 +135,43 @@ def test_the_certified_quadrature_matches_brute_force(residuals):
     assert abs(posterior.log_likelihood[0] - log_likelihood) <= -np.log1p(-tolerance) + brute_error[0]
     assert abs(posterior.level_mean[0] - mean) <= first_error + brute_error[1]
     assert abs(posterior.level_second_moment[0] - second) <= second_error + brute_error[2]
+
+
+@pytest.mark.parametrize("masses, variances", [([1.0 - 1e-6, 1e-6], [1.0, 1e6]), ([0.2, 0.5, 0.3], [0.01, 1.0, 1.5])])
+def test_the_tables_give_the_components_sums_of_any_residual(masses, variances):
+    # The first pair's shares switch within a hundredth of a residual's size, where log f alone turns more gently.
+    masses, variances, tolerance = np.array(masses), np.array(variances), 1e-11
+    tables = _noise_tables(np.log(masses), variances, 5000.0, np.array([0.0, 0.1]), tolerance, True, WORKING_BYTES)
+    residuals = np.concatenate([np.random.default_rng(9).uniform(-12.0, 12.0, 4000), np.random.default_rng(10).normal(0.0, 1500.0, 1000)])
+
+    def looked_up(table: np.ndarray) -> np.ndarray:
+        values = np.empty_like(residuals)
+        _interpolate(residuals, tables.scale, tables.cells_per_unit, np.ascontiguousarray(table), values)
+        return values
+
+    terms = np.log(masses) + norm.logpdf(residuals[:, None], scale=np.sqrt(variances))
+    log_density = logsumexp(terms, axis=1)
+    shares = np.exp(terms - log_density[:, None])
+    halves = 0.5 * np.square(residuals)[:, None] / variances
+    np.testing.assert_allclose(looked_up(tables.log_density), log_density, rtol=1e-14, atol=2.0 * tolerance)
+    for component in range(masses.size):
+        np.testing.assert_allclose(looked_up(tables.probabilities[..., component]), shares[:, component], rtol=0.0, atol=2.0 * tolerance)
+    np.testing.assert_allclose(looked_up(tables.precision), shares @ (1.0 / variances), rtol=0.0, atol=3.0 * tolerance / variances[0])
+    score = np.sum(shares * halves, axis=1)
+    # Var(e^2 / (2 s)) sums terms as large as the square of the largest, which bounds its rounding and the shares' error.
+    scale = 1.0 + np.square(np.max(np.where(shares > 1e-12, halves, 0.0), axis=1))
+    assert np.max(np.abs(looked_up(tables.features[..., -2]) - (score - 0.5)) / scale) <= 1e-9
+    assert np.max(np.abs(looked_up(tables.features[..., -1]) - np.sum(shares * np.square(halves - score[:, None]), axis=1)) / scale) <= 1e-9
+
+
+def test_a_speculative_point_without_a_level_variance_is_rejected():
+    """A SQUAREM step can take log tau^2 so low that its exponential is 0."""
+    person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
+    model = _Model(_as_recorded(person_index, values, design), 1.0, WORKING_BYTES)
+    start = model.start()
+    grid = model.expectation(start, False, None).grid
+    for level_variance in (0.0, np.inf):
+        assert model.trial(dataclasses.replace(start, level_variance=level_variance), grid) is None
 
 
 def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers():
