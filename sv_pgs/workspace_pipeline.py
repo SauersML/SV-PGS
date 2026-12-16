@@ -4016,10 +4016,12 @@ def frequency_dependence(
     for name, member, hidden in rows:
         if name == ALL_STRUCTURAL:
             continue
-        sizes = {FREQUENCY_BINS[number]: (int(count),) for number, count in enumerate(np.bincount(level[member])) if count}
+        sizes = {label: (int(count),) for label, count in zip(FREQUENCY_BINS, np.bincount(level[member], minlength=len(FREQUENCY_BINS))) if count}
         hidden_bins = set(sizes) if hidden else suppressed_levels(sizes)
-        for label in sizes:
-            chosen = member & (level == FREQUENCY_BINS.index(label))
+        for number, label in enumerate(FREQUENCY_BINS):
+            if label not in sizes:
+                continue
+            chosen = member & (level == number)
             if label not in hidden_bins:
                 readable |= chosen
             by_frequency.append(EFFECT_BY_FREQUENCY.row(trait, arm, name, label, *_counted(chosen, label in hidden_bins, moments)))
