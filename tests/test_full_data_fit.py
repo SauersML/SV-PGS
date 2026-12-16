@@ -51,12 +51,12 @@ class _StoreCodes:
             yield start, stop, self.store.read_codes(start, stop)
 
 
-def _store(root: Path, seed: int, tied: bool = False):
+def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
     """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5). With
     ``tied``, every tenth record repeats its predecessor and every tenth one after it is its predecessor's negation
     (dosage 2 - d): exact training ties of both signs, as a hard-genotype store has by the tens of thousands."""
     generator = np.random.default_rng(seed)
-    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in (("chr21", 180), ("chr22", 140))}
+    codes = {name: mosaic_codes(generator, _SAMPLES, count) for name, count in zip(("chr21", "chr22"), counts)}
     if tied:
         for values in codes.values():
             values[1::10] = values[0::10][: values[1::10].shape[0]]

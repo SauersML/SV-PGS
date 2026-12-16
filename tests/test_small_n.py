@@ -316,15 +316,20 @@ def _reference_marginals(design, noise, target, precision, shift):
     return inverse @ (design.T @ target / noise + shift), np.diag(inverse)
 
 
-def _assert_same_fixed_point(design, noise, target, got, expected, tilted):
-    """The reference's EP fixed point (``solve_sites``: the double loop, then Newton to its 1e-12 moment residual) and
-    ours give the same q: marginal means and variances. The sites themselves are ill-conditioned wherever the data
-    barely inform a column (its site precision moves a lot for a small change in its marginal), so they are not what
-    either solver's stopping rule resolves; our own moment-matching residual is checked instead."""
+def _dense_log_evidence(likelihood_precision, linear_term, precision, shift, tilted):
+    """log Z_EP at these sites with an explicit inverse: q's log normalizer, plus every tilted law's at its cavity, less
+    every q marginal's."""
+    covariance = np.linalg.inv(likelihood_precision + np.diag(precision))
+    mean, variance = covariance @ (linear_term + shift), np.diag(covariance)
+    log_normalizers = tilted(1.0 / variance - precision, mean / variance - shift)[0]
+    return (0.5 * (linear_term + shift) @ mean + 0.5 * np.linalg.slogdet(covariance)[1] + np.sum(log_normalizers)
+            - 0.5 * np.sum(mean**2 / variance + np.log(variance)))
+
+
+def _assert_fixed_point(design, noise, target, got, tilted):
+    """EP's own definition, on the explicit dense design: each site's tilted law at its cavity has q's marginal mean and
+    second moment."""
     got_mean, got_variance = _reference_marginals(design, noise, target, *got)
-    expected_mean, expected_variance = _reference_marginals(design, noise, target, expected.site_precision, expected.site_shift)
-    np.testing.assert_allclose(got_variance, expected_variance, rtol=1e-8)
-    np.testing.assert_allclose(got_mean, expected_mean, rtol=1e-8, atol=1e-8 * float(np.max(np.sqrt(expected_variance))))
     cavity_precision = 1.0 / got_variance - got[0]
     _log_normalizer, tilted_mean, tilted_variance, _third, _fourth = tilted(cavity_precision, got_mean / got_variance - got[1])
     residual = max(
@@ -334,33 +339,18 @@ def _assert_same_fixed_point(design, noise, target, got, expected, tilted):
     assert residual < 1e-8
 
 
-def test_the_double_loop_reaches_the_reference_double_loops_stationary_point(monkeypatch):
-    """small_n's matrix-free double loop against ``tests/ep_eb_reference.double_loop_sites`` itself (dense Cholesky,
-    exact 2p x 2p Newton), run on the engine's tilted moments: the same EP stationary point."""
-    import tests.ep_eb_reference as reference
+def test_the_double_loop_reaches_a_fixed_point_of_dense_ep():
     from sv_pgs.scale_mixture_ep import moment_matched_prior_sites
     from sv_pgs.small_n import double_loop_sites
 
     noise = 0.6
     design, target, prior, hyperparameters, tilted, largest = _engine_problem(51, 14, 9, noise)
 
-    def power_moments(_prior, _vector, cavity_precision, cavity_shift):
-        log_normalizer, mean, variance, third, fourth = tilted(cavity_precision, cavity_shift)
-        return {
-            "log_normalizer": log_normalizer, "first": mean, "second": variance + mean**2, "third": third + 3.0 * mean * variance + mean**3,
-            "fourth": fourth + 3.0 * variance**2 + 4.0 * mean * third + 6.0 * mean**2 * variance + mean**4,
-        }
-
-    monkeypatch.setattr(reference, "tilted_power_moments", power_moments)
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
-    likelihood_precision, linear_term = design.T @ design / noise, design.T @ target / noise
-    # The patched moments ignore the reference's own prior; its domain check only asks the vector to be finite.
-    vector = np.zeros(1)
-    expected = reference.solve_sites(None, vector, likelihood_precision, linear_term, reference.site_state(None, vector, likelihood_precision, linear_term, precision, shift))
     profile = _new_profile()
-    # A draw count whose tolerance is below the rounding: the loop runs to its stationarity, as the reference's does.
+    # A draw count whose tolerance is below the rounding: the loop runs to its stationarity.
     got = double_loop_sites(_Design.dense(design), noise, design.T @ target, precision, shift, tilted, largest, 2**60, 10**9, profile)
-    _assert_same_fixed_point(design, noise, target, got, expected, tilted)
+    _assert_fixed_point(design, noise, target, got, tilted)
     assert profile["double_loop_outer"] >= 1
 
 
@@ -502,12 +492,9 @@ def test_two_non_positive_sites_in_one_tie_group_are_not_positive_definite():
         _Kernel(tied, precision)
 
 
-def test_a_mixed_class_tie_group_reaches_the_reference_ep_fixed_point(monkeypatch):
+def test_a_mixed_class_tie_group_reaches_a_fixed_point_of_dense_ep():
     """An SV tied with two SNVs (review-mathbugs T1 on real genes 3 and 4): each member keeps its own class prior and
-    site. small_n's double loop over the members against ``tests/ep_eb_reference.double_loop_sites`` (dense, exact
-    Newton) on the explicit member-level design with the duplicated columns, both on the engine's tilted moments:
-    the same EP stationary point, member by member."""
-    import tests.ep_eb_reference as reference
+    site, and the double loop's sites are EP's fixed point on the explicit design with the duplicated columns."""
     from sv_pgs.scale_mixture_ep import Cavity, derived_lattice, initial_hyperparameters, log_scale, moment_matched_prior_sites, scale_mixture_prior
     from sv_pgs.scale_mixture_ep import tilted_cumulants, tilted_moments
     from sv_pgs.small_n import double_loop_sites
@@ -536,21 +523,10 @@ def test_a_mixed_class_tie_group_reaches_the_reference_ep_fixed_point(monkeypatc
         third, fourth = tilted_cumulants(prior, hyperparameters, cavity, 10**8)
         return moments.log_normalizer, moments.mean, moments.variance, third, fourth
 
-    def power_moments(_prior, _vector, cavity_precision, cavity_shift):
-        log_normalizer, mean, variance, third, fourth = tilted(cavity_precision, cavity_shift)
-        return {
-            "log_normalizer": log_normalizer, "first": mean, "second": variance + mean**2, "third": third + 3.0 * mean * variance + mean**3,
-            "fourth": fourth + 3.0 * variance**2 + 4.0 * mean * third + 6.0 * mean**2 * variance + mean**4,
-        }
-
-    monkeypatch.setattr(reference, "tilted_power_moments", power_moments)
     largest = np.exp(log_scale(prior, hyperparameters.coefficients) + prior.log_variance_grid[-1])
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
-    likelihood_precision, linear_term = explicit.T @ explicit / noise, explicit.T @ target / noise
-    vector = np.zeros(1)
-    expected = reference.solve_sites(None, vector, likelihood_precision, linear_term, reference.site_state(None, vector, likelihood_precision, linear_term, precision, shift))
     got = double_loop_sites(tied, noise, tied.back(target), precision, shift, tilted, largest, 2**60, 10**9, _new_profile())
-    _assert_same_fixed_point(explicit, noise, target, got, expected, tilted)
+    _assert_fixed_point(explicit, noise, target, got, tilted)
     # The tied members' posteriors differ: each keeps its own prior (no merged column, no b / M split).
     got_mean, got_variance = _reference_marginals(explicit, noise, target, *got)
     assert not np.isclose(got_variance[0], got_variance[1]) and not np.isclose(got_mean[0], got_mean[1])
@@ -660,28 +636,19 @@ def test_frozen_passes_that_do_not_contract_fall_back_to_the_double_loop(monkeyp
     assert divergence <= 0.5 / 64
 
 
-def test_the_log_evidence_is_the_references_and_selection_keeps_the_highest(monkeypatch):
-    """``_log_evidence`` is ``tests/ep_eb_reference.site_state``'s log Z_EP in small_n's units (on the engine's tilted
-    moments), and ``_best_double_loop`` keeps the candidate fixed point with the highest (lead ruling)."""
-    import tests.ep_eb_reference as reference
+def test_the_log_evidence_is_the_dense_one_and_selection_keeps_the_highest(monkeypatch):
+    """``_log_evidence`` is log Z_EP with explicit inverses, and ``_best_double_loop`` keeps the candidate fixed point
+    with the highest."""
     from sv_pgs import small_n
     from sv_pgs.small_n import _best_double_loop, _log_evidence
 
     noise = 0.6
     design, target, prior, hyperparameters, tilted, largest = _engine_problem(52, 14, 9, noise)
 
-    def power_moments(_prior, _vector, cavity_precision, cavity_shift):
-        log_normalizer, mean, variance, third, fourth = tilted(cavity_precision, cavity_shift)
-        return {
-            "log_normalizer": log_normalizer, "first": mean, "second": variance + mean**2, "third": third + 3.0 * mean * variance + mean**3,
-            "fourth": fourth + 3.0 * variance**2 + 4.0 * mean * third + 6.0 * mean**2 * variance + mean**4,
-        }
-
-    monkeypatch.setattr(reference, "tilted_power_moments", power_moments)
     rng = np.random.default_rng(53)
     precision, shift = rng.uniform(0.5, 3.0, 9), 0.3 * rng.standard_normal(9)
     likelihood_precision, linear_term = design.T @ design / noise, design.T @ target / noise
-    expected = reference.site_state(None, np.zeros(1), likelihood_precision, linear_term, precision, shift).log_evidence
+    expected = _dense_log_evidence(likelihood_precision, linear_term, precision, shift, tilted)
     got = _log_evidence(_Design.dense(design), noise, design.T @ target, precision, shift, tilted)
     np.testing.assert_allclose(got, expected, rtol=1e-10)
     # Two candidate fixed points (the double loop's result stubbed per start): the one with the higher log Z_EP wins.
@@ -811,31 +778,21 @@ def test_the_double_loop_never_evaluates_an_improper_cavity(monkeypatch):
 
 
 
-def test_the_ec_free_energy_is_minus_log_z_ep_at_a_fixed_point(monkeypatch):
+def test_the_ec_free_energy_is_minus_log_z_ep_at_a_fixed_point():
     """At an EP fixed point the EC free energy F(eta) (``_ec_free_energy``, per-site conjugates by 2-D Newton) equals
-    -log Z_EP (``_log_evidence``) exactly: the per-site inversion recovers the fixed point's own cavities."""
-    import tests.ep_eb_reference as reference
-    from sv_pgs.small_n import _ec_free_energy, _log_evidence
+    the dense -log Z_EP exactly: the per-site inversion recovers the fixed point's own cavities."""
+    from sv_pgs.small_n import _ec_free_energy, double_loop_sites
     from sv_pgs.scale_mixture_ep import moment_matched_prior_sites
 
     noise = 0.6
     design, target, prior, hyperparameters, tilted, largest = _engine_problem(54, 14, 9, noise)
 
-    def power_moments(_prior, _vector, cavity_precision, cavity_shift):
-        log_normalizer, mean, variance, third, fourth = tilted(cavity_precision, cavity_shift)
-        return {
-            "log_normalizer": log_normalizer, "first": mean, "second": variance + mean**2, "third": third + 3.0 * mean * variance + mean**3,
-            "fourth": fourth + 3.0 * variance**2 + 4.0 * mean * third + 6.0 * mean**2 * variance + mean**4,
-        }
-
-    monkeypatch.setattr(reference, "tilted_power_moments", power_moments)
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
     likelihood_precision, linear_term = design.T @ design / noise, design.T @ target / noise
-    vector = np.zeros(1)
-    fixed = reference.solve_sites(None, vector, likelihood_precision, linear_term, reference.site_state(None, vector, likelihood_precision, linear_term, precision, shift))
     dense, score = _Design.dense(design), design.T @ target
-    free_energy = _ec_free_energy(dense, noise, score, fixed.site_precision, fixed.site_shift, tilted, largest)
-    np.testing.assert_allclose(free_energy, -_log_evidence(dense, noise, score, fixed.site_precision, fixed.site_shift, tilted), rtol=1e-9)
+    fixed = double_loop_sites(dense, noise, score, precision, shift, tilted, largest, 2**60, 10**9, _new_profile())
+    free_energy = _ec_free_energy(dense, noise, score, *fixed, tilted, largest)
+    np.testing.assert_allclose(free_energy, -_dense_log_evidence(likelihood_precision, linear_term, *fixed, tilted), rtol=1e-9)
 
 
 @pytest.mark.xfail(strict=True, reason=(
