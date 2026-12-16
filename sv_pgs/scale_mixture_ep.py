@@ -169,11 +169,6 @@ EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the long
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
 and its test raises the budget."""
-EB_STALL_HOURS = 6.0
-"""The wall-clock hours a model's empirical Bayes may go with no certified rise of V before it ends where it is,
-uncertified: ``EB_STALL_TRIALS`` trials at the whole-genome arms' 45 minutes a trial [real], which bounds the walk
-where trials are slower still."""
-_SECONDS_PER_HOUR = 3600.0
 
 
 @dataclass(frozen=True)
@@ -5209,16 +5204,15 @@ def fit_hyperparameters(
     # Whether the oracle's last solve for the model was elsewhere than the point it returns.
     displaced = [False] * count
     histories: list[list[float]] = [[] for _model in range(count)]
-    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state), and
-    # when that was: the no-progress budget (``EB_STALL_TRIALS``, ``EB_STALL_HOURS``).
+    # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
+    # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
-    rose = [time.monotonic()] * count
     # The certified state a polish left where x's decrement was within half its error. A walk that finds no basin
     # again ends there, as a stalled release ends at its anchor, rather than returning the uncertified departure.
     departures: list[tuple | None] = [None] * count
 
     def progressed(model: int) -> None:
-        stalled[model], rose[model] = 0, time.monotonic()
+        stalled[model] = 0
         departures[model] = None
 
     def segment_reach(model: int, segment: F64Array, fraction: float, gain: float) -> float:
@@ -5546,7 +5540,7 @@ def fit_hyperparameters(
         )
         pending[model] = None
 
-    def stall(model: int, hours: float) -> None:
+    def stall(model: int) -> None:
         """The model's empirical Bayes ends at its last certified state (where a release is in flight, the one it
         left), uncertified, with its remaining gain unmeasured: its no-progress budget is spent."""
         departure = departures[model]
@@ -5566,8 +5560,7 @@ def fit_hyperparameters(
                 stationarity_errors=np.zeros(0), stationarity_gain=np.inf,
             )
         reason = (
-            f"no certified rise of V in {stalled[model]} trials over {hours:.3g} h, its no-progress budget "
-            f"({EB_STALL_TRIALS} trials or {EB_STALL_HOURS:g} h, ``scale_mixture_ep.EB_STALL_TRIALS``)"
+            f"no certified rise of V in {stalled[model]} trials, its no-progress budget (``scale_mixture_ep.EB_STALL_TRIALS``)"
         )
         log(
             f"eb outer: model {model} returns uncertified ({reason}) after {iterations[model]} accepted steps, {halvings[model]} halvings, "
@@ -5589,9 +5582,8 @@ def fit_hyperparameters(
 
     while True:
         for model in range(count):
-            hours = (time.monotonic() - rose[model]) / _SECONDS_PER_HOUR
-            if fits[model] is None and (stalled[model] >= EB_STALL_TRIALS or hours >= EB_STALL_HOURS):
-                stall(model, hours)
+            if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
+                stall(model)
         for model in range(count):
             if fits[model] is None and pending[model] is None:
                 pending[model] = plan(model)
