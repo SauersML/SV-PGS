@@ -106,7 +106,7 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
     request.work_dir.mkdir()
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
-        patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
+        patch.setattr(stage2_wiring, "fit_full_data", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
         with pytest.raises(InterruptedError):
             fit(request)
     restart = RestartStore(directory / "restart")
