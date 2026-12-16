@@ -1267,6 +1267,12 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     assert fingerprint == phenotype_fingerprint(height)
     assert fingerprint != phenotype_fingerprint(dataclasses.replace(height, minimum_age_years=21.0))
     assert fingerprint != phenotype_fingerprint(resolve_disease_definition("gout"))
+    # A disease's lab criterion reads a trait's definition: kidney disease is not current once the eGFR's changes.
+    kidney = phenotype_fingerprint(resolve_disease_definition("chronic_kidney_disease"))
+    egfr = resolve_measurement_definition("egfr")
+    changed = [dataclasses.replace(egfr, loinc_codes=egfr.loinc_codes[:1]) if trait is egfr else trait for trait in MEASUREMENT_DEFINITIONS]
+    monkeypatch.setattr("sv_pgs.all_of_us.MEASUREMENT_DEFINITIONS", tuple(changed))
+    assert kidney != phenotype_fingerprint(resolve_disease_definition("chronic_kidney_disease"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
 

@@ -2474,15 +2474,17 @@ def prepare_all_of_us_measurement_census(
 
 
 def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:
-    """SHA-256 over the phenotype's query, its parameters and its definition;
-    a prepared sample table is current exactly when its metadata carries it."""
+    """SHA-256 over the phenotype's queries, their parameters and its definition, a disease's lab criteria and their
+    measurements included; a prepared sample table is current exactly when its metadata carries it."""
+    definitions: list[DiseaseDefinition | MeasurementDefinition] = [definition]
     if isinstance(definition, MeasurementDefinition):
-        sql = build_all_of_us_measurement_sql()
-        parameters = build_all_of_us_measurement_query_parameters(definition)
+        queries = [(build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition))]
     else:
-        sql = build_all_of_us_disease_sql(definition)
-        parameters = build_all_of_us_disease_query_parameters(definition)
-    payload = json.dumps({"sql": sql, "parameters": parameters, "definition": repr(definition)}, sort_keys=True)
+        queries = [(build_all_of_us_disease_sql(definition), build_all_of_us_disease_query_parameters(definition))]
+        for criterion in definition.lab_criteria:
+            definitions.append(resolve_lab_criterion_measurement(criterion))
+            queries.append((build_all_of_us_measurement_sql(), build_all_of_us_lab_criterion_query_parameters(criterion)))
+    payload = json.dumps({"queries": queries, "definitions": repr(definitions)}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
