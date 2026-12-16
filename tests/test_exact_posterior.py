@@ -8,16 +8,16 @@ import numpy as np
 from scipy.special import expit, log_expit, logsumexp
 
 from benchmarks.gibbs import highest_evidence, log_evidence, sample
-from sv_pgs.binary_likelihood import BernoulliSites, GaussianPriorStep, bernoulli_ascent
-from sv_pgs.config import ModelConfig
+from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_dosage_store import _write_store
-from tests.test_full_data_fit import _budget
+from tests.budgets import cpu_budget
+from tests.test_binary_likelihood import _dense_step
+from tests.stores import write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -67,10 +67,10 @@ def _problem(root, linked: bool):
     if linked:
         dosage = 2 * np.where(rng.random((320, 4)) < 0.1, 1 - signs[:, :1], signs[:, :1])
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
-    _write_store(root / "store", [{"chr22": 1000 * dosage.T}])
+    write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], ModelConfig(), _budget(), 64, root / "ld",
+        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], cpu_budget(), 64, root / "ld",
     )
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
@@ -89,7 +89,7 @@ def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, _budget(), 1 << 26)),
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, cpu_budget(), 1 << 26)),
         training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
     oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
@@ -148,21 +148,20 @@ def test_the_gibbs_evidence_keeps_a_large_effect_that_a_wide_density_expects_rar
     assert abs(value - exact) < 0.2 + 4.0 * error
 
 
-def test_the_binary_bound_is_below_the_exact_evidence_and_the_exact_mean_risk_is_the_prevalence():
+def test_the_binary_objective_is_the_exact_evidence_and_the_exact_mean_risk_is_the_prevalence():
     rng = np.random.default_rng(3)
     genotype = rng.binomial(2, 0.3, 400).astype(float)
     genotype = (genotype - genotype.mean()) / genotype.std()
     labels = (rng.random(400) < expit(-1.5 + 0.5 * genotype)).astype(float)
-    covariates = np.ones((400, 1))
-    ascent = bernoulli_ascent(GaussianPriorStep(genotype[:, None], covariates, np.ones(1)), BernoulliSites.start(labels), 1e-9)
-    variance = float(ascent.state.detail["scale"])
+    variance = 0.25
+    _sites, _state, ascent = bernoulli_ascent(_dense_step(genotype[:, None], variance, []), BernoulliSites.start(labels), 1e-9)
     slopes, intercepts = np.linspace(-1.5, 2.5, 401), np.linspace(-4.0, 1.0, 501)
     predictor = intercepts[:, None, None] + slopes[None, :, None] * genotype
     log_joint = np.where(labels > 0.5, log_expit(predictor), log_expit(-predictor)).sum(2) - 0.5 * slopes**2 / variance - 0.5 * np.log(2.0 * np.pi * variance)
     exact = logsumexp(log_joint) + np.log((slopes[1] - slopes[0]) * (intercepts[1] - intercepts[0]))
-    assert exact - 1.0 < ascent.bound < exact
+    assert exact - 0.01 < ascent.bound < exact
     # The intercept is flat, so the exact posterior's mean risk over the training rows is their prevalence: the
-    # condition the predictive's intercept shift imposes on the bound's posterior.
+    # condition the predictive's intercept shift imposes on the fitted posterior.
     posterior = np.exp(log_joint - logsumexp(log_joint))
     np.testing.assert_allclose(np.einsum("as,as->", posterior, expit(predictor).mean(2)), labels.mean(), rtol=1e-6)
 
