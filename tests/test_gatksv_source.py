@@ -155,3 +155,23 @@ def test_a_copy_number_keeps_the_quality_of_the_field_it_came_from(tmp_path: Pat
     # R3's CN has no CNQ: its copy number keeps no quality rather than RD_CN's.
     np.testing.assert_array_equal(block.quality[0], [30, 17, MISSING_QUALITY, MISSING_QUALITY])
     assert np.all(block.quality[1] == MISSING_QUALITY)
+
+
+def test_odd_records_are_read_as_written_or_dropped_and_counted(tmp_path: Path) -> None:
+    """In a record of unequal ploidy every call whose alleles are all known is kept. A symbolic record that states
+    neither SVLEN nor END is dropped, but for an insertion, whose length is unknown, not that of its ALT's text."""
+    rows = (
+        "chr1\t100\thaploid\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;SVLEN=-500;END=600\tGT\t1\t0|1\t1|.\t.\n"
+        "chr1\t200\ttriploid\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL;SVLEN=.;END=700\tGT\t0/1/1\t0/0\t1/1\t./.\n"
+        "chr1\t300\tno_length\tN\t<DEL>\t.\tPASS\tSVTYPE=DEL\tGT\t0/1\t0/0\t0/0\t1/1\n"
+        "chr1\t400\tno_alt\tN\t.\t.\tPASS\tSVTYPE=DEL;SVLEN=5;END=405\tGT\t0/0\t0/0\t0/0\t0/0\n"
+        "chr1\t500\tuntyped\tN\t<DUP>\t.\tPASS\tEND=549\tGT\t0/1\t0/0\t0/0\t1/1\n"
+        "chr1\t600\tinserted\tN\t<INS>\t.\tPASS\tSVTYPE=INS\tGT\t0/1\t0/0\t0/0\t0/0\n"
+    )
+    source, (block,) = _read_all(tmp_path, _HEADER_START + _SAMPLES + rows, block_records=8)
+    assert block.variant_ids == ("haploid", "triploid", "untyped", "inserted")
+    np.testing.assert_array_equal(block.values, [[1, 1, 0, 0], [2, 0, 2, 0], [1, 0, 0, 2], [1, 0, 0, 0]])
+    np.testing.assert_array_equal(block.no_call, [[False, False, True, True], [False, False, False, True], [False] * 4, [False] * 4])
+    np.testing.assert_array_equal(block.lengths, [500.0, 500.0, 49.0, np.nan])
+    assert block.variant_classes == (VariantClass.DELETION, VariantClass.DELETION, VariantClass.DUPLICATION, VariantClass.INSERTION)
+    assert source.skipped_records == {"symbolic without SVLEN or END": 1, "multi-allelic DEL": 1}

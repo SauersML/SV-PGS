@@ -292,7 +292,6 @@ def run_fixture(directory: Path) -> str:
     from tests.oracles import fit_at_exponent
     from tests.test_workspace_pipeline import (
         BUDGET,
-        DIRECT_SV_NULL,
         _FakeBigQuery,
         _omop_rows,
         _persons,
@@ -303,7 +302,7 @@ def run_fixture(directory: Path) -> str:
     synthetic = _write_inputs(Path(directory) / "inputs")
     client = _FakeBigQuery(*_omop_rows(_persons()))
     raw = dict(
-        synthetic.raw, cross_fit=False, direct_sv={**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern},
+        synthetic.raw, cross_fit=False, direct_sv={"gatksv_calls": synthetic.gatksv_pattern},
         panel={"primary_fold": 0, "weights": {name: 1.0 for name in synthetic.raw["diseases"] + synthetic.raw["traits"]}},
     )
     config = WorkspaceConfig.from_mapping(raw)

@@ -1,8 +1,6 @@
-"""Variant class and length of a VCF/BIM record, shared by every genotype source.
+"""Variant class and length of a VCF or BIM record, from its alleles and its SVTYPE, SVLEN and END.
 
-A record is typed once, from its alleles and its SVTYPE/SVLEN/END fields, so the
-same event gets the same prior class whichever source (imputed BCF, GATK-SV VCF,
-PLINK) it comes from.
+Every genotype source types its records here, so that the same event has the same prior class in each of them.
 """
 
 from __future__ import annotations
@@ -11,12 +9,9 @@ from typing import Any
 
 from sv_pgs.config import VariantClass
 
-# The community definition of a structural variant, at least 50 bp, which the imputation
-# strata also use (lrma-strata scripts/finalqc/strata_build.py var_class / classify). It
-# labels results (what counts as an SV) and matches external SV records the way their
-# producers type them; it never bounds a prior class, since length enters the prior as a
-# continuous smooth from 1 bp up.
 COMMUNITY_SV_MINIMUM_LENGTH = 50
+"""The community's definition of a structural variant. It labels results and matches records of other SV call sets; it never
+bounds a prior class, since length enters the prior as a continuous smooth from 1 bp up."""
 _SEQUENCE_BASES = frozenset("ACGTNacgtn")
 
 
@@ -40,15 +35,8 @@ def normalize_variant_token(value: Any) -> str | None:
 
 
 def structural_variant_class_from_token(token: str) -> VariantClass:
-    """Class of an SV from its SVTYPE or symbolic-ALT token.
-
-    CNV is copy-number variation, not a duplication; INV has its own class; a
-    mobile-element insertion (an ME token) is its own class, apart from other
-    insertions. A breakend (BND) takes the inversion/breakend/complex class
-    (``INVERSION_BND_COMPLEX``); the GATK-SV store source drops breakends before
-    typing. Length never splits a class: it enters the prior as a continuous
-    annotation.
-    """
+    """Class of an SV from its SVTYPE or symbolic-ALT token. A CNV is copy-number variation, not a duplication, and a
+    mobile-element insertion (an ME token) is a class apart from other insertions."""
     if "DEL" in token:
         return VariantClass.DELETION
     if "CNV" in token:
@@ -81,13 +69,9 @@ def trimmed_allele_cores(ref: str, alt: str) -> tuple[int, int, int]:
 
 
 def _core_kind_and_length(ref: str, alt: str, minimum_change: int) -> tuple[str, float]:
-    """The strata's near-pure rule on the trimmed allele cores.
-
-    A deletion when REF loses at least ``minimum_change`` bases and the ALT core
-    is at most max(10, 10% of the REF core), an insertion in the mirror case,
-    otherwise complex. Length is the inserted/deleted core length, or the longer
-    core for complex and equal-length alleles.
-    """
+    """On the trimmed allele cores: a deletion where REF loses at least ``minimum_change`` bases and the ALT core is at most
+    max(10, 10% of the REF core), an insertion in the mirror case, else complex. The length is that of the core lost or
+    gained, or the longer core of a complex pair."""
     _, ref_core, alt_core = trimmed_allele_cores(ref, alt)
     deletion = ref_core - alt_core >= minimum_change and alt_core <= max(10.0, 0.1 * ref_core)
     insertion = alt_core - ref_core >= minimum_change and ref_core <= max(10.0, 0.1 * alt_core)
@@ -101,24 +85,16 @@ def _core_kind_and_length(ref: str, alt: str, minimum_change: int) -> tuple[str,
 
 
 def sequence_resolved_kind_and_length(ref: str, alt: str) -> tuple[str, float]:
-    """``DEL``, ``INS`` or ``CPX`` for a sequence-resolved SV the way its producers type it.
-
-    The near-pure core rule with a change of at least COMMUNITY_SV_MINIMUM_LENGTH
-    bases, for matching SV records against external releases and GATK-SV calls.
-    """
+    """``DEL``, ``INS`` or ``CPX`` for a sequence-resolved SV as its producers type it, with a change of at least
+    COMMUNITY_SV_MINIMUM_LENGTH bases: for matching records against other releases and GATK-SV calls."""
     return _core_kind_and_length(ref, alt, COMMUNITY_SV_MINIMUM_LENGTH)
 
 
 def sequence_resolved_class_and_length(ref: str, alt: str) -> tuple[VariantClass, float]:
-    """Prior class and length of a sequence-resolved allele pair.
-
-    Single bases are an SNV. Any other pair is a deletion, an insertion or a
-    complex event by the near-pure core rule at any size: a 1 bp indel and a
-    1 kb SV of the same kind share a class, and length is the continuous
-    annotation. (Telling a DUP or an INV apart needs the reference sequence;
-    supply it as variant_class in the variant metadata.)
-    """
-    if len(ref) == 1 and len(alt) == 1:
+    """Prior class and length of a sequence-resolved allele pair: an SNV where one base changes, whatever unchanged bases a
+    split multi-allelic record keeps around it, else a deletion, an insertion or a complex event at any size. A 1 bp indel and
+    a 1 kb SV of one kind share a class. Telling a DUP or an INV apart would need the reference sequence."""
+    if trimmed_allele_cores(ref, alt)[1:] == (1, 1):
         return VariantClass.SNV, 1.0
     kind, length = _core_kind_and_length(ref, alt, 1)
     if kind == "CPX":
@@ -137,24 +113,20 @@ def variant_class_and_length(
 ) -> tuple[VariantClass, float]:
     """Variant class and length of one bi-allelic record.
 
-    A sequence-resolved allele pair (ACGTN REF and ALT) without SVTYPE is
-    typed from its alleles by sequence_resolved_class_and_length. Records
-    with SVTYPE, and symbolic/breakend ALTs, are typed from the SVTYPE (else
-    the symbolic ALT) token, refined by a mobile-element marker in the symbolic
-    ALT; the token scan never runs on raw sequence.
-    Length is |SVLEN| when present; symbolic alleles otherwise fall back to
-    END - POS + 1, then the longest allele.
-    """
+    The class comes from the SVTYPE, else the symbolic ALT, else the alleles; a single changed base is an SNV whatever the
+    SVTYPE says. The length is |SVLEN|, else the alleles' own. A symbolic or breakend record's is the first of |SVLEN| and
+    END - POS above one base, NaN where neither is: GATK-SV writes SVLEN -1 and END = POS for an insertion of unknown length."""
     sequence_resolved = not alt_is_symbolic_or_breakend(alt) and is_sequence_allele(ref) and is_sequence_allele(alt)
     if sequence_resolved:
         sequence_class, sequence_length = sequence_resolved_class_and_length(ref, alt)
         length = float(abs(svlen)) if svlen is not None else sequence_length
         if svtype is None or sequence_class == VariantClass.SNV:
             return sequence_class, length
+    elif alt_is_symbolic_or_breakend(alt):
+        stated = (abs(svlen or 0.0), (info_end or pos) - pos)
+        length = next((float(size) for size in stated if size > 1), float("nan"))
     elif svlen is not None:
         length = float(abs(svlen))
-    elif info_end is not None and info_end >= pos:
-        length = float(info_end - pos + 1)
     else:
         length = float(max(len(ref), len(alt)))
     if svtype is not None:

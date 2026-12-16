@@ -623,8 +623,8 @@ def _fit_group(
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
     targets, the devices and Stage 0's version; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
-    caller that did not digest the store) keys this call's products to it alone.
+    their own inputs and versions) and each block's codes (``CodeCache``). A ``store_key`` of None (a caller that did not
+    digest the store) keys this call's products to it alone.
 
     A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
     fit it would have been: continued from its best state alone, without the outer loop's own (its refused releases, step
