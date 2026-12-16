@@ -230,9 +230,33 @@ def refused_steps(oracle_call, count):
     return call, told, gradient
 
 
-def refused_path(oracle_call, fractions):
-    """The oracle's call and ``_outer_state``, watched for the first refused joint trial: the way to it is solved at ``fractions`` of the step, each point
-    from the state the step left (afresh) and then from the point before it (onward), with the gain promised at the first state's cavities."""
+def promises():
+    """``hyper_step`` watched: each plan's promised evidence by its parts, against the parts at the state it leaves."""
+    corrected, planned, found = ep._corrected, ep.hyper_step, []
+
+    def watched(prior, log_smoothing, evidence, *rest):
+        answer = corrected(prior, log_smoothing, evidence, *rest)
+        if answer is not None:
+            found.append(SimpleNamespace(value=answer.value, penalized_value=answer.penalized_value, laplace_value=answer.laplace_value))
+            del found[:-400]
+        return answer
+
+    def told(prior, hyperparameters, *rest, **named):
+        before = found[-1] if found else None
+        step = planned(prior, hyperparameters, *rest, **named)
+        end = next((entry for entry in reversed(found) if step is not None and entry.value == step.evidence), None)
+        for name, entry in (("state", before), ("plan", end)):
+            if entry is not None:
+                say("promise", at=name, value=entry.value, penalized=entry.penalized_value, determinants=entry.laplace_value - entry.penalized_value, lines=entry.value - entry.laplace_value)
+        return step
+
+    return watched, told
+
+
+def refused_path(oracle_call, fractions, genetic_variance):
+    """The oracle's call and ``_outer_state``, watched for the first refused joint trial. The way to it is solved at ``fractions`` of the step, each point
+    from the state the step left (afresh) and then from the point before it (onward), with the gain promised at the first state's cavities. Then densities
+    of the simulation's effect size: the state's own with a share of the variants moved to a bump that gives all of them ``genetic_variance``."""
     solved, stated, left = [], ep._outer_state, []
 
     def call(oracle, hyperparameters):
@@ -251,8 +275,10 @@ def refused_path(oracle_call, fractions):
         if not left or np.any(np.isfinite(hyperparameters.log_smoothing)):
             return state
         origin, first, base = left[0]
+        solved_trial = point
         move = hyperparameters.coefficients - origin.coefficients
-        say("path", length=np.linalg.norm(move), start=float(first.effective_effects))
+        say("path", length=np.linalg.norm(move), start=float(first.effective_effects), trial=elbo - base,
+            slope=ep._data_objective(prior, origin.coefficients, first.cavity, bytes_).gradient @ prior.coefficient_map @ move)
         oracle.pass_allowance = None
         promise = ep._data_objective(prior, origin.coefficients, first.cavity, bytes_).value
         for order in ("afresh", "onward"):
@@ -270,6 +296,27 @@ def refused_path(oracle_call, fractions):
                     promised=ep._data_objective(prior, x, first.cavity, bytes_).value - promise, effective=float(there.effective_effects),
                     slope=ep._data_objective(prior, x, there.cavity, bytes_).gradient @ prior.coefficient_map @ move,
                     sweeps=int(oracle.model_passes[0]) - passes, seconds=time.time() - began, **{name: value[0] for name, value in widths(prior, x).items()})
+        nodes = prior.log_variance_grid
+        basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
+        own = ep.class_log_density(prior, origin.coefficients)[0]
+        mean_variance = genetic_variance / float(np.sum(np.exp(prior.log_variance_offset)))
+        say("simulated", mean_variance=mean_variance, own_mean=float(np.exp(own) @ np.exp(nodes)), nodes=[nodes[0], nodes[-1], nodes[1] - nodes[0]])
+        for share, size in ((0.01, 1.0), (0.001, 1.0), (0.1, 1.0), (1.0, 1.0), (0.01, 0.3), (0.01, 3.0)):
+            bump = -0.5 * np.square((nodes - np.log(size * mean_variance / share)) / (1.5 * (nodes[1] - nodes[0])))
+            bump -= np.log(np.sum(np.exp(bump)))
+            density = bump if share == 1.0 else np.logaddexp(np.log1p(-share) + own, np.log(share) + bump)
+            x = np.zeros_like(origin.coefficients)
+            x[: prior.pooled_size] = np.linalg.lstsq(basis, density - density.mean(), rcond=None)[0]
+            for begun, point in (("empty", first), ("trial", solved_trial)):
+                point.restore()
+                passes, began = int(oracle.model_passes[0]), time.time()
+                (there,) = oracle_call(oracle, [ep.MixtureHyperparameters(coefficients=x, log_smoothing=origin.log_smoothing)])
+                if there is None:
+                    say("simulated", share=share, size=size, begun=begun, solved=0)
+                    continue
+                say("simulated", share=share, size=size, begun=begun, evidence=float(oracle.elbo[0]) - base, effective=float(there.effective_effects),
+                    promised=ep._data_objective(prior, x, first.cavity, bytes_).value - promise, sweeps=int(oracle.model_passes[0]) - passes, seconds=time.time() - began,
+                    **{name: value[0] for name, value in widths(prior, x).items()})
         print("PROBE finished", flush=True)
         os._exit(0)
 
@@ -357,8 +404,12 @@ def main() -> None:
     if given.steps:
         full_data_fit._FullDataMeanField.__call__, ep._predicted_gain, ep._penalized_gradient = refused_steps(call, given.steps)
     elif given.path:
-        full_data_fit._FullDataMeanField.__call__, ep._outer_state = refused_path(call, 2.0 ** np.arange(-11.0, -3.0))
+        cohort = given.folder / "cohort"
+        genetic = np.load(cohort / "traits.npz")["genetic"][np.flatnonzero(np.load(cohort / "people.npz")["training"])[: given.people]]
+        full_data_fit._FullDataMeanField.__call__, ep._outer_state = refused_path(call, 2.0 ** np.arange(-11.0, -3.0), float(np.var(genetic)))
+        ep._corrected, ep.hyper_step = promises()
     elif given.refusals:
+        ep._corrected, ep.hyper_step = promises()
         ep._outer_state, ep._predicted_gain = judged, told
     else:
         stage2_wiring.GramBand = Band
