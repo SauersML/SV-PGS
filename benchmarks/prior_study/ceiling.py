@@ -35,6 +35,9 @@ from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
 LINKED = 0.2
 """The correlation from which one record can take another's effect over in one move."""
 CAUSAL = 0.01
+TAG = 0.1
+"""The squared correlation from which a record counts as one that could be taken for the SV."""
+DRAWS = 4_000
 MOST_AT_ONCE = 20_000
 """Above so many records the matrices are kept in single precision, and an SV's neighbours are those within ``WINDOW`` base pairs."""
 WINDOW = 250_000
@@ -144,6 +147,23 @@ def left_by_ridge(gram: np.ndarray, targets: np.ndarray, others: np.ndarray, pen
     weights = linalg.cho_solve(linalg.cho_factor(core, lower=True, overwrite_a=True, check_finite=False), cross, check_finite=False)
     explained = np.einsum("ok,ok->k", cross, weights)
     return 1.0 - explained / square, 1.0 - (explained + np.einsum("o,ok,ok->k", penalty, weights, weights)) / square
+
+
+def one_causal(correlation: np.ndarray, signal: np.ndarray, causal: np.ndarray, strength: float, draws: int, seed: int) -> tuple[float, float, float]:
+    """What the data tell about the first record's effect if no other of these records has one, by drawing their scores:
+    the share of it that the posterior mean recovers, the probability that this record has an effect, and its part of the
+    probability that any of them has. ``correlation``: the records' LD. ``strength``: the first record's real effect in
+    standard errors. ``signal``: people x the variance a causal effect explains / noise, for each record. The posterior
+    allows one effect at most."""
+    values, vectors = np.linalg.eigh(correlation)
+    noise = np.random.default_rng(seed).standard_normal((draws, signal.size)) @ (vectors * np.sqrt(np.maximum(values, 0.0))).T
+    scores, shrink = strength * correlation[0] + noise, signal / (1.0 + signal)
+    odds = np.log(causal / (1.0 - causal)) - 0.5 * np.log1p(signal) + 0.5 * shrink * scores**2
+    peak = np.maximum(odds.max(axis=1), 0.0)
+    weights = np.exp(odds - peak[:, None])
+    named, any_of_them = weights[:, 0], weights.sum(axis=1)
+    probability = named / (any_of_them + np.exp(-peak))
+    return float(np.mean(probability * shrink[0] * scores[:, 0]) / strength), float(probability.mean()), float(np.mean(named / any_of_them))
 
 
 def drawn(seed: int, ratio: float, structural: np.ndarray, variance: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
@@ -277,7 +297,18 @@ def main() -> None:
             carriers = np.flatnonzero(effects[rows])
             around = others[effects[others] != 0]
             known = left_by_ridge(gram, rows[carriers], around, noise / variance[around]) if arm == "with" and carriers.size else (np.zeros(carriers.size),) * 2
-            row["svs"] = [{"sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
+            single = []
+            for at, k in enumerate(carriers if arm == "with" else []):
+                r = gram[rows[k]] / scale[rows[k]] / scale
+                tags = np.flatnonzero((r**2 >= TAG) & (causal > 0) & (variance > 0) & (np.arange(r.size) != rows[k]))
+                cluster = np.append(rows[k], tags)
+                signal, strength = variance[cluster] * scale[cluster] ** 2 / noise, abs(effects[rows[k]]) * scale[rows[k]] / np.sqrt(noise)
+                left = averaged[name, heritability][0][k]
+                single.append({"signal": float(strength**2), "tags": int(np.sum(r[tags] ** 2 > 0.9)), "others_causal": int(np.count_nonzero(effects[tags])),
+                               "one": one_causal(gram[np.ix_(cluster, cluster)] / scale[cluster, None] / scale[None, cluster], signal, causal[cluster], strength, DRAWS, index),
+                               "one_untagged": one_causal(np.eye(1), signal[:1], causal[cluster[:1]], strength, DRAWS, index)[0],
+                               "one_by_q1": one_causal(np.eye(1), signal[:1] * left, causal[cluster[:1]], strength * np.sqrt(left), DRAWS, index)[0]})
+            row["svs"] = [{**(single[at] if single else {}), "sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
                            "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row

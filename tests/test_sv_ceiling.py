@@ -3,8 +3,9 @@ import itertools
 
 import numpy as np
 
-from benchmarks.prior_study.ceiling import left_by_ridge, linked, posterior_mean
+from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
 from benchmarks.prior_study.tagging import products
+from benchmarks.sv_value import learned
 
 
 def test_the_posterior_of_linked_records_is_the_enumerated_one():
@@ -39,6 +40,17 @@ def test_the_ridge_remainder_is_what_the_data_say_about_one_effect():
     np.testing.assert_allclose(1.0 / posterior[0, 0], 1.0 / variance[0] + gram[0, 0] * q1[0] / noise)
     shrink = np.linalg.inv(np.eye(50) + values[:, 1:] * variance[1:] @ values[:, 1:].T / noise)
     np.testing.assert_allclose(q2[0], np.sum((shrink @ values[:, 0]) ** 2) / gram[0, 0])
+
+
+def test_one_causal_record_among_copies_and_alone():
+    copies = one_causal(np.ones((4, 4)), np.full(4, 20.0), np.full(4, 0.01), 5.0, 2_000, 1)
+    np.testing.assert_allclose(copies[2], 0.25)
+    # alone, averaged over the effects' own distribution: the formula's learned share
+    nodes, weights = np.polynomial.hermite_e.hermegauss(40)
+    for signal in (3.0, 30.0):
+        strengths = nodes * np.sqrt(signal)
+        shares = [one_causal(np.eye(1), np.array([signal]), np.array([0.01]), strength, 40_000, at)[0] for at, strength in enumerate(strengths)]
+        np.testing.assert_allclose(weights * strengths**2 @ shares / (weights.sum() * signal), learned(signal, 0.01)[0], atol=0.01)
 
 
 def test_the_products_are_those_of_the_residuals():
