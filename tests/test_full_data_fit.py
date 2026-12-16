@@ -6,6 +6,7 @@ and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
 
+import weakref
 from dataclasses import replace
 from pathlib import Path
 
@@ -199,8 +200,8 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.all(scores.variances[held_out, 0] > 0.0)
 
 def _mean_field_fit(tmp_path: Path):
-    """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it by the
-    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own."""
+    """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it, by the
+    mean-field route unless told otherwise, with ``fit_full_data``'s keywords, each fit on a dual solver of its own."""
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
@@ -226,7 +227,8 @@ def _mean_field_fit(tmp_path: Path):
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
         return fit_full_data(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", **continuation,
+            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+            **({"inference": "mean_field"} | continuation),
         )
 
     return fit
@@ -1333,7 +1335,6 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
 def test_mean_field_posterior_does_not_hold_an_unused_refreshs_device_cross_products():
     """Mean-field curvature uses only Sigma R. Replacing the shared solver's refresh must release its old window
     cross-products even while an outer anchor still owns the old mean-field posterior."""
-    import weakref
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _FullDataMeanField
 
@@ -1351,6 +1352,30 @@ def test_mean_field_posterior_does_not_hold_an_unused_refreshs_device_cross_prod
     assert posterior.local_response is None
     with pytest.raises(RuntimeError, match="holds no variance map"):
         posterior.variance_jvp(np.ones((8, 1)))
+
+
+def test_ep_without_a_fixed_point_from_mean_field_starts_again_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """EP whose outer loop fails from mean field's fixed point is let go and fitted from the prior; where that fails too,
+    the error carries both EP's reason and its refusals."""
+    from sv_pgs import full_data_fit
+
+    began: list[np.ndarray] = []
+    oracles: list[weakref.ref] = []
+
+    def failing(prior, starts, oracle, working_bytes, tolerance):
+        began.append(np.asarray(starts[0].coefficients).copy())
+        if len(began) == 1:
+            assert all(point is not None for point in oracle(list(starts)))
+            return full_data_fit._ended_fits(oracle, tolerance)
+        assert all(failed() is None for failed in oracles)
+        oracles.append(weakref.ref(oracle))
+        raise FloatingPointError(f"EP's start {len(oracles)} has no fixed point")
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", failing)
+    with pytest.raises(FloatingPointError, match="EP's start 2 has no fixed point; ep refusals"):
+        _mean_field_fit(tmp_path)(inference="ep")
+    # Mean field's own start is the prior's.
+    np.testing.assert_array_equal(began[2], began[0])
 
 
 def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -3173,8 +3173,11 @@ def fit_empirical_bayes(
                 fits = _timed_hyperparameters(prior, field_hyperparameters, oracle, working_bytes, 0.5 / draw_count)
         except FloatingPointError as warm_error:
             # EP has no certified fixed point from mean field's point (its refusals say why): EP from the prior, as
-            # without the warm start.
+            # without the warm start, once the failed one's arrays are let go.
             log(f"ep: no certified fixed point from the mean-field start ({warm_error}; {oracle.refusals}): EP from the prior")
+            fits = oracle = None
+        if fits is None:
+            gc.collect()
             starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moments]
             oracle = _FullDataFixedPoints(gaussian, statistics, prior, draw_count, working_bytes, seed, starts, noise, null_scale=null_scale)
             try:

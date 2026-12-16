@@ -856,6 +856,8 @@ def _fit_group(
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
 
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
+            # A failed fit's arrays are reachable from its error until the handler ends, and then through cycles only.
+            gc.collect()
             # What the stages of this fit share, beside each one's own start: the package's source, Stage 0's unit (the store,
             # the rows, the covariates and the targets), the models, and the route, so a fit on the other one starts cleanly.
             keep = None if inference != "mean_field" else Kept(restart, group, value_digest((
@@ -893,6 +895,8 @@ def _fit_group(
                 }
                 # The seeded search keeps its mode starts.
                 modes = {} if mode_orders is None else modes
+                fit = None
+            if fit is None:
                 fit = solve(fit_prior, on_band, **modes)
             pending = list(range(len(columns)))
             while pending:
@@ -915,28 +919,28 @@ def _fit_group(
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice)
                 if any(checks[model].refine for model in moving):
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice)
+                refit, ended = None, "did not meet its outer criterion"
                 try:
                     # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                    # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
-                    # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
-                    # the artifact never reads as a passed check.
-                    finish(fit.search(moving), fit_prior, moving, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
-                        for model in moving
-                    })
-                    break
-                # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
-                # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
-                kept = [model for model in moving if not refit.certified[model]]
+                    # No fit on the moved lattice, or no room for one beside the fit it continues.
+                    ended = f"failed: {error}"
+                pending = [] if refit is None else [model for model in moving if refit.certified[model]]
+                # A model whose refit failed or is uncertified keeps the fit it continued, whether or not that fit certified,
+                # and its certificate says that the quadrature check was never resolved. Rechecking both uncertified walks
+                # doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
+                kept = [model for model in moving if model not in pending]
                 if kept:
+                    if not pending:
+                        # No model goes on with the refit: it makes room for the search.
+                        refit = None
+                    gc.collect()
                     finish(fit.search(kept), fit_prior, kept, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
+                        model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes {ended}; the fit on {fit_prior.grid_size} nodes stands"
                         + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
                         for model in kept
                     })
-                pending = [model for model in moving if model not in kept]
                 fit_prior, fit = moved, refit
         finally:
             if fit_band is not None and fit_band is not band:
@@ -963,6 +967,7 @@ def _fit_group(
 
     everyone = list(range(count))
     routes = [False] if band is None else [True, False]
+    note = ""
     try:
         fitted(everyone, routes[0], ())
     except FloatingPointError as error:
@@ -976,6 +981,7 @@ def _fit_group(
         else:
             note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
         log(f"stage2 wiring: {note}")
+    if note:
         for column in everyone:
             alone(column, routes, (note,))
     if band is not None:
