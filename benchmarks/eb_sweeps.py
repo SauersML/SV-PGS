@@ -14,9 +14,8 @@ whole-genome fits' 30-36 annotation columns do, which the repository's CPU fixtu
 
 Every sweep (one pass of coordinate ascent over a model's members: ``_FullDataMeanField._sweep``, a model's share of a
 device's batched pass ``_FullDataMeanField._panel_sweeps``, or the band's ``_GramMeanField._sweep``) is attributed to
-its phase: an EB stage's oracle calls (the stage named by
-``full_data_fit.fit_full_data``: prior, base, annotated or continued), split into the first call's solve, carried
-solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
+its phase: the oracle calls of a fit's first, second, ... empirical Bayes search (with annotations: 1 without them, 2 with
+them), split into the first call's solve, carried solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
 phase's sweeps and seconds, each EB run's calls, and each model's fitted state (hyperparameters, noise, certificate
 terms, the scoring model's effects and its held-out partial r^2 on the last fifth), so ``compare`` can say how much work
 a change saved and whether it reached the same fixed point: the effects' correlation and relative distance and the
@@ -163,14 +162,7 @@ class _Ledger:
 
         def eb_of(original):
             def fit_hyperparameters(prior, starts, oracle, working_bytes, tolerance):
-                # The stage is ``fit_full_data``'s own name for the oracle it built (its local ``solve``'s argument),
-                # a frame or more up (``_timed_hyperparameters`` wraps the call); EP's warm start has none.
-                frame, stage = sys._getframe(1), "ep"
-                while frame is not None:
-                    if frame.f_code.co_name == "solve" and isinstance(frame.f_locals.get("stage"), str):
-                        stage = frame.f_locals["stage"]
-                        break
-                    frame = frame.f_back
+                stage = len(ledger.runs) + 1
                 outer, ledger.run = ledger.run, {"stage": stage, "oracle": id(getattr(oracle, "_oracle", oracle)), "models": len(starts), "calls": 0, "sweeps": 0}
                 ledger.phase.append(f"eb:{stage}")
                 started = time.perf_counter()
