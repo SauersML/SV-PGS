@@ -1,13 +1,10 @@
 # Which part of the learned prior costs accuracy on yes/no traits?
 
-*The fits have to be repeated, see the correction. Everything below it was written before any result was seen.*
+*The fits are running. Everything on this page was written before any of their results was seen.*
 
-**Correction.** What this page calls the true prior is too narrow. The traits are drawn on the liability scale and SV-PGS works in log odds, but nothing
-converted the one into the other. At heritability .05 the variances of the true effects have to be 3.2 times as large for 20% cases and 4.8 times for 5%
-cases. So .306 isn't what SV-PGS reaches with the true prior, that r2 isn't known, and the 35 times below are about 11 times. Versions whose overall level was
-matched to this prior got too low a level as well. Nothing here is judged until the fits have been repeated with the right scale.
-
-*The factor.* It is the square of the slope of the best logistic model of a person's risk, as it was drawn, on the true genetic value and the covariates.
+**Correction, 16 December 2026.** The "true prior" behind the .306 below wasn't the true one. These traits are drawn on the liability scale, and the fit
+works in log odds. One unit of liability is worth 1.75 in log odds at 20% cases and 2.17 at 5%, so the variances it was given were 3.1 and 4.7 times too
+small. The value with the right variances is being measured. Whatever uses the true overall level here has to be made again.
 
 **Question.** With the true prior given, SV-PGS predicts traits with 20% cases at an r2 of .306. With the prior it learns, it reaches .252. Which part of
 the learned prior loses the difference, and does the fit miss a better prior or prefer a worse one?
