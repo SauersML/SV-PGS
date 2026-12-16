@@ -280,6 +280,10 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         ),
     )
     components = int(cold.certificate.mixture_components[0])
+    # The residual variance returned with the mixture's mean and draws is the mixture's, E[sigma^2] over its components.
+    noises = np.array([noise[0] for noise in cold.component_noises])
+    assert components > 1 and np.ptp(noises) > 0.0
+    np.testing.assert_allclose(cold.noise_variance[0], cold.component_weights[:, 0] @ noises, rtol=1e-12)
     print(
         f"warm start: cold fit {cold_sweeps} sweeps ({cold_searches} searches); continued from its own fixed point and its {components} "
         f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
