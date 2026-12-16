@@ -542,7 +542,7 @@ def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Pat
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    fitted = _fitted_group(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
+    fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
     assert not fitted.certificate.outer_criterion_met[1]
     reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]

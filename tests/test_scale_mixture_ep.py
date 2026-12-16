@@ -23,6 +23,7 @@ from sv_pgs.scale_mixture_ep import (
     fit_hyperparameters,
     AnnotationGroup,
     Cavity,
+    GaussianPosterior,
     MixtureHyperparameters,
     _components,
     _data_objective,
