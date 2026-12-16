@@ -29,7 +29,9 @@ import argparse
 import contextlib
 import json
 import os
+import platform
 import resource
+import subprocess
 import sys
 import tempfile
 import time
@@ -676,6 +678,14 @@ def assess(cohort: Cohort, result: dict) -> dict:
     return record
 
 
+def provenance() -> dict[str, str]:
+    """What a fit's result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
+    commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    information = Path("/proc/cpuinfo")
+    models = [line.split(":", 1)[1].strip() for line in information.read_text().splitlines() if line.startswith("model name")] if information.exists() else []
+    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": (models or [platform.processor()])[0]}
+
+
 def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:
     """The full prior's gain over ``base`` as a share of the oracle's, over paired seeds, with its jackknife error."""
     def share(kept: np.ndarray) -> float:
@@ -754,7 +764,7 @@ def main() -> None:
     each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
     for folders in each:
         for result in fit_exact(cohort, folders, args.arm) if args.arm.startswith("exact") else fit_arm(cohort, folders, args.arm, args.band):
-            record = {**assess(cohort, result), "measurement": args.measurement, "train_group": args.train_group}
+            record = {**assess(cohort, result), "measurement": args.measurement, "train_group": args.train_group, **provenance()}
             out = args.out / f"{args.arm}_{args.measurement}_{args.train_group}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)
             if result["scores"] is not None:

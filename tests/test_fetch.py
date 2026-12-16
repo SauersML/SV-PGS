@@ -1,5 +1,6 @@
 """``benchmarks.fetch``: what is fetched, and what is refused."""
 import hashlib
+import zipfile
 
 import pytest
 
@@ -48,3 +49,15 @@ def test_a_damaged_copy_is_refused_and_left_alone(source):
     with pytest.raises(SystemExit, match="Move it away"):
         fetch.fetch(folder, ["a"])
     assert (folder / "a").read_bytes() == b"fir"
+
+
+def test_one_file_is_unpacked_from_a_zip(source, monkeypatch):
+    outside, folder, lists = source
+    with zipfile.ZipFile(outside / "maps", "w") as archive:
+        archive.writestr("maps_of/one", "22 . 0 1")
+        archive.writestr("maps_of/two", "21 . 0 1")
+    lists(maps=(outside / "maps").read_bytes())
+    monkeypatch.setitem(fetch.FILES, "maps", fetch.FILES["maps"]._replace(member="maps_of/one"))
+    for _ in range(2):
+        assert fetch.fetch(folder, ["maps"])["maps"].read_text() == "22 . 0 1"
+    assert not (folder / "maps_of" / "two").exists()

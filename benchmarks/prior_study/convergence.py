@@ -24,7 +24,6 @@ import argparse
 import csv
 import json
 import os
-import platform
 import re
 import subprocess
 import sys
@@ -62,14 +61,6 @@ COUNTS = ("fits", "converged", "found_nothing", "found_nothing_but_exact_did", "
 SUMMARY = ("commit", "people", "records", "traits", "method", *COUNTS)
 TRAIT = ("scenario", "heritability", "seed")
 TOOLS = {"exact_gaussian": "exact_reml.py", "exact_oracle": "gibbs.py"}
-
-
-def processor_name() -> str:
-    try:
-        lines = Path("/proc/cpuinfo").read_text().splitlines()
-    except OSError:
-        return platform.processor() or platform.machine()
-    return next((line.split(":", 1)[1].strip() for line in lines if line.startswith("model name")), platform.machine())
 
 
 def found_nothing(record: dict) -> bool:
@@ -218,7 +209,7 @@ def main() -> None:
         subprocess.run([sys.executable, "-m", "benchmarks.prior_study.traits", "--cohort", str(cohort), *draw, "--scenarios", *sorted({case[1] for case in cases})], check=True)
     with ThreadPoolExecutor(args.jobs or max(len(os.sched_getaffinity(0)) // args.threads, 1)) as pool:
         records = list(pool.map(lambda case: fit(cohort, out, case, people, changed, args), cases))
-    ran = {"commit": commit + "-changed" * changed, "python": platform.python_version(), "processor": processor_name()}
+    ran = arms.provenance() | {"commit": commit + "-changed" * changed}
     rows, learned = [fit_row(record, **ran) for record in records], [record for record in records if record["arm"] != "exact_gaussian"]
     exact = {record["scenario"]: record for record in records if record["arm"] == "exact_gaussian"}
     if args.people is None and not args.arms:

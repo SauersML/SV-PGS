@@ -58,13 +58,15 @@ The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is 
 ## Do it again
 
 The sweeps were never on the main branch. Column `scripts_commit` names the commit that holds the scripts, and each has a tag. The traits in strong LD ran on
-a version of the package that was never on the main branch either. `bd156797` holds that version's package files and the scripts, without its history.
+a version of the package that was never on the main branch either. `930eabbb` holds that version's package files and the scripts, without its history.
 
-The people, from the main branch:
+The people and their traits, from the main branch:
 
+    export UV_PYTHON=3.12
     uv run python -m benchmarks.prior_study.cohort small COHORT
+    uv run python -m benchmarks.prior_study.traits --cohort COHORT/small --seeds 5 --heritabilities 0.05
 
-Then the traits with people from that cohort:
+Then the fits of these traits:
 
     git fetch origin tag experiment/prior_sweeps/86013216 && git checkout experiment/prior_sweeps/86013216
     export ACC_LONG=0
@@ -73,8 +75,23 @@ Then the traits with people from that cohort:
 
 And those in strong LD, which need no files:
 
-    git fetch origin tag experiment/prior_sweeps/bd156797 && git checkout experiment/prior_sweeps/bd156797
+    git fetch origin tag experiment/prior_sweeps/930eabbb && git checkout experiment/prior_sweeps/930eabbb
     uv run --with msprime python benchmarks/sweeps_after_fit/dense_fit.py 0.1 0.2 9,10,11,13,14,15 OUT 3
 
 The last number is how many traits run at once. Each command took up to two hours on 16 processors with 64 to 80 GB of memory; `null` takes longer than that.
-Two traits of the first kind and one in strong LD are being fitted again with these commands. The result will stand here.
+Three of the fits are being repeated from this repository alone; `repeated.tsv` will hold them.
+
+Each fit writes a JSON file to `OUT` with one entry for each method. A row of `fits.tsv` is one entry; its `r2`, `slope`, `coverage`, `score_variance` and
+`seconds` are the row's. The entries are called:
+
+| `method` | In the JSON file |
+|---|---|
+| `package` | `engine` |
+| `first_solution` | `the first solution alone` |
+| `effects_N`, `effects_N_with_intervals` | `A effects only, N sweeps`, the same with `, with intervals` |
+| `effects_from_first_solution_N` | `A from the first solution, N sweeps` |
+| `effects_noise_N` | `N effects and noise, N sweeps` |
+| `effects_noise_variance_N` | `V effects, noise, one variance, N sweeps` |
+| `effects_noise_prior_N` | `B effects, noise and prior, N sweeps` |
+| `effects_true_noise_1600` | `A with the true noise, 1600 sweeps` |
+| `long_chain_from_zero` | `A long chain from zero` |
