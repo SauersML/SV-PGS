@@ -1250,7 +1250,7 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0), measured=lambda value, accuracy: (value, 0.0), course=None, rises=0.0):
+def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambda solves: (0.0, 1.0), measured=lambda value, accuracy: (value, 0.0), course=None, rises=0.0, hill=False):
     """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place, the
     blocks it may not free, those it may not move to their edge and whether it may free only one, the hyperparameters it
     moves to and the gain it promises. V is
@@ -1259,7 +1259,8 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
     more: x is at its maximum everywhere unless it says otherwise.
     ``moves`` are how far a second solve moves q's mean from the first solve's, the second's and so on, the last of them from
     every later one's as well. ``course`` is told what the fit tried. ``measured`` gives V and its error as they come out at an accuracy asked for, at a place and at a
-    plan's weights alike. ``rises`` is what E - P gains at every inner step. Returns the start, the fit and the hyperparameters solved in turn."""
+    plan's weights alike. ``rises`` is what E - P gains at every inner step. With
+    ``hill`` every step ``propose`` asks for leads to another hill, and a plan that stays on its own is the place. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
     size, solved = start.coefficients.size, []
@@ -1282,13 +1283,15 @@ def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,), climb=lambd
         )
 
     def planned(_prior, hyperparameters, *arguments, held_edges, held_finite, one_release, **options):
-        target, promised = propose(hyperparameters, held_edges, held_finite, one_release)
+        stays = hill and options["own_hill"]
+        target, promised = (hyperparameters, 0.0) if stays else propose(hyperparameters, held_edges, held_finite, one_release)
 
         def step(accuracy):
             known, error = measured(value(hyperparameters), accuracy)
             return engine.HyperStep(
                 hyperparameters=target, evidence=known + promised, evidence_error=error, smoothing_gradient=0.0,
                 stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0, resolve=step,
+                jumps=lambda: hill and target is not hyperparameters,
             )
 
         return step(_EVIDENCE_TOLERANCE)
@@ -1561,6 +1564,34 @@ def test_a_release_that_finds_no_value_is_taken_back_and_the_search_goes_on(monk
     _start, fit, _solved = _scripted_fit(monkeypatch, np.inf, value, propose, (0.0, 1.0, 0.0), climb)
     assert freed(fit.hyperparameters) == {1}, fit.refusal
     assert fit.remaining_gain == 2.0 and not fit.certified
+
+
+@pytest.mark.parametrize(
+    "there, top, left", [(np.nan, 3.0, 0.0), (-5.0, 3.0, 0.0), (np.nan, -1.0, 0.0), (np.nan, np.nan, 3.0)], ids=["higher", "higher, with V", "lower", "no value"],
+)
+def test_a_step_to_another_hill_is_judged_at_its_top(monkeypatch, there, top, left):
+    """The step promises 3 nats and lands two steps of x below the hill's top, where V has no value, or a low one. V at the top
+    decides: the search stays where it is higher, and takes the step back where it is lower. Only where V has no value at the top
+    either is the promise left."""
+    landed = []
+
+    def value(hyperparameters):
+        away = np.linalg.norm(hyperparameters.coefficients - landed[0]) if landed else np.inf
+        # Every step has length 1; the start is far off.
+        return 0.0 if away > 3.0 else top if away > 1.5 else there if away < 0.5 else np.nan
+
+    def propose(place, *held):
+        if landed:
+            return place, 0.0
+        landed.append(place.coefficients + 10.0)
+        return replace(place, coefficients=landed[0]), 3.0
+
+    # Solved in turn: the start, the other hill, two steps there, and the place the search ends at.
+    climb = lambda solves: (0.5 if 1 < solves < 4 else 0.0, 1.0)
+    _start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, propose, (0.0, 1.0, 1.0, 0.0), climb, rises=1.0, hill=True)
+    assert value(fit.hyperparameters) == (top if top > 0.0 else 0.0)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0), fit.refusal
+    assert len(solved) == 5
 
 
 def test_a_step_of_one_release_frees_one_block():
