@@ -133,6 +133,25 @@ def test_cuda_weighted_column_squares_match_the_cpu_tile() -> None:
     assert np.all(np.abs(produced - expected) <= bound)
 
 
+@pytest.mark.parametrize("workspace_bytes", [1 << 33, 600_000])
+def test_cuda_weighted_row_squares_match_the_cpu_tile(workspace_bytes: int) -> None:
+    rng = np.random.default_rng(18)
+    variants, samples = 61, 5003
+    codes = _signed_codes(rng, variants, samples)
+    values = codes.astype(np.float64)
+    means, scales = values.mean(axis=1), values.std(axis=1)
+    weights = rng.uniform(0.0, 1.0, variants)
+    tile = CodeBlockTile(cupy.asarray(codes), cupy.asarray(means), cupy.asarray(scales), cupy, workspace_bytes)
+    produced = cupy.asnumpy(tile.weighted_row_squares(cupy.asarray(weights)))
+    expected = CodeBlockTile(codes, means, scales, np, 1 << 34).weighted_row_squares(weights)
+    # the digits quantize each weight / scale^2 to 2^-(7m-2) of their maximum, then both sides round their sums
+    scaled = weights / np.square(scales)
+    size = np.square(np.abs(values) + np.abs(means)[:, None]).T
+    quantization = 2.0 ** -(DIGIT_BITS * OPERAND_DIGITS - 2)
+    rounding = (variants + 8) * np.finfo(np.float64).eps
+    assert np.all(np.abs(produced - expected) <= quantization * size.sum(axis=1) * scaled.max() + rounding * (size @ scaled))
+
+
 @pytest.mark.parametrize("relative_error", [1e-2, 1e-5])
 def test_cuda_budgeted_products_stay_within_their_bound(relative_error: float) -> None:
     rng = np.random.default_rng(17)
