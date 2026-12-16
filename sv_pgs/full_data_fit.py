@@ -226,7 +226,6 @@ class FitCertificate:
     - ``mean_move``: twice the ELBO gain still to come at the fixed point, extrapolated from the last two sweeps' gains
       (their ratio taken as the sweeps' contraction), against ``draw_tolerance`` = 1 / K, i.e. at most 1 / (2K) nats;
       ``noise_gain``: the noise update's evidence gain there;
-    - ``mean_error``: always 0, since the sweeps solve no linear system whose error it would hold;
     - ``effective_effects``: p_eff = sum_j omega_j v_j;
     - ``outer_iterations``, ``halvings`` and ``unresolved``: accepted outer steps, refused trials, and those refused for
       having no fixed point, whose reasons ``refusals`` keeps; ``outer_history``: each model's decrement plus remaining
@@ -245,7 +244,6 @@ class FitCertificate:
     mean_move: F64Array
     draw_tolerance: F64Array
     noise_gain: F64Array
-    mean_error: F64Array
     effective_effects: F64Array
     outer_iterations: I64Array
     halvings: I64Array
@@ -296,10 +294,6 @@ class FitCertificate:
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
     far_field: F64Array | None = None
-    # Per model, the far-field scale a fit on the band alone would have measured into its likelihood: 0, since no route
-    # leaves the far field out; ``model_acceptance`` refuses an artifact that reports one.
-    far_field_scale: F64Array | None = None
-    far_field_scale_error: F64Array | None = None
 
 
 @dataclass(frozen=True)
@@ -810,7 +804,6 @@ class _FullDataMeanField:
         self.effective = np.full(model_count, float(count))
         self.mean_move = np.full(model_count, np.inf)
         self.noise_gain = np.full(model_count, np.inf)
-        self.mean_error = np.zeros(model_count)
         self.elbo = np.full(model_count, -np.inf)
         self.refusals: list[str] = []
         self.refreshes = 0
@@ -2384,8 +2377,6 @@ def _searched_fit(
     noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
     far_field = np.zeros(model_count)
-    far_field_scale = np.zeros(model_count)
-    far_field_scale_error = np.zeros(model_count)
     if gram_route:
         far_field = np.array([fixed_points.far_field(model, mixture.mean[:, model]) for model in range(model_count)])
         log(f"gram space: far-field variance ratio {', '.join(f'{value:.3g}' for value in far_field)} (chance LD beyond the band, per unit noise)")
@@ -2423,7 +2414,6 @@ def _searched_fit(
             mean_move=mixture.mean_move,
             draw_tolerance=np.full(gaussian.model_count, 1.0 / draw_count),
             noise_gain=mixture.noise_gain,
-            mean_error=fixed_points.mean_error,
             effective_effects=fixed_points.effective,
             outer_iterations=np.array([fit.iterations for fit in fits], dtype=np.int64),
             halvings=np.array([fit.halvings for fit in fits], dtype=np.int64),
@@ -2446,8 +2436,6 @@ def _searched_fit(
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
             far_field=far_field,
-            far_field_scale=far_field_scale,
-            far_field_scale_error=far_field_scale_error,
         ),
     )
 
