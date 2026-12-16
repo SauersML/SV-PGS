@@ -14,13 +14,10 @@ whole-genome fits' 30-36 annotation columns do, which the repository's CPU fixtu
 
 Every sweep (one pass of coordinate ascent over a model's members: ``_FullDataMeanField._sweep``, a model's share of a
 device's batched pass ``_FullDataMeanField._panel_sweeps``, or the band's ``_GramMeanField._sweep``) is attributed to
-its phase: an EB stage's oracle calls (the stage named by
-``full_data_fit.fit_full_data``: prior, base, annotated or continued), split into the first call's solve, carried
-solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
+its phase: the oracle calls of a fit's first, second, ... empirical Bayes search (with annotations: 1 without them, 2 with
+them), split into the first call's solve, carried solves and cold solves, or the mode mixture (``full_data_fit._mode_mixture``), or anything else. The report has each
 phase's sweeps and seconds, each EB run's calls, and each model's fitted state (hyperparameters, noise, certificate
-terms, the scoring model's effects and its held-out partial r^2 on the last fifth), and every read of the store by its
-phase and the ``full_data_fit`` function that made it (a sweep is one; so are a solve's products, a fitted square, a
-residual), with its seconds and the work done on its tiles, so ``compare`` can say how much work
+terms, the scoring model's effects and its held-out partial r^2 on the last fifth), so ``compare`` can say how much work
 a change saved and whether it reached the same fixed point: the effects' correlation and relative distance and the
 held-out r^2 of each model before and after, beside the hyperparameters' largest change.
 
@@ -63,7 +60,6 @@ class _Ledger:
         self.sweeps: dict[str, int] = {}
         self.sweep_seconds: dict[str, float] = {}
         self.phase_seconds: dict[str, float] = {}
-        self.reads: dict[str, list[float]] = {}
         self.runs: list[dict] = []
         self.run: dict | None = None
         self.role: str | None = None
@@ -77,7 +73,6 @@ class _Ledger:
 
     def install(self, stack) -> None:
         from sv_pgs import full_data_fit
-        from sv_pgs.dual_solve import StreamedDualSource
         from sv_pgs.full_data_fit import _FullDataMeanField, _GramMeanField
 
         ledger = self
@@ -103,23 +98,6 @@ class _Ledger:
         for owner in (_FullDataMeanField, _GramMeanField):
             if "_sweep" in owner.__dict__:
                 patch(owner, "_sweep", sweep_of)
-
-        def blocks_of(original):
-            def blocks(self):
-                frame, reader = sys._getframe(1), "other"
-                while frame is not None:
-                    if frame.f_globals.get("__name__") == full_data_fit.__name__ and frame.f_code.co_name not in ("_member_pieces", "_image", "_back"):
-                        reader = frame.f_code.co_name
-                        break
-                    frame = frame.f_back
-                entry = ledger.reads.setdefault(f"{ledger.phase[-1]}:{reader}", [0, 0.0])
-                entry[0] += 1
-                started = time.perf_counter()
-                yield from original(self)
-                entry[1] += time.perf_counter() - started
-            return blocks
-
-        patch(StreamedDualSource, "blocks", blocks_of)
 
         def panel_of(original):
             # A device's batched pass sweeps every requested model at once (never through ``_sweep``): one sweep each.
@@ -184,14 +162,7 @@ class _Ledger:
 
         def eb_of(original):
             def fit_hyperparameters(prior, starts, oracle, working_bytes, tolerance):
-                # The stage is ``fit_full_data``'s own name for the oracle it built (its local ``solve``'s argument),
-                # a frame or more up (``_timed_hyperparameters`` wraps the call); EP's warm start has none.
-                frame, stage = sys._getframe(1), "ep"
-                while frame is not None:
-                    if frame.f_code.co_name == "solve" and isinstance(frame.f_locals.get("stage"), str):
-                        stage = frame.f_locals["stage"]
-                        break
-                    frame = frame.f_back
+                stage = len(ledger.runs) + 1
                 outer, ledger.run = ledger.run, {"stage": stage, "oracle": id(getattr(oracle, "_oracle", oracle)), "models": len(starts), "calls": 0, "sweeps": 0}
                 ledger.phase.append(f"eb:{stage}")
                 started = time.perf_counter()
@@ -228,7 +199,6 @@ class _Ledger:
             "sweeps": dict(sorted(self.sweeps.items())), "total_sweeps": sum(self.sweeps.values()),
             "sweep_seconds": {key: round(value, 3) for key, value in sorted(self.sweep_seconds.items())},
             "phase_seconds": {key: round(value, 3) for key, value in sorted(self.phase_seconds.items())}, "eb_runs": self.runs,
-            "reads": {key: [count, round(seconds, 3)] for key, (count, seconds) in sorted(self.reads.items())},
         }
 
 
@@ -258,11 +228,10 @@ def _worker(arguments) -> dict:
     from benchmarks.bench_sim.submissions.svpgs_full import _array_module, task_budget
     from benchmarks.biobank_scale import generate
     from sv_pgs import stage2_wiring
-    from sv_pgs.artifact import StoreCodeBlocks
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.eb_monitor import partial_r2
     from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+    from sv_pgs.held_out_comparison import residualized
     from sv_pgs.scale_mixture_ep import device_scope
 
     root = Path(arguments.root)
@@ -292,7 +261,7 @@ def _worker(arguments) -> dict:
                 work_dir=work, seed=arguments.seed, draw_count=arguments.draw_count,
             )
             fit_seconds = time.perf_counter() - started
-            scores = score_genetic(StoreCodeBlocks(store, budget), ScoringPlan.from_models(fitted.scoring), budget, draws="none").means
+            scores = score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget, variances=False).means
     shutil.rmtree(work, ignore_errors=True)
     certificate = fitted.certificate
     models = []
@@ -307,7 +276,9 @@ def _worker(arguments) -> dict:
             "mixture_components": int(np.asarray(certificate.mixture_components)[model]),
             "store_rows": np.asarray(scoring.store_rows, dtype=np.int64).tolist(),
             "effects": np.asarray(scoring.coefficients, dtype=float).tolist(),
-            "held_out_partial_r2": partial_r2(targets[held_out, model], scores[held_out, model], covariates[held_out]),
+            "held_out_partial_r2": float(np.corrcoef(
+                residualized(targets[held_out, model], covariates[held_out]), residualized(scores[held_out, model], covariates[held_out]),
+            )[0, 1] ** 2),
         })
     return {
         "label": arguments.label, "device": budget.device_kind, "device_names": list(budget.device_names), "draw_count": arguments.draw_count,
@@ -324,9 +295,6 @@ def _compare(before: dict, after: dict) -> list[str]:
         lines.append(f"WARNING sizes differ: {before['sizes']} vs {after['sizes']}")
     for phase in sorted(set(before["sweeps"]) | set(after["sweeps"])):
         lines.append(f"  sweeps {phase}: {before['sweeps'].get(phase, 0)} -> {after['sweeps'].get(phase, 0)}")
-    for reader in sorted(set(before["reads"]) | set(after["reads"])):
-        (count, seconds), (after_count, after_seconds) = before["reads"].get(reader, (0, 0.0)), after["reads"].get(reader, (0, 0.0))
-        lines.append(f"  reads {reader}: {count} ({seconds:.0f} s) -> {after_count} ({after_seconds:.0f} s)")
     ratio = before["total_sweeps"] / max(after["total_sweeps"], 1)
     lines.append(f"  total sweeps {before['total_sweeps']} -> {after['total_sweeps']} ({ratio:.2f}x fewer)")
     lines.append(f"  fit seconds {before['seconds']['fit']:.0f} -> {after['seconds']['fit']:.0f} ({before['seconds']['fit'] / after['seconds']['fit']:.2f}x)")

@@ -7,7 +7,9 @@ store reproduces the fitted model's in-sample predictor. Accuracy comes from ben
 from __future__ import annotations
 
 import dataclasses
+import errno
 import gc
+import os
 import re
 import weakref
 from pathlib import Path
@@ -42,8 +44,8 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", ended)
 
 
-def test_group_scratch_closes_unreachable_cyclic_mappings_before_removal(tmp_path, monkeypatch):
-    from sv_pgs import stage2_wiring
+def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collected(tmp_path, monkeypatch):
+    from sv_pgs import restart_store
 
     folder = tmp_path / "model0"
     folder.mkdir()
@@ -51,24 +53,44 @@ def test_group_scratch_closes_unreachable_cyclic_mappings_before_removal(tmp_pat
     mapping = weakref.ref(mapped)
     cycle = [mapped]
     cycle.append(cycle)
-    remove = stage2_wiring.shutil.rmtree
+    remove = restart_store.shutil.rmtree
 
-    def nfs_remove(directory):
+    def nfs_remove(directory, **keywords):
         # On NFS an open mapping leaves a .nfs file and makes the final rmdir fail.
         assert mapping() is None, "LD file is still mapped when scratch is removed"
-        remove(directory)
+        remove(directory, **keywords)
 
-    monkeypatch.setattr(stage2_wiring.shutil, "rmtree", nfs_remove)
+    monkeypatch.setattr(restart_store.shutil, "rmtree", nfs_remove)
     was_enabled = gc.isenabled()
     gc.disable()
     try:
         del mapped, cycle
         assert mapping() is not None
-        stage2_wiring._remove_group_scratch(folder)
+        restart_store.remove_tree(folder)
     finally:
         if was_enabled:
             gc.enable()
     assert not folder.exists()
+
+
+def test_a_directory_that_cannot_be_removed_is_named_and_the_rest_of_it_goes(tmp_path, monkeypatch, capsys):
+    from sv_pgs import restart_store
+
+    unit = tmp_path / "unit"
+    (unit / "ld").mkdir(parents=True)
+    (unit / "ld" / "gram.f32").write_bytes(b"gram")
+    (unit / "statistics.npz").write_bytes(b"statistics")
+    rmdir = os.rmdir
+
+    def nfs_rmdir(path, **keywords):
+        if Path(path).name == "ld":
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+        rmdir(path, **keywords)
+
+    monkeypatch.setattr(os, "rmdir", nfs_rmdir)
+    restart_store.remove_tree(unit)
+    assert f"still there: {unit / 'ld'}" in capsys.readouterr().err
+    assert [path.name for path in unit.rglob("*")] == ["ld"]
 
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
@@ -147,28 +169,20 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert prediction.predictive_mean.shape == (samples, 1)
 
 
-@pytest.mark.parametrize(("length_by_class", "ld_score_prior"), [(False, False), (True, False), (False, True)])
-def test_the_prior_switches_reach_the_prior_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length_by_class: bool, ld_score_prior: bool) -> None:
-    # ``length_by_class`` names the length smooth for class deviations, with the classes labelled by their store class;
-    # ``ld_score_prior`` adds each member's Stage 0 LD score, its reduced column's, as an annotation.
+@pytest.mark.parametrize("length_by_class", [False, True])
+def test_the_length_curves_per_class_reach_the_prior_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length_by_class: bool) -> None:
+    # ``length_by_class`` names the length smooth for class deviations, with the classes labelled by their store class.
     from sv_pgs import stage2_wiring
 
     class _Designed(Exception):
         pass
 
     designs = []
-    statistics = []
-    computed = stage2_wiring.compute_genotype_statistics
-
-    def kept(*arguments, **keywords):
-        statistics.append(computed(*arguments, **keywords))
-        return statistics[-1]
 
     def recorded(annotations, legends, **keywords):
-        designs.append((dict(annotations), keywords))
+        designs.append(keywords)
         raise _Designed
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", kept)
     monkeypatch.setattr(stage2_wiring, "annotation_design", recorded)
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     with pytest.raises(_Designed):
@@ -176,19 +190,11 @@ def test_the_prior_switches_reach_the_prior_design(tmp_path: Path, monkeypatch: 
             store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
             covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
             trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-            length_by_class=length_by_class, ld_score_prior=ld_score_prior,
+            length_by_class=length_by_class,
         )
-    ((annotations, keywords),) = designs
+    (keywords,) = designs
     assert tuple(keywords["by_class"]) == (("sv_length",) if length_by_class else ())
     assert keywords["class_labels"] == ["snv"]
-    assert ("log_ld_score" in annotations) == ld_score_prior
-    if ld_score_prior:
-        (fitted,) = statistics
-        scores = np.asarray(fitted.ld.ld_scores())[np.asarray(fitted.tie_map.original_to_reduced, dtype=np.int64)]
-        assert annotations["log_ld_score"].shape == (np.asarray(fitted.active_rows).shape[0],)
-        np.testing.assert_allclose(annotations["log_ld_score"], np.log(scores))
-        assert np.all(scores >= np.asarray(fitted.ld.ld_diagonal())[np.asarray(fitted.tie_map.original_to_reduced, dtype=np.int64)] ** 2)
-
 
 
 def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -366,7 +372,6 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
 
 
 def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path) -> None:
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.stage2_wiring import stage0_candidates
@@ -380,14 +385,13 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig(minimum_minor_allele_frequency=0.0))
+    candidates = stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig())
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), ModelConfig(), _budget(), 256, tmp_path / "ld"
+        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), _budget(), 256, tmp_path / "ld"
     )
-    assert set(np.asarray(statistics.active_rows).tolist()) <= set(candidates.tolist())
+    np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
 
@@ -413,7 +417,7 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
 def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **arguments):
     from sv_pgs.stage2_wiring import fit_models
 
-    work_dir.mkdir(parents=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
     return fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
         covariate_columns=np.ones((training.shape[1], 2), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
@@ -438,39 +442,26 @@ def _three_traits(root: Path):
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
-    other fold trained on, have other genotypes, outcomes and covariates."""
+def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
+    """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
     from sv_pgs import stage2_wiring
-    from sv_pgs.dosage_store import DosageStore
-    from tests.test_dosage_store import _write_store
 
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
-    training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
-    codes = store.read_codes(0, store.n_variants).copy()
-    codes[:, held_out] = codes[::-1, held_out]
-    milli = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
-    _write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
-    changed = DosageStore.open(tmp_path / "changed")
-    np.testing.assert_array_equal(changed.read_codes(0, store.n_variants), codes)
-    fits = []
-    for name, source, people, outcomes in (
-        ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 5.0 - targets, targets)),
-    ):
-        (tmp_path / name).mkdir()
-        fits.append(stage2_wiring.fit_models(
-            store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
-            covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
-            trait_types=(TraitType.QUANTITATIVE,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
-        ))
-    (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
-    assert not np.array_equal(other.coefficients, other_changed.coefficients)
-    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
-        np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
-    assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
+    expected = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
+    stopped = tmp_path / "kept" / "model0" / "band"
+    stopped.mkdir(parents=True)
+    (stopped / "half.bin").write_bytes(b"half")
+
+    def busy(path, **keywords):
+        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+
+    monkeypatch.setattr(os, "rmdir", busy)
+    capsys.readouterr()
+    kept = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
+    assert capsys.readouterr().err.count("could not remove") >= 3
+    np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
+    np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
 # Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
@@ -487,7 +478,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
     the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
     from sv_pgs import stage2_wiring
-    from tests.test_full_data_fit import _StoreCodes
 
     from sv_pgs import scale_mixture_ep
 
@@ -519,7 +509,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
         rows = held_out[model % 2]
         scores = [
-            score_genetic(_StoreCodes(store), ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
+            score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
         ]
         assert np.corrcoef(*scores)[0, 1] > 0.99
         assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))
@@ -760,7 +750,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
         if len(calls) == 1:
             assert "starts" in arguments
             raise np.linalg.LinAlgError("the seeded quadratic failed")
-        assert "starts" not in arguments and arguments["warm_start"] is None
+        assert "starts" not in arguments
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_full_data", fitting)

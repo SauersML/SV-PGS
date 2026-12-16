@@ -106,7 +106,7 @@ def sweep(design, squares, members, class_index, log_density, node_variance, log
     return divergence, weighted_variance, residual_square, sizes
 
 
-@numba.njit(cache=True)
+@numba.njit(cache=True, nogil=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at
     the last node: the inverse CDF of the row's node law (``draw_laws.ProductMixtureDraws``), by bisection. One row's

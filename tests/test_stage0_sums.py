@@ -15,7 +15,6 @@ import pytest
 
 from benchmarks.stage0_bench import copied_band_store, moment_starts_read_all
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig
 from sv_pgs.full_data_fit import block_grams, moment_starts
 from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
@@ -39,7 +38,7 @@ def _statistics(directory: Path):
     covariates = np.column_stack([np.ones(_SAMPLES), rng.normal(size=(_SAMPLES, 2))])
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
                            host_bytes=1 << 31, cpu_threads=3)
-    statistics = compute_genotype_statistics(source, np.arange(_SAMPLES), covariates, rng.normal(size=(_SAMPLES, 2)), ModelConfig(),
+    statistics = compute_genotype_statistics(source, np.arange(_SAMPLES), covariates, rng.normal(size=(_SAMPLES, 2)),
                                              budget, _BLOCK_CAP, directory)
     return statistics, rng
 

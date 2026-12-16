@@ -1,25 +1,14 @@
-"""One line of the VM's resources a minute on stdout, which run_step.sh appends to the driver's log beside its progress lines:
+"""One line of the VM's resources a minute on stdout, which run_step.sh appends to the driver's log:
 
     [2026-10-20 09:13:41] resources: gpu0 97% 31.2/40.0 GiB, gpu1 95% 30.8/40.0 GiB; cpu 12% iowait 1% load 3.1;
     mem 61.2/170.0 GiB; disk r 410.2 w 3.1 MiB/s; net rx 0.1 tx 0.0 MiB/s
 
-(one line in the log). Each figure covers the interval before its line: a GPU's utilization is the mean of nvidia-smi's
-samples every --gpu-every seconds (each the share of the driver's own sample period in which a kernel ran; one query a
-minute would be that one second's), its memory the last sample's used and total (CuPy's pool counts as used); the CPU's
-busy and iowait shares come from /proc/stat's jiffies, the load is the 1-minute average, the memory the host's in use
-(MemTotal less MemAvailable, so the page cache a read fills is not counted); the disk's rates are the --disk mount's
-device in /proc/diskstats (512-byte sectors whatever the device's own, Documentation/admin-guide/iostats.rst) and the
-network's every interface's but the loopback's in /proc/net/dev. Sizes, rates and shares of the machine only: nothing
-of the data, and no count of people. benchmarks/profile_log.py reads the lines into a run's phase timeline.
+(one line there). Each figure covers the interval before it: a GPU's utilization is the mean of nvidia-smi's samples every
+--gpu-every seconds, its memory the last sample's; the host's memory leaves out the page cache; the disk is the --disk mount's device.
+Figures of the machine only, nothing of the data. benchmarks/profile_log.py reads them. nvidia-smi loops on a pseudo-terminal, so that
+it writes each sample at once; where it is missing or stops, the line says "gpu n/a" and the next interval starts it again.
 
-nvidia-smi (the PATH's, or a driver directory's) runs once for the task, looping (--loop), on a pseudo-terminal so
-that its C library writes each sample as it takes it rather than when a pipe's buffer fills (on a pipe where no
-terminal can be had); where it is missing or stops, the line says "gpu n/a" and the next interval starts it again. The
-sampler's own cost is a sleep, a handful of small /proc reads an interval, and nvidia-smi's queries every --gpu-every
-seconds: far under 1% of one CPU. It exits on SIGTERM, stopping nvidia-smi.
-
-    sample_resources.py --every 60 --gpu-every 5 --disk /mnt/disks/run
-"""
+    sample_resources.py --every 60 --gpu-every 5 --disk /mnt/disks/run"""
 from __future__ import annotations
 
 import argparse

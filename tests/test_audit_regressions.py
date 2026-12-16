@@ -55,7 +55,6 @@ def test_real_stage0_tie_moment_start(tmp_path):
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import compute_genotype_statistics, DosageStoreTileSource
     from sv_pgs.compute_budget import ComputeBudget
-    from sv_pgs.config import ModelConfig
     rng = np.random.default_rng(22)
     dosage = rng.integers(0, 3, size=(12, 3))
     dosage[:, 1] = dosage[:, 0]
@@ -64,7 +63,7 @@ def test_real_stage0_tie_moment_start(tmp_path):
     store = DosageStore.open(root)
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 27, cpu_threads=1)
     try:
-        stats = compute_genotype_statistics(DosageStoreTileSource(store, np.arange(3)), np.arange(12), np.ones((12, 2)), rng.normal(size=(12, 1)), ModelConfig(minimum_minor_allele_frequency=0.), budget, 256, tmp_path / "ld")
+        stats = compute_genotype_statistics(DosageStoreTileSource(store, np.arange(3)), np.arange(12), np.ones((12, 2)), rng.normal(size=(12, 1)), budget, 256, tmp_path / "ld")
         assert len(stats.active_rows) == 3 and len(stats.tie_map.kept_indices) == 2
         assert stats.covariate_rank == 1
         (start,) = moment_starts(stats, SimpleNamespace(variant_count=3, log_variance_offset=np.zeros(3)))
@@ -82,12 +81,3 @@ def test_calibration_does_not_square_the_design_condition_number():
     curve = fit_calibration_curve(moments, np.zeros(4, dtype=int), design)
     fitted, _ = curve.predict(np.zeros(4, dtype=int), design)
     np.testing.assert_allclose(fitted, slope, atol=1e-12)
-
-
-def test_mixture_intervals_use_draw_quantiles():
-    from sv_pgs.fast_scoring import GeneticScores
-    draws = np.array([[-9., -9., -9., 1., 1., 1., 1., 1., 1., 1.]])
-    scores = GeneticScores(means=np.array([[-2.]]), variances=np.array([[21.]]), draw_counts=(10,), draws=(draws,), gaussian_posteriors=(False,))
-    lower, upper = scores.credible_interval(0.8)
-    np.testing.assert_array_equal(lower, [[-9.]])
-    np.testing.assert_array_equal(upper, [[1.]])

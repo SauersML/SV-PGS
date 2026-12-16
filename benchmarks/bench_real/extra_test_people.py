@@ -18,8 +18,8 @@ The callset names people by DRAGEN sequencing ids. ``--crosswalk`` (research_id,
 ids. A new person enters a trait's rows where the run's phenotype table has their outcome and the ancestry table has
 their PCs. They are left out where they are already in the run's cohort or related (above second degree) to one of its
 fit rows. Families come from the same kinship table as the cohort's, joined to the cohort's families where a new person
-is related to someone in it. Everything runs inside the workspace; only counts and aggregates are printed, with counts
-below 40 shown as <40.
+is related to someone in it. Everything runs inside the workspace; only counts and aggregates are printed, every
+count of people or records as sv_gain_meta's ``shown`` writes it.
 
     python -m benchmarks.bench_real.extra_test_people score --callset PATTERN --batches 0 1 2 3 4 \\
         --crosswalk TSV --out DIR PAIR=SNV_RUN,SV_RUN [...]
@@ -42,21 +42,13 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks.bench_real.sv_gain_meta import shown
+
 OPS = "/mnt/disks/ops/svpgs"
 CODE_CENTRE = 127.0
 """fast_scoring.SIGNED_CODE_OFFSET: the signed code is code - 127."""
 CHUNK_ROWS = 4000
 """Records per extraction task: one ``bcftools view -R`` over their positions in one batch file."""
-
-
-MINIMUM_SHOWN = 40
-"""No count below this is printed or read from All of Us: anything smaller is masked at the source (the user's rule of
-2026-10-22, which tightens the program's own small-cell rule of 20)."""
-
-
-def shown(count: int) -> str:
-    """A count as it may be printed: below MINIMUM_SHOWN, only that it is below it."""
-    return f"<{MINIMUM_SHOWN}" if count < MINIMUM_SHOWN else str(count)
 
 
 @dataclass(frozen=True)
@@ -163,9 +155,19 @@ def load_run(name: str):
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     config["run_directory"], config["marker_directory"] = f"{OPS}/{name}/run", f"/tmp/extra_test_markers_{name}"
+    config.pop("accept_steps_from", None)
     path = f"/tmp/extra_test_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
     return _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
+
+
+def check_layout(models: list[ModelWeights], run) -> None:
+    """Every model's rows name records of ``run``'s own final store, by whose site keys the callset's are looked up."""
+    from sv_pgs.artifact import sites_digest
+    from sv_pgs.workspace_pipeline import _final_store
+
+    if {model.sites_digest for model in models} != {sites_digest(_final_store(run))}:
+        raise ValueError("a model indexes another store than this run's, whose rows are other records; score each store's models with a run on it.")
 
 
 def store_layout(run) -> tuple[tuple[str, ...], np.ndarray, dict[str, str]]:
@@ -256,7 +258,7 @@ def score_callset(pattern: str, batches: Sequence[str], run, table: WeightTable,
                       int(starts[store_chromosomes.index(chromosome) + 1] - starts[store_chromosomes.index(chromosome)]), sites_md5[chromosome])
                      for chromosome in wanted]
         keys = dict(zip(wanted, pool.map(chromosome_keys, key_tasks)))
-        print(f"site keys of {shown(len(wanted))} chromosomes in {time.time() - begun:.0f} s", flush=True)
+        print(f"site keys of {len(wanted)} chromosomes in {time.time() - begun:.0f} s", flush=True)
         tasks, owners = [], []
         for batch in batches:
             for chromosome in wanted:
@@ -391,11 +393,9 @@ def score(args: argparse.Namespace) -> int:
             for arm in ARMS:
                 entries.append((pair, trait, arm))
                 models.append(model_weights(model_folder(arms[arm], arm, trait)))
-    digests = {model.sites_digest for model in models}
-    if len(digests) != 1:
-        raise ValueError(f"the models index {len(digests)} different store layouts; score each layout on its own.")
+    check_layout(models, runs[pairs[0][0]])
     table = weight_table(models)
-    print(f"{shown(len(models))} models over {table.rows.shape[0]} store records", flush=True)
+    print(f"{len(models)} models over {table.rows.shape[0]} store records", flush=True)
     samples, scores, found = score_callset(args.callset, args.batches, runs[pairs[0][0]], table, args.workers, args.chromosomes)
     report_found("records", table, found, [f"{pair}/{trait}/{arm}" for pair, trait, arm in entries])
     crosswalk = read_crosswalk(args.crosswalk)
@@ -433,6 +433,7 @@ def check(args: argparse.Namespace) -> int:
         for arm in ARMS:
             entries.append((trait_index, arm))
             models.append(model_weights(model_folder(args.run, arm, trait)))
+    check_layout(models, run)
     table = weight_table(models)
     half = run.config.imputed_halves[0]
     pattern = str(half.batch_path).replace("{batch}", args.batch)

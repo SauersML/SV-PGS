@@ -77,21 +77,6 @@ def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndar
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
-LD_SCORE = "log_ld_score"
-"""The LD function's annotation (``ld_score_annotation``)."""
-
-
-def ld_score_annotation(ld_scores: np.ndarray) -> dict[str, np.ndarray]:
-    """{LD_SCORE: log l_j}: the level of LD around each member as a learned smooth of its log prior variance
-    (``stage2_wiring``'s ``ld_score_prior``). l_j = sum_i R_ij^2 over the member's Stage 0 block, R the training rows'
-    correlations after the covariates (``genotype_statistics.LdGramStore.ld_scores``). A joint regression spreads one
-    causal signal over every column in LD with it, so a column in high LD carries less effect variance (the premise of
-    LDAK: Speed et al., AJHG 2012), and low-LD SNPs carry more heritability at a given frequency (Gazal et al., Nat
-    Genet 2017). A member whose column the covariates explain has no LD and no finite log: the smooth's missing state."""
-    with np.errstate(divide="ignore"):
-        return {LD_SCORE: np.log(np.asarray(ld_scores, dtype=np.float64))}
-
-
 @dataclass(frozen=True)
 class AnnotationDesign:
     """The prior's annotation inputs: the design [variants, columns], its groups and a name per column."""

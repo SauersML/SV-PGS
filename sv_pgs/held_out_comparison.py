@@ -1,25 +1,13 @@
-"""Held-out comparison of a baseline and a candidate polygenic score.
+"""Held-out comparisons of a baseline and a candidate polygenic score, one-sided: a positive z favours the candidate.
 
-The primary SV-PGS claim is that the SV-aware score (candidate) predicts better
-than the SNV-only score (baseline) fitted by the same method on the same folds.
-Every test here returns a one-sided z statistic: positive values favour the
-candidate. The hypotheses differ, so the tests are not interchangeable:
+Every test here is of equal accuracy: the candidate predicts no better than the baseline. For a quantitative trait it
+is the paired difference in partial R^2; for a binary one the paired gain in log likelihood of probabilities from a
+frozen calibration (``probability_calibration``), with the paired difference in AUC as a secondary check. A test of
+whether the candidate adds any information rejects for equally accurate scores too, so it is not here.
 
-* equal accuracy (the primary claim): the candidate is no better than the
-  baseline. Paired delta R^2 for quantitative traits; for binary traits the
-  paired gain in log likelihood of probabilities from a frozen calibration
-  (``probability_calibration``), never one fitted on the labels it scores, and
-  paired delta AUC as a secondary check.
-* encompassing (nested): the candidate adds any information at all. It rejects
-  even when the two scores are equally accurate, so it never supports
-  "predicts better" and is not implemented here.
-
-Cross-fitting yields K different predictors, one per held-out fold, each with
-its own fitted scale. Pooling their scores into one correlation adds a
-between-fold component that no per-sample variance sees. With empirical-Bayes
-and sparse fits under an equal-accuracy null it inflated the z SD to about 10.
-Clusters (family ids, coded 0..C-1) make every variance family-block robust;
-folds must keep each family inside one fold.
+Each fold has a predictor of its own, with its own scale. Folds are compared one by one and then combined: pooled
+scores carry a part between folds that no per-sample variance sees (z had an SD of about 10 without any difference).
+Clusters (family ids, coded 0..C-1) make the variances hold for relatives; a family stays in one fold.
 """
 
 from __future__ import annotations
@@ -42,12 +30,8 @@ class PairedComparison:
 
 
 def comparison_from_estimate(estimate: float, standard_error: float) -> PairedComparison:
-    """A zero observed variance cannot establish infinite evidence of improvement.
-
-    Identical scores have zero difference and z=0. A nonzero difference with no
-    estimated sampling variance has undefined inference (for example, two AUCs
-    with constant DeLong components); retain its estimate but return NaN for z.
-    """
+    """``estimate`` over its standard error. A standard error of 0 is no infinite evidence: z is then 0 for no difference
+    and NaN for any other, as for two AUCs with constant DeLong components."""
     if standard_error == 0.0:
         z_score = 0.0 if estimate == 0.0 else math.nan
     else:
@@ -90,11 +74,9 @@ def _correlation_influence(outcome: NDArray, score: NDArray) -> tuple[float, NDA
 
 def clustered_standard_error(influence: NDArray, clusters: NDArray | None, rank: int) -> float:
     """The standard error of an estimate from its per-sample ``influence`` (summing to its error), summed within each
-    family: sqrt(sum_c T_c^2 C / (C - 1) (n - 1) / (n - rank)).
-
-    ``rank`` is the dimension of the span projected out of the outcome and the scores, 1 for their means alone. The
-    projection leaves n - rank directions for n samples, so without the factor the error is too small by about
-    sqrt(1 - rank / n): 30% for 43 people and 21 covariates. NaN with one family or no direction left."""
+    family: sqrt(sum_c T_c^2 C / (C - 1) (n - 1) / (n - rank)). ``rank`` is the dimension of the span projected out of the
+    outcome and the scores, 1 for their means alone; without it the error is too small by a factor of about
+    sqrt(1 - rank / n), 0.7 for 43 people and 21 covariates. NaN with one family or no direction left."""
     samples = influence.shape[0]
     families = samples if clusters is None else np.unique(clusters).shape[0]
     if families < 2 or samples <= rank:
@@ -132,26 +114,18 @@ def paired_delta_r2(
 
 
 class RecalibrationSeparationError(ValueError):
-    """A logistic recalibration has no finite maximum because its score separates the labels."""
+    """A logistic recalibration has no finite maximum: its score separates the labels, or they hold one class."""
 
 
 def logistic_recalibration_coefficients(score: NDArray, labels: NDArray) -> NDArray:
-    """Maximum-likelihood (a, b) of logit P(y=1) = a + b*score.
-
-    The maximum is finite and unique unless the score separates the labels (Albert and Anderson 1984),
-    which is refused. A constant score has an intercept-only fit with slope zero.
-    Damped Newton ascends the strictly concave log-likelihood and stops once the
-    Newton decrement, half of which estimates the remaining gain, is below the fp64 resolution of the
-    log-likelihood. The maximum is equivariant under an affine map of the score, and the Newton decrement
-    is invariant under it, so the fit runs on the standardized score, where the linear predictor carries
-    no cancellation, and is mapped back. A step is taken only if it strictly raises the evaluated
-    log-likelihood; when every trial length down to the coefficients' own resolution fails to, the
-    remaining gain is below the rounding of the log-likelihood sum and the coefficients are returned.
-    """
+    """Maximum-likelihood (a, b) of logit P(y = 1) = a + b score; b is 0 for a constant score. The maximum is finite and
+    unique unless the score separates the labels (Albert and Anderson 1984) or they hold one class, which is refused
+    (``RecalibrationSeparationError``). Damped Newton on the standardized score, mapped back at the end; it stops where half
+    the Newton decrement, the gain left, is below the log likelihood's rounding, or where no step raises it."""
     labels, score = _binary_inputs(labels, score)
     positive = labels == 1.0
     if not positive.any() or positive.all():
-        raise ValueError("recalibration needs both cases and controls")
+        raise RecalibrationSeparationError("a logistic recalibration needs both cases and controls")
     prevalence = float(np.mean(positive))
     if np.ptp(score) == 0.0:
         # Only the intercept is identifiable. The zero slope represents the
@@ -239,12 +213,8 @@ def delta_auc_influence(labels: NDArray, baseline: NDArray, candidate: NDArray) 
 def paired_delta_auc(
     labels: NDArray, baseline: NDArray, candidate: NDArray, clusters: NDArray | None = None,
 ) -> PairedComparison:
-    """DeLong paired delta AUC, optionally with family-clustered influence variance.
-
-    The clustered form sums the case/control influences within each family and
-    applies the C/(C-1) cluster correction. It includes covariance between related
-    cases and controls, which the independent-participant DeLong variance omits.
-    """
+    """DeLong's paired difference in AUC. With ``clusters`` the influences are summed within each family, so the variance
+    holds the covariance between related cases and controls, which DeLong's for independent people omits."""
     positive = np.asarray(labels) == 1
     positive_count, negative_count = int(positive.sum()), int((~positive).sum())
     if min(positive_count, negative_count) < 2:
@@ -271,11 +241,8 @@ def power_weights(expected_z: NDArray) -> NDArray:
 
 
 def influence_correlation(per_trait_influence: Sequence[NDArray], clusters: NDArray | None) -> NDArray:
-    """Correlation of per-trait statistics from their family-block summed influences.
-
-    Every trait is scored on the same people (an unobserved person's influence is 0), so the joint family-block
-    resampling distribution is captured exactly by the covariance of the cluster-summed influence functions, with no
-    bootstrap needed."""
+    """The correlation of per-trait statistics, from the covariance of their influences summed within each family. All
+    traits are scored on the same people (an unobserved person's influence is 0), so this needs no bootstrap."""
     totals = np.stack([cluster_totals(influence, clusters) for influence in per_trait_influence])
     covariance = totals @ totals.T
     scale = np.sqrt(np.diag(covariance))
@@ -291,13 +258,9 @@ def panel_z(per_trait_z: NDArray, weights: NDArray, correlation: NDArray) -> flo
 
 
 def cluster_bootstrap_counts(cluster_strata: NDArray, resamples: int, generator: np.random.Generator) -> NDArray:
-    """[resamples, clusters]: how often each cluster (family, coded 0..C-1, ``cluster_strata`` its stratum) is drawn
-    when every stratum's clusters are drawn with replacement, as many as the stratum holds.
-
-    A family is the resampling unit, as in every clustered variance here, and a fold is a stratum, so each resample
-    keeps every fold's family count and a fold's own model still scores only its own fold. Drawn for the whole cohort
-    at once, one resample weights every trait's held-out people together, so the traits' statistics are resampled
-    jointly and their covariance across traits is read from the same resamples."""
+    """[resamples, clusters]: how often each family is drawn when every stratum's families (``cluster_strata``) are drawn
+    with replacement, as many as it holds. A fold is a stratum, so a fold's own model still scores only its own fold. One
+    draw for the whole cohort weights every trait's people together, so the traits' statistics are resampled jointly."""
     strata = np.asarray(cluster_strata)
     counts = np.zeros((resamples, strata.shape[0]))
     for stratum in np.unique(strata):
@@ -319,35 +282,17 @@ def column_basis(columns: NDArray) -> NDArray:
 
 def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, scores: NDArray) -> NDArray:
     """[resamples, scores]: each score's partial r^2 with the target given the covariates (whose span holds the
-    intercept), with every row of resample r weighted by ``weights[r]`` (a row drawn w times is w copies of it).
-
-    The squared partial correlation is read from the weighted Gram of [Q, target, scores], Q an orthonormal basis of
-    the covariates on the unweighted rows (``column_basis``): with A = Q'WQ, B = Q'W[target, scores] and D their own
-    block, S = D - B'A^+B is the residual cross-product of target and scores after the weighted projection on the
-    covariates, so the partial r^2 of score m is S_0m^2 / (S_00 S_mm), the squared correlation of the two residuals
-    (``workspace_pipeline._partial_r2`` at unit weights). One matrix product forms every resample's Gram. Q rather than
-    the raw covariates keeps A near the identity times the weight total whatever the covariates' scales (age squared
-    beside principal components), so S keeps its precision where a score is mostly explained by the covariates.
-
-    Each Gram entry is a sum over the n rows, so it carries a rounding error of order n eps times the sizes of its
-    terms (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., section 3.1). A^+ therefore inverts only
-    A's eigenvalues above its largest times n eps: numpy's matrix_rank tolerance, as ``column_basis`` reads Q's rank,
-    with the rows a Gram entry sums over in place of a factor's dimensions. A resample that drops every row a basis
-    direction rests on leaves A an eigenvalue of rounding there, which pinv's default cut (1e-15 of the largest) can
-    invert; the projection is on the rest of the basis. A residual variance S_jj is D_jj less its projected part, each
-    with that relative error, so S_jj at or below n eps D_jj is rounding, not variance. The residuals lie in a space of
-    dimension the rows drawn (weight above 0) less A's rank: with none they vanish and S is cancellation noise, and
-    with one every score's residual is a multiple of the target's, so its r^2 is 1 whatever the score. The partial
-    r^2 is therefore NaN where the rows drawn exceed A's rank by fewer than two, or where the target's or the score's
-    residual variance is rounding. Such resamples are common in a small cell with many covariates: with 43 people and
-    21 covariates, 1.5-2% of resamples drew 22 people or fewer, and before this rule they gave 1 or values far outside
-    [0, 1] (up to 240) and bootstrap standard errors up to 5 [sim]. Where the partial r^2 is defined, Cauchy-Schwarz
-    bounds S_0m^2 by S_00 S_mm up to S's rounding, so a value can pass 1 only by that rounding, which no table's six
-    digits show. It is not clipped, since a clip would also hide an excess that is not rounding."""
+    intercept), the rows of resample r weighted by ``weights[r]``. NaN where the rows drawn exceed the covariates' rank by
+    fewer than two, or where the target or the score keeps no variance beyond rounding: r^2 is then 1 or noise, as in up to
+    2% of the resamples of 43 people with 21 covariates. A value can pass 1 by rounding; a clip would hide a larger excess too."""
+    # The residuals' cross-product is S = D - B'A^+B, from the weighted Gram [[A, B], [B', D]] of [Q, target and scores]. With
+    # an orthonormal Q, A stays near the identity times the total weight, whatever the covariates' scales.
     basis = column_basis(covariates)
     data = np.column_stack([basis, np.asarray(target, dtype=np.float64), np.atleast_2d(np.asarray(scores, dtype=np.float64)).T])
     weights = np.atleast_2d(np.asarray(weights, dtype=np.float64))
     size, width = data.shape[1], basis.shape[1]
+    # A Gram entry sums n rows, so its rounding error is of order n eps times its terms (Higham, Accuracy and Stability of
+    # Numerical Algorithms, 2nd ed., section 3.1): eigenvalues of A and residual variances below that share are rounding.
     rounding = data.shape[0] * np.finfo(np.float64).eps
     gram = (weights @ (data[:, :, None] * data[:, None, :]).reshape(data.shape[0], size * size)).reshape(-1, size, size)
     eigenvalues, eigenvectors = np.linalg.eigh(gram[:, :width, :width])
@@ -380,19 +325,10 @@ class MetaAnalysis:
 
 
 def meta_analysis(estimates: NDArray, covariance: NDArray) -> MetaAnalysis:
-    """The common effect of per-trait ``estimates`` with sampling ``covariance`` (traits x traits; diagonal where the
-    traits' estimates are taken as independent).
-
-    Fixed effect: the generalized least-squares mean 1'S^-1 e / 1'S^-1 1, standard error (1'S^-1 1)^-1/2, so traits
-    resampled on the same people (``cluster_bootstrap_counts``) count with their correlation; S^-1 is the pseudo-inverse,
-    so two traits whose estimates move together exactly count once. Heterogeneity: Cochran's Q = e'Pe on k - 1 degrees
-    of freedom, P = S^-1 - S^-1 1 1'S^-1 / 1'S^-1 1 the residual precision about the fixed effect, and
-    I^2 = (Q - (k - 1)) / Q floored at 0 (Higgins and Thompson 2002). Random effects: tau^2 by the moment estimator
-    (Q - (k - 1)) / tr(P) floored at 0, DerSimonian and Laird's (1986) where S is diagonal and the same moment equation
-    with the traits' correlation where it is not, then the generalized least-squares mean under S + tau^2 I. Where S
-    carries no information about the mean (1'S^-1 1 not positive and finite, as for two traits whose estimates move
-    exactly against each other) or holds a non-finite value, nothing is estimated (NaN). ``positive`` counts the
-    positive estimates, descriptive only: correlated traits' signs are not independent trials."""
+    """The common effect of per-trait ``estimates`` with sampling ``covariance`` S (traits x traits): the generalized
+    least-squares mean (fixed effect), Cochran's Q with I^2 (Higgins and Thompson 2002), and the mean under S + tau^2 I
+    (random effects), tau^2 by DerSimonian and Laird's moment equation (1986) with the traits' correlation in it. NaN where
+    S is not finite or says nothing about the mean. ``positive`` only describes: correlated signs are no independent trials."""
     estimates = np.asarray(estimates, dtype=np.float64)
     covariance = np.atleast_2d(np.asarray(covariance, dtype=np.float64))
     count = estimates.shape[0]
@@ -403,6 +339,7 @@ def meta_analysis(estimates: NDArray, covariance: NDArray) -> MetaAnalysis:
         return MetaAnalysis(undefined, undefined, math.nan, math.nan, math.nan, math.nan, positive)
 
     def generalized_mean(matrix: NDArray) -> tuple[PairedComparison, NDArray, float]:
+        # The pseudo-inverse counts two traits whose estimates move together exactly once.
         precision = np.linalg.pinv(matrix, hermitian=True)
         inverse_ones = precision @ ones
         information = float(ones @ inverse_ones)
@@ -431,12 +368,10 @@ def meta_analysis(estimates: NDArray, covariance: NDArray) -> MetaAnalysis:
 
 
 def cross_fitted_stack(target: NDArray, covariates: NDArray, components: NDArray, groups: NDArray, splits: int, generator: np.random.Generator) -> NDArray:
-    """One score from several (``components``, [components, rows]), each row's own from weights it did not train: the
-    rows' ``groups`` (families) are dealt into ``splits`` parts at random, and part j's rows take the component
-    coefficients of the least-squares fit of ``target`` on [covariates, components] over the other parts' rows. The
-    stacked score of a row is its components weighted so; the covariates' coefficients are left out, as a genetic score
-    is read given them. A family stays in one part, so no row's weights learned from its relatives. Rows with a
-    non-finite target or component are neither fitted nor scored (NaN)."""
+    """One score from several (``components``, [components, rows]), each row's by weights that neither it nor a relative
+    trained: the families in ``groups`` are dealt into ``splits`` parts at random, and a part's rows take the components'
+    coefficients of the least-squares fit of ``target`` on [covariates, components] over the other parts. The covariates'
+    coefficients are left out, as a genetic score is read given them. Rows with a value that is not finite get NaN."""
     components = np.atleast_2d(np.asarray(components, dtype=np.float64))
     usable = np.isfinite(target) & np.all(np.isfinite(components), axis=0) & np.all(np.isfinite(covariates), axis=1)
     stacked = np.full(target.shape[0], np.nan)
