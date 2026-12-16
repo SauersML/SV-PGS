@@ -37,6 +37,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less? | Not known yet. | [`contest_fresh`](results/contest_fresh) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
+| Do different structural variants that break the same gene change its expression alike? | Not known yet. | [`gene_sharing_expression`](results/gene_sharing_expression) |
 | Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
 | How long does a fit have to search for other solutions? | Not known yet. | [`mode_search`](results/mode_search) |
 | Is the rewritten search of the prior better than the one in main? | Not known yet. | [`prior_loops`](results/prior_loops) |
