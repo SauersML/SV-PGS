@@ -763,7 +763,7 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)[:3]
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
     for index in np.argsort(-np.abs(terms))[:3]:
@@ -818,7 +818,7 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     posterior = INDEPENDENT_EFFECTS
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)[:3]
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
     for index in np.argsort(-np.abs(terms))[:3]:
@@ -833,6 +833,35 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
 
         integral, _error = quad(integrand, -np.inf, np.inf, epsabs=0.0, epsrel=1e-12)
         assert abs(found - (np.log(integral) - 0.5 * np.log(2.0 * np.pi))) <= share
+
+
+@pytest.mark.parametrize("other", [0.6, 0.99999, 1.5])
+def test_a_values_line_integrals_get_what_its_other_errors_leave_of_its_tolerance(monkeypatch, other):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    model = _hyperparameters(prior, 40, log_smoothing=2.0)
+    evidence = _evidence(prior, model.log_smoothing, model.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    assert evidence is not None and evidence.correction_remainder == 0.0
+    evidence = replace(evidence, error=other * _EVIDENCE_TOLERANCE)
+    integrals = engine._line_log_integrals
+    shares = []
+
+    def counted(*arguments):
+        # The quadrature's own failure, at a share no working budget would carry here.
+        shares.append(arguments[-1])
+        if arguments[-1] < 1e-5 * _EVIDENCE_TOLERANCE:
+            raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
+        return integrals(*arguments)
+
+    monkeypatch.setattr(engine, "_line_log_integrals", counted)
+    plain, whole = (
+        _corrected(prior, model.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE, whole=whole) for whole in (False, True)
+    )
+    assert plain.error > _EVIDENCE_TOLERANCE and abs(whole.value - plain.value) <= plain.correction_remainder + whole.correction_remainder
+    if other == 0.6:
+        assert whole.error <= _EVIDENCE_TOLERANCE and len(shares) == 2
+    else:
+        # A rest no quadrature meets, or none at all: the integrals have the whole tolerance, as without ``whole``.
+        assert whole.error == plain.error and whole.value == plain.value and len(shares) == (3 if other < 1.0 else 2)
 
 
 def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the_handled_error(monkeypatch):
@@ -1174,9 +1203,22 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     np.testing.assert_allclose(lazy.on(view.coefficient_map), allowed.T @ whole @ allowed, rtol=1e-8, atol=1e-8 * scale)
     # One direction per independent column of the view's map (M is not injective: eta_bar and the class deviations
     # overlap in z), and only the new ones when every edge is released.
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
+    solved = lambda correction: [directions.shape[1] for directions, _total, _reached in correction._solved]
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(mapping)
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)
+
+    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions.
+    coarse = curvature_correction(prior, coefficients, cavity, posterior, _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    coarse.on(view.coefficient_map)
+    far = float(np.max(np.abs(coarse.on(mapping) - whole)))
+    fine = coarse.tightened(1e-12)
+    assert solved(fine) == solved(lazy) and fine.resolution < 1e-10 < coarse.resolution <= 0.1
+    assert coarse.tightened(coarse.resolution) is coarse
+    # A value of V without an error has a C without one, so a share of zero asks for nothing.
+    assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
+    np.testing.assert_allclose(fine.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
+    assert far > 1e-6 * scale
 
 
 def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(capsys):
@@ -2219,7 +2261,7 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
     refined = SimpleNamespace(coefficients=evidence.coefficients, value=3.0, error=0.25)
     monkeypatch.setattr(engine, "_stationarity", lambda *args: replace(check, gain=0.5))
     monkeypatch.setattr(engine, "_evidence", lambda *args: refined)
-    monkeypatch.setattr(engine, "_corrected", lambda *args: refined)
+    monkeypatch.setattr(engine, "_corrected", lambda *args, **keywords: refined)
     enabled = gc.isenabled()
     gc.disable()
     try:
@@ -2228,10 +2270,10 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
             _EVIDENCE_TOLERANCE, np.eye(prior.coefficient_size), np.zeros(1),
         )
         del anchored, correction
-        resolved = step.resolve(0.25)
+        resolved = step.resolve(0.25, reference())
         tightened = resolved.tighten(0.5)
         assert tightened.evidence == 3.0 and tightened.evidence_error == 0.25 and tightened.stationarity_gain == 0.5
-        again = tightened.resolve(0.25)
+        again = tightened.resolve(0.25, reference())
         assert again.stationarity_gain == 0.5
         del step, resolved, tightened, again
         assert reference() is None
@@ -2744,7 +2786,7 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
             precision_norm=(lambda direction: 0.0) if ending == "unmoved" else (lambda direction: np.inf), effective_effects=0.0,
         )]
 
-    def outer_state(*arguments):
+    def outer_state(*arguments, **keywords):
         state_calls.append(True)
         return state if len(state_calls) == 1 else None
 

@@ -268,7 +268,7 @@ def _total_curvature(
 ) -> NDArray[np.float64]:
     """B in x: M' B_z M (``_total_curvature_columns`` on every direction)."""
     directions = prior.coefficient_map
-    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)
+    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)[0]
     return 0.5 * (total + total.T)
 
 

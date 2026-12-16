@@ -113,11 +113,16 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     (point,) = banded([starts[0]])
     correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9)
     form, asked = correction._form, []
-    correction._form = lambda directions: asked.append(directions.shape[1]) or form(directions)
+    correction._form = lambda directions, error: asked.append((directions.shape[1], error)) or form(directions, error)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
     np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
-    assert asked == [2, prior.coefficient_map.shape[1]]
+    every, request = prior.coefficient_map.shape[1], correction.resolution
+    assert asked == [(2, request), (every, request)]
+    # Asked for less error it is solved once more, on what it had; asked for no less, not at all.
+    finer = correction.tightened(0.01 * request)
+    assert asked[2:] == [(every, 0.01 * request)] and finer.resolution == 0.01 * request and correction.tightened(request) is correction
+    np.testing.assert_allclose(finer.on(prior.coefficient_map), whole, atol=1e-6 * np.linalg.norm(whole))
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
