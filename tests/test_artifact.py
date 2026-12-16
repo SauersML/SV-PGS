@@ -31,7 +31,6 @@ from sv_pgs.artifact import (
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import main
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
@@ -41,6 +40,7 @@ from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from tests.budgets import cpu_budget
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
 
@@ -48,12 +48,6 @@ _SAMPLES = 40
 _VARIANTS = 30
 _DRAWS = 5
 _COVARIATES = 2
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 28, cpu_threads=1
-    )
 
 
 def _scoring(generator: np.random.Generator, trait_type: TraitType, rows: np.ndarray) -> ScoringModel:
@@ -278,7 +272,7 @@ def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path:
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     samples = np.sort(generator.choice(_SAMPLES, size=15, replace=False)).astype(np.int64)
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
-    prediction = predict(model, store, samples, covariates, _budget())
+    prediction = predict(model, store, samples, covariates, cpu_budget())
     for index, scoring in enumerate(model.scoring):
         standardized = (signed[scoring.store_rows][:, samples] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
         genetic = standardized.T @ scoring.coefficients
@@ -314,7 +308,7 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     np.testing.assert_array_equal(np.asarray(part.scoring[0].posterior_draws), np.asarray(whole.posterior_draws)[kept[whole.store_rows]])
     assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
-    prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, _budget())
+    prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, cpu_budget())
     means = prediction.genetic
     np.testing.assert_allclose(means[:, 2] + means[:, 3], means[:, 1], rtol=0.0, atol=1e-12 * float(np.max(np.abs(means[:, 1]))))
 
@@ -358,16 +352,16 @@ def test_a_model_subset_is_laid_out_as_a_fit_of_those_models_alone(store_root: P
 ])
 def test_prediction_refuses_people_it_would_misread(store_root: Path, samples, covariates, message) -> None:
     with pytest.raises(InputError, match=message):
-        predict(_model(np.random.default_rng(6), store_root), DosageStore.open(store_root), samples, covariates, _budget())
+        predict(_model(np.random.default_rng(6), store_root), DosageStore.open(store_root), samples, covariates, cpu_budget())
 
 
 def test_a_person_s_prediction_is_the_same_in_any_order_and_company(store_root: Path) -> None:
     generator = np.random.default_rng(12)
     model, store = _model(generator, store_root), DosageStore.open(store_root)
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
-    everyone = predict(model, store, np.arange(_SAMPLES), covariates, _budget())
+    everyone = predict(model, store, np.arange(_SAMPLES), covariates, cpu_budget())
     for samples in (generator.permutation(_SAMPLES), np.array([17, 4, 30]), np.array([39])):
-        some = predict(model, store, samples, covariates[samples], _budget())
+        some = predict(model, store, samples, covariates[samples], cpu_budget())
         assert np.array_equal(some.genetic.means, everyone.genetic.means[samples])
         np.testing.assert_allclose(some.predictive_mean, everyone.predictive_mean[samples], rtol=1e-12)
         np.testing.assert_allclose(some.predictive_variance, everyone.predictive_variance[samples], rtol=1e-12)
@@ -404,7 +398,7 @@ def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: 
     # The same records in another store, which names no alleles: whether they are swapped cannot be known.
     message = "does not record its alleles" if scored == {} else "variant layout"
     with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match=message):
-        predict(model, store, np.arange(4), np.zeros((4, _COVARIATES)), _budget())
+        predict(model, store, np.arange(4), np.zeros((4, _COVARIATES)), cpu_budget())
 
 
 def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: Path, store_root: Path, capsys) -> None:
@@ -453,7 +447,7 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
     assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 0
-    expected = predict(model, DosageStore.open(store_root), samples, covariates, _budget())
+    expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
         np.testing.assert_array_equal(scores["converged"], [True, False])
@@ -470,14 +464,14 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         "2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back"
     ) in caplog.messages
     with pytest.raises(FileExistsError):
-        write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
+        write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
 
 
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
     model = _model(np.random.default_rng(6), store_root)
     model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))
     with DosageStore.open(store_root) as store, np.errstate(over="ignore", invalid="ignore"), pytest.raises(NonFinitePredictions):
-        predict_models([model], store, np.arange(2), np.full((2, len(model.covariate_names)), 1e200), _budget())
+        predict_models([model], store, np.arange(2), np.full((2, len(model.covariate_names)), 1e200), cpu_budget())
     # Without covariates the predictor is the intercept, near 1e200; only its square, in the variance, overflows.
     save_model(tmp_path / "model", model)
     for size, message in ((1e200, "a prediction is not finite"), (0.0, "a variance is not finite")):
@@ -505,6 +499,6 @@ def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -
         model = replace(model, model_names=(model.model_names[0],), scoring=(scoring,), covariate_columns=model.covariate_columns[:1],
                         noise_variance=model.noise_variance[:1], hyperparameters=model.hyperparameters[:1],
                         certificate={name: np.asarray(values)[:1] for name, values in model.certificate.items()})
-        result = predict(model, store, samples, np.column_stack([standardized, np.zeros(samples.size)]), _budget())
+        result = predict(model, store, samples, np.column_stack([standardized, np.zeros(samples.size)]), cpu_budget())
         np.testing.assert_allclose(result.predictive_variance[:, 0], model.noise_variance[0] + 0.2 + 0.3 * standardized ** 2, atol=1e-12)
         assert result.genetic.variances.max() > 10.

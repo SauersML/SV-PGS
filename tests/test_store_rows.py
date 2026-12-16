@@ -9,11 +9,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
 from sv_pgs.training_codes import TrainingCodes
+from tests.budgets import cpu_budget
 from tests.test_dosage_store import _write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
@@ -91,9 +91,7 @@ def test_a_failed_read_is_raised_after_every_read_is_done(store_and_codes) -> No
 
 def test_a_reader_s_buffers_are_charged_while_it_lives(store_and_codes) -> None:
     store, codes = store_and_codes
-    budget = ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=2,
-    )
+    budget = cpu_budget(1 << 30)
     with memory_scope(budget) as broker:
         before = broker.held(HOST)
         reader = StoreRowReader(store, np.arange(5))
@@ -118,9 +116,7 @@ def test_a_charge_does_not_keep_the_cache_of_its_holder(store_and_codes, charged
         def drop(self) -> None:
             pass
 
-    budget = ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=2,
-    )
+    budget = cpu_budget(1 << 30)
     with memory_scope(budget) as broker:
         holder = weakref.ref(Holder())
     del broker

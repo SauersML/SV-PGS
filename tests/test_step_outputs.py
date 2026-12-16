@@ -31,8 +31,8 @@ from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.fit_model import FitRequest, fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
+from tests.budgets import cpu_budget
 from tests.test_full_data_fit import _store
-from tests.test_genotype_statistics import _cpu_budget
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
 
@@ -110,7 +110,7 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
     request = FitRequest(
         store=store, store_columns=np.arange(targets.shape[0]), covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), dtype=bool),
         targets=np.where(training, targets, np.nan)[:, None], training=training[:, None], model_names=("trait",), trait_types=(TraitType.QUANTITATIVE,),
-        research_ids=tuple(f"person{index}" for index in range(targets.shape[0])), log_variance_offset=None, budget=_cpu_budget(),
+        research_ids=tuple(f"person{index}" for index in range(targets.shape[0])), log_variance_offset=None, budget=cpu_budget(8 * 10**9),
         work_dir=directory / "work", restart_dir=directory / "restart", seed=3,
     )
     request.work_dir.mkdir()

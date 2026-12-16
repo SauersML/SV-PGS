@@ -19,7 +19,6 @@ import pytest
 from all_of_us.fit import _mode_seeds, _request_people
 from sv_pgs import content_identity, fit_model, full_data_fit, stage2_wiring, warm_seeds
 from sv_pgs.artifact import load_model, save_model
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
 from sv_pgs.draw_laws import ProductMixtureDraws
@@ -35,6 +34,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
+from tests.budgets import cpu_budget
 from tests.test_full_data_fit import _store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
@@ -44,12 +44,6 @@ _hook = pytest.mark.skipif(
 _WORKING_BYTES = 1 << 26
 _CHROMOSOMES = (("chr21", 180), ("chr22", 140))
 """``test_full_data_fit._store``'s chromosomes and their record counts, in store order."""
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
-    )
 
 
 def _prior(classes: np.ndarray, nodes: np.ndarray) -> object:
@@ -338,7 +332,7 @@ def _request_arguments(store, covariate, targets, offsets, work_dir: Path) -> di
         "store": store, "store_columns": np.arange(samples, dtype=np.int64), "covariates": covariate[:, None], "covariate_names": ("covariate",),
         "covariate_columns": np.ones((1, 1), dtype=bool), "targets": np.where(training, targets, np.nan)[:, None], "training": training[:, None],
         "model_names": ("trait/fold0",), "trait_types": (TraitType.QUANTITATIVE,), "research_ids": tuple(f"person{index}" for index in range(samples)),
-        "log_variance_offset": offsets, "budget": _budget(), "work_dir": work_dir, "seed": 3,
+        "log_variance_offset": offsets, "budget": cpu_budget(), "work_dir": work_dir, "seed": 3,
     }
 
 
@@ -399,7 +393,7 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
     held_out = np.arange(arms.store.n_samples) >= arms.store.n_samples * 4 // 5
-    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), _budget()).means[held_out, 0]
+    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), cpu_budget()).means[held_out, 0]
 
 
 def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) -> None:
@@ -550,7 +544,7 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     metadata = json.loads((good / "model.json").read_text())
     assert metadata["arrays_sha256"] == hashlib.sha256((good / "arrays.npz").read_bytes()).hexdigest()
     assert read_seeds(good, _WORKING_BYTES) and read_seeds(damaged, _WORKING_BYTES) == {}
-    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=_budget())
+    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=cpu_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
     ((seed,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
@@ -638,14 +632,14 @@ def test_the_fit_step_gives_every_model_both_arms_saved_models_as_mode_seeds(arm
     metadata["provenance"]["sites_digest"] = "another store"
     (mirror / "b" / "models" / "with_sv" / "trait" / "model.json").write_text(json.dumps(metadata))
     patterns = tuple(str(mirror / "*" / "models" / arm / "{trait}") for arm in ("snv_indel", "with_sv"))
-    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=patterns), budget=_budget())
+    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=patterns), budget=cpu_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
     found = {arm: _mode_seeds(run, cohort, arms.store, request, arm) for arm in ("snv_indel", "with_sv")}
     assert [[seed.digest for seed in entry] for entry in found["snv_indel"]] == [[seed.digest for seed in entry] for entry in found["with_sv"]]
     ((first, second),) = found["with_sv"]
     assert (first.source, second.source) == tuple(str(mirror / "a" / "models" / arm / "trait") for arm in ("snv_indel", "with_sv"))
-    assert _mode_seeds(SimpleNamespace(config=SimpleNamespace(mode_seed_models=()), budget=_budget()), cohort, arms.store, request, "with_sv") is None
+    assert _mode_seeds(SimpleNamespace(config=SimpleNamespace(mode_seed_models=()), budget=cpu_budget()), cohort, arms.store, request, "with_sv") is None
 
 
 def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_alone(arms: SimpleNamespace) -> None:
@@ -665,7 +659,7 @@ def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
     assert load_model(saved).provenance.cohort_digest == _request_people(request, 0)
     pattern = str(mirror / "*" / "models" / "{arm}" / "{trait}")
-    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(pattern,)), budget=_budget())
+    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(pattern,)), budget=cpu_budget())
     ((only,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
     assert only.source == str(places["own"])
     shutil.rmtree(places["own"])

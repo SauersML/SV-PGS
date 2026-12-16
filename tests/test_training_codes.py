@@ -20,10 +20,9 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
+from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage, _write_store
 from tests.test_full_data_fit import _BLOCK_CAP, _TRAINING, _store
-from tests.test_full_data_fit import _budget as _fit_budget
-from tests.test_stage2_wiring import _budget as _wiring_budget
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
 
 cupy = _try_import_cupy()
@@ -152,10 +151,10 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
     codes = TrainingCodes(candidates, training)
     tee = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "tee",
     )
     plain = compute_genotype_statistics(
-        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
+        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "plain",
     )
     for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
         np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
@@ -239,7 +238,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     starts = np.asarray(ld.block_boundaries, dtype=np.int64)
@@ -316,7 +315,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("c",),
             covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(~held_out, targets, np.nan)[:, None], training=~held_out[:, None],
             model_names=("trait/fold4",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=_wiring_budget(), work_dir=work_dir, seed=5,
+            log_variance_offset=None, budget=cpu_budget(), work_dir=work_dir, seed=5,
         ))
         save_model(tmp_path / f"{name}_model", model)
         return list(trajectory), _models(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
@@ -432,7 +431,6 @@ def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
     without a read of the store, and every block's products are the store-read source's."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.stage2_wiring import stage2_source
 
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
@@ -441,12 +439,9 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
         CodeTee(store, candidates, codes), training, np.column_stack([np.ones(_TRAINING), covariate[training]]), targets[training, None],
-        _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0, 1), device_names=("test", "test"), device_bytes=(1 << 33, 1 << 33),
-        device_compute_capabilities=((8, 0), (8, 0)), host_bytes=1 << 31, cpu_threads=2,
-    )
+    budget = cuda_budget(1 << 33, 1 << 33, host_bytes=1 << 31)
     from_store = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training)
     assert from_store.fill()
     generator = np.random.default_rng(8)

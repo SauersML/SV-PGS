@@ -28,6 +28,7 @@ from sv_pgs.scale_mixture_ep import (
     log_scale,
     tilted_moments,
 )
+from tests.budgets import cuda_budget
 from tests.test_scale_mixture_ep import (
     _WORKING_BYTES,
     _hyperparameters,
@@ -388,7 +389,6 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
     """``_line`` on the device under a ledger whose device pool leaves 32 MiB, with a host budget of 16 GiB: its chunks
     (fixed rows' kernels and the fused moving rows) are sized from the device's remainder, so no allocation is
     refused, and the values are the host's (bench-sim chr22: chunks sized from the host's budget were refused)."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
     from sv_pgs.scale_mixture_ep import device_scope
     from tests.oracles import _line
@@ -405,10 +405,7 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
         pool = cupy.get_default_memory_pool()
         pool.free_all_blocks()
         held = int(pool.total_bytes())
-        budget = ComputeBudget(
-            device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(held + (32 << 20),),
-            device_compute_capabilities=((0, 0),), host_bytes=host_bytes, cpu_threads=1,
-        )
+        budget = cuda_budget(held + (32 << 20), host_bytes=host_bytes)
         with memory_scope(budget), device_scope(cupy):
             got = _line(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, direction, cavity, host_bytes)(steps)
         np.testing.assert_allclose(got, expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))
@@ -417,7 +414,6 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
 def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger():
     """``_variant_derivatives`` on the device (``engine_kernels.derivative_rows``), chunked from a ledger that leaves
     32 MiB on the device with a 16 GiB host budget, against its host twin."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
     from sv_pgs.scale_mixture_ep import _variant_derivatives, device_scope
 
@@ -427,10 +423,7 @@ def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     held = int(pool.total_bytes())
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(held + (32 << 20),),
-        device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
-    )
+    budget = cuda_budget(held + (32 << 20))
     with memory_scope(budget), device_scope(cupy):
         got = _variant_derivatives(prior, hyperparameters.coefficients, cavity, 1 << 34)
     for name in ("mean", "second", "variance", "variance_by_shift", "mean_by_precision", "variance_by_precision", "mean_by_log_scale",
@@ -446,7 +439,6 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
     launch per class, bit for bit. Repeating the pass with an open step cache retains only its shared inputs;
     every pass logs its chunk count once and reuses one uploaded lattice exponential across all its chunks."""
     import sv_pgs.scale_mixture_ep as engine
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
     count = 2000
@@ -482,10 +474,7 @@ def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(
     monkeypatch.setattr(engine, "log", messages.append)
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0,), device_names=("derivative chunks",), device_bytes=(int(pool.total_bytes()) + (2 << 20),),
-        device_compute_capabilities=((0, 0),), host_bytes=1 << 26, cpu_threads=1,
-    )
+    budget = cuda_budget(int(pool.total_bytes()) + (2 << 20), host_bytes=1 << 26)
     token = engine._STEP_CACHE.set({})
     try:
         with memory_scope(budget), engine.device_scope(cupy):

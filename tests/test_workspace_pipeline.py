@@ -75,7 +75,6 @@ from all_of_us.store import store_inputs
 from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, chromosome_number, encode_dosage_milli
 from sv_pgs.draw_laws import ProductMixtureDraws
@@ -87,6 +86,7 @@ from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.output_tables import check_exportable
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
+from tests.budgets import cpu_budget
 from tests.oracles import fit_at_exponent, recalibrated_codes
 
 CHROMOSOMES = ("chr21", "chr22")
@@ -132,9 +132,7 @@ GATKSV_RECORDS = (
 # People the call set does not carry: their store columns are no-calls, filled like any other.
 GATKSV_ABSENT = ("5001", "5045")
 GATKSV_QUALITY = 30
-BUDGET = ComputeBudget(
-    device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 29, cpu_threads=1
-)
+BUDGET = cpu_budget(1 << 29, 1)
 
 
 def _identifier(chromosome: str, record: int) -> str:

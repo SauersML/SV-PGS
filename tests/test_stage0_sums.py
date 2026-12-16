@@ -13,13 +13,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.full_data_fit import block_grams, moment_starts
 from sv_pgs.genotype_statistics import compute_genotype_statistics
 from sv_pgs.gram_space import _BAND_FILES, _BAND_INDEX, BandStore, summary_band
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS
 from sv_pgs.marginal_variances import ld_lag_profiles
 from sv_pgs.scale_mixture_ep import device_scope
+from tests.budgets import cpu_budget
 from tests.stage0_support import InMemoryTileSource, copied_band_store, moment_starts_read_all, mosaic_codes
 
 _SAMPLES = 160
@@ -36,8 +36,7 @@ def _statistics(directory: Path):
     codes["chr1"][20:60:10] = codes["chr1"][19:59:10]
     source = InMemoryTileSource(codes=codes, groups={name: np.arange(count, dtype=np.int64) for name, count in counts.items()})
     covariates = np.column_stack([np.ones(_SAMPLES), rng.normal(size=(_SAMPLES, 2))])
-    budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
-                           host_bytes=1 << 31, cpu_threads=3)
+    budget = cpu_budget(cpu_threads=3)
     statistics = compute_genotype_statistics(source, np.arange(_SAMPLES), covariates, rng.normal(size=(_SAMPLES, 2)),
                                              budget, _BLOCK_CAP, directory)
     return statistics, rng

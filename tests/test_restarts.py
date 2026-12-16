@@ -9,19 +9,13 @@ import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, stage2_wiring
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, load_statistics, save_statistics
 from sv_pgs.units import RECORD
+from tests.budgets import cpu_budget
 
 _BLOCK_CAP = 64
 """Stage 0's least block cap (``genotype_statistics``)."""
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
-    )
 
 
 def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,7 +42,7 @@ def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tm
     def stage0():
         return stage2_wiring._stage0(
             store, np.arange(store.n_variants), rows, covariates, targets[rows, None],
-            _budget(), tmp_path, tmp_path / "restart", "store",
+            cpu_budget(), tmp_path, tmp_path / "restart", "store",
         )
 
     first = stage0().build
@@ -61,10 +55,10 @@ def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tm
 
 
 def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
-    from tests.test_genotype_statistics import BLOCK_CAP, _cpu_budget, _statistics_dataset
+    from tests.test_genotype_statistics import BLOCK_CAP, _statistics_dataset
 
     source, training, covariates, targets = _statistics_dataset(21)
-    expected = compute_genotype_statistics(source, training, covariates, targets, _cpu_budget(), BLOCK_CAP, tmp_path / "ld")
+    expected = compute_genotype_statistics(source, training, covariates, targets, cpu_budget(), BLOCK_CAP, tmp_path / "ld")
     save_statistics(tmp_path, expected)
     with np.load(tmp_path / STATISTICS, allow_pickle=False) as archive:
         assert all(not archive[name].dtype.hasobject for name in archive.files)
@@ -113,7 +107,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
         return stage2_wiring.fit_models(
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.column_stack([np.ones(samples), covariate]),
             covariate_columns=np.ones((1, 2), dtype=bool), targets=np.where(training, targets[:, None], 0.0), training=training,
-            trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=run / work, seed=5, draw_count=16,
+            trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=run / work, seed=5, draw_count=16,
             restart=run / "restart" / "with_sv", identity=named,
         )
 

@@ -6,6 +6,7 @@ import pytest
 
 from sv_pgs import dual_solve
 from sv_pgs.compute_budget import _try_import_cupy
+from tests.budgets import cuda_budget
 from tests.oracles import DenseDualSource, exact_marginals, kernel_factor
 from tests.test_dual_solve import EPS, MODEL_COUNT, _CodeTileSource, _coded_problem, _grams, _problem, _solve_bound
 
@@ -146,7 +147,6 @@ def test_the_operator_inside_a_tight_device_ledger_forms_its_complement_by_colum
     sample-side operand and the image's complement are formed a block of columns at a time (``DualModels.column_block``),
     no allocation is refused, and S V is the host's (a genome fit's
     block CG asked 1.87 GB of an A100-40GB with 40.26 GB held, forming it whole)."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(47)
@@ -168,10 +168,7 @@ def test_the_operator_inside_a_tight_device_ledger_forms_its_complement_by_colum
     # The operator's own outputs (the operand, the image and S V) and the tiles' products, whole, plus room for the
     # complement's temporaries of a few columns: far below the seven whole samples x columns arrays it formed before.
     capacity = held + 6 * columns * column_bytes + len(dual_solve._COMPLEMENT_ARRAYS) * 4 * column_bytes
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(capacity,),
-        device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
-    )
+    budget = cuda_budget(capacity)
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
     # the device's held bytes past the capacity: the operator completing is the bound holding.
     with memory_scope(budget):

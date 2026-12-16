@@ -11,7 +11,6 @@ import time
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -38,6 +37,7 @@ from sv_pgs.dosage_store import (
     write_variant_ids,
 )
 from sv_pgs.genotype_buffers import FLOAT32_EXACT_ROWS, INT32_EXACT_ROWS, SIGNED_CODE_OFFSET
+from tests.budgets import cpu_budget
 
 SHARD_ROWS = 128
 INNER_ROWS = 16
@@ -91,18 +91,6 @@ def _write_store(root: Path, milli_by_half: list[dict[str, np.ndarray]], codec: 
             write_column(
                 statistic_column_directory(root, half_index, chromosome, "sum_code2"), (wide * wide).sum(axis=1).astype(np.uint64)
             )
-
-
-def _budget(host_bytes: int = 1 << 30) -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu",
-        device_ids=(),
-        device_names=(),
-        device_bytes=(),
-        device_compute_capabilities=(),
-        host_bytes=host_bytes,
-        cpu_threads=4,
-    )
 
 
 def _random_dosage_milli(rng: np.random.Generator, rows: int, samples: int) -> np.ndarray:
@@ -173,13 +161,13 @@ def test_store_round_trip_matches_quantized_float_dosage(two_half_store: tuple[P
             for columns in (gathered, contiguous):
                 assert np.array_equal(store.read_codes(start, stop, columns), expected_codes[start:stop][:, columns])
         blocks = [(start, min(store.n_variants, start + 70)) for start in range(0, store.n_variants, 70)]
-        for budget in (_budget(), _budget(3 * 70 * store.n_samples)):
+        for budget in (cpu_budget(), cpu_budget(3 * 70 * store.n_samples)):
             for start, stop, block in store.iter_codes(blocks, gathered, budget):
                 assert np.array_equal(block, expected_codes[start:stop][:, gathered])
             for start, stop, block in store.iter_codes(blocks, None, budget):
                 assert np.array_equal(block, expected_codes[start:stop])
         with pytest.raises(MemoryError):
-            next(store.iter_codes(blocks, None, _budget(70 * store.n_samples)))
+            next(store.iter_codes(blocks, None, cpu_budget(70 * store.n_samples)))
         table = store.variant_table
         assert table.variant_ids([0, 300, 449]) == ["chr21-100-allele0-1", "chr22-100-allele0-1", "chr22-15000-allele0-1"]
         assert table.chromosome[[0, 299, 300, 449]].tolist() == [21, 21, 22, 22]
@@ -222,7 +210,7 @@ def test_raw_single_half_ranges_inside_a_shard_are_zero_copy_views(tmp_path: Pat
         assert not view.flags.writeable and not view.flags.owndata and view.flags.c_contiguous
         assert np.array_equal(view, half_codes[10:100])
         assert store.read_codes(100, 200).flags.owndata
-        views = [block for _, _, block in store.iter_codes([(0, 64), (64, 128), (120, 140)], None, _budget())]
+        views = [block for _, _, block in store.iter_codes([(0, 64), (64, 128), (120, 140)], None, cpu_budget())]
         assert [block.flags.writeable for block in views[:2]] == [False, False]
         assert np.array_equal(views[1], half_codes[64:128])
     with DosageStore.open(tmp_path / "zstd", half_indices=[1]) as store:

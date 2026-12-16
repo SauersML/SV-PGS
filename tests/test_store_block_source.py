@@ -7,11 +7,12 @@ import numpy as np
 import pytest
 
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.units import discard
+from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage, _write_store
 
 cupy = _try_import_cupy()
@@ -21,17 +22,8 @@ WORKSPACE_BYTES = 1 << 30
 BLOCK_ROWS = [np.array([3, 5, 6, 10, 40]), np.array([41, 44, 47, 99, 298, 299]), np.array([300, 301, 449])]
 
 
-def _budget(device_kind: str) -> ComputeBudget:
-    on_device = device_kind == "cuda"
-    return ComputeBudget(
-        device_kind=device_kind,
-        device_ids=(0,) if on_device else (),
-        device_names=("test",) if on_device else (),
-        device_bytes=(1 << 33,) if on_device else (),
-        device_compute_capabilities=((8, 6),) if on_device else (),
-        host_bytes=1 << 30,
-        cpu_threads=2,
-    )
+def _budget(device_kind: str):
+    return cuda_budget(1 << 33, host_bytes=1 << 30) if device_kind == "cuda" else cpu_budget(1 << 30)
 
 
 def _signed_store_codes(milli_by_half: list[dict[str, np.ndarray]]) -> np.ndarray:
@@ -254,10 +246,7 @@ def test_inside_a_cuda_scope_every_allocation_is_charged_before_it_is_made() -> 
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()
     capacity = int(pool.total_bytes()) + (64 << 20)
-    budget = ComputeBudget(
-        device_kind="cuda", device_ids=(0,), device_names=("test",), device_bytes=(capacity,), device_compute_capabilities=((8, 6),),
-        host_bytes=1 << 30, cpu_threads=2,
-    )
+    budget = cuda_budget(capacity, host_bytes=1 << 30)
     dropped = []
     cache = {}
     with memory_scope(budget) as broker:

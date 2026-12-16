@@ -13,14 +13,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.memory_broker import HOST, PINNED, MemoryBroker, broker_for, current_broker, memory_scope
-
-
-def _budget(host_bytes: int) -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=host_bytes, cpu_threads=1
-    )
+from tests.budgets import cpu_budget
 
 
 def test_the_held_bytes_never_exceed_the_capacity_over_random_leases_caches_and_releases():
@@ -259,12 +253,12 @@ def test_a_metered_pool_counts_its_live_bytes_and_admits_caches_from_what_they_l
 
 def test_a_scope_shares_one_ledger_and_outside_it_each_caller_has_its_own():
     assert current_broker() is None
-    with memory_scope(_budget(1000)) as broker:
-        assert current_broker() is broker and broker_for(_budget(5)) is broker
-        with memory_scope(_budget(7)) as inner:
+    with memory_scope(cpu_budget(1000)) as broker:
+        assert current_broker() is broker and broker_for(cpu_budget(5)) is broker
+        with memory_scope(cpu_budget(7)) as inner:
             assert inner is broker
     assert current_broker() is None
-    assert broker_for(_budget(5)).capacities[HOST] == 5
+    assert broker_for(cpu_budget(5)).capacities[HOST] == 5
 
 
 def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
@@ -284,7 +278,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
             covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])
-        budget = _budget(1 << 24)
+        budget = cpu_budget(1 << 24)
         with memory_scope(budget) as broker:
             reference = score_genetic(store, plan, budget)
             assert broker.held(HOST) == 0 and broker.peak(HOST) > 0

@@ -22,13 +22,8 @@ from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
+from tests.budgets import cpu_budget
 from tests.test_full_data_fit import _store
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
-    )
 
 
 @pytest.fixture
@@ -83,7 +78,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
             trait_types=(TraitType.QUANTITATIVE,),
             research_ids=tuple(f"person{index}" for index in range(samples)),
             log_variance_offset=None,
-            budget=_budget(),
+            budget=cpu_budget(),
             work_dir=tmp_path,
             seed=3,
         )
@@ -113,7 +108,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")
-    prediction = predict(loaded, store, np.arange(samples), covariate[:, None], _budget())
+    prediction = predict(loaded, store, np.arange(samples), covariate[:, None], cpu_budget())
     assert np.all(np.isfinite(prediction.predictive_mean)) and np.all(prediction.predictive_variance > 0.0)
     assert fitted_sample_counts == [int(training.sum())]
     assert prediction.predictive_mean.shape == (samples, 1)
@@ -129,7 +124,7 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
     stage2_wiring.fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
-        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
+        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
     )
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
 
@@ -162,7 +157,7 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
             stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
                 covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
-                trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
+                trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
             )
         assert inside and all(set(threads) == {1} for threads in inside)
         assert set(blas_threads()) == {3}
@@ -188,7 +183,7 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     fitted = fit_models(
         store=DosageStore.open(tmp_path / "store"), store_columns=np.arange(160), covariates=np.column_stack([np.ones(160), covariate]),
         covariate_columns=np.ones((1, 2), dtype=bool), targets=target[:, None], training=np.ones((160, 1), dtype=bool),
-        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=0, draw_count=64,
+        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=0, draw_count=64,
         annotated_prior=False,
     )
     assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
@@ -230,7 +225,7 @@ def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pyte
             training=np.ones((samples, 1), dtype=bool),
             trait_types=(TraitType.QUANTITATIVE,),
             log_variance_offset=np.array([0.0, 0.0, 0.3, 0.0, 0.0]),
-            budget=_budget(),
+            budget=cpu_budget(),
             work_dir=tmp_path / "fit",
             seed=1,
             draw_count=8,
@@ -259,7 +254,7 @@ def _fit_one_model(root: Path, milli: np.ndarray, training: np.ndarray, targets:
         training=training[:, None],
         trait_types=(TraitType.QUANTITATIVE,),
         log_variance_offset=None,
-        budget=_budget(),
+        budget=cpu_budget(),
         work_dir=work_dir,
         seed=1,
         draw_count=4,
@@ -315,11 +310,11 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
             covariate_names=(), covariate_columns=np.zeros((1, 0), dtype=bool), targets=targets[:, None],
             training=training[:, None], model_names=("trait/fold0",), trait_types=(TraitType.QUANTITATIVE,),
             research_ids=tuple(f"person{index}" for index in range(samples)), log_variance_offset=None,
-            budget=_budget(), work_dir=_made(tmp_path / "fit"), seed=2,
+            budget=cpu_budget(), work_dir=_made(tmp_path / "fit"), seed=2,
         )
     )
     save_model(tmp_path / "model", model)
-    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), np.zeros((samples, 0)), _budget())
+    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), np.zeros((samples, 0)), cpu_budget())
     np.testing.assert_allclose(prediction.predictive_mean[:, 0], expected, rtol=0.0, atol=1e-12)
     # Its predictive variance is the noise's plus the intercept's own posterior variance, sigma^2 / n.
     np.testing.assert_allclose(prediction.predictive_variance[:, 0], model.noise_variance[0] * (1.0 + 1.0 / rows), rtol=1e-12, atol=0.0)
@@ -344,7 +339,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), _budget(), 256, tmp_path / "ld"
+        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), cpu_budget(), 256, tmp_path / "ld"
     )
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
@@ -377,7 +372,7 @@ def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: n
     return fit_models(
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates,
         covariate_columns=np.ones((training.shape[1], covariates.shape[1]), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or _budget(), work_dir=work_dir, seed=seed,
+        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or cpu_budget(), work_dir=work_dir, seed=seed,
         draw_count=16, **arguments,
     )
 
@@ -460,7 +455,7 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
-    budget = dataclasses.replace(_budget(), cpu_threads=detect_compute_budget().cpu_threads)
+    budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
     fitted = _fitted_group(store, covariates, targets, training, tmp_path / "work", 4, budget)
     assert plans and all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
 
@@ -532,7 +527,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
         rows = held_out[model % 2]
         scores = [
-            score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
+            score_genetic(store, ScoringPlan.from_models([scoring]), cpu_budget()).means[rows, 0] for scoring in (joint, single)
         ]
         assert np.corrcoef(*scores)[0, 1] > 0.99
         assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))
@@ -691,7 +686,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
         fits.append(stage2_wiring.fit_models(
             store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
             covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
-            trait_types=(trait_type,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
+            trait_types=(trait_type,) * 2, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
         ))
     (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
     assert not np.array_equal(other.coefficients, other_changed.coefficients)
@@ -732,7 +727,7 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
         return stage2_wiring.fit_models(
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.ones((samples, 1)),
             covariate_columns=np.ones((3, 1), dtype=bool), targets=targets, training=training, trait_types=(TraitType.QUANTITATIVE,) * 3,
-            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=4, draw_count=4, identity={"store": "store"},
+            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=4, draw_count=4, identity={"store": "store"},
         )
 
     first = fit()

@@ -9,9 +9,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.gram_space import GramBand
 from sv_pgs.memory_broker import device_pool, memory_scope, transient_device_arrays
+from tests.budgets import cuda_budget
 from tests.test_gram_space import _banded_design, _prior_arrays
 
 cupy = _try_import_cupy()
@@ -76,10 +77,6 @@ class _ReservedPeak(cupy.cuda.memory_hook.MemoryHook if cupy is not None else ob
         self.peak = max(self.peak, int(cupy.get_default_memory_pool().total_bytes()))
 
 
-def _device_budget(device_bytes: int) -> ComputeBudget:
-    return ComputeBudget("cuda", (0,), ("capped",), (int(device_bytes),), ((0, 0),), 1 << 34, 1)
-
-
 def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = True):
     """Two device reads of the band (``GramBand.product``, the second able to read the blocks the first left cached)
     inside a scope of ``device_bytes`` beyond what the pool holds at its start (None: the device's own), its Gram blocks
@@ -91,7 +88,7 @@ def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = 
     start = int(pool.total_bytes())
     free, _total = cupy.cuda.runtime.memGetInfo()
     hook = _ReservedPeak()
-    with memory_scope(_device_budget(start + (int(free) if device_bytes is None else device_bytes))) as broker, hook:
+    with memory_scope(cuda_budget(start + (int(free) if device_bytes is None else device_bytes))) as broker, hook:
         # The Gram blocks the ledger did not keep: evicted, or refused a cache lease.
         dropped: list[str] = []
         evict, admit = broker._evict, broker.admit
@@ -143,7 +140,7 @@ def test_the_device_ledger_holds_the_fragments_its_pool_cannot_return() -> None:
     pool.free_all_blocks()
     start = int(pool.total_bytes())
     size = 64 << 20
-    with memory_scope(_device_budget(start + 2 * size + size // 2)) as broker:
+    with memory_scope(cuda_budget(start + 2 * size + size // 2)) as broker:
         block = cupy.empty(size, dtype=cupy.uint8)
         del block
         small = cupy.empty(1 << 20, dtype=cupy.uint8)
@@ -164,7 +161,7 @@ def test_a_transient_device_array_is_reserved_outside_the_pool_charged_first_and
     pool.free_all_blocks()
     start = int(pool.total_bytes())
     size = 64 << 20
-    with memory_scope(_device_budget(start + 2 * size)) as broker:
+    with memory_scope(cuda_budget(start + 2 * size)) as broker:
         free = int(cupy.cuda.runtime.memGetInfo()[0])
         with transient_device_arrays(cupy):
             block = cupy.ones(size, dtype=cupy.uint8)

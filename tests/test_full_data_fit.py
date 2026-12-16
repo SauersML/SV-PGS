@@ -12,7 +12,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -21,6 +20,7 @@ from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_va
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 from tests.test_dosage_store import _write_store
 
@@ -29,12 +29,6 @@ _TRAINING = 400
 _BLOCK_CAP = 64
 _DRAWS = 16
 _WORKSPACE_BYTES = 1 << 26
-
-
-def _budget() -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 31, cpu_threads=2
-    )
 
 
 def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
@@ -72,7 +66,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         training,
         training_covariates,
         targets[training, None],
-        _budget(),
+        cpu_budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
     )
@@ -89,7 +83,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
         nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
@@ -126,7 +120,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     from sv_pgs.draw_laws import ProductMixtureDraws
 
     assert isinstance(scoring[0].posterior_draws, ProductMixtureDraws)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), cpu_budget())
     # The scorer's in-sample genetic score is q's own X m, read back from the store (the dual solver's mean at q's
     # sites is m only to its solve's bound, so it is not the reference here).
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
@@ -144,7 +138,7 @@ def _mean_field_fit(tmp_path: Path):
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -157,7 +151,7 @@ def _mean_field_fit(tmp_path: Path):
         class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
 
     def fit(**continuation):
         gaussian = DualGaussian(
@@ -401,7 +395,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None],
-        _budget(), _BLOCK_CAP, tmp_path / "ld",
+        cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
@@ -415,7 +409,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
         class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
@@ -448,7 +442,7 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
         training,
         np.column_stack([np.ones(_TRAINING), covariate[training]]),
         targets[training, None],
-        _budget(),
+        cpu_budget(),
         _BLOCK_CAP,
         tmp_path / "ld",
     )
@@ -482,7 +476,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     held_out = np.arange(_TRAINING, _SAMPLES)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     group_count = int(np.asarray(statistics.tie_map.kept_indices).shape[0])
@@ -498,7 +492,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
         nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
@@ -511,7 +505,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
+    scores = score_genetic(store, ScoringPlan.from_models(scoring), cpu_budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
     expected = standardized.T[training] @ fit.member_mean[:, 0]
@@ -539,7 +533,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate, *twins])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, store_covariates[training],
-        traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        traits[training], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     mask = np.zeros((_SAMPLES, 2))
@@ -551,7 +545,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
         class_index=np.zeros(member_count, dtype=np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
         annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
 
     def oracle(columns: list[int]) -> _FullDataMeanField:

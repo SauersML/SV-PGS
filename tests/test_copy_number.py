@@ -10,6 +10,7 @@ import pytest
 from sv_pgs._typing import F64Array, NDArray, U8Array
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from tests.budgets import cpu_budget
 
 
 def encode_copy_numbers(copy_numbers: NDArray, codes_per_unit: NDArray) -> U8Array:
@@ -74,7 +75,6 @@ def test_allele_count_records_decode_as_today() -> None:
 
 
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.genotype_statistics import compute_genotype_statistics
     from tests.phenotype_bounds import rounding_gamma
     from tests.stage0_support import InMemoryTileSource, bubble_groups, mosaic_codes
@@ -88,8 +88,7 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     source = InMemoryTileSource(codes={"chr2": codes}, groups={"chr2": bubble_groups(rng, records)})
     covariates = np.column_stack([np.ones(samples), rng.normal(size=samples)])
     targets = rng.normal(size=(samples, 1))
-    budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
-                           device_compute_capabilities=(), host_bytes=8 * 10**9, cpu_threads=2)
+    budget = cpu_budget()
     statistics = compute_genotype_statistics(
         source, np.arange(samples), covariates, targets, budget, 128, tmp_path / "ld"
     )

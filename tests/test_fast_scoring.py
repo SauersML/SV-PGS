@@ -23,6 +23,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
+from tests import budgets
 
 
 _READERS = 2
@@ -58,15 +59,7 @@ def _rows_read(source: InMemoryCodes, plan: ScoringPlan) -> np.ndarray:
 def cpu_budget(plan: ScoringPlan, *, sample_count: int, block_rows: int, threads: int) -> ComputeBudget:
     """A CPU budget whose host memory plan fits exactly ``block_rows`` rows per block."""
     host_bytes = _host_bytes(plan, sample_count, block_rows)
-    return ComputeBudget(
-        device_kind="cpu",
-        device_ids=(),
-        device_names=(),
-        device_bytes=(),
-        device_compute_capabilities=(),
-        host_bytes=host_bytes,
-        cpu_threads=threads,
-    )
+    return budgets.cpu_budget(host_bytes, threads)
 
 
 def random_codes(random_generator: np.random.Generator, variant_count: int, sample_count: int) -> np.ndarray:

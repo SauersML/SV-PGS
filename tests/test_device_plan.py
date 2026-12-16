@@ -8,13 +8,13 @@ import pytest
 
 from sv_pgs.compute_budget import ComputeBudget, check_visible_devices, exposed_device_count
 from sv_pgs.device_plan import devices_for_blocks, plan_blocks
+from tests.budgets import cpu_budget
 from tests.oracles import reassociation_bound
 
 
 def _budget(device_ids: tuple[int, ...]) -> ComputeBudget:
     if not device_ids:
-        return ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
-                             device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=1)
+        return cpu_budget(1 << 30, 1)
     return ComputeBudget(device_kind="cuda", device_ids=device_ids, device_names=tuple("A40" for _ in device_ids),
                          device_bytes=tuple(1 << 30 for _ in device_ids), device_compute_capabilities=tuple((8, 6) for _ in device_ids),
                          host_bytes=1 << 30, cpu_threads=1)

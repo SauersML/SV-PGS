@@ -6,6 +6,7 @@ import pytest
 
 from sv_pgs.code_products import DIGIT_BITS, OPERAND_DIGITS, CodeBlockTile, operand_digits, recombine_digit_products
 from sv_pgs.compute_budget import _try_import_cupy
+from tests.budgets import cuda_budget
 from tests.test_code_products import _signed_codes, _reference_digits
 
 cupy = _try_import_cupy()
@@ -167,7 +168,6 @@ def test_cuda_products_inside_a_tight_device_ledger_form_their_columns_by_blocks
     formed a block of columns at a time (``_column_block``), no allocation is refused, and every column is the
     unconstrained product's bit for bit (a genome fit's block CG formed ~290 columns' products at once and was refused
     1.03 GB with 41.4 GB held on an A100, bench-sim chr22 015)."""
-    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope
 
     rng = np.random.default_rng(15)
@@ -194,10 +194,7 @@ def test_cuda_products_inside_a_tight_device_ledger_form_their_columns_by_blocks
         # The call's outputs whole and its fixed buffers, and a few columns: below the 56 bytes per variant and column
         # the products of every column at once held.
         capacity = held + outputs * output_bytes + fixed + few_columns
-        budget = ComputeBudget(
-            device_kind="cuda", device_ids=(0,), device_names=("ledger test",), device_bytes=(capacity,),
-            device_compute_capabilities=((0, 0),), host_bytes=1 << 34, cpu_threads=1,
-        )
+        budget = cuda_budget(capacity)
         # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that
         # would take the device's held bytes past the capacity: the call completing is the bound holding.
         with memory_scope(budget):
