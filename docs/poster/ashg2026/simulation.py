@@ -1,8 +1,8 @@
 """The simulation study's numbers for the poster: every finished task of the power grid (benchmarks/power/grid.py, run on
-MSI on bench-sim's 1000 Genomes chr22 cohort) collected into simulation_summary.json beside this file, which figures.py
+bench-sim's 1000 Genomes chr22 cohort) collected into simulation_summary.json beside this file, which figures.py
 and build_pptx.py read. Nothing here is from All of Us.
 
-    uv run python docs/poster/ashg2026/simulation.py fetch     # copy the grid's results from MSI, then collect
+    SVPGS_POSTER_REMOTE=HOST:FOLDER uv run python docs/poster/ashg2026/simulation.py fetch     # copy the grid's results, then collect
     uv run python docs/poster/ashg2026/simulation.py collect   # collect the local copy again
 
 The local copy lives outside the repository (LOCAL). Per grid point and training size the summary gives each method's
@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import subprocess
 from pathlib import Path
 
@@ -32,17 +33,17 @@ from benchmarks.power.uncertainty import rejection_summary
 HERE = Path(__file__).resolve().parent
 SUMMARY = HERE / "simulation_summary.json"
 GRID = "grid2"
-"""The grid run on MSI the poster reads: alpha = -0.38 (benchmarks/power/grid.py, FREQUENCY_ALPHA)."""
+"""The cluster grid the poster reads: alpha = -0.38 (benchmarks/power/grid.py, FREQUENCY_ALPHA)."""
 TRUTH_GRID = f"{GRID}-truth"
 """The same scenarios and replicates at the largest training size, every variant measured by its true genotype."""
 TRUTH_POINTS = ("null", "sv_20pct", "sv_20pct_fold3", "deletion_positive", "multi_feature_positive", "tagged_sv",
                 "tagged_sv_fold3", "common_sv")
 WINDOW_GRID = "grid-window"
-"""The grid on one 60,000-record chr22 window of the same cohort (tools/window_cohort.py on MSI): the same people,
-variants, imputation and truth model, with fits in minutes, so every point runs at every size with more replicates."""
+"""The grid on one 60,000-record chr22 window of the same cohort (tools/window_cohort.py on the cluster): the same
+people, variants, imputation and truth model, with fits in minutes, so every point runs at every size with more
+replicates."""
 WINDOW_COHORT = "cohort-window60k"
 LOCAL = Path.home() / "svpgs-bench" / f"poster-{GRID}"
-REMOTE = "msi:/scratch.global/sauer354/svpgs-poster"
 TEST_PEOPLE = 10_000
 CHR22_MORGANS = 0.839
 """chr22's genetic length in the cohort's map (0 to 83.9 cM)."""
@@ -229,19 +230,22 @@ def genotype_accuracy(local: Path, imputed: list[dict]) -> dict:
 
 
 def fetch(local: Path = LOCAL) -> None:
-    """Copy the grid's and the true-genotype run's results (result.json, attempt.json) from MSI, over the open SSH
-    connection (ssh config host msi), plus the genotype accuracy by allele frequency. The copy mirrors MSI: a result
-    or attempt no longer there is deleted here (old-code fits moved to MSI's archive-oldcode/ for refitting on current
-    code would otherwise still be collected)."""
+    """Copy the grid's and the true-genotype run's results (result.json, attempt.json) from the cluster, over the open
+    SSH connection, plus the genotype accuracy by allele frequency. The copy mirrors the cluster: a result
+    or attempt no longer there is deleted here (old-code fits moved to the cluster's archive-oldcode/ for refitting on
+    current code would otherwise still be collected)."""
+    remote = os.environ.get("SVPGS_POSTER_REMOTE", "")
+    if not all(remote.partition(":")[::2]):
+        raise SystemExit("set SVPGS_POSTER_REMOTE to the HOST:FOLDER that holds the grids' results")
     local.mkdir(parents=True, exist_ok=True)
     rules = ["--include=*/", "--include=result.json", "--include=attempt.json", "--exclude=*"]
     for grid, folder in ((GRID, "grid"), (TRUTH_GRID, "grid-truth"), (WINDOW_GRID, "window"), (f"{WINDOW_GRID}-truth", "window-truth")):
         # exit 24: a source file vanished mid-copy (an attempt.json replaced by its job); the next fetch reads it
-        copied = subprocess.run(["rsync", "-a", "--delete", "--prune-empty-dirs", *rules, f"{REMOTE}/{grid}/", str(local / folder)])
+        copied = subprocess.run(["rsync", "-a", "--delete", "--prune-empty-dirs", *rules, f"{remote}/{grid}/", str(local / folder)])
         if copied.returncode not in (0, 24):
             raise subprocess.CalledProcessError(copied.returncode, copied.args)
-    subprocess.run(["rsync", "-a", f"{REMOTE}/figs/", str(local / "public")], check=True)
-    subprocess.run(["rsync", "-a", f"{REMOTE}/{WINDOW_COHORT}/window.json", str(local / "public" / "window.json")], check=True)
+    subprocess.run(["rsync", "-a", f"{remote}/figs/", str(local / "public")], check=True)
+    subprocess.run(["rsync", "-a", f"{remote}/{WINDOW_COHORT}/window.json", str(local / "public" / "window.json")], check=True)
 
 
 def main() -> None:

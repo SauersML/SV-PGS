@@ -50,7 +50,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
     for field in dataclasses.fields(FitCertificate):
         kind = str(field.type)
         if kind == "tuple[str, ...]":
-            values[field.name] = ("model 1: no damped EP pass keeps the full-data precision positive definite",)
+            values[field.name] = ("model 1: the test refuses it",)
         elif kind.startswith("tuple["):
             values[field.name] = tuple(generator.normal(size=model + 1) for model in range(model_count))
         elif kind == "int":
@@ -62,7 +62,8 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
         else:
             values[field.name] = generator.uniform(size=model_count)
     values.update(outer_criterion_met=np.ones(model_count, dtype=bool), unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool))
+                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
+                  far_field=np.zeros(model_count), far_field_scale=np.zeros(model_count), far_field_scale_error=np.zeros(model_count))
     return FitCertificate(**values)
 
 

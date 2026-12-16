@@ -1,11 +1,10 @@
-"""krylov_recycle: block flexible GCRO-DR against dense solves, and B's linear response through it.
+"""krylov_recycle: block flexible GCRO-DR against dense solves.
 
-A math check on synthetic operators and the engine's dense EP fixture; never an accuracy claim.
+A math check on synthetic operators; never an accuracy claim.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -13,10 +12,7 @@ import pytest
 from scipy.sparse.linalg import LinearOperator, gmres
 
 import sv_pgs.krylov_recycle as krylov
-import sv_pgs.scale_mixture_ep as engine
 from sv_pgs.krylov_recycle import RecycledSpace, block_gcro_dr
-from sv_pgs.scale_mixture_ep import GaussianPosterior, MixtureHyperparameters, initial_hyperparameters, moment_matched_prior_sites, scale_mixture_prior
-from tests.test_scale_mixture_ep import _WORKING_BYTES, _data, _dense_ep, _hyperparameters
 
 EPS = np.finfo(np.float64).eps
 
@@ -59,7 +55,7 @@ def test_one_block_space_serves_every_column_in_fewer_applications_than_flattene
     size, width = 120, 8
     matrix = _operator(3, size, 200.0)
     right = np.random.default_rng(4).standard_normal((size, width))
-    # The flattened GMRES that _total_curvature_columns replaced: one matvec applies A to every column.
+    # The flattened GMRES: one matvec applies A to every column.
     calls = []
 
     def matvec(vector):
@@ -141,80 +137,3 @@ def test_the_local_response_inverts_each_block_of_its_local_matrix(monkeypatch) 
         )
         expected[members] = np.linalg.solve(matrix, values[members])
     np.testing.assert_allclose(inverse(values), expected, rtol=1e-10, atol=1e-12 * np.abs(expected).max())
-
-
-def _dense_problem():
-    """tests/test_scale_mixture_ep's dense EP fixture: 30 AR(1)-correlated variants, 400 samples."""
-    generator = np.random.default_rng(45)
-    variant_count, sample_count = 30, 400
-    latent = generator.standard_normal((sample_count, variant_count))
-    for column in range(1, variant_count):
-        latent[:, column] = 0.6 * latent[:, column - 1] + 0.8 * latent[:, column]
-    genotypes = (latent - latent.mean(axis=0)) / latent.std(axis=0)
-    effects = np.where(generator.random(variant_count) < 0.3, generator.normal(0.0, 0.15, variant_count), 0.0)
-    targets = genotypes @ effects + generator.standard_normal(sample_count)
-    likelihood_precision, linear_term = genotypes.T @ genotypes, genotypes.T @ targets
-    class_index, offset, design, groups, _cavity = _data(variant_count, 46)
-    nodes = np.linspace(np.log(1e-4), np.log(0.2), 8)
-    prior = scale_mixture_prior(
-        class_index=class_index, log_variance_offset=offset, annotation_design=design, annotation_groups=groups, nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    coefficients = _hyperparameters(prior, 47).coefficients * 0.3 + initial_hyperparameters(prior).coefficients
-    start = moment_matched_prior_sites(prior, MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks))))
-    _sites, covariance, cavity = _dense_ep(prior, coefficients, likelihood_precision, linear_term, start)
-    return prior, coefficients, cavity, covariance
-
-
-def test_the_block_krylov_curvature_is_the_exact_linear_response_and_preconditioning_saves_applications(monkeypatch) -> None:
-    prior, coefficients, cavity, covariance = _dense_problem()
-    variant_count = covariance.shape[0]
-    squared = np.square(covariance)
-    posterior = GaussianPosterior(
-        solve=lambda right, _relative_tolerance: covariance @ right, variance_jvp=lambda weights: -np.einsum("jk,kr,kj->jr", covariance, weights, covariance)
-    )
-
-    def linear_response(left, right, diagonal, weight, right_hand):
-        matrix = np.eye(variant_count) - (np.eye(variant_count) - weight[:, None] * squared) @ (left[:, None] * covariance * right[None, :] + np.diag(diagonal))
-        return np.linalg.solve(matrix, right_hand)
-
-    blocks = (np.arange(0, 10), np.arange(10, 20), np.arange(20, 30))
-
-    def local(left, right, diagonal, weight):
-        factors = []
-        for members in blocks:
-            block = covariance[np.ix_(members, members)]
-            matrix = np.eye(members.size) - (np.eye(members.size) - weight[members, None] * np.square(block)) @ (
-                left[members, None] * block * right[None, members] + np.diag(diagonal[members])
-            )
-            factors.append((members, np.linalg.inv(matrix)))
-
-        def inverse(values):
-            result = np.empty_like(values)
-            for members, factor in factors:
-                result[members] = factor @ values[members]
-            return result
-
-        return inverse
-
-    applications = []
-    solver = engine.block_gcro_dr
-
-    def counted(*arguments, **keywords):
-        result = solver(*arguments, **keywords)
-        applications.append(result.applications)
-        return result
-
-    monkeypatch.setattr(engine, "block_gcro_dr", counted)
-    # Three directions, so the block is narrow against the 30 variants and the solve takes several steps.
-    directions = prior.coefficient_map[:, :3]
-    columns = lambda value: engine._total_curvature_columns(prior, coefficients, cavity, value, _WORKING_BYTES, 1e-13, directions)
-    exact_columns = columns(replace(posterior, linear_response=linear_response))
-    plain = columns(posterior)
-    plain_cost = sum(applications)
-    applications.clear()
-    preconditioned = columns(replace(posterior, local_response=local))
-    preconditioned_cost = sum(applications)
-    scale = float(np.max(np.abs(exact_columns)))
-    for value in (plain, preconditioned):
-        np.testing.assert_allclose(value, exact_columns, rtol=1e-9, atol=1e-9 * scale)
-    assert preconditioned_cost < plain_cost

@@ -91,14 +91,14 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
         ),
         certificate={
             "remaining_gain": np.array([0.01, 0.02]),
-            "negative_sites": np.array([0, 3]),
+            "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2),
+            "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
             "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
-        refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
+        refusals=("model 1: the test refuses it",),
         provenance=Provenance(
             code_digest=code_digest(),
             store_digest=store_digest(store_root),
