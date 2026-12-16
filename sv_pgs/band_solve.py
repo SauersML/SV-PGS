@@ -1,9 +1,9 @@
-"""R^-1 T for the mean-field posterior's precision R = diag(t) + Xp'Xp / sigma^2, from the band of the Gram.
+"""T'R^-1 T for the mean-field posterior's precision R = diag(t) + Xp'Xp / sigma^2, from the band of the Gram.
 
-A fixed point's curvature and the slope of its evidence read R^-1 on a few columns (``full_data_fit``'s fixed point). A block
-Krylov space of R started at the columns gives them, and the band's Cholesky factor (``BandFactor``) is a preconditioner that
-leaves it only the LD beyond the band. A step is one product with R whatever the band leaves out, so the answer is the full
-design's.
+A fixed point's curvature reads R^-1 only through this small matrix (``mean_field_curvature``). A block Krylov space
+of R started at the columns gives it with the square of their error, so few steps are enough, and the band's
+Cholesky factor (``BandFactor``) is a preconditioner that leaves them only the LD beyond the band. A step is one product
+with R whatever the band leaves out, so the answer is the full design's.
 
 R is a linear response's precision and can be indefinite: t = 1/v - omega is negative where a variant's posterior is wider
 than its likelihood, and two such variants in high LD leave R negative along their difference. The factor is then that of
@@ -83,18 +83,21 @@ class BandFactor:
         return self.scale[:, None] * values
 
 
-def inverse_columns(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int, int]:
-    """X = R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank and the products it took: ``product`` is
-    P -> R P and ``solve`` a positive definite preconditioner M^-1. It stops where X's error is estimated at ``tolerance`` relative
-    to X in |R|'s norm (|R| in M's metric: R itself where that is positive definite) in every direction, or where a step
-    changes T'X, whose error is that one's square, by less than float64 resolves.
+def inverse_form(
+    product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float, columns_too: bool = False,
+) -> tuple[F64Array, int, int, F64Array | None]:
+    """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank, the products it took and, if asked,
+    X = R^-1 T, for which it keeps its blocks. ``product`` is P -> R P and ``solve`` a positive definite preconditioner M^-1.
+    It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the form itself where R
+    is positive definite) in every direction, or where a step changes less than float64 resolves.
 
-    Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so X is
-    sum_i M^-1 Q_i (H^-1)_i1 C. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no
-    breakdown. A column that has converged leaves a small row in the next link and not a nearly dependent block, which would
-    turn rounding into errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
-    |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
-    can hide a smaller one."""
+    Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
+    is C'(H^-1)_11 C and X is sum_i M^-1 Q_i (H^-1)_i1 C. The form's error is the square of X's in |R|'s norm, so X has the
+    root of ``tolerance``. It divides by no pivot, as conjugate gradients do, so a negative direction of R is no breakdown. A
+    column that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding
+    into errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the
+    least |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly
+    touch can hide a smaller one."""
 
     def orthonormal(columns: F64Array, last: F64Array, last_solved: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to the block
@@ -113,14 +116,15 @@ def inverse_columns(product: Callable[[F64Array], F64Array], solve: Callable[[F6
 
     before = np.zeros((right.shape[0], 0))
     block, direction, scale = orthonormal(right, before, before)
-    directions: list[F64Array] = []
     rank = scale.shape[0]
     if not rank:
-        return np.zeros(right.shape), 0, 0
+        return np.zeros((right.shape[1], right.shape[1])), 0, 0, np.zeros(right.shape) if columns_too else None
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
+    kept: list[F64Array] = []
     while True:
-        directions.append(direction)
+        if columns_too:
+            kept.append(direction)
         image = product(direction)
         products += 1
         own = direction.T @ image
@@ -138,8 +142,39 @@ def inverse_columns(product: Callable[[F64Array], F64Array], solve: Callable[[F6
             # The share of T'|R|^-1 T, whose factor is ``size``, that a part is in the direction where it is largest.
             size = np.linalg.cholesky((first / sizes) @ first.T)
             error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
-            if np.linalg.norm(error, 2) <= tolerance**2 * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank:
-                along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held in directions])[:-1])
-                return sum(held @ part for held, part in zip(directions, along)), rank, products
+            if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank:
+                columns = None
+                if columns_too:
+                    along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held in kept])[:-1])
+                    columns = sum(held @ part for held, part in zip(kept, along))
+                return scale.T @ form @ scale, rank, products, columns
         elif not link.shape[0] or ritz.shape[0] >= right.shape[0]:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is singular: its linear response has no solution")
+
+
+def mean_field_curvature(
+    mean_by_x: F64Array, variance_by_x: F64Array, omega: F64Array, moments: tuple[F64Array, F64Array, F64Array, F64Array, F64Array],
+    residual_dimension: float | None, inverse_form: Callable[[F64Array], F64Array],
+) -> F64Array:
+    """The cavities' part of B at a mean-field fixed point: B is the fixed-cavity curvature plus this k x k matrix.
+
+    With Y and W the derivatives of every variant's mean and variance in the coefficients at its fixed cavity, and (m, v, h,
+    k3, k4) its ``moments`` (mean, variance, shift, third and fourth central moment), the means respond by
+    R dm = Y / v - c dlog sigma^2, R = diag(1/v - omega) + Xp'Xp / sigma^2 and c = h - omega m - omega k3 / (2 v), so with
+    U = Y / v the part is
+        Y'U - U'R^-1 U - (2 / s) a a',   a = (W'omega - Y'(omega k3 / v)) / 2 - U'R^-1 c,
+        s = n' - 2 c'R^-1 c - sum_j omega_j^2 (k4 - v^2 - k3^2 / v) / 2,
+    the last term the noise's own response; a known noise (``residual_dimension`` None) has none. ``inverse_form`` is
+    T -> T'R^-1 T. A variant with no variance does not respond."""
+    mean, variance, shift, third, fourth = moments
+    live = variance > 0.0
+    inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
+    scaled = inverse[:, None] * mean_by_x
+    own = mean_by_x.T @ scaled
+    if residual_dimension is None:
+        return own - inverse_form(scaled)
+    skewed = omega * third * inverse
+    form = inverse_form(np.column_stack([scaled, np.where(live, shift - omega * mean - 0.5 * skewed, 0.0)]))
+    slope = 0.5 * ((omega * live) @ variance_by_x - skewed @ mean_by_x) - form[-1, :-1]
+    scalar = residual_dimension - 2.0 * float(form[-1, -1]) - 0.5 * float(np.sum(np.square(omega) * (fourth - np.square(variance) - np.square(third) * inverse)))
+    return own - form[:-1, :-1] - (2.0 / scalar) * np.outer(slope, slope)

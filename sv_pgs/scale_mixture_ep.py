@@ -1996,9 +1996,9 @@ class GaussianPosterior:
     # block-local part (read-free), the preconditioner of the Krylov route (``krylov_recycle``).
     local_response: Callable[[F64Array, F64Array, F64Array, F64Array], Callable[[F64Array], F64Array]] | None = None
     cavity_response: Callable[[F64Array, F64Array, float], tuple[F64Array, F64Array]] | None = None
-    # Whether a solve of every direction costs about what one of a few does (``band_solve``: a block solve on the few
-    # independent ones among them).
-    together: bool = False
+    # ``curvature(m_x E, v_x E, e, asked)``: E'(B - A)E whole, from the directions' fixed-cavity moment changes, to relative error e
+    # (``band_solve.mean_field_curvature``), and, if asked, the cavities' responses (dh, dP) to the root of e.
+    curvature: Callable[[F64Array, F64Array, float, bool], tuple[F64Array, tuple[F64Array, F64Array] | None]] | None = None
     # Whether the responses are exact to rounding whatever tolerance they are asked for (a dense factor, or
     # independent effects): B's response is then charged its rounding, not the request.
     exact: bool = False
@@ -2009,7 +2009,7 @@ class GaussianPosterior:
     reached: Callable[[], float] | None = None
 
     def __post_init__(self) -> None:
-        if self.cavity_response is None and (self.solve is None or self.variance_jvp is None):
+        if self.cavity_response is None and self.curvature is None and (self.solve is None or self.variance_jvp is None):
             raise ValueError("a GaussianPosterior answers by solve and variance_jvp, or by cavity_response.")
 
 
@@ -2061,19 +2061,21 @@ class CurvatureCorrection:
         resolutions: list[float] | None = None,
         slope: Callable[[], F64Array] | None = None,
         extra: Callable[[F64Array], F64Array] | None = None,
-        together: bool = False,
+        extra_error: float = 0.0,
+        form: Callable[[F64Array], F64Array] | None = None,
     ) -> None:
         self.coefficient_map = coefficient_map
         # The evidence's gradient beyond the followed log Z_j, and C's second derivative on all directions solved so far (``EvidenceTerm``).
-        self._slope, self._extra = slope, extra
+        # The latter's relative error is ``extra_error``.
+        self._slope, self._extra, self._extra_error = slope, extra, extra_error
         self._bend: F64Array | None = None
         # The relative residuals B's response columns were solved to (``columns`` appends them); none for a given C.
         self._resolutions = [] if resolutions is None else resolutions
         self.matrix = matrix
         self._mapping = mapping
         self._columns = columns
-        # Whether every direction is asked at once when a view releases an edge.
-        self._together = together
+        # E -> E'B_z E whole, asked once more, on every direction, when a view releases an edge.
+        self._form = form
         self._fixed = fixed_curvature
         # An orthonormal basis Q (x coordinates) of the directions solved so far, and B_z M Q.
         self._basis: F64Array | None = None
@@ -2084,13 +2086,24 @@ class CurvatureCorrection:
         """The largest relative residual B's response has been solved to so far (0 for a correction given whole)."""
         return max(self._resolutions, default=0.0)
 
+    def extra_charge(self, coefficient_map: F64Array, weight: F64Array) -> float:
+        """What the error of C's second derivative C'', bilinear in the responses, can move 1/2 log|B + S| by: that relative
+        error times tr(W |C''|), ``weight`` W the determinant's inverse in the view's coordinates."""
+        if self._bend is None or self._extra_error == 0.0:
+            return 0.0
+        assert self._basis is not None and self._mapping is not None
+        inside = self._basis.T @ np.linalg.lstsq(self._mapping, coefficient_map, rcond=None)[0]
+        values, vectors = np.linalg.eigh(0.5 * (self._bend + self._bend.T))
+        along = vectors.T @ inside
+        return self._extra_error * float(np.abs(values) @ np.sum((along @ weight) * along, axis=1))
+
     def gradient(self, coefficient_map: F64Array) -> F64Array:
         """The evidence's gradient beyond the fixed-cavity one, in the view's coordinates (``EvidenceTerm``)."""
         return np.zeros(coefficient_map.shape[1]) if self._slope is None else coefficient_map.T @ self._slope()
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
-        if self._columns is not None:
+        if self._columns is not None or self._form is not None:
             return self._lazy(coefficient_map)
         if self.matrix is None or self.coefficient_map is None:
             return np.zeros((size, size))
@@ -2099,7 +2112,7 @@ class CurvatureCorrection:
 
     def _lazy(self, coefficient_map: F64Array) -> F64Array:
         mapping, columns, fixed = self._mapping, self._columns, self._fixed
-        assert mapping is not None and columns is not None and fixed is not None
+        assert mapping is not None and (columns is not None or self._form is not None) and fixed is not None
         view = np.linalg.lstsq(mapping, coefficient_map, rcond=None)[0]
         if view.shape[1] == 0:
             return np.zeros((0, 0))
@@ -2115,17 +2128,22 @@ class CurvatureCorrection:
             if self._basis is not None:
                 added -= self._basis @ (self._basis.T @ added)
             added = np.linalg.qr(added)[0]
-            if self._basis is not None and self._together:
-                # An edge was released, and more follow: every direction at once costs about what the next few would.
-                added = np.linalg.svd(self._basis)[0][:, self._basis.shape[1]:]
-            total = columns(mapping @ added)
-            self._basis = added if self._basis is None else np.column_stack([self._basis, added])
-            self._total = total if self._total is None else np.column_stack([self._total, total])
+            solve = columns if self._form is None else self._form
+            assert solve is not None
+            if self._basis is None:
+                self._basis, self._total = added, solve(mapping @ added)
+            elif self._form is not None:
+                # An edge was released, and more follow: every direction at once costs about what the next few would, since the
+                # form's solve takes the columns' few independent ones.
+                self._basis = np.eye(mapping.shape[1])
+                self._total = solve(mapping)
+            else:
+                self._basis, self._total = np.column_stack([self._basis, added]), np.column_stack([self._total, solve(mapping @ added)])
             if self._extra is not None:
                 self._bend = self._extra(self._basis)
         assert self._basis is not None and self._total is not None
         inside = self._basis.T @ view
-        total = coefficient_map.T @ (self._total @ inside)
+        total = (inside.T if self._form is not None else coefficient_map.T) @ (self._total @ inside)
         if self._bend is not None:
             total = total - inside.T @ self._bend @ inside
         return 0.5 * (total + total.T) - coefficient_map.T @ fixed @ coefficient_map
@@ -2228,10 +2246,36 @@ def curvature_correction(
         assert term is not None
         return term.curvature(basis, *(np.hstack(parts) for parts in zip(*responses)))
 
+    def form(directions: F64Array) -> F64Array:
+        assert posterior.curvature is not None
+        started = time.perf_counter()
+        if "derivatives" not in formed:
+            formed["derivatives"] = _variant_derivatives(prior, coefficients, cavity, working_bytes)
+        derivatives = formed["derivatives"]
+        mean_by_x = _through_z(prior, derivatives.density_blocks("mean_by_density", prior), derivatives.mean_by_log_scale, directions)
+        second_by_x = _through_z(prior, derivatives.density_blocks("second_by_density", prior), derivatives.second_by_log_scale, directions)
+        formed_at = time.perf_counter()
+        part, moved = posterior.curvature(mean_by_x, second_by_x - 2.0 * derivatives.mean[:, None] * mean_by_x, relative_tolerance, term is not None)
+        # A second call asks every direction, those of the first among them.
+        responses[:] = [] if moved is None else [moved]
+        total = part - directions.T @ own.hessian @ directions
+        achieved.append(relative_tolerance)
+        log(
+            f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
+            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s"
+        )
+        return 0.5 * (total + total.T)
+
+    if posterior.curvature is not None:
+        return CurvatureCorrection(
+            mapping=prior.coefficient_map, form=form, fixed_curvature=-0.5 * (followed.hessian + followed.hessian.T), resolutions=achieved,
+            slope=None if term is None else lambda: term.slope() + own.gradient - followed.gradient, extra=None if term is None else extra,
+            extra_error=float(np.sqrt(relative_tolerance)),
+        )
     return CurvatureCorrection(
         mapping=prior.coefficient_map, columns=columns, fixed_curvature=-0.5 * (followed.hessian + followed.hessian.T), resolutions=achieved,
         slope=None if term is None else lambda: term.slope() + own.gradient - followed.gradient, extra=None if term is None else extra,
-        together=posterior.together,
+        extra_error=relative_tolerance,
     )
 
 
@@ -4006,8 +4050,9 @@ def _evidence_once(
     return _Evidence(
         value=evidence_value,
         laplace_value=evidence_value,
-        # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        # The inner maximizer, the determinant's rounding, B's response at the residual its solve reached, and C's own part of B.
+        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution
+        + correction.extra_charge(prior.coefficient_map, total_weight),
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,

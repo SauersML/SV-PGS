@@ -1,4 +1,4 @@
-"""R^-1 T from the band (``band_solve``) and the curvature from it against dense algebra, against differences of the evidence's gradient with
+"""The curvature from T'R^-1 T (``band_solve``) against dense algebra, against differences of the evidence's gradient with
 the fixed point re-solved, and against the linear response of the dual solver's route, for both kinds of trait."""
 
 from dataclasses import replace
@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs.band_solve import BandFactor, inverse_columns
+from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
@@ -18,7 +18,7 @@ from tests.test_full_data_fit import _DRAWS, _two_trait_oracle
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
 @pytest.mark.parametrize(("samples", "share"), [(2_000, 0.05), (300, 0.5), (120, 0.8)])
-def test_the_columns_are_the_dense_ones_however_much_ld_the_band_leaves_out(samples: int, share: float, wider: int) -> None:
+def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: int, share: float, wider: int) -> None:
     """Three levels of signal: with few people and a strong prior the band alone is far from R, or not even definite. ``wider``
     pairs of neighbours have posteriors wider than their likelihoods, which leaves R a negative direction for each pair."""
     generator = np.random.default_rng(5)
@@ -43,12 +43,11 @@ def test_the_columns_are_the_dense_ones_however_much_ld_the_band_leaves_out(samp
     right = np.sqrt(diagonal)[:, None] * (generator.standard_normal((count, 8)) * np.logspace(0, -9, 8)) @ generator.standard_normal((8, 12))
     total = np.diag(precision) + gram / noise
     assert (np.linalg.eigvalsh(total)[0] < 0.0) == (wider > 0)
-    dense = np.linalg.solve(total, right)
+    dense = right.T @ np.linalg.solve(total, right)
     factor = BandFactor(band, diagonal, omega)
     for tolerance in (1e-2, 1e-6):
-        columns, _rank, _products = inverse_columns(lambda values: total @ values, factor.solve, right, tolerance)
-        assert np.linalg.norm(np.sqrt(diagonal)[:, None] * (columns - dense)) <= 10.0 * tolerance * np.linalg.norm(np.sqrt(diagonal)[:, None] * dense)
-        assert np.linalg.norm(right.T @ (columns - dense)) <= tolerance * np.linalg.norm(right.T @ dense)
+        form, _rank, _products, columns = inverse_form(lambda values: total @ values, factor.solve, right, tolerance, columns_too=True)
+        assert np.linalg.norm(form - dense) <= tolerance * np.linalg.norm(dense)
 
 
 @pytest.mark.parametrize(
@@ -56,7 +55,7 @@ def test_the_columns_are_the_dense_ones_however_much_ld_the_band_leaves_out(samp
     ids=["even", "wide", "indefinite"],
 )
 @pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
-@pytest.mark.parametrize("tolerance", [1e-2, 1e-4, 1e-6])
+@pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
 def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
     """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
     residual block it made every later step amplify rounding, and the solve never ended."""
@@ -70,20 +69,24 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     if converged:
         right[:, 0] = basis[:, count // 2]
     right = lower @ right
-    dense = np.linalg.solve(total, right)
+    dense = right.T @ np.linalg.solve(total, right)
     stored = lower.astype(np.float32).astype(np.float64)
-    columns, _rank, products = inverse_columns(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
-    # The error in the norm of |R|, taken in the preconditioner's metric: R itself where that is positive definite.
-    norm = lower @ (basis * np.abs(spectrum)) @ basis.T @ lower.T
-    size, error = dense.T @ norm @ dense, (columns - dense).T @ norm @ (columns - dense)
+    form, _rank, products, columns = inverse_form(
+        lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance, columns_too=True,
+    )
+    # T'|R|^-1 T, |R| in the preconditioner's metric; T'R^-1 T itself where R is positive definite.
+    size = np.linalg.solve(lower, right).T @ (basis / np.abs(spectrum)) @ basis.T @ np.linalg.solve(lower, right)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
-    assert np.max(np.linalg.eigvalsh(whitened @ error @ whitened.T)) <= tolerance**2
+    assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= tolerance
+    norm = lower @ (basis * np.abs(spectrum)) @ basis.T @ lower.T
+    error = columns - np.linalg.solve(total, right)
+    assert np.max(np.linalg.eigvalsh(whitened @ (error.T @ norm @ error) @ whitened.T)) <= tolerance
     assert products < count
 
 
-def test_a_singular_precision_has_no_solution() -> None:
+def test_a_singular_precision_has_no_form() -> None:
     with pytest.raises(np.linalg.LinAlgError):
-        inverse_columns(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
+        inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
 
 
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
@@ -97,25 +100,25 @@ def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray
     (point,) = oracle([hyperparameters])
     coefficients = hyperparameters.coefficients
     correction = curvature_correction(
-        prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-9 * coefficients.shape[0], point.evidence_term,
+        prior, coefficients, point.cavity, point.posterior, 1 << 22, 1e-14 * coefficients.shape[0], point.evidence_term,
     )
     mapping = prior.coefficient_map
     return correction.on(mapping) - mapping.T @ _data_objective(prior, coefficients, point.followed, 1 << 22).hessian @ mapping
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
-    """The solve is asked for the free coefficients first and once more, for all the rest, when an edge is released."""
+    """The form is asked on the free coefficients first and once more, on all of them, when an edge is released."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     banded = oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
     (point,) = banded([starts[0]])
-    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-9, point.evidence_term)
-    columns, asked = correction._columns, []
-    correction._columns = lambda directions: asked.append(directions.shape[1]) or columns(directions)
+    correction = curvature_correction(prior, starts[0].coefficients, point.cavity, point.posterior, 1 << 22, 1e-14, point.evidence_term)
+    form, asked = correction._form, []
+    correction._form = lambda directions: asked.append(directions.shape[1]) or form(directions)
     few, more, whole = (correction.on(prior.coefficient_map[:, :count]) for count in (2, 4, None))
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
     np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
-    assert asked == [2, prior.coefficient_map.shape[1] - 2]
+    assert asked == [2, prior.coefficient_map.shape[1]]
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:

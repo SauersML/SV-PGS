@@ -66,7 +66,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
-from sv_pgs.band_solve import BandFactor, inverse_columns
+from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.evidence import EvidenceCorrection, correction_curvature, correction_slope, evidence_correction, narrowed
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
@@ -1610,6 +1610,7 @@ class _FullDataMeanField:
     _siblings: dict = {}
     # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
     solver_band: GramBand | None = None
+    _factored: tuple[F64Array, F64Array, BandFactor] | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -2126,21 +2127,30 @@ class _FullDataMeanField:
             weakref.finalize(self, self._broker.reserve(HOST, size, "the band's factor").release)
         self.solver_band = band
 
-    def _inverse_columns(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
-        """R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_columns``): the members given
-        their groups' sums, and the groups' columns over the samples."""
+    def _inverse_form(
+        self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float, columns_too: bool,
+    ) -> tuple[F64Array, F64Array | None]:
+        """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``), and R^-1 T if
+        asked: the members given their groups' sums, and the groups' form over the samples."""
         started = time.perf_counter()
         grouped = np.zeros((self.ties.group_count, right.shape[1]))
         np.add.at(grouped, self.ties.group, split.weight[:, None] * right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
-        factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
-        factored = time.perf_counter()
+        diagonal = np.abs(split.group_precision) + group_omega
+        if self._factored is None or not np.array_equal(self._factored[0], diagonal) or not np.array_equal(self._factored[1], group_omega):
+            # C's slope and the curvature of one fixed point read one factor. The last one's goes first: two may not fit.
+            self._factored = None
+            self._factored = diagonal, group_omega, BandFactor(self.solver_band, diagonal, group_omega)
+        factor = self._factored[2]
+        factored, leases = time.perf_counter(), []
         models, root = metric
         xp, weight = self.gaussian.array_module, root[:, model][:, None]
 
         def product(values: F64Array) -> F64Array:
+            if columns_too and self._broker is not None:
+                leases.append(self._broker.reserve(HOST, values.nbytes, "the band solve's blocks"))
             image = np.zeros((self.sample_count, values.shape[1]))
             for start, stop, tile in self.gaussian.source.blocks():
                 image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
@@ -2150,12 +2160,17 @@ class _FullDataMeanField:
                 result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
             return result
 
-        solved, rank, products = inverse_columns(product, factor.solve, grouped, tolerance)
+        try:
+            form, rank, products, solved = inverse_form(product, factor.solve, grouped, tolerance, columns_too)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
-            "band_solve", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
+            "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
             products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
-        return split.conditional(right) + split.weight[:, None] * solved[self.ties.group]
+        own = split.conditional(right)
+        return right.T @ own + form, None if solved is None else own + split.weight[:, None] * solved[self.ties.group]
 
     def _gram_product(self, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp'Xp c over the members (members x r), each group's column once, signed."""
@@ -2862,26 +2877,32 @@ class _FullDataMeanField:
         def solve(right: F64Array, relative_tolerance: float) -> F64Array:
             # R^-1 right: the dual solver's A = Xp'Xp / sigma^2 + diag(tau) at these sites is R itself.
             if split is not None:
-                return self._inverse_columns(right, split, omega, noise, model, metric, relative_tolerance)
+                solved = self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance**2, True)[1]
+                assert solved is not None
+                return solved
             assert dual.solve is not None
             return dual.solve(right, relative_tolerance)
 
         def cavity_response(mean_by_z: F64Array, variance_by_z: F64Array, relative_tolerance: float) -> tuple[F64Array, F64Array]:
-            # The docstring's formulas, R^-1 by the dual solver to the relative tolerance asked and Xp'Xp by tile passes.
-            nonlocal noise_solve
             scaled = np.where(live[:, None], mean_by_z / np.where(live, variance, 1.0)[:, None], 0.0)
-            if binary or noise_solve is not None:
-                mean_step = solve(scaled, relative_tolerance)
+            if not binary and noise_solve is None:
+                # The noise response's own R^-1 solve and products share this one's passes: one block
+                # solve of both, each column to its own relative tolerance, and one image of all their columns.
+                scaled = np.hstack([scaled, np.where(live, shift + mean_by_omega * omega / np.where(live, variance, 1.0), 0.0)[:, None]])
+            return responded(solve(scaled, relative_tolerance), variance_by_z)
+
+        def responded(solved: F64Array, variance_by_z: F64Array) -> tuple[F64Array, F64Array]:
+            # The docstring's formulas, from R^-1 on the directions and, last, on the noise's own column where it is there yet to
+            # be solved, and Xp'Xp by tile passes.
+            nonlocal noise_solve
+            if solved.shape[1] == variance_by_z.shape[1]:
+                mean_step = solved
                 # Xp'Xp dm and r'Xp dm (``_response_products``: on the samples from one image X dm, which both read).
                 products, residual_terms = self._response_products(residual, mean_step, model, metric)
             else:
-                # The noise response's own R^-1 solve and products share this one's passes: one block
-                # solve of both, each column to its own relative tolerance, and one image of all their columns.
-                coupling = np.where(live, shift + mean_by_omega * omega / np.where(live, variance, 1.0), 0.0)[:, None]
-                both = solve(np.hstack([scaled, coupling]), relative_tolerance)
-                gram_both, residual_both = self._response_products(residual, both, model, metric)
-                mean_step, products, residual_terms = both[:, :-1], gram_both[:, :-1], residual_both[:-1]
-                mean_one, gram_one, residual_one = both[:, -1:], gram_both[:, -1:], float(residual_both[-1])
+                gram_both, residual_both = self._response_products(residual, solved, model, metric)
+                mean_step, products, residual_terms = solved[:, :-1], gram_both[:, :-1], residual_both[:-1]
+                mean_one, gram_one, residual_one = solved[:, -1:], gram_both[:, -1:], float(residual_both[-1])
                 shift_one = (gram_one - squares[:, None] * mean_one) / noise - shift[:, None]
                 scalar = residual_dimension - (
                     2.0 * residual_one + float(squares @ (variance_by_shift * shift_one[:, 0] - variance_by_omega * omega))
@@ -3010,7 +3031,26 @@ class _FullDataMeanField:
                 cavity=followed, slope=functools.cache(lambda: weighted(hyperparameters.coefficients, cavity)[0]), curvature=evidence_curvature,
             )
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, exact=False, reached=dual.reached, together=split is not None)
+        def curvature(
+            mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float, asked: bool,
+        ) -> tuple[F64Array, tuple[F64Array, F64Array] | None]:
+            assert split is not None
+            columns: list[F64Array | None] = []
+
+            def form(right: F64Array) -> F64Array:
+                found, solved = self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance, asked)
+                columns.append(solved)
+                return found
+
+            part = mean_field_curvature(
+                mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension, form,
+            )
+            return part, None if columns[0] is None else responded(columns[0], variance_by_x)
+
+        posterior = (
+            GaussianPosterior(cavity_response=cavity_response, exact=False, reached=dual.reached) if split is None
+            else GaussianPosterior(curvature=curvature)
+        )
         local = cavity if evidence_term is None else evidence_term.cavity
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, local, self.working_bytes)
 
