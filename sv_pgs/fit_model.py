@@ -149,9 +149,6 @@ class FitRequest:
     # The hierarchical length-by-type prior: True gives each variant class its own learned deviation from the shared
     # length smooth (``annotation_design``'s ``by_class``); False, one length curve shared by every class.
     length_by_class: bool = False
-    # The LD function: True adds each record's Stage 0 LD score as a learned smooth of its prior variance
-    # (``annotation_design.ld_score_annotation``); False, the prior without it.
-    ld_score_prior: bool = False
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
     seeds: tuple[Seed | None, ...] | None = None
@@ -184,8 +181,6 @@ class FitRequest:
             raise InputError("annotated_prior must be True or False.")
         if not isinstance(self.length_by_class, bool):
             raise InputError("length_by_class must be True or False.")
-        if not isinstance(self.ld_score_prior, bool):
-            raise InputError("ld_score_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
             raise InputError("seed must be an integer.")
         if self.seed < 0:
@@ -298,10 +293,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
             covariates=request.covariates, targets=request.targets, training=request.training,
             draw_count=DRAW_COUNT, seed=request.seed,
         ),
-        "prior_form": (
-            f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else "")
-            + (" ld_score_prior=True" if request.ld_score_prior else "")
-        ),
+        "prior_form": f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else ""),
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
         identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
@@ -343,7 +335,6 @@ def fit(request: FitRequest) -> FittedModel:
         ),
         model_names=request.model_names,
         length_by_class=request.length_by_class,
-        ld_score_prior=request.ld_score_prior,
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
         identity=identity,
         store_key=store_key,
@@ -421,30 +412,27 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
-    work_dir.mkdir(exist_ok=True)
+    request = FitRequest(
+        store=store,
+        store_columns=arrays["store_columns"],
+        covariates=arrays["covariates"],
+        covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
+        covariate_columns=arrays["covariate_columns"],
+        targets=arrays["targets"],
+        training=arrays["training"],
+        model_names=tuple(str(name) for name in arrays["model_names"]),
+        trait_types=tuple(arrays["trait_types"].tolist()),
+        research_ids=research_ids,
+        log_variance_offset=None,
+        budget=budget,
+        work_dir=work_dir,
+        seed=cohort_seed(store_path, research_ids),
+    )
+    work_dir.mkdir(parents=True, exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        model = fit(
-            FitRequest(
-                store=store,
-                store_columns=arrays["store_columns"],
-                covariates=arrays["covariates"],
-                covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
-                covariate_columns=arrays["covariate_columns"],
-                targets=arrays["targets"],
-                training=arrays["training"],
-                model_names=tuple(str(name) for name in arrays["model_names"]),
-                trait_types=tuple(arrays["trait_types"].tolist()),
-                research_ids=research_ids,
-                log_variance_offset=None,
-                budget=budget,
-                work_dir=work_dir,
-                seed=cohort_seed(store_path, research_ids),
-            )
-        )
-        save_model(target, model)
+        save_model(target, fit(request))
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise

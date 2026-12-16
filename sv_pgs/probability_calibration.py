@@ -41,13 +41,12 @@ class FrozenCalibration:
         that difference is not positive the maximum over slope >= 0 is at slope 0, the prevalence for everyone: a score
         that ranks the calibration rows' cases below their controls gets no credit, where a free slope would reverse it
         and credit it in full. Elsewhere it is the unconstrained maximum (``logistic_recalibration_coefficients``),
-        whose slope is then positive, or none where the score separates the labels (``RecalibrationSeparationError``).
+        whose slope is then positive. There is no maximum where the score separates the labels or they hold one class
+        (``RecalibrationSeparationError``).
         """
         labels, scores = _binary_inputs(labels, scores)
         positive = labels == 1.0
-        if not positive.any() or positive.all():
-            raise ValueError("a calibration needs both cases and controls")
-        if np.mean(scores[positive]) <= np.mean(scores[~positive]):
+        if positive.any() and not positive.all() and np.mean(scores[positive]) <= np.mean(scores[~positive]):
             prevalence = float(np.mean(positive))
             return cls(math.log(prevalence / (1.0 - prevalence)), 0.0)
         intercept, slope = logistic_recalibration_coefficients(scores, labels)
