@@ -219,7 +219,7 @@ def fit(gram: np.ndarray, cross: np.ndarray, square: float, people: int, scale: 
         return value / people * 1e3, -np.append(by_kind, by_noise) / people * 1e3
 
     start = np.log(np.append(square / people * 0.01 / kinds / np.bincount(kind, scale, kinds), square / people))
-    bounds = [(value - 16.0, value + 7.0) for value in start[:kinds]] + [(start[kinds] - 1.0, start[kinds] + 1.0)]
+    bounds = [(value - 16.0, value + 7.0) for value in start]
     found = minimize(objective, start, jac=True, method="L-BFGS-B", bounds=bounds, options={"maxiter": 200, "ftol": 1e-13, "gtol": 1e-9})
     mean, spread, variance, _log_determinant = posterior(found.x)
     return Fit(mean, np.sqrt(spread), variance, bool(found.success))
@@ -336,7 +336,7 @@ def limited(seed: int, cores: int) -> list[dict[str, object]]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seeds", type=int, nargs=2, metavar=("FIRST", "END"), default=(0, 40), help="from FIRST up to, not including, END")
-    parser.add_argument("--workers", type=int, default=5, help="seeds at once, each on --cores cores and in about 12 GB")
+    parser.add_argument("--workers", type=int, default=5, help="seeds at once, each on --cores cores and in about 3.5 GB")
     parser.add_argument("--cores", type=int, default=3)
     arguments = parser.parse_args()
     with ProcessPoolExecutor(arguments.workers) as pool:
