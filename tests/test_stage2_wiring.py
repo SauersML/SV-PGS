@@ -136,8 +136,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
             assert start.polished or start.at_resolution or remaining <= 0.5 / fit_model.DRAW_COUNT or predicted > start.error * (1.0 - 1e-3), event
             start = None
     assert trials
-    assert model.certificate["far_field"][0] == 0.0
-    assert model.certificate["far_field_scale"][0] == 0.0
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")

@@ -35,7 +35,7 @@ def acceptance(model) -> dict:
         issues.append({"code": code, "severity": severity, "detail": detail})
 
     for key, required in (("outer_criterion_met", True),
-                          ("budget_unresolved", False), ("restored_best", False), ("far_field_scale", False)):
+                          ("budget_unresolved", False), ("restored_best", False)):
         if key not in terms:
             issue("missing_" + key, "fatal", "Returned-state diagnostic is absent")
             continue
@@ -51,13 +51,9 @@ def acceptance(model) -> dict:
             issue("invalid_trial_count", "fatal", "Invalid unresolved-trial history")
         elif np.any(values):
             issue("unresolved_trials", "info", "Some refused trial states had no fixed point")
-    for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move", "far_field"):
+    for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move"):
         if key in terms and not np.all(np.isfinite(terms[key])):
             issue(key, "fatal", "Non-finite returned-state diagnostic")
-    # A fit on the band alone (a summary route, since deleted) left the far field out of its likelihood and recorded its
-    # measured scale; every route records 0, so a nonzero scale is an artifact of that route, refused.
-    if "far_field_scale" in terms and np.any(np.asarray(terms["far_field_scale"]) != 0):
-        issue("truncated_ld", "fatal", "Summary-only LD approximation is not validated for primary results")
     for reason in model.refusals:
         if ": the fit failed: " in reason:
             issue("fit_failed", "fatal", reason)
