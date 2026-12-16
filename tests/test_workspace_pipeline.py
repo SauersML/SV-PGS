@@ -1823,11 +1823,11 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
     monkeypatch.setattr(aou_compare, "detect_compute_budget", lambda: BUDGET)
     read: list[np.ndarray] = []
 
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
+    def ldpred2(codes, centimorgans, *_):
+        read.append(codes.__self__.records.copy())
+        return codes(np.arange(centimorgans.size)).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=centimorgans.size)
 
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
+    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", ldpred2)
     # The synthetic disease's held-out cases are too few to show, which would leave LDpred2 unfitted: fit it anyway here.
     monkeypatch.setattr(aou_ldpred2, "_shown", lambda count, cases: count > 0)
     scores_path = tmp_path / "ldpred2_held_out.npz"
@@ -1975,11 +1975,11 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
     read: list[np.ndarray] = []
 
-    def posterior_effects(train, rows):
-        read.append(train.records.copy())
-        return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
+    def ldpred2(codes, centimorgans, *_):
+        read.append(codes.__self__.records.copy())
+        return codes(np.arange(centimorgans.size)).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=centimorgans.size)
 
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
+    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", ldpred2)
     monkeypatch.setattr(aou_ldpred2, "_shown", lambda count, cases: count > 0)
     scores_path, ldpred2_path = tmp_path / "ldpred2_held_out.npz", tmp_path / "ldpred2.jsonl"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(ldpred2_path), "--scores", str(scores_path)]) == 0
@@ -1992,7 +1992,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     with np.load(scores_path) as saved:
         assert saved["regions"].tolist() == list(windows) and saved["held_out_score"].shape[0] == len(windows)
     # The saved scores make the same baselines with no fit, and another cohort's are refused.
-    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda *arguments: pytest.fail("refitted"))
+    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", lambda *arguments: pytest.fail("refitted"))
     rebuilt = tmp_path / "rebuilt"
     assert aou_ldpred2.main(["--config", str(config_path), "--from-scores", str(scores_path), "--baselines", str(rebuilt)]) == 0
     for name, region in config.region_runs():

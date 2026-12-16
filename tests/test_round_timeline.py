@@ -159,13 +159,6 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     # The job's restore precedes the driver and belongs to no step.
     restored = round_timeline.read([_line(0, "timing: store_restore 60 s")] + _run_log(reused=True))
     assert round_timeline.problems(restored) == [] and [phase.name for phase in restored.job] == ["store_restore"]
-    # So are the canary's input generation and each of its processes' whole (benchmarks/wg_canary.py), and its timers
-    # around the engine's functions belong inside the fit.
-    canary = round_timeline.read(
-        [_line(0, "timing: canary_generate 5 s")] + _run_log(extra=("timing: moment_starts 0.1 s", "timing: mode_mixture 0.2 s"))
-        + [_line(59, "timing: canary_prepare 60 s gb=1.0")]
-    )
-    assert round_timeline.problems(canary) == [] and [phase.name for phase in canary.job] == ["canary_generate", "canary_prepare"]
 
 
 def test_a_region_s_run_begins_at_its_fit() -> None:

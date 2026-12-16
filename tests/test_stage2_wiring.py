@@ -1,7 +1,7 @@
-"""The real engine behind fit_model.fit and the bench-real adapter, on synthetic data.
+"""The real engine behind fit_model.fit, on synthetic data.
 
 Machinery checks only: the fit is certified at the draw count's tolerance, the artifact round-trips, and scoring the
-store reproduces the fitted model's in-sample predictor. Accuracy comes from bench-real and bench-sim.
+store reproduces the fitted model's in-sample predictor. Accuracy comes from benchmarks/.
 """
 
 from __future__ import annotations
@@ -16,8 +16,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks import svpgs_method
-from benchmarks.bench_real import harness as bench_real
 from sv_pgs import fit_model
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
@@ -195,28 +193,6 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
         length_by_class=True,
     )
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
-
-
-def test_the_bench_real_adapter_fits_a_synthetic_gene_with_the_engine() -> None:
-    generator = np.random.default_rng(8)
-    samples, columns = 160, 120
-    genotypes = generator.binomial(2, generator.uniform(0.05, 0.5, size=columns), size=(samples + 40, columns)).astype(np.float32)
-    effects = np.zeros(columns)
-    effects[generator.choice(columns, size=4, replace=False)] = generator.normal(size=4)
-    phenotype = (genotypes - genotypes.mean(axis=0)) @ effects + generator.normal(size=samples + 40)
-    position = np.arange(columns) * 500 + 10_000
-    variants = bench_real.Variants(
-        position=position, end=position, distance_to_tss=position - 40_000, is_sv=np.zeros(columns, dtype=bool),
-        sv_type=np.array(["."] * columns), sv_length=np.zeros(columns, dtype=np.int64), allele_length_change=np.zeros(columns, dtype=np.int64),
-        train_allele_frequency=genotypes[:samples].mean(axis=0) / 2, source=np.array(["panel"] * columns),
-    )
-    train = bench_real.TrainData(
-        gene_id="g", chrom="chr22", tss=40_000, genotypes=genotypes[:samples], phenotype=phenotype[:samples] - phenotype[:samples].mean(),
-        variants=variants, superpopulation=np.array(["AFR"] * samples), population=np.array(["YRI"] * samples),
-        gene_start=39_000, gene_end=41_000, strand="+", exons=np.zeros((0, 2), dtype=np.int64), coding_exons=np.zeros((0, 2), dtype=np.int64),
-    )
-    prediction = svpgs_method.fit_expression(train).predict(genotypes[samples:])
-    assert prediction.shape == (40,) and np.all(np.isfinite(prediction))
 
 
 def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

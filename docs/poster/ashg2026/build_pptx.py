@@ -103,7 +103,7 @@ journal (Cell 185:3426; N Engl J Med 381:668; Nat Genet 55:1088; Bioinformatics 
 section past the Discussion's height at any size from REFERENCE up."""
 SUPERSCRIPT = dict(zip(range(1, 10), "¹²³⁴⁵⁶⁷⁸⁹"))
 DESIGN_SHARES = (0.0, 0.05, 0.2)
-"""The shares of causal variants that are SVs over benchmarks/power/grid.py's POINTS, which
+"""The shares of causal variants that are SVs over study.py's POINTS, which
 tests/test_poster_simulation.py checks against the grid."""
 
 
