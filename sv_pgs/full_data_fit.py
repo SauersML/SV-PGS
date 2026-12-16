@@ -30,7 +30,7 @@ import gc
 import hashlib
 import weakref
 from copy import deepcopy
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, Callable, Generator, Iterator, Sequence
 
@@ -44,7 +44,7 @@ from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.evidence import BlockGrams, EvidenceCorrection, correction_curvature, correction_slope, evidence_correction, narrowed
 from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import BernoulliSites, Beyond, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
@@ -789,6 +789,8 @@ class _FullDataMeanField:
         self.wanted_dimension = self.noise_dimension.copy()
         # C's slopes at a binary model's last fixed point: per effect in h_j and in P_j, per training row in its weight at fixed P.
         self.site_slopes: list[tuple[F64Array, F64Array, F64Array] | None] = [None] * model_count
+        # A solve keeps a binary model's sites, which ``_settle_noise`` moves with C's slopes.
+        self.sites_held = False
         self.class_index = np.asarray(prior.class_index, dtype=np.int64)
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
@@ -981,62 +983,50 @@ class _FullDataMeanField:
                 available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
         return max(1, int(available // column_bytes))
 
-    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
-        z_i - r_i / sqrt(omega_i) and sum_g V_g (x_ig - U_i b_g)^2 + |U_i|^2 (``_predictor_products``), V_g the variance of the
-        group's effect (its members' sum: each member is its own independent factor). The covariates' coefficients have
-        (C'WC)^+ = F F', which gives |U_i|^2."""
-        rows = self.training[:, model] > 0.0
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, self.root[:, model], 1.0), 0.0)
-        explained, _ahead = self._predictor_products(model, self.variance[:, model])
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
-        return mean, np.where(rows, explained + np.sum(np.square(covariates @ factor), axis=1), 0.0)
+    def _predictor_moments(self, model: int, slopes: tuple[F64Array, F64Array, F64Array] | None = None) -> tuple[F64Array, F64Array]:
+        """A binary model's E eta_i and Var eta_i on its training rows (0 elsewhere; ``binary_likelihood``) under q or, with C's
+        ``slopes`` at q's fixed point (``site_slopes``: xi, p and dC / d omega at fixed P), under the Gaussian whose evidence the value is.
 
-    def _beyond(self, model: int, mean: F64Array, variance: F64Array) -> Beyond:
-        """Where C puts a binary model's sites beside q's predictor moments (``binary_likelihood``), from its slopes at the last fixed
-        point (``site_slopes``): a = x xi and e = -a^2 - 2 x^2 p - 2 dC / d omega at fixed P. One read. A row's variance stays
-        above 0, which the sum over the effects, right on average, doesn't promise for every row."""
-        by_shift, by_precision, by_weight = self.site_slopes[model]
-        rows = self.training[:, model] > 0.0
-        squares, ahead = self._predictor_products(model, by_precision, by_shift)
-        wider = np.where(rows, -np.square(ahead) - 2.0 * squares, 0.0)
-        wider[rows] -= 2.0 * by_weight
-        return Beyond(mean=ahead, variance=np.maximum(wider, _HALF_PRECISION * variance - variance), pull=self.weights[:, model] * ahead)
+        E eta_i = z_i - r_i / sqrt(omega_i) under q. With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        the covariates is xt_g = x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
+        independent factor) and the covariates' coefficients have (C'WC)^+, so
 
-    def _predictor_products(self, model: int, by_square: F64Array, by_value: F64Array | None = None) -> tuple[F64Array, F64Array]:
-        """sum_j ``by_square``_j xt_ij^2 and sum_j ``by_value``_j xt_ij (0 without it) on a binary model's training rows (0 elsewhere).
+            Var eta_i = sum_g V_g xt_ig^2 + |U_i|^2
+                      = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
 
-        With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on the covariates is xt_g = x_g - U b_g,
-        b_g = U'W x_g. With s_g and t_g the groups' sums of the two weights, the second signed,
-
-            sum_g s_g xt_ig^2 = sum_g s_g x_ig^2 - 2 U_i (sum_g x_ig s_g b_g) + U_i (sum_g s_g b_g b_g') U_i'
-            sum_g t_g xt_ig   = sum_g t_g x_ig - U_i (sum_g t_g b_g).
+        C moves the mean by a_i = sum_g xi_g xt_ig, and the variance by -2 sum_g p_g xt_ig^2 - 2 dC / d omega_i - a_i^2. That sum is right
+        over all rows and not for each one: where it leaves less than nothing, the row's predictor has no variance.
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_squares``), or this read's where the ledger holds them no more."""
-        rows = self.training[:, model] > 0.0
+        rows, root = self.training[:, model] > 0.0, self.root[:, model]
+        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
+        by_square, by_value = self.variance[:, model], np.zeros(self.prior.variant_count)
+        if slopes is not None:
+            by_square, by_value = by_square - 2.0 * slopes[1], slopes[0]
         xp = self.gaussian.array_module
         entry = self._square_cache.get(self.sites[model].key)
         held, factor = (None, self.models.covariate_factor[model]) if entry is None else entry[1][1:]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
         weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
         by_square = xp.asarray(np.bincount(self.ties.group, weights=by_square, minlength=self.ties.group_count))
-        values = xp.zeros((self.ties.group_count, 1)) if by_value is None else xp.asarray(self._group_values(by_value[:, None]))
+        by_value = xp.asarray(self._group_values(by_value[:, None]))
         rank = int(basis.shape[1])
-        squares, image, moment = xp.zeros(self.sample_count), xp.zeros((self.sample_count, rank + 1)), xp.zeros((rank, rank + 1))
+        squares, image, moment = xp.zeros(self.sample_count), xp.zeros((self.sample_count, rank + 1)), xp.eye(rank, rank + 1)
         for start, stop, tile in self.gaussian.source.blocks():
             regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
-            scaled = xp.hstack([by_square[start:stop, None] * regressions, values[start:stop]])
+            scaled = xp.hstack([by_square[start:stop, None] * regressions, by_value[start:stop]])
             squares += tile.weighted_row_squares(by_square[start:stop])
             image += tile.matmat(scaled)
             moment += regressions.T @ scaled
         self.passes += 1
         self.model_passes[model] += 1
-        projected = image - basis @ moment
-        squares -= xp.sum((image + projected)[:, :rank] * basis, axis=1)
-        squares, ahead = (np.asarray(_host(values), dtype=np.float64) for values in (squares, projected[:, rank]))
-        return np.where(rows, squares, 0.0), np.where(rows, ahead, 0.0)
+        moved = basis @ moment
+        variance = squares + xp.sum((moved - 2.0 * image)[:, :rank] * basis, axis=1)
+        variance, ahead = (np.where(rows, np.asarray(_host(values), dtype=np.float64), 0.0) for values in (variance, (image - moved)[:, rank]))
+        if slopes is not None:
+            variance[rows] -= np.square(ahead[rows]) + 2.0 * slopes[2]
+        return mean + ahead, np.maximum(variance, 0.0)
 
     # state
 
@@ -1420,9 +1410,8 @@ class _FullDataMeanField:
             weights=self._relative_weights(model),
         )
         timing("evidence_correction", time.perf_counter() - started, model=model, nats=correction.value, windows=len(correction.levels))
-        tilt = 0.5 * (self.noise_dimension[model] - self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise))
-        if model_sites is not None:
-            tilt = model_sites.outside
+        # A binary model's noise is known: its sites settle in the divisor's place, and its value has no tilt.
+        tilt = 0.5 * (self.noise_dimension[model] - self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise)) if model_sites is None else 0.0
         self.corrections[model] = correction
         self.elbo[model] += tilt + correction.value
 
@@ -1538,7 +1527,7 @@ class _FullDataMeanField:
             self.mean_move[model] = 2.0 * remaining
             if remaining + float(self.noise_gain[model]) <= tolerance:
                 model_sites = self.sites[model]
-                if model_sites is None:
+                if model_sites is None or self.sites_held:
                     self._correct(model)
                     done("solved")
                     return
@@ -1653,12 +1642,10 @@ class _FullDataMeanField:
         return [None if model in ended or model in refused else self._held[model][2] for model in range(self.model_count)]
 
     def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> set[int]:
-        """The noise's divisor (``DivisorSearch``), or where a binary model's sites are built, and the fixed point solved in turn, until
-        what the next change can gain is within ``_first_order_tolerance`` (for the sites their own bound, ``BernoulliSites.updated``).
-        The sites have no end where a change gains more than the last one did and the objective has not risen. Returns the models refused,
-        for that or because C's slope, a response, has no solution there (``_unanswered``); the others settle without them."""
-        searches = {model: DivisorSearch() for model in solving}
-        last = {model: (np.inf, -np.inf) for model in solving}
+        """The noise's divisor (``DivisorSearch``), or a binary model's sites (``SiteAscent`` at the moments C's slopes give), and the
+        fixed point solved in turn, until what the next change can gain is within ``_first_order_tolerance``. Returns the models refused,
+        because neither has an end or C's slope, a response, has no solution there (``_unanswered``); the others settle without them."""
+        searches = {model: DivisorSearch() if self.sites[model] is None else SiteAscent(self._first_order_tolerance) for model in solving}
         asked, refused = list(solving), set()
 
         def refuse(model: int, error: BaseException) -> None:
@@ -1671,14 +1658,15 @@ class _FullDataMeanField:
             held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
             model_sites = self.sites[model]
             if model_sites is not None:
-                moments = self._predictor_moments(model)
-                following, _correction, gain = replace(model_sites, beyond=self._beyond(model, *moments)).updated(*moments)
-                if gain <= self._first_order_tolerance:
+                # The value is known to what the solve left of it.
+                sites = searches[model].advance(
+                    model_sites, float(self.elbo[model]), self._first_order_tolerance, self._predictor_moments(model, self.site_slopes[model]), 0.0,
+                    lambda: self._state(model), lambda state: self._rewind(state, model),
+                )
+                if sites is None:
+                    self.noise_gain[model] = searches[model].pending
                     return True
-                if not (gain < last[model][0] or float(self.elbo[model]) > last[model][1]):
-                    raise FloatingPointError(f"model {model}: the sites do not settle on the objective with C")
-                last[model] = gain, float(self.elbo[model])
-                self._reweight(model, following)
+                self._reweight(model, sites)
                 return False
             following, gain = searches[model].following(held, wanted)
             if gain <= self._first_order_tolerance:
@@ -1698,7 +1686,12 @@ class _FullDataMeanField:
                     refuse(model, error)
             for model in stale:
                 self._at[model] = None
-            for model, outcome in zip(stale, self._solve_models(stale, hyperparameters, [None] * len(stale)) if stale else ()):
+            self.sites_held = True
+            try:
+                outcomes = self._solve_models(stale, hyperparameters, [None] * len(stale)) if stale else []
+            finally:
+                self.sites_held = False
+            for model, outcome in zip(stale, outcomes):
                 if outcome is not None:
                     refuse(model, outcome)
             asked = [model for model in stale if model not in refused]

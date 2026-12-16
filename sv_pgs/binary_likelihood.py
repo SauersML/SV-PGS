@@ -26,13 +26,14 @@ metric W = diag(omega).
 length one. The quadratic is not a bound, so the step can overshoot: L is evaluated at every solve, and a step that
 lowers it is retaken, shorter, from where it began. Fixed points are L's own whatever the lengths taken.
 
-**With C** (``evidence``). The value is then this quadratic objective at q plus C. q maximizes the first alone and moves with
-every site, so the value is stationary in the sites where they are l_i's at other moments than q's, m_i + a_i and s_i + e_i:
+**With C** (``evidence``). The quadratic objective at q plus C stands for the log evidence of these sites under one Gaussian for all
+effects, whose slopes in b_i and -omega_i / 2 are that Gaussian's E eta_i and E eta_i^2. So its predictor moments are
 
-    a_i = dC / db_i,   e_i = -2 dC / d omega_i - 2 a_i m_i - a_i^2,   b_i = y_i - E sigmoid(eta_i) + omega_i (m_i + a_i),
+    M_i = m_i + a_i,   a_i = dC / db_i,        S_i = s_i - 2 dC / d omega_i - 2 a_i m_i - a_i^2,
 
-C's slopes taken along q's fixed points. With a, e and t = omega a held, q maximizes sum_i [l_i(m_i + a_i, s_i + e_i) + t_i m_i] - KL
-+ H, which the ascent below raises, and ``outside`` is what the value has beyond that and C.
+C's slopes taken along q's fixed points, and the ascent is the one above at M and S: L = value + sum_i [l_i - site_i](M_i, S_i). Along a
+change D of the sites (b, -omega / 2) towards those at M and S its slope is D'H D, H the value's second derivative in them: not negative
+where the value is convex, as a log evidence is. At its end the value is stationary in every site.
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -212,27 +213,16 @@ def covariate_evidence(weights: F64Array, covariates: F64Array) -> float:
     return 0.5 * singular.size * float(np.log(2.0 * np.pi)) - float(np.sum(np.log(singular)))
 
 
-class Beyond(NamedTuple):
-    """Where a binary model's sites are built beside q's own moments, for C (module docstring): a, e and t (n,)."""
-
-    mean: F64Array
-    variance: F64Array
-    pull: F64Array
-
-
 @dataclass(frozen=True)
 class BernoulliSites:
     """One binary model's quadratic sites a_i + b_i eta - omega_i eta^2 / 2 (module docstring): ``intercept`` a,
-    ``pull`` b and ``weights`` omega (n,), all 0 off the ``training`` rows, where ``labels`` are read nowhere. ``beyond``
-    and ``outside`` are C's part, None and 0 without it."""
+    ``pull`` b and ``weights`` omega (n,), all 0 off the ``training`` rows, where ``labels`` are read nowhere."""
 
     labels: F64Array
     training: BoolArray
     weights: F64Array
     pull: F64Array
     intercept: F64Array
-    beyond: Beyond | None = None
-    outside: float = 0.0
     key: bytes = field(init=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -242,18 +232,13 @@ class BernoulliSites:
         object.__setattr__(self, "key", hashlib.sha256(self.training.tobytes() + self.weights.tobytes() + self.pull.tobytes()).digest())
 
     @classmethod
-    def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array, beyond: Beyond | None = None) -> "BernoulliSites":
-        """The sites at q's predictor moments ``mean`` and ``variance`` (n,), or ``beyond`` them."""
+    def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
+        """The sites at the predictor moments ``mean`` and ``variance`` (n,)."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
-        ahead, wider, tilt = (0.0, 0.0, 0.0) if beyond is None else beyond
-        if np.any(spread + wider < 0.0):
-            row = int(np.argmin(spread + wider))
-            raise FloatingPointError(f"row {row}: the bound and its correction together leave the linear predictor a negative variance")
-        chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center + ahead, spread + wider), 0.0)
-        pull = outcome - chance + weights * center + tilt
-        intercept = outcome * (center + ahead) - softplus + (tilt - pull) * center + 0.5 * weights * (center * center + spread)
-        outside = (weights * ahead - tilt) * center - pull * ahead + 0.5 * weights * (ahead * ahead + wider)
-        return cls(outcome, training, weights, pull, intercept, beyond, float(np.sum(outside)))
+        chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center, spread), 0.0)
+        pull = outcome - chance + weights * center
+        intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
+        return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
     def start(cls, labels: F64Array, training: BoolArray | None = None) -> "BernoulliSites":
@@ -287,7 +272,7 @@ class BernoulliSites:
         likelihood's, the first gains at most sum_i g_i^2 / (2 omega_i), since X R^-1 X' <= W^-1, and the second at most
         sum_i (d omega_i / omega_i)^2 omega_i s_i / 4 to second order, by the same inequality."""
         rows = self.training
-        new = BernoulliSites.at(self.labels, rows, mean, variance, self.beyond)
+        new = BernoulliSites.at(self.labels, rows, mean, variance)
         center, spread = np.where(rows, mean, 0.0), np.where(rows, variance, 0.0)
         change = new.weights - self.weights
         slope = new.pull - self.pull - change * center
@@ -302,7 +287,7 @@ class BernoulliSites:
         near, far = 1.0 - length, length
         return BernoulliSites(
             self.labels, self.training, near * self.weights + far * other.weights, near * self.pull + far * other.pull,
-            near * (self.intercept + correction) + far * other.intercept, self.beyond, near * self.outside + far * other.outside,
+            near * (self.intercept + correction) + far * other.intercept,
         )
 
 
