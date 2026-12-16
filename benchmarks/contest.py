@@ -78,7 +78,7 @@ def fit(cohort: Path, names: list[str], traits: list[str], out: Path) -> None:
                 try:
                     measured, scores = methods.run_method(name, trait, cohort, Path(scratch), cores)
                 except RuntimeError as error:
-                    result = {"failed": str(error)[-2_000:]}
+                    result = {"failed": str(error)}
                 else:
                     np.savez(target.with_suffix(".npz"), **scores)
                     result = {**measured, **compare_commits.evaluate(cohort, trait, scores)}
