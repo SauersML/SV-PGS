@@ -56,7 +56,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('all_of_us.py', 'build_all_of_us_measurement_targets'): ('definitional', frozenset({0.25, 0.75}), 'quartiles of a metadata summary'),
     ('all_of_us.py', 'MINIMUM_REPORTED_PARTICIPANTS'): ('spec', frozenset({21}), 'All of Us Data and Statistics Dissemination Policy: no count of 1 to 20'),
     ('all_of_us.py', '_age_on'): ('derived', frozenset({7, 365.25}), 'only the birth year is released, so July 1 (month 7) is the unbiased birthday; 365.25-day Julian year'),
-    ('cli.py', 'main'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
+    ('cli.py', 'run'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
     ('phenotype_measurement.py', 'READING_ROUNDINGS'): ('derived', frozenset({8}), "a recorded value's rounded float64 operations before the model (unit conversion, a same-day mean's sum and division), each at most half an ulp, with margin; Higham 2002 section 2.2"),
     ('fit.py', '_fit_models'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('measurement.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),
