@@ -185,7 +185,9 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
     train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), "truth", (), train_count, train_seed)
     table = {name: (values.tolist() if name == "class_labels" else values) for name, values in np.load(cohort / "study_table.npz").items()}
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
-    trait_type = TraitType(train.trait_type)
+    trait_types = [
+        TraitType.BINARY if json.loads((folder / "scenario.json").read_text())["params"]["binary"] else TraitType.QUANTITATIVE for folder in folders
+    ]
     truth = dict(np.load(folders[0] / "truth.npz"))
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     count = train.n_variants
@@ -222,7 +224,7 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(train.n_samples), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
-                training=np.ones(phenotypes.shape, dtype=bool), trait_types=[trait_type] * len(folders), log_variance_offset=None,
+                training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
                 budget=budget, work_dir=work / "fit", seed=prior_truth.STUDY_SEED, draw_count=DRAW_COUNT,
             )
         seconds = time.time() - started
