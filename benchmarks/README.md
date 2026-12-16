@@ -13,14 +13,13 @@ docstring says what it measures, which arguments it takes and which packages it 
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
-| Is the fit as accurate as stored earlier fits on small polygenic and sparse traits? | `polygenic_traits.py` | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
 **In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
 against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
 and says where the plan can be read and which two hashes cannot be checked here.
 
-**In `bench_real/`**, `SV_GAIN_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis plans. Each says when it was
-written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
+**In `bench_real/`**, `SV_GAIN_PRESPEC.txt`, `SV_REPLICATION_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis
+plans. Each says when it was written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
 `fastpgs_meta.py` carry them out. The `aou_*` files fit the other methods on the same people as a run. Only aggregates leave
 the workspace.

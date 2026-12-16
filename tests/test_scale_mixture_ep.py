@@ -128,18 +128,10 @@ def _problem(*, variant_count: int, seed: int, node_count: int = 0, offset_group
 
 
 _FLAT_REASON = (
-    "open engine work (lead, 2026-09-21): at these weights the search ends with a block's weight far down its range "
+    "not solved yet: at these weights the search ends with a block's weight far down its range "
     "(rho = -3.9 on the normal-means problem) where -H is near-flat along a penalized direction, so V's inner-maximizer "
     "sensitivity bound is O(nats) at a decrement of 1e-26 and the weights' stationarity bound is infinite; the fit "
     "returns honestly uncertified. The certificate's composition (per-decision tightening) is not what stops it here."
-)
-
-
-_FOLD_REASON = (
-    "two-sided stationarity certificate cannot certify a maximum at its basin's fold boundary: the rho-search can "
-    "stop where the base's inner basin ends within 1e-5 in rho and the neighbouring basin lies inside the sides' "
-    "certified errors, and which way rounding falls follows BLAS threads and kernel. Removed by lane/engine-stationarity "
-    "(a boundary-aware certificate with curvature certified over the step)."
 )
 
 
@@ -1045,8 +1037,7 @@ def test_the_moment_start_splits_the_phenotypic_variance_and_tracks_the_heritabi
 
 def test_the_correction_slopes_are_the_corrected_evidences_own():
     # The corrections' slopes must be those of V's corrections as V computes them at every rho (x re-maximized, the
-    # standardized directions re-derived), not of held directions: on this case holding them gave +0.25 where V's own
-    # slope was +0.04 [sim-only]. The central difference of V's correction part, with x re-solved, is the reference.
+    # standardized directions re-derived), not of held directions, whose slope is six times too large here. The central difference of V's correction part, with x re-solved, is the reference.
     prior, cavity = _annotated_problem(101)
     weights, evidence, interior = _ascended(prior, cavity)
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
@@ -1098,11 +1089,9 @@ def _ascended(prior, cavity):
     return weights, evidence, (weights > lower) & (weights < upper)
 
 
-# Seeds 101 and 303 certify since the lambda = infinity start with releases at the range's centre (lead, 2026-09-21).
 @pytest.mark.parametrize("seed", (101, pytest.param(202, marks=pytest.mark.xfail(strict=True, reason=_FLAT_REASON)), 303))
 def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
-    # verify-engine finding 3: the old check's 1/2 (|c| + E)^2 / s used an upper bound on |V''| and so understated the
-    # gain (0.0245 claimed where V rose 0.0645 within one unit of rho, seed 303). At the point hyper_step certifies,
+    # 1/2 (|c| + E)^2 / s with an upper bound on |V''| understates the gain. At the point hyper_step certifies,
     # the best certified V over a neighbourhood of its interior weights must stay within the claimed remaining gain,
     # up to the two sides' certified tolerances. (The claim is a Newton decrement on the local model, so it is tested
     # where it certifies, not along the way.)
@@ -1382,8 +1371,7 @@ def test_the_prediction_check_holds_each_block_to_its_own_budget():
 
 
 def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_progress_budget(monkeypatch):
-    """A walk outside every basin (no state the loop reaches has a certified value: the whole-genome arms' plans at
-    "gain nan, state error inf" [real]) has no ending of its own until x halves to double precision: the no-progress
+    """A walk outside every basin (no state the loop reaches has a certified value) has no ending of its own until x halves to double precision: the no-progress
     budget ends it after ``EB_STALL_TRIALS`` trials, uncertified where it stands, with the reason as its certificate's
     refusal and the oracle at the point it returns."""
     # Normal means, whose exact fixed point is the tilted law itself; no state is certified. Each fixed point's moves
@@ -2733,9 +2721,8 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
 
 
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):
-    """aou-m3f-y1 [real]: a release stood at a fixed point with no certified value, and its polish accepted six steps
-    of "decrement inf indefinite, gain nan, state error inf" on the mode objective's own ratio while the radius grew
-    from 0.332 to 130, until a trial's dual solve did not fit. Here a polished state's plan frees block 0, V has no
+    """Without a certified value a polish must not take steps on the mode objective's own ratio: its radius would grow
+    until a trial's dual solve no longer fits. Here a polished state's plan frees block 0, V has no
     certified value anywhere with it free, and B + S is indefinite there: every step of the release's polish is
     refused, its radius shrinks at every refusal, and the fit ends at the state the release left."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
