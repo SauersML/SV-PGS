@@ -50,6 +50,18 @@ def git(*arguments: str) -> str:
     return subprocess.run(["git", "-C", str(REPOSITORY), *arguments], check=True, capture_output=True, text=True).stdout.strip()
 
 
+def measured(command: list[str], log: Path, folder: Path, environment: dict[str, str]) -> tuple[dict[str, float], str]:
+    """Run ``command`` in ``folder``: its seconds and the peak resident GB of its largest process, and what it printed."""
+    started = time.perf_counter()
+    with open(log, "w") as handle:
+        process = subprocess.Popen(command, stdout=handle, stderr=handle, cwd=folder, env=environment)
+        _, status, usage = os.wait4(process.pid, 0)
+    seconds, text = time.perf_counter() - started, log.read_text()
+    if status:
+        raise RuntimeError(f"{' '.join(command)} ended with status {os.waitstatus_to_exitcode(status)}:\n" + "\n".join(text.splitlines()[-40:]))
+    return {"seconds": seconds, "peak_gb": usage.ru_maxrss / 1e6}, text
+
+
 class Commit:
     """One commit's package, runner and Python environment, unpacked under ``root``."""
 
@@ -78,20 +90,12 @@ class Commit:
 
     def run(self, step: str, cohort: Path, work: Path, *trait: str) -> dict:
         """Run one step in a process of its own: its seconds, its peak resident GB and its logged phases' seconds."""
-        log = work / f"{step}.log"
         environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
-        started = time.perf_counter()
-        with open(log, "w") as handle:
-            process = subprocess.Popen([self.python, str(self.runner), step, str(cohort), str(work), *trait], stdout=handle, stderr=handle, cwd=self.tree, env=environment)
-            _, status, usage = os.wait4(process.pid, 0)
-        seconds = time.perf_counter() - started
-        text = log.read_text()
-        if status:
-            raise RuntimeError(f"{self.name} {step} ended with status {os.waitstatus_to_exitcode(status)}:\n" + "\n".join(text.splitlines()[-30:]))
+        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, environment)
         phases: dict[str, float] = {}
         for phase, value in TIMING.findall(text):
             phases[phase] = phases.get(phase, 0.0) + float(value)
-        return {"seconds": seconds, "peak_gb": usage.ru_maxrss / 1e6, "phases": phases}
+        return {**result, "phases": phases}
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -112,15 +116,17 @@ def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
     raise ValueError("the calibration regression did not converge")
 
 
-def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray:
-    """The log predictive density of each test person's outcome."""
-    mean = scores["predictive_mean"]
-    if trait == "binary":
+def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | None:
+    """The log predictive density of each test person's outcome; None where the method makes no such prediction."""
+    if trait == "binary" and "predictive_mean" in scores:
+        mean = scores["predictive_mean"]
         return np.where(outcome == 1, np.log(mean), np.log1p(-mean))
-    return norm.logpdf(outcome, mean, np.sqrt(scores["predictive_variance"]))
+    if trait == "quantitative" and "predictive_variance" in scores:
+        return norm.logpdf(outcome, scores["predictive_mean"], np.sqrt(scores["predictive_variance"]))
+    return None
 
 
-def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray) -> dict[str, float]:
+def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
     result = {}
     residual, predicted = beyond(covariates, outcome), beyond(covariates, score)
     if trait == "binary":
@@ -130,7 +136,8 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: n
     else:
         result["r2"] = float((residual @ predicted) ** 2 / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
     result["genetic_r2"] = float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
-    result["log_density"] = float(log_density.mean())
+    if log_density is not None:
+        result["log_density"] = float(log_density.mean())
     return result
 
 
@@ -139,15 +146,16 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
     test = ~people["training"]
     outcome, covariates, score = traits[trait][test], people["covariates"][test], scores["genetic_mean"]
     result = accuracy(trait, outcome, traits["genetic"][test], covariates, score, per_person(trait, outcome, scores))
-    if trait == "binary":
+    if trait == "binary" and "predictive_mean" in scores:
         mean = scores["predictive_mean"]
         result["calibration_intercept"], result["calibration_slope"] = logistic(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
-    else:
+    elif trait == "quantitative":
         predicted = beyond(covariates, score)
         result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
-        half = norm.ppf(0.5 + INTERVAL / 2) * np.sqrt(scores["predictive_variance"])
-        result[f"coverage_of_{INTERVAL:.0%}_interval"] = float((np.abs(outcome - scores["predictive_mean"]) <= half).mean())
+        if "predictive_variance" in scores:
+            half = norm.ppf(0.5 + INTERVAL / 2) * np.sqrt(scores["predictive_variance"])
+            result[f"coverage_of_{INTERVAL:.0%}_interval"] = float((np.abs(outcome - scores["predictive_mean"]) <= half).mean())
     return result
 
 
@@ -161,14 +169,15 @@ def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
     rng, draws = np.random.default_rng(0), []
     for _ in range(BOOTSTRAPS):
         rows = rng.integers(test.size, size=test.size)
-        first, second = (accuracy(trait, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], density[rows])
+        first, second = (accuracy(trait, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
                          for scores, density in zip((new, old), densities))
-        draws.append([first[name] - second[name] for name in first])
+        shared = [name for name in first if name in second]
+        draws.append([first[name] - second[name] for name in shared])
     return {
         "score_correlation": float(np.corrcoef(new["genetic_mean"], old["genetic_mean"])[0, 1]),
         "score_rms_change_sd": float(np.sqrt((change**2).mean()) / scale), "score_largest_change_sd": float(np.abs(change).max() / scale),
-        "variance_largest_relative_change": float(np.abs(new["genetic_variance"] / old["genetic_variance"] - 1).max()),
-        "standard_errors": dict(zip(first, np.std(draws, axis=0, ddof=1).tolist())),
+        **({"variance_largest_relative_change": float(np.abs(new["genetic_variance"] / old["genetic_variance"] - 1).max())} if "genetic_variance" in new and "genetic_variance" in old else {}),
+        "standard_errors": dict(zip(shared, np.std(draws, axis=0, ddof=1).tolist())),
     }
 
 
