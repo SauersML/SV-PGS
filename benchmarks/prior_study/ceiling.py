@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
+import resource
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -41,6 +44,7 @@ DRAWS = 4_000
 MOST_AT_ONCE = 20_000
 """Above so many records the matrices are kept in single precision, and an SV's neighbours are those within ``WINDOW`` base pairs."""
 WINDOW = 250_000
+ALL_GIVEN = np.zeros(0, dtype=np.int64)
 
 
 @numba.njit(cache=True, nogil=True)
@@ -67,66 +71,110 @@ def _change(field, column, step):
 
 
 @numba.njit(cache=True, nogil=True)
-def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed, beta):
-    """The mean of each effect (its exact conditional mean, averaged over the sweeps) and its probability of not being zero.
-    The chain goes on from the effects ``beta`` and leaves its last ones there."""
-    np.random.seed(seed)
-    records = score.size
-    field, mean, present = score.copy(), np.zeros(records), np.zeros(records)
-    for j in np.flatnonzero(beta):
-        _change(field, gram[j], beta[j])
-    conditional, offset = np.zeros(records), np.full(records, -np.inf)
-    for j in range(records):
+def conditional_terms(gram, noise, causal, variance, conditional, offset):
+    """Each effect's variance given that it isn't zero and all others are known, and the log odds that it isn't, less what its score says."""
+    for j in range(variance.size):
         if variance[j] > 0.0 and causal[j] > 0.0:
             ratio = variance[j] * gram[j, j] / noise
             conditional[j] = variance[j] / (1.0 + ratio)
             offset[j] = np.log(causal[j]) - np.log1p(-causal[j]) - 0.5 * np.log1p(ratio)
+
+
+@numba.njit(cache=True, nogil=True)
+def sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, here, there, mean, present, counts):
+    """One sweep in place: a new value for each effect ``beta`` given the others, then moves of effects to linked records.
+    ``field`` is the score less what the effects explain. If it ``counts``, each effect's conditional mean and probability of
+    not being zero are added to ``mean`` and ``present``. ``here`` and ``there`` have room for the most partners of a record."""
+    for j in range(beta.size):
+        if conditional[j] == 0.0:
+            continue
+        shift = (field[j] + gram[j, j] * beta[j]) / noise
+        probability = 1.0 / (1.0 + np.exp(-(offset[j] + 0.5 * shift * shift * conditional[j])))
+        if counts:
+            mean[j] += probability * conditional[j] * shift
+            present[j] += probability
+        value = 0.0
+        if np.random.random() < probability:
+            value = conditional[j] * shift + np.sqrt(conditional[j]) * np.random.standard_normal()
+        if value != beta[j]:
+            _change(field, gram[j], value - beta[j])
+            beta[j] = value
+    active = np.flatnonzero(beta)
+    for _move in range(active.size):
+        place = np.random.randint(active.size)
+        j = active[place]
+        first, last = starts[j], starts[j + 1]
+        leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
+        target, running, chosen = np.random.random(), 0.0, first
+        for at in range(first, last):
+            weight = np.exp(here[at - first] - leaving)
+            if weight > 0.0:
+                chosen = at
+                running += weight
+                if running >= target:
+                    break
+        k = partners[chosen]
+        if k != j:
+            returning = _weigh(field, gram, noise, offset, conditional, beta, partners, starts[k], starts[k + 1], j, there)
+            if np.log(np.random.random()) >= leaving - returning:
+                continue
+        shift = (field[k] + gram[j, k] * beta[j]) / noise
+        value = conditional[k] * shift + np.sqrt(conditional[k]) * np.random.standard_normal()
+        _change(field, gram[j], -beta[j])
+        _change(field, gram[k], value)
+        beta[j] = 0.0
+        beta[k] = value
+        active[place] = k
+
+
+@numba.njit(cache=True, nogil=True)
+def _learn(beta, group, level, share, size, usual):
+    """Draw each group's share of records with an effect (every share was as likely) and its variance per allele (it was
+    ``usual``, with the weight of two effects) given the effects."""
+    for g in range(share.size):
+        members = effects = 0
+        squares = 0.0
+        for j in range(beta.size):
+            if group[j] == g and level[j] > 0.0:
+                members += 1
+                if beta[j] != 0.0:
+                    effects += 1
+                    squares += beta[j] ** 2 / level[j]
+        share[g] = min(max(np.random.beta(1.0 + effects, 1.0 + members - effects), 1e-12), 1.0 - 1e-12)
+        size[g] = (2.0 * usual + squares) / np.random.chisquare(2.0 + effects)
+
+
+@numba.njit(cache=True, nogil=True)
+def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed, group):
+    """The mean of each effect (its exact conditional mean, averaged over the sweeps), its probability of not being zero, and
+    [groups, 2] the mean share of records with an effect and the mean log of their variance in each group.
+
+    With ``group``, the number of each record's group, these two are not given but learned with the effects, for each group:
+    ``causal`` and ``variance`` are then only where the search starts, and the variances' ratios within a group. With
+    ``ALL_GIVEN`` nothing is learned."""
+    np.random.seed(seed)
+    records, groups = score.size, group.max() + 1 if group.size else 0
+    beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
+    conditional, offset = np.zeros(records), np.full(records, -np.inf)
+    level, usual, causal, variance = variance.copy(), 1.0, causal.copy(), variance.copy()
+    share, size, learned = np.zeros(groups), np.zeros(groups), np.zeros((groups, 2))
+    conditional_terms(gram, noise, causal, variance, conditional, offset)
     room = 1
     for j in range(records):
         room = max(room, starts[j + 1] - starts[j])
     here, there = np.empty(room), np.empty(room)
     for sweep in range(burn + sweeps):
-        for j in range(records):
-            if conditional[j] == 0.0:
-                continue
-            shift = (field[j] + gram[j, j] * beta[j]) / noise
-            probability = 1.0 / (1.0 + np.exp(-(offset[j] + 0.5 * shift * shift * conditional[j])))
+        sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, here, there, mean, present, sweep >= burn)
+        if groups:
+            _learn(beta, group, level, share, size, usual)
+            for j in range(records):
+                if level[j] > 0.0:
+                    causal[j], variance[j] = share[group[j]], size[group[j]] * level[j]
+            conditional_terms(gram, noise, causal, variance, conditional, offset)
             if sweep >= burn:
-                mean[j] += probability * conditional[j] * shift
-                present[j] += probability
-            value = 0.0
-            if np.random.random() < probability:
-                value = conditional[j] * shift + np.sqrt(conditional[j]) * np.random.standard_normal()
-            if value != beta[j]:
-                _change(field, gram[j], value - beta[j])
-                beta[j] = value
-        active = np.flatnonzero(beta)
-        for _move in range(active.size):
-            place = np.random.randint(active.size)
-            j = active[place]
-            first, last = starts[j], starts[j + 1]
-            leaving = _weigh(field, gram, noise, offset, conditional, beta, partners, first, last, j, here)
-            target, running, chosen = np.random.random(), 0.0, first
-            for at in range(first, last):
-                weight = np.exp(here[at - first] - leaving)
-                if weight > 0.0:
-                    chosen = at
-                    running += weight
-                    if running >= target:
-                        break
-            k = partners[chosen]
-            if k != j:
-                returning = _weigh(field, gram, noise, offset, conditional, beta, partners, starts[k], starts[k + 1], j, there)
-                if np.log(np.random.random()) >= leaving - returning:
-                    continue
-            shift = (field[k] + gram[j, k] * beta[j]) / noise
-            value = conditional[k] * shift + np.sqrt(conditional[k]) * np.random.standard_normal()
-            _change(field, gram[j], -beta[j])
-            _change(field, gram[k], value)
-            beta[j] = 0.0
-            beta[k] = value
-            active[place] = k
-    return mean / sweeps, present / sweeps
+                learned[:, 0] += share
+                learned[:, 1] += np.log(size)
+    return mean / sweeps, present / sweeps, learned / sweeps
 
 
 def linked(gram: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -189,6 +237,12 @@ def read_trait(folder: Path) -> dict[str, np.ndarray]:
             "rest": truth["phenotype"] - truth["genetic_value"]}
 
 
+def processor() -> str:
+    info = Path("/proc/cpuinfo")
+    named = [line.split(":", 1)[1].strip() for line in info.read_text().splitlines() if line.startswith("model name")] if info.exists() else []
+    return named[0] if named else platform.machine()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("cohort", "tagging", "out"):
@@ -217,7 +271,7 @@ def main() -> None:
     print("genotypes read", flush=True)
     frequency, spread = cohort.table["frequency"], np.concatenate([counts[block][:, cohort.training].var(axis=1) for block in blocks(len(counts))])
     if args.draw:
-        traits = {(ratio, seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
+        traits = {(f"sv_{ratio:g}", seed): drawn(seed, ratio, structural, spread, frequency, args.traits_heritability)
                   for ratio in args.ratios for seed in range(args.first_seed, args.first_seed + args.draw)}
     else:
         traits = {(folder.name.rsplit("_", 2)[0], int(folder.name.rsplit("_s", 1)[1])): read_trait(folder) for folder in args.traits}
@@ -252,6 +306,8 @@ def main() -> None:
         cross = np.einsum("kj,kj->k", transform, gram[rows]) / training.size
         unseen = np.maximum(seen + alone - 2.0 * cross, 0.0)
         places = {"with": linked(gram), "guessed": linked(guessed_gram)}
+        guessed_gram = guessed_gram.astype(np.float32, copy=False)
+        sampled = gram.astype(np.float32, copy=False)  # the sampler waits for memory most of the time
         print(f"{training.size} people: products done; SVs unseen on average {np.mean(unseen / np.maximum(seen, 1e-12)):.3f}", flush=True)
 
         scale = np.sqrt(np.maximum(np.diag(gram), 1e-12))
@@ -270,21 +326,21 @@ def main() -> None:
                                       "q1": averaged[name, heritability][0].tolist(), "q2": averaged[name, heritability][1].tolist()}) + "\n")
 
         def one(task):
-            index, heritability, arm = task
+            (index, heritability, arm), started = task, time.perf_counter()
             (name, seed), trait = keys[index], traits[keys[index]]
             louder = heritability / args.traits_heritability
             genetic_part, noise_part = np.sqrt(louder), np.sqrt((1.0 - heritability) / (1.0 - args.traits_heritability))
             score = genetic_part * scores[0][index] + noise_part * scores[1][index]
             variance, causal, noise = trait["variance"] * louder, trait["causal"].copy(), 1.0 - heritability
-            matrix, (bounds, partners) = (gram, places["with"]) if arm == "with" else (guessed_gram, places["guessed"])
+            matrix, (bounds, partners) = (sampled, places["with"]) if arm == "with" else (guessed_gram, places["guessed"])
             if arm != "with":
                 noise += float(np.sum(causal[rows] * variance[rows] * unseen))
                 score = score.copy()
                 score[rows] = transform @ score
             if arm == "without":
                 causal[rows] = 0.0
-            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain, np.zeros(score.size)) for chain in range(args.chains)]
-            chains, present = np.array([mean for mean, _present in found]), np.mean([present for _mean, present in found], axis=0)
+            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain, ALL_GIVEN) for chain in range(args.chains)]
+            chains, present = np.array([mean for mean, *_rest in found]), np.mean([present for _mean, present, _learned in found], axis=0)
             predicted = []
             for effects in (*chains, chains.mean(axis=0)):
                 shown = effects.astype(np.float32) @ held_values
@@ -295,6 +351,8 @@ def main() -> None:
             judged = [accuracy(truth, prediction, held_covariates) for prediction in predicted]
             row = {"trait": name, "seed": seed, "heritability": heritability, "people": int(training.size), "european": args.european, "arm": arm,
                    "r2": judged[-1][0], "slope": judged[-1][1], "chains_r2": [r2 for r2, _slope in judged[:-1]],
+                   "genetic_variance": float(beyond(truth[None], held_covariates).var()),
+                   "seconds": time.perf_counter() - started, "python": platform.python_version(), "processor": processor(),
                    "groups": {names[g]: accuracy(truth[held_group == g], predicted[-1][held_group == g], np.ones((int((held_group == g).sum()), 1)))[0] for g in range(len(names))}}
             error, effects = truth - predicted[-1], genetic_part * trait["effects"]
             carriers = np.flatnonzero(effects[rows])
@@ -312,7 +370,7 @@ def main() -> None:
                                "one_untagged": one_causal(np.eye(1), signal[:1], causal[cluster[:1]], strength, DRAWS, index)[0],
                                "one_by_q1": one_causal(np.eye(1), signal[:1] * left, causal[cluster[:1]], strength * np.sqrt(left), DRAWS, index)[0]})
             row["svs"] = [{**(single[at] if single else {}), "sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
-                           "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
+                           "effect_held": float(chains[:, rows[k]].mean() / effects[rows[k]]), "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row
 
@@ -321,6 +379,7 @@ def main() -> None:
             for row in pool.map(one, tasks):
                 out.write(json.dumps(row) + "\n")
                 out.flush()
+    print(f"most memory: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.0f} GB", flush=True)
 
 
 if __name__ == "__main__":

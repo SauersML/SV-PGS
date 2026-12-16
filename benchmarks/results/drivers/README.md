@@ -10,12 +10,12 @@
 |---|---|---|
 | people in training | 1,000 | 8,000 |
 | records (variants) | 500 | 6,000 |
-| heritability | .02 | .5 |
+| heritability | .01 | .5 |
 | share of the records that are causal (of the SVs at least a tenth) | .005 | 1 |
 | share of the genetic variance in SVs, which are 5% of the records | 0 | .8 |
 | power of 2p(1 - p) in an effect's variance: below 0, rare alleles have larger effects | -1 | .25 |
 | records per megabase, which sets how strong the LD is | 150 | 2,000 |
-| share of cases; four studies in ten have a measured trait instead | .02 | .5 |
+| share of cases; four studies in ten have a measured trait instead | .005 | .5 |
 | how much the distance to a gene says about an effect (standard deviation of its log variance) | 0 | 1.5 |
 | r2 that errors take from the SVs' genotypes, and an eighth of it from the others' | 0 | .6 |
 | share of people from the two smaller populations | 0 | .67 |
@@ -27,7 +27,7 @@ In each study every trait gets four scores, judged in 3,000 other people against
 - **ridge regression** with its variance by restricted maximum likelihood, on zeros and ones for a yes/no trait;
 - **the best possible score**: the exact posterior mean, given the prior that the effects were drawn from.
 
-Every fit also says whether it settled, how much was still open, and how its seconds divide into reading, means, curvature and the rest.
+A yes/no trait's risks are compared with the true ones as well. Every fit also says whether it settled, how much was still open, and how its seconds divide into reading, means, curvature and the rest.
 
 ## What is read from it
 

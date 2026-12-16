@@ -30,6 +30,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
 
+import numba
 import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
@@ -37,7 +38,7 @@ from scipy.stats import qmc
 from benchmarks import profile_log
 from benchmarks.polygenic_binary import Stopped
 from benchmarks.prior_study.arms import accuracy, provenance
-from benchmarks.prior_study.ceiling import linked, posterior_mean
+from benchmarks.prior_study.ceiling import ALL_GIVEN, conditional_terms, linked, posterior_mean, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CLASSES, chromosome, imputed, principal_components, records_of
@@ -46,12 +47,12 @@ SEED = 20261216
 KNOBS = {
     "people": (1_000, 8_000, True),
     "records": (500, 6_000, True),
-    "heritability": (0.02, 0.5, True),
+    "heritability": (0.01, 0.5, True),
     "causal": (0.005, 1.0, True),
     "sv_variance": (0.0, 0.8, False),
     "frequency_power": (-1.0, 0.25, False),
     "density": (150, 2_000, True),
-    "cases": (0.02, 0.5, True),
+    "cases": (0.005, 0.5, True),
     "annotation": (0.0, 1.5, False),
     "sv_error": (0.0, 0.6, False),
     "minority": (0.0, 0.67, False),
@@ -98,6 +99,8 @@ class Study:
     """[people, traits], 0 and 1 for a yes/no trait."""
     genetic: np.ndarray
     """[people, traits]: the true genetic values, of the liability for a yes/no trait."""
+    risk: np.ndarray | None
+    """[people, traits]: each person's true chance of being a case, given genotypes, age and sex; None for measured traits."""
     causal: np.ndarray
     variance: np.ndarray
     """The prior the effects per ALT allele came from: each is zero, or with probability ``causal`` normal with ``variance``."""
@@ -139,9 +142,11 @@ def simulate(knobs: Mapping[str, float], seed: int) -> Study:
 
     age, sex = draws[4].normal(size=most), draws[4].integers(0, 2, most).astype(float)
     rest = np.sqrt(1 - knobs["heritability"]) * draws[5].standard_normal((most_traits, most))[: genetic.shape[1]].T
-    traits = genetic + rest + (0.2 * age + 0.2 * (sex - 0.5))[:, None]
+    known, risk = genetic + (0.2 * age + 0.2 * (sex - 0.5))[:, None], None
+    traits = known + rest
     if knobs["cases"]:
-        traits = (traits > np.quantile(traits, 1 - knobs["cases"], axis=0)).astype(float)
+        level = np.quantile(traits, 1 - knobs["cases"], axis=0)
+        traits, risk = (traits > level).astype(float), ndtr((known - level) / np.sqrt(1 - knobs["heritability"]))[kept]
     common = np.minimum(frequency, 1 - frequency) > 0.05
     components = principal_components(codes[common], COMPONENTS, draws[1])
     table = {
@@ -149,22 +154,30 @@ def simulate(knobs: Mapping[str, float], seed: int) -> Study:
         "annotation_noise": draws[1].normal(size=position.size), "annotation_names": np.array(["log_tss_distance", "in_exon", "annotation_noise"]),
         "class_names": np.array(CLASSES),
     }
-    return Study(codes[:, kept], table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], causal, variance,
+    return Study(codes[:, kept], table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance,
                  1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects)
+
+
+@numba.njit(cache=True, nogil=True)
+def _next(seed: int, *state) -> None:
+    np.random.seed(seed)
+    sweep_once(*state)
 
 
 def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
     """Each effect's posterior mean where ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero
     (Albert and Chib 1993). ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
     rng = np.random.default_rng(seed)
-    beta, total, linear = np.zeros(gram.shape[0]), np.zeros(gram.shape[0]), np.zeros(outcome.size)
+    records, starts = gram.shape[0], near[0]
+    beta, total, present, linear = np.zeros(records), np.zeros(records), np.zeros(records), np.zeros(outcome.size)
+    conditional, offset, room = np.zeros(records), np.full(records, -np.inf), int(np.diff(starts).max())
+    conditional_terms(gram, 1.0, causal, variance, conditional, offset)
+    here, there = np.empty(room), np.empty(room)
     for sweep in range(burn + sweeps):
         chance = rng.random(outcome.size)
         liability = linear + np.where(outcome > 0.5, -ndtri(chance * ndtr(linear)), ndtri(chance * ndtr(-linear)))
-        score = (design @ liability.astype(np.float32)).astype(np.float64)
-        mean, _present = posterior_mean(gram, score, 1.0, causal, variance, *near, 0, 1, int(rng.integers(2**31)), beta)
-        if sweep >= burn:
-            total += mean
+        field = (design @ (liability - linear).astype(np.float32)).astype(np.float64)  # the design is free of the covariates' part
+        _next(int(rng.integers(2**31)), field, gram, 1.0, offset, conditional, beta, *near, here, there, total, present, sweep >= burn)
         linear = basis @ (basis.T @ liability + rng.standard_normal(basis.shape[1])) + beta.astype(np.float32) @ design
     return total / sweeps
 
@@ -173,6 +186,19 @@ def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
     """The held-out people's ``score`` against their true genetic value, both beyond the covariates."""
     r2, slope = accuracy(study.genetic[-TEST:, trait], score, np.column_stack([np.ones(TEST), study.covariates[-TEST:]]))
     return {"r2": r2, "slope": slope}
+
+
+def risks(study: Study, trait: int, score: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
+    """How good the held-out people's ``predicted`` risks are, against their true ones: with few cases the drawn ones say little.
+    ``excess_log_loss`` is above that of the true risks."""
+    from benchmarks.contest import against_the_risk
+    from benchmarks.methods import covariates_alone
+
+    training, true = study.training, study.risk[-TEST:, trait]
+    held = study.covariates[-TEST:]
+    alone = covariates_alone(study.covariates[:training], study.traits[:training, trait])
+    found = against_the_risk(true, held, {"genetic_mean": score, "predictive_mean": predicted}, alone[0] + held @ alone[1:])
+    return found | {"excess_log_loss": found["expected_log_loss"] + float(np.mean(true * np.log(true) + (1 - true) * np.log1p(-true)))}
 
 
 def references(study: Study) -> dict[str, list[dict[str, float]]]:
@@ -195,7 +221,7 @@ def references(study: Study) -> dict[str, list[dict[str, float]]]:
         outcome = study.traits[:training, trait]
         if np.unique(outcome).size == 2:
             return probit_mean(design, basis, outcome, gram, study.causal, study.variance / study.noise, near, BURN, SWEEPS, seed)
-        return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, BURN, SWEEPS, seed, np.zeros(gram.shape[0]))[0]
+        return posterior_mean(gram, (design @ outcome.astype(np.float32)).astype(np.float64), study.noise, study.causal, study.variance, *near, BURN, SWEEPS, seed, ALL_GIVEN)[0]
 
     traits = range(study.traits.shape[1])
     with ThreadPoolExecutor(CHAINS) as pool:
@@ -244,16 +270,17 @@ def package(study: Study, hidden: bool) -> list[dict[str, object]]:
                 log_variance_offset=None, budget=budget, work_dir=root / "work", seed=SEED,
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
-            means = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget).genetic.means
+            predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
     parts, profile = Counter(), profile_log.parse(log.getvalue().splitlines())
     for phase in profile.phases:
         if phase.name in PHASES:
             parts[PHASES[phase.name]] += phase.seconds
     parts["curvature"] = sum(step.derivatives + step.response for loop in profile.loops for step in loop.rounds)
     parts["other"] = seconds - sum(parts.values())
-    terms = model.certificate
+    terms, means = model.certificate, predicted.genetic.means
     return [{
-        **judged(study, trait, means[:, trait]), "converged": bool(model.converged[trait]), "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds / count, "peak_gb": peak,
+        **judged(study, trait, means[:, trait]), **(risks(study, trait, means[:, trait], predicted.predictive_mean[:, trait]) if binary else {}),
+        "converged": bool(model.converged[trait]), "open_gain": float(terms["remaining_gain"][trait]), "seconds": seconds / count, "peak_gb": peak,
         "parts": {name: round(value / count, 1) for name, value in parts.items()}, "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
         "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
         "refusals": [reason for reason in model.refusals if reason.startswith(f"model {trait}: ")],
