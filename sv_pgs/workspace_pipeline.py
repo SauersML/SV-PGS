@@ -2237,8 +2237,8 @@ def _group_code_moments(store: DosageStore, columns: I64Array, column_groups: I6
 
 
 def _group_moments(counts: I64Array, sums: NDArray, squares: NDArray, unit: float = 1) -> tuple[list[F64Array], list[F64Array]]:
-    """Each group's mean and variance of every record, in values of which one is ``unit`` in the ``sums`` and ``squares`` [records,
-    groups] over its ``counts`` people. A group without people takes those of all, which serve only its unfitted store samples."""
+    """Each group's mean and variance of every record, from the ``sums`` and ``squares`` [records, groups] of its ``counts`` people's
+    codes, ``unit`` codes to one. A group without people takes everybody's, which serve only its unfitted store samples."""
     means, variances = [], []
     for group, count in enumerate(counts):
         mean, second = (sums[:, group] / count, squares[:, group] / count) if count else (sums.sum(axis=1) / counts.sum(), squares.sum(axis=1) / counts.sum())

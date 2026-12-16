@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from sv_pgs.content_identity import bytes_digest
 from sv_pgs.restart_store import discard
 
 LOGGER = logging.getLogger(__name__)
@@ -27,14 +28,9 @@ RECORD = "complete.json"
 FORMAT = "score-effects-batches-v1"
 
 
-def _digest(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
 def intact(directory: Path, files: Mapping[str, Mapping[str, Any]]) -> bool:
     """Whether every file of a batch's record is in ``directory`` at its recorded size and digest."""
-    return all(expected == {"bytes": (directory / name).stat().st_size, "sha256": _digest(directory / name)} for name, expected in files.items())
+    return all(expected == {"bytes": (directory / name).stat().st_size, "sha256": bytes_digest(directory / name)} for name, expected in files.items())
 
 
 class BatchCheckpoint:
@@ -78,7 +74,7 @@ class BatchCheckpoint:
             yield temporary
             record = {
                 "identity": self.identity, "generation": generation,
-                "files": {name: {"bytes": (temporary / name).stat().st_size, "sha256": _digest(temporary / name)} for name in self.files},
+                "files": {name: {"bytes": (temporary / name).stat().st_size, "sha256": bytes_digest(temporary / name)} for name in self.files},
             }
             (temporary / RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             if self.path.exists():

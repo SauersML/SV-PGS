@@ -1,4 +1,4 @@
-"""Complete local-file identities; mutable file metadata is not a content certificate."""
+"""What identifies a file's content, on this machine's disk or in a mounted bucket, and where on the mounts a bucket's address shows."""
 
 from __future__ import annotations
 
