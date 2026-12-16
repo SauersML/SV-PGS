@@ -2729,7 +2729,9 @@ class _FullDataMeanField:
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best_state, self._held, self._at = ([None] * self.model_count for _list in range(3))
+        self.best_state = [None] * self.model_count
+        self._held = [None] * self.model_count
+        self._at = [None] * self.model_count
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
