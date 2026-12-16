@@ -505,8 +505,8 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused: all a refusal may name is that the outer loop stalled, which is the expected failure below.
-    assert all("ended uncertified" in reason for reason in certificate.refusals)
+    # refresh is solved, none refused: all a refusal may name is an earlier stage's search that ended open.
+    assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean.shape == (member_count, 1)
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
@@ -516,11 +516,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
-        pytest.xfail(
-            "the outer loop stalls uncertified on the tied store (remaining 0.11 against 0.031): its second joint trial's "
-            "certified gain, 0.060 with resolution 0.054, is refused and the next plan is the same state's"
-        )
+    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
@@ -646,31 +642,43 @@ def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize("columns", [[0], [0, 1]])
-def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: list[int]) -> None:
+@pytest.mark.parametrize("by_response", [False, True])
+def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_response: bool, columns: list[int]) -> None:
     """A trial whose dual solve has no room (a MemoryError from the device's broker, as aou-m3f-y1's 25,018-column
-    block) is refused where its response first asks for the factor, like one with no factor: the outer loop counts it as
+    block) is refused where its response first asks for the factor, like one with no factor, whether the sites that must be
+    eliminated have no room or the solve that makes the factor (``by_response``) has none: the outer loop counts it as
     a trial without a fixed point, and every model goes on and ends as certified as in a fit where the factor fits. The
     model fitted beside it, in the same factor, has no trial refused. The oracle's first points, with nothing to fall back
     to, raise."""
     from sv_pgs.scale_mixture_ep import fit_hyperparameters
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    message = "a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases"
 
     def fitted(refused: int):
         """The fits where the ``refused``-th factor (0: none) has no room, nor any later one with that model at that place."""
         oracle = oracle_of(columns)
-        iterate, factored, full = oracle._iterate, [], []
+        iterate, posterior_solve, factored, full = oracle._iterate, oracle.gaussian.posterior_solve, [], []
 
-        def iterated(precision, shift, noise, only=None):
+        def full_at(model):
+            return any(at == model and np.array_equal(factored[-1][:, model], place) for at, place in full)
+
+        def iterated(precision, noise, only=None):
             factored.append(precision.copy())
             if len(factored) == refused:
                 model = [model for model in range(len(columns)) if refused == 1 or not np.array_equal(precision[:, model], factored[0][:, model])][-1]
                 full.append((model, precision[:, model].copy()))
-            if any(only in (None, model) and np.array_equal(precision[:, model], place) for model, place in full):
-                raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
-            return iterate(precision, shift, noise, only)
+            if not by_response and any(full_at(model) for model in (range(len(columns)) if only is None else [only])):
+                raise MemoryError(message)
+            return iterate(precision, noise, only)
+
+        def solved(right, model, *rest):
+            if by_response and full_at(model):
+                raise MemoryError(message)
+            return posterior_solve(right, model, *rest)
 
         monkeypatch.setattr(oracle, "_iterate", iterated)
+        monkeypatch.setattr(oracle.gaussian, "posterior_solve", solved)
         return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
 
     whole, none = fitted(0)
@@ -682,6 +690,35 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
     assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
     with pytest.raises(MemoryError):
         fitted(1)
+
+
+def test_a_sweep_s_columns_are_projected_in_the_two_arrays_its_pieces_count(tmp_path: Path) -> None:
+    """A piece of a host sweep is as wide as two dense (n x width) arrays allow (``_pieces``): the decoded columns and their
+    projection, which is the dense one. A third array of that size beside them is memory nobody counted. The projection's own
+    cache-sized block, whatever the people, is large beside this test's few: it is measured by itself."""
+    import tracemalloc
+
+    oracle_of, *_rest = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    pieces = oracle._member_pieces()
+    tile, _members, local = next(pieces)
+    root = oracle.root[:, :1]
+    columns = np.asfortranarray(root * tile.columns(local))
+
+    def peak(work) -> int:
+        work()  # loads the kernels
+        tracemalloc.start()
+        try:
+            work()
+            return tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    projected = oracle._projected(tile, local, 0)
+    block = peak(lambda: oracle.models.complement(columns, np.zeros(local.shape[0], dtype=np.int64))) - projected.nbytes
+    assert 2.0 * projected.nbytes <= peak(lambda: oracle._projected(tile, local, 0)) < 2.5 * projected.nbytes + block
+    basis = np.linalg.qr(root * oracle.gaussian.covariates)[0]
+    np.testing.assert_allclose(projected, columns - basis @ (basis.T @ columns), rtol=0.0, atol=1e-12 * np.max(np.abs(columns)))
 
 
 @pytest.mark.parametrize("route", ["samples", "band"])
@@ -705,7 +742,7 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
     assert oracle.best_state[0] is oracle._at[0] is not first
 
-    def singular(*_arguments):
+    def singular(*_arguments, **_named):
         raise np.linalg.LinAlgError("singular (the test's)")
 
     monkeypatch.setattr(oracle, solver, singular)
@@ -1049,7 +1086,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         # point's own call is factored once, as before).
         entry = solved(self, hyperparameters, solving)
         if entry is not None and self is not mains[-1] and len(solving) == self.model_count:
-            iterate(self, self.site_precision, self.site_shift, self.noise)
+            iterate(self, self.site_precision, self.noise)
         return entry
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", factoring)
@@ -1139,7 +1176,7 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
     gaussian.posterior_solve = posterior_solve
     token = solve_key.set(b"directions" if cached else None)
     try:
-        solved = _relative_solve(gaussian, 0, np.full(2, 100.0), lambda: None, starts)(right, 0.1)
+        solved = _relative_solve(gaussian, 0, np.full(2, 100.0), starts)(right, 0.1)
     finally:
         solve_key.reset(token)
     assert len(seen) == 2
@@ -1171,7 +1208,7 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
 
     gaussian.posterior_solve = posterior_solve
     reached: list[float] = []
-    solved = _relative_solve(gaussian, 0, np.ones(2), lambda: None, None, reached)(right, 1e-4)
+    solved = _relative_solve(gaussian, 0, np.ones(2), None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
     assert len(calls) == 1 and len(reached) == 1
     lower, _upper = _norm_bounds(np.ones(2), np.array([0.5e-4, 50e-4]))
@@ -1257,7 +1294,7 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     relative_tolerance = 0.1
-    solved = _relative_solve(gaussian, 0, np.ones(6), lambda: None)(right, relative_tolerance)
+    solved = _relative_solve(gaussian, 0, np.ones(6))(right, relative_tolerance)
     error = solved - exact
     error_norm = np.sqrt(np.einsum("pc,pq,qc->c", error, metric, error))
     norm = np.sqrt(np.einsum("pc,pq,qc->c", exact, metric, exact))

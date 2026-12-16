@@ -184,32 +184,6 @@ def _write_loci(root: Path, chromosome: str, loci: TrLoci) -> None:
         write_column(root / "loci" / chromosome / name, np.asarray(values, dtype=np.int64))
 
 
-def _gather_calibration(tasks: Sequence[_DecodeTask], samples: Samples, directory: Path, chromosome: str) -> None:
-    """Every calibration pair's stored imputed codes and long-read codes, the latter before any no-call fill
-    (MISSING_CODE marks a no-call), read from the decoded batches in one pass over each batch."""
-    if not samples.pairs:
-        return
-    by_half: dict[int, list[_DecodeTask]] = {}
-    for task in tasks:
-        by_half.setdefault(task.half, []).append(task)
-    record_count = int(np.load(tasks[0].codes_path, mmap_mode="r").shape[0])
-    dosage = np.empty((record_count, len(samples.pairs)), dtype=np.uint8)
-    truth = np.empty((record_count, len(samples.pairs)), dtype=np.uint8)
-    truth_codes = np.load(by_half[len(samples.halves) - 1][0].codes_path, mmap_mode="r")
-    truth[:] = truth_codes[:, [pair[3] for pair in samples.pairs]]
-    for half_index, half_tasks in by_half.items():
-        if half_index == len(samples.halves) - 1:
-            continue
-        start = 0
-        for task in half_tasks:
-            codes = np.load(task.codes_path, mmap_mode="r")
-            wanted = [(position, pair[2] - start) for position, pair in enumerate(samples.pairs) if pair[1] == half_index and start <= pair[2] < start + codes.shape[1]]
-            if wanted:
-                dosage[:, [position for position, _column in wanted]] = codes[:, [column for _position, column in wanted]]
-            start += codes.shape[1]
-    np.savez(directory / "calibration" / f"{chromosome}.npz", dosage=dosage, truth=truth)
-
-
 def _variant_columns(
     chromosome: str, sites: ChromosomeSites, repeats: tuple[I64Array, I64Array], genes: GeneIntervals
 ) -> tuple[dict[str, Any], TrLoci]:
@@ -260,8 +234,8 @@ def _convert_chromosome(
     run: Run, directory: Path, root: Path, chromosome: str, samples: Samples, repeats: Mapping[str, tuple[I64Array, I64Array]],
     genes: Mapping[str, GeneIntervals], complexity_legend: tuple[str, ...] | None,
 ) -> dict[str, Any]:
-    """Decode a chromosome's batches and write its codes, variant table and loci into the store, and its no-call fills, reported r^2
-    and calibration pairs beside it. Returns what the store step reports of it."""
+    """Decode a chromosome's batches and write its codes, variant table and loci into the store, and its no-call fills and
+    reported r^2 beside it. Returns what the store step reports of it."""
     config = run.config
     sites = plain_chromosome_sites(config, chromosome) if config.popped is None else popped_chromosome_sites(config.popped, config, chromosome, complexity_legend)
     columns, loci = _variant_columns(chromosome, sites, repeats[chromosome], genes[chromosome])
@@ -279,11 +253,10 @@ def _convert_chromosome(
     sums, squares = map(sum, zip(*(
         assemble_half(
             root, half_index, chromosome, [np.load(task.codes_path, mmap_mode="r") for task in tasks if task.half == half_index],
-            samples.groups[half_index], None, fill, codec=config.codec, threads=run.budget.cpu_threads,
+            samples.groups[half_index], fill, codec=config.codec, threads=run.budget.cpu_threads,
         )
         for half_index in range(len(samples.halves))
     )))
-    _gather_calibration(tasks, samples, directory, chromosome)
     table = VariantTable(**columns, sum_code=sums.astype(np.uint64), sum_code2=squares.astype(np.uint64))
     record_count = table.position.shape[0]
     write_variant_columns(root, chromosome, table, slice(0, record_count))
@@ -330,15 +303,13 @@ def store_inputs(config: WorkspaceConfig) -> Any:
 
 
 def _store_sample_layout(config: WorkspaceConfig) -> str:
-    """A digest of what the store reads of the samples step: each half's typed manifest, its samples' ancestry groups and the
-    calibration pairs. The store depends on these alone, so new folds, a new seed or another relatedness file does not rebuild
-    it."""
+    """A digest of what the store reads of the samples step: each half's typed manifest and its samples' ancestry groups. The
+    store depends on these alone, so new folds, a new seed or another relatedness file does not rebuild it."""
     directory = config.run_directory / "samples"
     record = json.loads((directory / "samples.json").read_text(encoding="utf-8"))
     return json_digest({
         "halves": record["halves"],
         "groups": record["groups"],
-        "calibration_pairs": record["calibration_pairs"],
         "group_files": [bytes_digest(directory / f"groups_half{index}.npy") for index in range(len(record["halves"]))],
     })
 
@@ -387,7 +358,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
     config = run.config
     samples = read_samples(run)
     root = directory / "store"
-    for subdirectory in ("chromosomes", "fill", "calibration", "reported"):
+    for subdirectory in ("chromosomes", "fill", "reported"):
         (directory / subdirectory).mkdir(exist_ok=True)
     repeats = read_tandem_repeats(config.tandem_repeats)
     genes = read_gene_annotation(config.gene_annotation)
@@ -404,8 +375,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
         if not done.is_file():
             clear_chromosome(root, chromosome, len(samples.halves), directory)
             fact = _convert_chromosome(run, directory, root, chromosome, samples, repeats, genes, complexity_legend)
-            beside = [f"fill/{chromosome}.npy", f"reported/{chromosome}.npy", *([f"calibration/{chromosome}.npz"] if samples.pairs else [])]
-            record_chromosome(directory, chromosome, len(samples.halves), fact, beside)
+            record_chromosome(directory, chromosome, len(samples.halves), fact, [f"fill/{chromosome}.npy", f"reported/{chromosome}.npy"])
             write_marker(config, "store", f"converted-{chromosome}")
         # Also where an earlier run was stopped after it wrote the record: what stays here is a part of the finished store.
         remove_own(directory / "batches" / chromosome, directory)
@@ -415,12 +385,11 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
     facts = chromosome_facts(directory, config.chromosomes)
     measurements = ["imputed_dosage"] * len(config.imputed_halves) + (["long_read_calls"] if config.truth_calls is not None else [])
     gates = _store_gates(config, facts)
-    finish_store(config, root, facts, samples.halves, half_measurements=measurements, gates=gates, recalibrated=False)
+    finish_store(config, root, facts, samples.halves, half_measurements=measurements, gates=gates)
     return {
         "input": "plain" if config.popped is None else "popped",
         "records": int(sum(fact["records"] for fact in facts)),
         "halves": measurements,
-        "recalibrated": False,
         "background_zeroed": int(sum(fact["background_zeroed"] for fact in facts)),
         "no_calls": int(sum(fact["no_calls"] for fact in facts)),
         "encoding_flattened": int(sum(fact["encoding_flattened"] for fact in facts)),
