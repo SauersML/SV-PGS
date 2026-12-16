@@ -2177,7 +2177,7 @@ class _FullDataMeanField:
 
     def _gram_columns(self, width: int) -> int:
         """Columns of a piece decoded at once to form its panel Grams (``device_sweep._piece_grams``): their three
-        dense (n x width) float64 arrays (the decode's, the projection, its panels' stack) within the host working set
+        dense (width x n) float64 arrays (the members', one model's masked ones, the product's copy of these) within the host working set
         and, on a device, what the ledger can grant on the current one (``_moment_pieces``); whole panels, at least one."""
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         columns = max(1, self.working_bytes // column_bytes)

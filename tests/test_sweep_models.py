@@ -175,8 +175,9 @@ def host_reference(problem, model, order, state, residual):
     )
 
 
-def test_each_model_s_batched_sweep_is_its_host_sweep() -> None:
-    problem, grams = sweep_problem(np, 3), PanelGrams()
+@pytest.mark.parametrize("collinear", [0.0, 1e-6])
+def test_each_model_s_batched_sweep_is_its_host_sweep(collinear: float) -> None:
+    problem, grams = sweep_problem(np, 3, collinear=collinear), PanelGrams()
     blocks = _layout(np, problem).blocks
     assert any((last - first) % PANEL for block in blocks for first, last in block.pieces)
     assert_host_sweeps(problem, batched_sweeps(np, HostPanelKernels(2 * PANEL), problem, range(3), 3, grams))

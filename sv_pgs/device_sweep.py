@@ -480,25 +480,24 @@ class PanelGrams:
         self._broker = broker
         self._pool = pool
 
-    def get(self, key: tuple, build, *, pool: str | None = None) -> Any:
-        """The panel ``key`` (its first entry the model) held in ``pool`` (the cache's own by default), built where it
-        is not held."""
+    def get(self, keys: Sequence[tuple], build: Callable[[list[tuple]], Sequence[Any]], *, pool: str | None = None) -> list[Any]:
+        """The panels ``keys`` (each one's first entry its model) held in ``pool`` (the cache's own by default), those not
+        held built together, by ``build`` of their keys."""
         pool = self._pool if pool is None else pool
-        key = (pool, key)
-        held = self._grams.get(key)
-        if held is not None:
-            return held
-        built = build()
+        parts = {key: self._grams.get((pool, key)) for key in keys}
+        missing = [key for key, part in parts.items() if part is None]
+        for key, part in zip(missing, build(missing) if missing else (), strict=True):
+            parts[key] = part
+            self._keep((pool, key), part)
+        return [parts[key] for key in keys]
+
+    def _keep(self, key: tuple, part: Any) -> None:
         if self._broker is None:
-            self._grams[key] = built
-            return built
-        lease = None
-        if pool in self._broker.capacities:
-            lease = self._broker.admit(pool, sum(int(part.nbytes) for part in built), "a panel Gram", lambda key=key: self._evict(key), allocated=True)
-        if lease is not None:
-            self._grams[key] = built
-            self._leases[key] = lease
-        return built
+            self._grams[key] = part
+        elif key[0] in self._broker.capacities:
+            lease = self._broker.admit(key[0], sum(int(values.nbytes) for values in part), "a panel Gram", lambda: self._evict(key), allocated=True)
+            if lease is not None:
+                self._grams[key], self._leases[key] = part, lease
 
     def _evict(self, key: tuple) -> None:
         self._grams.pop(key, None)
@@ -617,37 +616,34 @@ class _DeviceState:
     metrics: dict[int, tuple[Any, Any]] = field(default_factory=dict)
 
 
-def _piece_grams(
-    xp: Any, tile: Any, rows: Any, signs: Any, mask: Any, masked_covariates: Any, covariate_pinv: Any, columns: int,
-) -> tuple[Any, Any]:
-    """One model's panel Grams Xp_P' Xp_P and couplings A = (C'M^2 C)^+ C'M^2 X_P of a piece (members ``rows`` of
-    ``tile``, signed), (panels, PANEL, PANEL) and (panels, k, PANEL), each panel's zero-padded to PANEL, the columns
-    decoded ``columns`` at a time (a multiple of PANEL) and each chunk's Grams one batched product."""
-    width = int(rows.shape[0])
-    sample_count = int(mask.shape[0])
-    covariate_count = int(masked_covariates.shape[1])
+def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tuple[Any, Any, Any]], columns: int) -> list[tuple[Any, Any]]:
+    """The panel Grams Xp_P' Xp_P and couplings A = (C'M^2 C)^+ C'M^2 X_P of a piece (members ``rows`` of ``tile``,
+    signed) for each of ``metrics``, a model's (M, M C, (C'M^2 C)^+): (panels, PANEL, PANEL) and (panels, k, PANEL), the
+    last panel zero beyond its members. The members' standardized codes, a row each, are formed once for all of
+    ``metrics``, ``columns`` members at a time (a multiple of PANEL).
+
+    Xp_P' Xp_P = (M X_P)'(M X_P) - (C'M^2 X_P)' A, whose rounding is that of the unprojected columns' products, as in
+    ``panel_step``'s own X_P' M r."""
+    width, samples = int(rows.shape[0]), int(metrics[0][0].shape[0])
     panels = -(-width // PANEL)
-    grams = xp.empty((panels, PANEL, PANEL))
-    couplings = xp.empty((panels, covariate_count, PANEL))
+    built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(pinv.shape[0]), PANEL))) for _mask, _covariates, pinv in metrics]
+    means, factors = tile.means[rows], signs / tile.scales[rows]
     for first in range(0, width, columns):
         last = min(first + columns, width)
-        count = -(-(last - first) // PANEL)
-        dense = xp.asarray(tile.columns(rows[first:last]), dtype=xp.float64) * signs[first:last][None, :]
-        projected = dense * mask[:, None]
-        del dense
-        # The chunk's columns padded to whole panels with zero columns: a short last panel's Gram and coupling are then
-        # zero beyond its members, and every panel's Gram is one product of a batch. At most two (n x columns) arrays
-        # live at once beside the decode's own.
-        coupling = xp.zeros((covariate_count, count * PANEL))
-        coupling[:, : last - first] = covariate_pinv @ (masked_covariates.T @ projected)
-        projected -= masked_covariates @ coupling[:, : last - first]
-        stacked = xp.zeros((count, PANEL, sample_count))
-        stacked.reshape(count * PANEL, sample_count)[: last - first] = projected.T
-        del projected
-        grams[first // PANEL:first // PANEL + count] = xp.matmul(stacked, stacked.transpose(0, 2, 1))
-        del stacked
-        couplings[first // PANEL:first // PANEL + count] = coupling.reshape(covariate_count, count, PANEL).transpose(1, 0, 2)
-    return grams, couplings
+        part = slice(first // PANEL, -(-last // PANEL))
+        shape = part.stop - part.start, PANEL, -1
+        members = xp.zeros((shape[0] * PANEL, samples))
+        held = members[: last - first]
+        xp.subtract(tile.aligned_codes[rows[first:last]][:, :samples], means[first:last, None], out=held)
+        held *= factors[first:last, None]
+        for (mask, covariates, pinv), (grams, couplings) in zip(metrics, built):
+            masked = members * mask
+            products = masked @ covariates
+            coupling = (products @ pinv).reshape(shape).transpose(0, 2, 1)
+            masked = masked.reshape(shape)
+            grams[part] = xp.matmul(masked, masked.transpose(0, 2, 1)) - xp.matmul(products.reshape(shape), coupling)
+            couplings[part] = coupling
+    return built
 
 
 class PanelSweeps:
@@ -751,15 +747,20 @@ class PanelSweeps:
         sweep (``PanelGrams``) or built from its codes."""
         xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
         positions = slice(block.offset + first, block.offset + last)
-        named, pool = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes(), device_pool(device.device_id)
+        members = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes()
+        models = {(*key, members): model for model, key in enumerate(self._keys)}
 
-        def build(model: int) -> tuple[Any, Any]:
+        def metric(model: int) -> tuple[Any, Any, Any]:
             mask = state.masks[model]
             if model not in state.metrics:
                 state.metrics[model] = device.covariates * mask[:, None], moved(xp, self._covariate_pinvs[model], device.device_id)
-            return _piece_grams(xp, tile, device.rows[positions], device.signs[positions], mask, *state.metrics[model], self._gram_columns(last - first))
+            return mask, *state.metrics[model]
 
-        kept = [self._grams.get((*key, named), functools.partial(build, model), pool=pool) for model, key in enumerate(self._keys)]
+        def build(missing: list[tuple]) -> list[tuple[Any, Any]]:
+            metrics = [metric(models[key]) for key in missing]
+            return _piece_grams(xp, tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns(last - first))
+
+        kept = self._grams.get([(*key, members) for key in self._keys], build, pool=device_pool(device.device_id))
         grams, couplings = (xp.ascontiguousarray(xp.stack(part, axis=1)) for part in zip(*kept))
         return grams, couplings
 
