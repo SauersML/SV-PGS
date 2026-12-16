@@ -52,19 +52,20 @@ def _inside(tolerance: float) -> float:
     return 1.0 - 1.0 / math.log(4.0 / tolerance)
 
 
-def _signal_order(low: float, high: float, tolerance: float) -> int:
-    """Points in a on [low, high]. log Z rises with a at a rate in (0, 1/2), so less its middle slope 1/4 it moves by at most
+def _signal_order(low: float, high: float, tolerance: float) -> tuple[int, bool]:
+    """Points in a on [low, high], and whether it is wider than the strip free of zeros. log Z rises with a at a rate in (0, 1/2), so less its middle slope 1/4 it moves by at most
     1/4 of the distance; at height beta its size falls by at most log cos(beta / 4), and its phase, less beta / 4, is within
     beta / 4."""
     half_width = 0.5 * (high - low)
     if half_width == 0.0:
-        return 1
+        return 1, False
     height = 2.0 * math.pi * _inside(tolerance)
-    return _fewest(half_width, height, 0.25 * (math.hypot(half_width, height) + height) - math.log(math.cos(0.25 * height)), tolerance)
+    bound = 0.25 * (math.hypot(half_width, height) + height) - math.log(math.cos(0.25 * height))
+    return _fewest(half_width, height, bound, tolerance), half_width > height
 
 
-def _scale_order(low: float, high: float, largest: float, tolerance: float) -> int:
-    """Points in s on [low, high] at every a in [0, ``largest``].
+def _scale_order(low: float, high: float, largest: float, tolerance: float) -> tuple[int, bool]:
+    """Points in s on [low, high] at every a in [0, ``largest``], and whether it is wider than the strip free of zeros.
 
     With T = tan(y / 2): log Z moves with s at a rate in (-1/2, a / 8), so less its middle slope it moves by at most
     a / 16 + 1/4 of the distance, and that slope adds as much of the height. A term's size grows by at most
@@ -73,7 +74,7 @@ def _scale_order(low: float, high: float, largest: float, tolerance: float) -> i
     steps from there to the height wanted stay below it."""
     half_width = 0.5 * (high - low)
     if half_width == 0.0:
-        return 1
+        return 1, False
     wanted, quarter = math.pi * _inside(tolerance), 0.25 * largest
     tangent = wanted / (1.0 + quarter)
     for _ in range(2):
@@ -85,7 +86,7 @@ def _scale_order(low: float, high: float, largest: float, tolerance: float) -> i
         0.25 * (1.0 + quarter) * (math.hypot(half_width, height) + height)
         - 0.5 * math.log(math.cos(0.5 * height)) - math.log(math.cos(0.5 * spread)) + 0.5 * quarter * tangent + spread
     )
-    return _fewest(half_width, height, bound, tolerance)
+    return _fewest(half_width, height, bound, tolerance), half_width > height
 
 
 @dataclass(frozen=True)
@@ -93,7 +94,7 @@ class _Box:
     records: I64Array
     scale_range: tuple[float, float]
     signal_range: tuple[float, float]
-    # Points in s and in a, or none where the records themselves are fewer.
+    # Points in s and in a, or none where the records themselves are no more.
     orders: tuple[int, int] | None
 
     @property
@@ -101,38 +102,25 @@ class _Box:
         return self.records.shape[0] if self.orders is None else self.orders[0] * self.orders[1]
 
 
-def _box(scales: F64Array, signals: F64Array, records: I64Array, tolerance: float) -> _Box:
-    """The smallest box of these records and its cheaper form. A tensor interpolation errs by at most the error in s plus
-    that in a times the Lebesgue constant of the points in s, at most 1 + (2 / pi) log n."""
+def _cover(scales: F64Array, signals: F64Array, records: I64Array, tolerance: float) -> list[_Box]:
+    """Boxes that hold the records, each the smallest about its own, with few rows together: a box as it is or its halves'
+    covers, whichever has fewer.
+
+    A box is cut only while it is wider than the strip free of zeros. There the count of points is proportional to the width, so
+    halves full of records cost what the box did and halves nearly empty cost less; below, the count hardly falls with
+    the width. The cut across a comes first: a smaller largest a widens the strip in s. A tensor interpolation errs by at most
+    the error in s plus that in a times the Lebesgue constant of the points in s, at most 1 + (2 / pi) log n."""
     s, a = scales[records], signals[records]
     scale_range, signal_range = (float(s.min()), float(s.max())), (float(a.min()), float(a.max()))
-    orders = None
-    in_scale = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)
-    if in_scale < records.shape[0]:
-        in_signal = _signal_order(*signal_range, 0.5 * tolerance / (1.0 + 2.0 / math.pi * math.log(in_scale)))
-        if in_scale * in_signal < records.shape[0]:
-            orders = in_scale, in_signal
-    return _Box(records, scale_range, signal_range, orders)
-
-
-def _halves(scales: F64Array, signals: F64Array, box: _Box, tolerance: float) -> list[_Box] | None:
-    """The box cut across the axis whose halves are the smaller together; None where it is one point."""
-    best = None
-    for values, (low, high) in ((scales, box.scale_range), (signals, box.signal_range)):
-        below = values[box.records] <= 0.5 * (low + high)
-        if not below.all():
-            halves = [_box(scales, signals, box.records[side], tolerance) for side in (below, ~below)]
-            if best is None or sum(half.size for half in halves) < sum(half.size for half in best):
-                best = halves
-    return best
-
-
-def _cover(scales: F64Array, signals: F64Array, box: _Box, tolerance: float) -> list[_Box]:
-    """Boxes that hold the box's records with the fewest rows found: the box itself or its halves' covers."""
-    halves = _halves(scales, signals, box, tolerance)
-    if halves is None or (box.orders is None and all(half.orders is None for half in halves)):
+    in_scale, scale_wide = _scale_order(*scale_range, signal_range[1], 0.5 * tolerance)
+    in_signal, signal_wide = _signal_order(*signal_range, 0.5 * tolerance / (1.0 + 2.0 / math.pi * math.log(in_scale)))
+    box = _Box(records, scale_range, signal_range, (in_scale, in_signal) if in_scale * in_signal < records.shape[0] else None)
+    # two points an axis are the fewest of an interval with a width
+    if box.size <= 4 or not (signal_wide or scale_wide):
         return [box]
-    pieces = [piece for half in halves for piece in _cover(scales, signals, half, tolerance)]
+    values, (low, high) = (a, signal_range) if signal_wide else (s, scale_range)
+    below = values <= 0.5 * (low + high)
+    pieces = [piece for side in (below, ~below) for piece in _cover(scales, signals, records[side], tolerance)]
     return pieces if sum(piece.size for piece in pieces) < box.size else [box]
 
 
@@ -161,7 +149,7 @@ def condense(log_scale: F64Array, precision: F64Array, shift: F64Array, toleranc
     kept = [np.flatnonzero(~(precision > 0.0))]
     columns: list[tuple[F64Array, F64Array, F64Array]] = []
     if positive.shape[0]:
-        for box in _cover(scales, signals, _box(scales, signals, positive, tolerance), tolerance):
+        for box in _cover(scales, signals, positive, tolerance):
             if box.orders is None:
                 kept.append(box.records)
                 continue

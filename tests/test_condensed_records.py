@@ -47,7 +47,7 @@ def test_the_weighted_sum_is_the_records_sum_at_every_density(tolerance):
     log_scales, precision, shift = _records(20000, 1)
     grid = np.linspace(-16.0, -1.0, 31)
     few = condense(log_scales, precision, shift, tolerance)
-    assert few.weight.shape[0] < log_scales.shape[0] / 4
+    assert few.weight.shape[0] < log_scales.shape[0] / 5
     assert np.count_nonzero(few.precision <= 0.0) == 5
     np.testing.assert_allclose(few.weight.sum(), log_scales.shape[0], rtol=1e-13)
     for log_density in _densities(grid):
@@ -56,6 +56,14 @@ def test_the_weighted_sum_is_the_records_sum_at_every_density(tolerance):
         # the bound asked for, and the rounding of the weights and the points: each a few operations a degree
         rounding = 64 * _EPSILON * float(np.abs(few.weight) @ np.abs(_log_normalizers(log_density, grid, few.log_scale, few.precision, few.shift)))
         assert abs(float(ours - exact.sum())) <= tolerance * log_scales.shape[0] + rounding
+
+
+def test_strong_signals_do_not_keep_the_weak_ones_from_being_condensed():
+    # h^2 / P up to about 2,000: one grid over the whole range would have more points than there are records.
+    log_scales, precision, shift = _records(20000, 3)
+    shift[100:140] = np.sqrt(np.linspace(100.0, 2000.0, 40) * precision[100:140])
+    few = condense(log_scales, precision, shift, 32 * _EPSILON)
+    assert few.weight.shape[0] < log_scales.shape[0] / 5
 
 
 def test_few_or_equal_records():
@@ -84,7 +92,7 @@ def test_the_objective_over_condensed_records_is_the_pass_over_every_record():
     prior, cavity, hyperparameters = _plain_problem()
     x = hyperparameters.coefficients
     records, _cavity, weights = engine._condensed(prior, x, cavity)
-    assert weights.shape[0] < prior.variant_count / 4 and records.variant_count == weights.shape[0]
+    assert weights.shape[0] < prior.variant_count / 2 and records.variant_count == weights.shape[0]
     direct = engine._host_objective(prior, x, cavity, _WORKING_BYTES, True)
     for working_bytes in (_WORKING_BYTES, 1 << 14):
         few = engine._data_objective(prior, x, cavity, working_bytes)

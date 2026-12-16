@@ -192,6 +192,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({10}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the four derivatives once formed'),
     ('scale_mixture_ep.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
     ('condensed_records.py', '_fewest'): ('math', frozenset({4.0}), 'Trefethen, Approximation Theory and Approximation Practice, Theorem 8.2: n Chebyshev points interpolate to 4 M rho^(1 - n) / (rho - 1)'),
+    ('condensed_records.py', '_cover'): ('derived', frozenset({4}), 'two points an axis are the fewest that keep a linear function, so no grid of a box with two widths has fewer than four'),
     ('condensed_records.py', '_inside'): ('math', frozenset({4.0}), 'the logarithm of the same theorem\'s 4 M / tolerance, its order at M = 1'),
     ('condensed_records.py', '_signal_order'): ('derived', frozenset({0.25}), 'log Z rises with a = h^2 / P at a rate in (0, 1/2), middle 1/4, and its phase at height beta is in (0, beta / 2), middle beta / 4 (the module docstring)'),
     ('condensed_records.py', '_scale_order'): ('derived', frozenset({0.25}), 'log Z moves with s = log(u P) at a rate in (-1/2, a / 8), half its width (1 + a / 4) / 4, and its phases at height y are in (-y / 2, a tan(y / 2) / 4) (the module docstring)'),
