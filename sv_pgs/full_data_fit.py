@@ -385,6 +385,11 @@ class FullDataFit:
     component_noises: tuple[F64Array, ...] = ()
     mixture_settled: BoolArray | None = None
 
+    @property
+    def main_noise(self) -> F64Array:
+        """The main fixed point's own noise per model, which a continuation starts from; ``noise_variance`` is the mixture's."""
+        return self.component_noises[0] if self.component_noises else np.asarray(self.noise_variance, dtype=np.float64)
+
     def mixture_start(self) -> MixtureStart | None:
         """This fit's mode mixture as the start of a continuation's (``MixtureStart``: the band fit's continuation on the
         samples, a lattice check's refit), or None where it has none: the EP route, and a binary model, whose components
@@ -3293,6 +3298,7 @@ def fit_full_data(
         )
     components: tuple[tuple[F64Array, F64Array], ...] = ()
     member_mean = component_weights = None
+    noise = np.asarray(fixed_points.noise, dtype=np.float64)
     binary_parts: tuple = ()
     if mean_field is not None:
         hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
@@ -3306,6 +3312,8 @@ def fit_full_data(
             orders=mode_orders,
         )
         member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
+        # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
+        noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
         mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
         component_count = mixture.counts
         budget_unresolved += allowance_spent + mixture.unresolved
@@ -3325,7 +3333,7 @@ def fit_full_data(
     digests = np.stack([
         state_digest(
             [returned_mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
-             np.array([float(fixed_points.noise[model])])]
+             np.array([float(noise[model])])]
             + [part[:, model] for shift, omega in components for part in (shift, omega)]
             + ([] if component_weights is None else [component_weights[:, model]])
             + ([] if covariate_coefficients is None else [covariate_coefficients[:, model]])
@@ -3351,7 +3359,7 @@ def fit_full_data(
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
-        noise_variance=fixed_points.noise,
+        noise_variance=noise,
         certificate=FitCertificate(
             remaining_gain=np.array([fit.remaining_gain for fit in fits]) * withheld,
             newton_decrement=np.array([fit.newton_decrement for fit in fits]) * withheld,
