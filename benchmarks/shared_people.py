@@ -82,7 +82,8 @@ def one(job) -> dict:
 
 def values_of(rows: dict, arm: str) -> list[float]:
     row = rows[arm]
-    return [row["h2"] / (row["h2"] + row["noise"]), *row["exact_r2_slope"], *row.get("own_r2_slope", (np.nan, np.nan))]
+    return [row["h2"] / (row["h2"] + row["noise"]), *row["exact_r2_slope"], *row.get("own_r2_slope", (np.nan, np.nan)),
+            *(row[key][0] / row[key][1] if key in row else np.nan for key in ("error_real_and_claimed", "own_error_real_and_claimed"))]
 
 
 def line(rows: dict) -> str:
@@ -93,7 +94,7 @@ def line(rows: dict) -> str:
         row = rows[arm]
         lost = f", lost {-row['exact_evidence_less_best'][0]:.3f} ({row['exact_evidence_less_best'][1]:.3f})" if "exact_evidence_less_best" in row else ""
         own = f", one solution r2 {row['own_r2_slope'][0]:.4f} slope {row['own_r2_slope'][1]:.3f}" if "own_r2_slope" in row else ""
-        text.append(f"  {arm}: h2 {values_of(rows, arm)[0]:.4f} noise {row['noise']:.4f}, r2 {row['exact_r2_slope'][0]:.4f} slope {row['exact_r2_slope'][1]:.3f}{own}{lost}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
+        text.append(f"  {arm}: h2 {values_of(rows, arm)[0]:.4f} noise {row['noise']:.4f}, r2 {row['exact_r2_slope'][0]:.4f} slope {row['exact_r2_slope'][1]:.3f}{own}, error over claimed {values_of(rows, arm)[5]:.2f} {values_of(rows, arm)[6]:.2f}{lost}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
     return "\n".join(text)
 
 
@@ -102,7 +103,7 @@ def table(found: list[dict]) -> str:
     text = []
     for setting in dict.fromkeys(rows["setting"][:3] for rows in found):
         traits = [rows for rows in found if rows["setting"][:3] == setting]
-        text.append(f"TABLE {setting} {len(traits)} traits: h2, r2, slope under the exact posterior; r2, slope of one solution")
+        text.append(f"TABLE {setting} {len(traits)} traits: h2, r2, slope under the exact posterior; r2, slope of one solution; real over claimed squared error, exact posterior and one solution")
         exact = np.array([values_of(rows, "exact") for rows in traits])
         for arm in ("exact", *(arm for arm in ARMS if arm in traits[0])):
             values = np.array([values_of(rows, arm) for rows in traits])

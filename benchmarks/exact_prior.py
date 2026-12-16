@@ -231,9 +231,21 @@ class Problem:
 
     def errors(self, mean) -> np.ndarray:
         """By block, the test people's mean squared error of the genetic value over that value's variance in all blocks."""
-        genetic = sum(float(self.effects[span] @ (test @ self.effects[span])) for test, span in zip(self.tests, self.spans))
         moves = [(self.effects[span] - mean[span], test) for test, span in zip(self.tests, self.spans)]
-        return np.array([float(move @ (test @ move)) for move, test in moves]) / genetic
+        return np.array([float(move @ (test @ move)) for move, test in moves]) / self.genetic()
+
+    def posterior(self, values: MixtureHyperparameters, sweeps: int, seed: int) -> tuple[np.ndarray, tuple[float, float]]:
+        """The exact posterior mean, and the test people's mean squared error of the genetic value: the real one and the one the
+        posterior claims, both over that value's variance. The claim is tr(test Cov) from the draws around the exact means."""
+        found, claimed = self.exact(values, sweeps, seed), 0.0
+        mean = np.concatenate([np.mean([chain.mean[0] for chain in block], axis=0) for block in found])
+        for block, test, span in zip(found, self.tests, self.spans):
+            apart = np.concatenate([chain.draws[0] for chain in block]) - mean[span]
+            claimed += float(np.sum((apart @ test) * apart)) / apart.shape[0]
+        return mean, (float(self.errors(mean).sum()), claimed / self.genetic())
+
+    def genetic(self) -> float:
+        return sum(float(self.effects[span] @ (test @ self.effects[span])) for test, span in zip(self.tests, self.spans))
 
     def accuracy(self, mean) -> tuple[float, float]:
         """(squared correlation with the test people's genetic values, slope of those on the score)."""
@@ -739,15 +751,17 @@ def learn(problem: Problem, family: LogNormalFamily, name: str, starts) -> tuple
         evidence = Evidence(problem, family, name)
         try:
             end = evidence.maximize(np.clip(start, lower, upper))
-            ends.append((evidence.value(end), len(ends), end, evidence.mean))
+            ends.append((evidence.value(end), len(ends), end, evidence.mean, evidence.points.variance.copy()))
             notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
         except (ArithmeticError, np.linalg.LinAlgError) as error:
             notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
     row = {"from_two_starts": notes, "seconds": time.time() - started}
     if not ends:
         return row, None
-    own, _order, optimum, mean = max(ends)
-    return row | {**problem.summary(family.hyperparameters(optimum)), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean))}, optimum
+    own, _order, optimum, mean, variance = max(ends)
+    claimed = float(variance @ np.concatenate([np.diag(test) for test in problem.tests])) / problem.genetic()
+    return row | {**problem.summary(family.hyperparameters(optimum)), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean)),
+                  **({} if name == "modes" else {"own_error_real_and_claimed": (float(problem.errors(mean).sum()), claimed)})}, optimum
 
 
 def added(problem: Problem, earlier: dict, sweeps: int, methods) -> dict:
@@ -779,7 +793,7 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
     if earlier is not None:
         same_data(rows, earlier)
         for name in (name for name in methods if name in earlier):
-            rows[name] = {key: earlier[name][key] for key in ("from_two_starts", "from_narrow_and_wide", "h2", "enrichment", "evenness", "own_evidence", "own_r2_slope", "own_error_by_block") if key in earlier[name]}
+            rows[name] = {key: earlier[name][key] for key in ("from_two_starts", "from_narrow_and_wide", "h2", "enrichment", "evenness", "own_evidence", "own_r2_slope", "own_error_by_block", "own_error_real_and_claimed") if key in earlier[name]}
             if "parameters" in earlier[name]:
                 optima[name] = np.array(earlier[name]["parameters"])
     else:
@@ -805,7 +819,7 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
     missed = max(promised if promised > max(NATS_LEFT, 4.0 * noise) else 0.0, gain if gain > max(NATS_LEFT, 4.0 * error) else 0.0)
     points, total = problem.points("bound"), problem.exact_evidence(best, total_sweeps or max(100, sweeps // 5), 701)
     points([best])
-    rows["exact"] = {**problem.summary(best), "climbs": climbs, "exact_evidence": total, "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean)),
+    rows["exact"] = {**problem.summary(best), "error_real_and_claimed": problem.posterior(best, sweeps, 601)[1], "climbs": climbs, "exact_evidence": total, "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean)),
                      "parameters": current.round(3).tolist(), "bound_there": points.evidence, **response_spectrum(points, best)} | checked(*total, points.evidence)
     if missed:
         rows["exact"]["NOT_THE_OPTIMUM"] = missed
@@ -921,8 +935,8 @@ def against_exact(problem: Problem, best, prior, sweeps: int, family: LogNormalF
     if family is None:
         coarse, (change, error, by_block) = change, problem.evidence_change(best, prior, sweeps // 2, 551, points=16)
         found["integral_16_less_8_points"] = change - coarse
-    mean = problem.exact_slopes(prior if family is None else family.hyperparameters(prior), sweeps, 601)[1]
-    return {**found, "exact_evidence_less_best": (change, error), "less_best_by_block": rounded(by_block), "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean))}
+    mean, errors = problem.posterior(prior if family is None else family.hyperparameters(prior), sweeps, 601)
+    return {**found, "error_real_and_claimed": errors, "exact_evidence_less_best": (change, error), "less_best_by_block": rounded(by_block), "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean))}
 
 
 def engine_prior(problem: Problem, best: MixtureHyperparameters, sweeps: int) -> dict:
@@ -952,10 +966,11 @@ def compact(setting, rows: dict) -> str:
         if "exact_r2_slope" not in row:
             lines.append(f"  {name}: no solution")
             continue
+        errors = "".join(f", {label} {row[key][0] / row[key][1]:.2f}" for label, key in (("error over claimed", "error_real_and_claimed"), ("own", "own_error_real_and_claimed")) if key in row)
         lost, error = (best["exact_evidence"][0] - row["exact_evidence"], best["exact_evidence"][1]) if name == "ridge" else (-row["exact_evidence_less_best"][0], row["exact_evidence_less_best"][1])
         own = f", own {row['own_r2_slope'][0]:.4f} {row['own_r2_slope'][1]:.2f}" if "own_r2_slope" in row else ""
         eigenvalue = f", eig {row['smallest_eigenvalue']:.2g}" if "smallest_eigenvalue" in row else ""
-        lines.append(f"  {name}: lost {lost:.3f} ({error:.3f}{', inside its error' if abs(lost) < 2.0 * error else ''}), r2 {row['exact_r2_slope'][0]:.4f} {row['exact_r2_slope'][1]:.2f}{own}, h2 {row['h2']:.5f}{eigenvalue}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
+        lines.append(f"  {name}: lost {lost:.3f} ({error:.3f}{', inside its error' if abs(lost) < 2.0 * error else ''}), r2 {row['exact_r2_slope'][0]:.4f} {row['exact_r2_slope'][1]:.2f}{own}, h2 {row['h2']:.5f}{errors}{eigenvalue}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
         if len(setting) > 4 and "less_best_by_block" in row:
             levels = len(COPY_LEVELS)
             lines.append("    by r " + ", ".join(f"{level}: lost {-sum(row['less_best_by_block'][index::levels]):.3f} error {sum(row['error_by_block'][index::levels]) / sum(best['error_by_block'][index::levels]):.3f}x"
