@@ -151,13 +151,18 @@ export SVPGS_GCS_MOUNTS='{"/mnt/disks/ops": "gs://${OPS_BUCKET}", "/mnt/disks/cd
 # (sv_pgs/content_identity.py): the fit's digest of the store it restored then reads none of its 547 GB again.
 export SVPGS_RESTORED_DIGESTS="$RUN/restored-digests"
 mkdir -p "$TMPDIR"
-# A fit whose config sets more memory than is free here ends now, not after the restore. A MERGE job makes no fit.
+# A fit whose config sets more memory than is free here ends now, not after the restore. A MERGE job makes no fit. The check's
+# status: 3 too little memory, any other the check failed.
 [ "${MERGE}" = 1 ] || "$RUN/venv/bin/python" -c '
 import pathlib, sys
 from sv_pgs import compute_budget, workspace_pipeline
 config, budget = workspace_pipeline.WorkspaceConfig.read(sys.argv[1]), compute_budget.detect_compute_budget()
-workspace_pipeline.check_fit_memory(config, pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1", budget)' \
-  "$OPS/run_config.json" "$OPS/run" "${THROUGH}" "${REFIT}" || { mark "exit-memory"; exit 1; }
+try:
+    workspace_pipeline.check_fit_memory(config, pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1", budget)
+except MemoryError as error:
+    print(error, file=sys.stderr)
+    sys.exit(3)' "$OPS/run_config.json" "$OPS/run" "${THROUGH}" "${REFIT}" \
+  || { [ $? = 3 ] && mark "exit-memory" || mark "exit-check"; exit 1; }
 # Batch cannot write to an existing disk, so this job's disk is new and the run lives in the workspace bucket
 # (sv_pgs/run_mirror.py): restored before the driver starts, pushed every minute while it runs (each push sends only
 # what changed: the fit's new restart units, from Stage 0's LD store to each finished model, and new steps), and

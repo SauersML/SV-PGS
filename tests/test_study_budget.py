@@ -661,13 +661,16 @@ def test_a_fit_with_more_memory_than_the_machine_has_ends_before_its_run_is_rest
         scripts[slot] = json.loads((tmp_path / "objects.json").read_text())[f"gs://workspace/svpgs/study/launcher/{slot}/run_step.sh"]
     more = {"fit_memory_gb": {"host": 1e6, "card": 1}}
     calls, markers, status = _ran_task(tmp_path, scripts["pilot"], "small", "", **more)
-    assert (calls, status) == ([], 1) and "exit-memory" in markers and "restored" not in markers
+    assert (calls, status) == ([], 1) and "exit-memory" in markers and not {"exit-check", "restored"} & markers
+    # A config that names no memory is not a machine with too little of it.
+    calls, markers, status = _ran_task(tmp_path, scripts["pilot"], "unset", "", fit_memory_gb=None)
+    assert (calls, status) == ([], 1) and "exit-check" in markers and not {"exit-memory", "restored"} & markers
     # A finished fit is kept whatever the machine has, and a job that ends before the fit needs none of it.
     for name, slot, finished in (("kept", "pilot", True), ("before", "train-1", False)):
         calls, markers, status = _ran_task(tmp_path, scripts[slot], name, "", finished=finished, **more)
         assert calls[0].startswith("run-mirror restore") and status == 0 and "exit-0" in markers, name
     # Asked to fit again, the finished one saves nothing.
-    again = scripts["pilot"].replace('"fit" "" || { mark "exit-memory"', '"fit" "1" || { mark "exit-memory"')
+    again = scripts["pilot"].replace('/run" "fit" ""', '/run" "fit" "1"')
     assert again != scripts["pilot"]
     assert _ran_task(tmp_path, again, "again", "", finished=True, **more)[::2] == ([], 1)
 
@@ -787,7 +790,8 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
     if status:
         assert {"push-failed-1", "push-failed-2", "push-failed-4", "push-stuck", "exit-push-stuck", "exit-3"} <= markers
         assert "push-failed-3" not in markers and not any(marker.startswith("push-recovered") for marker in markers)
-        # The driver was stopped well before its 120 s, and the last push was tried once more.
+        # The driver was stopped well before its 120 s, and the last push was tried once more. The time includes the task's own
+        # start of Python, which imports the pipeline.
         assert took < 90
         assert (run / "sv-pgs-calls").read_text().splitlines()[-1] == "run-mirror push"
     else:
