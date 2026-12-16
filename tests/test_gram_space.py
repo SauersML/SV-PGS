@@ -20,7 +20,8 @@ from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+from tests.budgets import cpu_budget
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -98,7 +99,7 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     assert ld.block_count > 2
@@ -129,9 +130,9 @@ def test_a_band_that_a_failed_fit_never_released_goes_with_its_ledger(tmp_path: 
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
-    with memory_scope(_budget()) as broker:
+    with memory_scope(cpu_budget()) as broker:
         band = GramBand(statistics, 1 << 20)
         band.within(0)
         assert any(lease.cache for lease in broker.leases)
@@ -147,14 +148,14 @@ def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     band = GramBand(statistics, 1 << 20)
     values = np.ones((band.group_count, 1))
     expected = band.product(values)
     stored = band.read_bytes
     assert band.block_count > 2
-    with memory_scope(replace(_budget(), host_bytes=stored)) as broker:
+    with memory_scope(replace(cpu_budget(), host_bytes=stored)) as broker:
         band = GramBand(statistics, 1 << 20)
         for _pass in range(2):
             np.testing.assert_array_equal(band.product(values), expected)
@@ -169,7 +170,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     training = np.arange(_TRAINING)
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], _budget(),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, targets[training, None], cpu_budget(),
         block_cap, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
@@ -184,7 +185,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
         class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
         nodes=nodes, floor=floor, top=top,
     )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     sample_space = DualGaussian(
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
@@ -287,10 +288,10 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
             store=store, store_columns=np.arange(_SAMPLES, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
             covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, targets, np.nan)[:, None], training=training[:, None],
             model_names=("trait",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(_SAMPLES)),
-            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / route, seed=3,
+            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / route, seed=3,
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert all(acceptance(models[route])["accepted"] for route in models)
+    assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
@@ -311,7 +312,7 @@ def test_the_summary_band_is_stage0s_gram_on_the_pairs_its_parts_reach(tmp_path:
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+        targets[training, None], cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     band_store = summary_band(ld, statistics.sample_count, tmp_path / "band", 1.0 / 64)

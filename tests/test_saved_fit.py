@@ -10,15 +10,15 @@ from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
-from tests.test_fit_model import _budget, _certificate
+from tests.test_fit_model import _certificate
 
 
-def _fit(seed, mixture=False):
+def _fit(seed):
     rng = np.random.default_rng(seed)
-    law = _law(rng, rows=3, draws=8) if mixture else rng.normal(size=(3, 8))
     scoring = ScoringModel(
-        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), law,
+        np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return stage2_wiring._ModelFit(
@@ -42,13 +42,11 @@ def _equal(left, right):
             np.testing.assert_array_equal(a, b)
 
 
-@pytest.mark.parametrize("mixture", [False, True])
-def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path, mixture):
-    fit = _fit(42, mixture)
+def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
+    fit = _fit(42)
     save_fit(tmp_path, fit)
     loaded = load_fit(tmp_path)
     _equal(fit, loaded)
-    assert type(loaded.scoring.posterior_draws) is type(fit.scoring.posterior_draws)
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
@@ -68,7 +66,7 @@ def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
         store=SimpleNamespace(), store_columns=np.arange(6), covariates=np.ones((6, 1)),
         covariate_columns=np.ones((3, 1), dtype=bool), targets=np.zeros((6, 3)),
         training=np.ones((6, 3), dtype=bool), trait_types=(TraitType.BINARY,) * 3,
-        log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     with pytest.raises(RuntimeError, match="preempted"):
@@ -105,7 +103,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     fitted = stage2_wiring.fit_models(
         store=SimpleNamespace(), store_columns=np.arange(12), covariates=np.column_stack([np.ones(12), rng.normal(size=12)]),
         covariate_columns=np.ones((3, 2), dtype=bool), targets=rng.normal(size=(12, 3)), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     assert len(fitted.scoring) == 3 and np.asarray(fitted.certificate.outer_criterion_met).tolist() == [True, False, True]
@@ -116,7 +114,7 @@ def test_a_group_whose_fit_raises_is_quarantined_and_the_other_groups_are_fitted
     repeated = stage2_wiring.fit_models(
         store=SimpleNamespace(), store_columns=np.arange(12), covariates=np.column_stack([np.ones(12), rng.normal(size=12)]),
         covariate_columns=np.ones((3, 2), dtype=bool), targets=rng.normal(size=(12, 3)), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=_budget(), work_dir=tmp_path, seed=91,
+        trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
     assert np.asarray(repeated.certificate.outer_criterion_met).tolist() == [True, False, True]

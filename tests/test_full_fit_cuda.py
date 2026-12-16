@@ -11,7 +11,8 @@ from scipy.special import expit
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from tests.test_full_data_fit import _SAMPLES, _TRAINING, _budget, _store
+from tests.budgets import cpu_budget
+from tests.test_full_data_fit import _SAMPLES, _TRAINING, _store
 from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
 
 PASS_COSTS = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}
@@ -26,7 +27,7 @@ def _scores(store, covariates, targets, budget, work_dir: Path):
         training=training, trait_types=(TraitType.QUANTITATIVE, TraitType.BINARY), log_variance_offset=None, budget=budget, work_dir=work_dir,
         seed=1, draw_count=16,
     )
-    return score_genetic(store, ScoringPlan.from_models(fitted.scoring), _budget())
+    return score_genetic(store, ScoringPlan.from_models(fitted.scoring), cpu_budget())
 
 
 @pytest.mark.slow
@@ -40,7 +41,7 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     store, covariate, quantitative, genetic = _store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(_SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
     problem = store, np.column_stack([np.ones(_SAMPLES), covariate]), np.column_stack([quantitative, binary])
-    host = _scores(*problem, _budget(), tmp_path / "host")
+    host = _scores(*problem, cpu_budget(), tmp_path / "host")
     capsys.readouterr()
     device = _scores(*problem, _cuda_budget(devices), tmp_path / "device")
     log = capsys.readouterr().err

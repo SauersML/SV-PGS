@@ -12,6 +12,7 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels
+from tests.budgets import cpu_budget
 from tests.panel_kernels import HostPanelKernels
 from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
 
@@ -94,7 +95,7 @@ def _store_oracles(tmp_path: Path, budget):
     from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
-    from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+    from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
 
     store, covariate, targets, genetic = _store(tmp_path / "store", 7)
     generator = np.random.default_rng(3)
@@ -102,7 +103,7 @@ def _store_oracles(tmp_path: Path, budget):
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])[training]
     covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, _budget(), _BLOCK_CAP,
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, traits, cpu_budget(), _BLOCK_CAP,
         tmp_path / "ld",
     )
     members = statistics.active_rows.shape[0]
@@ -115,7 +116,7 @@ def _store_oracles(tmp_path: Path, budget):
     )
     starts = [initial_hyperparameters(prior, moment.mean_variance) for moment in moment_starts(statistics, prior)]
     sources = {
-        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES, training)),
+        "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES, training)),
         "cuda": stage2_source(store, statistics, budget, _WORKSPACE_BYTES, training),
     }
 

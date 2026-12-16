@@ -20,7 +20,8 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+from tests.budgets import cpu_budget
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -39,7 +40,7 @@ def _problem(tmp_path: Path, seed: int):
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, sites.response[training, None],
-        _budget(), _BLOCK_CAP, tmp_path / "ld",
+        cpu_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     start_noise = 1.0 / sites.weights[0]
@@ -49,7 +50,7 @@ def _problem(tmp_path: Path, seed: int):
         annotation_design=np.zeros((member_count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
     )
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
+    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, cpu_budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
         source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], offsets=np.zeros((_SAMPLES, 1)),
         covariates=store_covariates, grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
@@ -143,7 +144,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
     def held(broker) -> list:
         return [lease for lease in broker.leases if lease.purpose == purpose]
 
-    with memory_scope(_budget()) as broker:
+    with memory_scope(cpu_budget()) as broker:
         oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         entries = len(held(broker))
         first, second = moved(), moved()
@@ -183,14 +184,14 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
             covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, labels, np.nan)[:, None], training=training[:, None],
             model_names=("disease/fold0",), trait_types=(TraitType.BINARY,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / f"work{prevalence}", seed=3, population_prevalence=(prevalence,),
+            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / f"work{prevalence}", seed=3, population_prevalence=(prevalence,),
         )
 
     (tmp_path / "workNone").mkdir()
     model = fit_model.fit(request(None))
     assert model.scoring[0].trait_type == TraitType.BINARY
     assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    prediction = predict(model, store, np.arange(samples), covariate[:, None], _budget())
+    prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
     chance = prediction.predictive_mean[:, 0]
     assert np.all((chance > 0.0) & (chance < 1.0))
     # Calibration in the large on the training rows, to the Monte Carlo spread of the draws' variance.

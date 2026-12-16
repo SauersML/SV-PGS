@@ -340,7 +340,7 @@ def test_a_fit_s_certification_reaches_its_meta_and_a_method_without_one_records
     from types import SimpleNamespace
     from benchmarks.bench_sim import harness
     verdict = {"accepted": False, "issues": [{"code": "outer_criterion_met", "severity": "fatal"},
-                                             {"code": "approximate_inference", "severity": "info"}]}
+                                             {"code": "fit_note", "severity": "info"}]}
     assert harness.certification(SimpleNamespace(profile={"acceptance": verdict})) == {
         "certified": False, "certification_issues": ["outer_criterion_met"]}
     assert harness.certification(SimpleNamespace()) == {}

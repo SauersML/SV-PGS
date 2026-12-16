@@ -319,7 +319,7 @@ def fit_phenotypes(train, phenotypes: np.ndarray, *, annotated_prior: bool = Tru
                 "rows": int(np.asarray(scoring.store_rows).shape[0]),
                 "noise_variance": float(fitted.noise_variance[index]),
                 "phenotype_variance": float(phenotypes[:, index].var()),
-                "outer_criterion_met": None if certificate.outer_criterion_met is None else bool(np.asarray(certificate.outer_criterion_met)[index]),
+                "outer_criterion_met": bool(certificate.outer_criterion_met[index]),
                 "remaining_gain": float(np.asarray(certificate.remaining_gain)[index]) if np.asarray(certificate.remaining_gain).size else None,
                 "refusals": len(refusals),
                 # The outer loop's own record, so an uncertified fit shows how it ended: accepted steps, refused trials, those
@@ -331,12 +331,11 @@ def fit_phenotypes(train, phenotypes: np.ndarray, *, annotated_prior: bool = Tru
                 "peak_host_bytes": int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss) * 1024,
                 "device_pool_bytes": None if _array_module(budget) is None else int(_array_module(budget).get_default_memory_pool().total_bytes()),
             }
-            state = SimpleNamespace(model_names=(f"simulation {index}",), certificate=terms, refusals=refusals, scoring=(scoring,))
-            profile["acceptance"] = acceptance(state)
+            profile["acceptance"] = acceptance(terms, refusals)
             profile["annotated_prior"] = annotated_prior
             log(f"svpgs_full: model {index}: {profile}")
             try:
-                require_scorable(state)
+                require_scorable(SimpleNamespace(certificate=terms, refusals=refusals))
             except ValueError as error:
                 outcomes.append(error)
                 continue
