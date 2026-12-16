@@ -801,7 +801,7 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
 
     # A changed phenotype set re-runs the steps that read it and keeps the store.
     fewer = WorkspaceConfig.from_mapping({**synthetic.raw, "traits": []})
-    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
+    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET, refit=True)
     assert _completed_at(run, "store") == finished["store"] and _completed_at(run, "samples") == finished["samples"]
     assert json.loads((run / "cohort" / "cohort.json").read_text())["trait_names"] == ["atrial_fibrillation"]
     assert any(path.name.startswith("phenotypes.superseded-") for path in run.iterdir())
@@ -1339,8 +1339,9 @@ def test_the_prior_switches_reach_every_fit_call(fitting):
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
     """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
-    completed fits again (a start elsewhere can end at another mode), and a request is seeded only where a pattern finds
-    a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit key as it was."""
+    completed stops, and fits again only where told to (a start elsewhere can end at another mode). A request is seeded
+    only where a pattern finds a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit
+    key as it was."""
     synthetic, client = fitting
     for wrong in ("fit/models/{arm}/{trait}", [""], [7]):
         with pytest.raises(ValueError, match="warm_start_models"):
@@ -1357,7 +1358,10 @@ def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matc
     assert seeded.warm_start_models == (pattern,) and steps["fit"].inputs(seeded) != steps["fit"].inputs(config)
     assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
     again = _Recorder()
-    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    with pytest.raises(RuntimeError, match="none is repeated unasked"):
+        run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    assert not again.fit_calls and (config.run_directory / "fit/_COMPLETE.json").is_file()
+    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit", refit=True)
     assert again.fit_calls and all(getattr(call, "seeds", None) is None for call in again.fit_calls)
     assert any(path.name.startswith("fit.superseded-") for path in config.run_directory.iterdir())
 
@@ -2727,7 +2731,7 @@ def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_
     assert {"store", "cohort", "measurement"} <= set(reused)
     before = {step: _completed_at(run, step) for step in reused}
     recorder = _Recorder()
-    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET)
+    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET, refit=True)
     assert {step: _completed_at(run, step) for step in reused} == before and recorder.fit_calls
 
 

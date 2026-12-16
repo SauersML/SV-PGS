@@ -2,15 +2,14 @@
 the plan printed first. Never launched by an agent: launching is the user's decision, and only --execute changes
 anything (it stages, writes and submits); without it the command only reads, and with --offline not even that.
 
-    python3 launcher/workspace/round.py ROUND.json [--timeline budget|today|projected|TIMELINE.json] [--offline]
+    python3 launcher/workspace/round.py ROUND.json [--offline]
     python3 launcher/workspace/round.py ROUND.json --execute
     python3 launcher/workspace/round.py ROUND.json --follow [--execute] [--watch MINUTES]
 
-From one spec (ROUND.json, below) it prints first what it will do: the runs, the steps each takes from its base run
-and the ones its job makes, the jobs with each one's environment, the minutes of each phase of a job on a timeline (the
-round's budget, today's, the owners' projections or a measured one), the round's wall clock, its dollars
-(launcher/workspace/round_cost.py's projection against today's layout), and the checks it made and will make before it
-submits anything. A check marked FAIL stops --execute before it changes anything.
+From one spec (ROUND.json, below) it prints first what it will do: the runs, the steps each takes from its base run and
+the ones its job makes, the jobs with each one's environment, the most the jobs can cost, what is left of the study's
+money (budget_guard.py), and the checks it made and will make before it submits anything. A check marked FAIL stops
+--execute before it changes anything.
 
 What a round uses:
 - One staged source, svpgs/_rounds/<round>/ in the ops bucket: the commit's tree (git archive), the digests of its
@@ -20,20 +19,21 @@ What a round uses:
   whose base the run is.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
   (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline._run_step``). A run's
-  config is its base run's, but for its marker directory and the keys only the fit and later steps read
-  (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the base's staged source and the commit, by
-  file where the trees' sv_pgs are the same and otherwise by the commit's launcher/workspace/step_codes.py; a step whose
-  code differs, or that reads such a step, is the job's to make. The config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken where that source
-  made it from these inputs with this code.
-- Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (the
-  live round's, by default its base run; warm_seeds): the config
-  names run/fit*/models/{arm}/{trait} of each such run, the same patterns for both arms of a trait so their fit keys
-  agree. The plan reads each model's model.json (names and digests, no values) and says per arm whether it starts warm
-  and from which model, or cold and why; a trait whose two arms would start unlike (one warm, one cold) fails the plan,
-  since the comparison's difference must be the data's, not the starts'.
-- Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 3 under the job templates' RETRY_TASK lifecycle (a retry only when
-  the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours.
+  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the
+  run config's (``workspace_pipeline._run_step``). A run's config is its base run's, but for its marker directory and
+  the keys only the fit and later steps read (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the
+  base's staged source and the commit, by file where the trees' sv_pgs are the same and otherwise by the commit's
+  launcher/workspace/step_codes.py; a step whose code differs, or that reads such a step, is the job's to make. The
+  config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken
+  where that source made it from these inputs with this code.
+- Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (by
+  default its base run; warm_seeds): the config names run/fit*/models/{arm}/{trait} of each such run, the same patterns
+  for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
+  values) and says per arm whether it starts warm and from which model, or cold and why; a trait whose two arms would
+  start unlike (one warm, one cold) fails the plan, since the comparison's difference must be the data's, not the starts'.
+- Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 1 under the job templates' RETRY_TASK lifecycle (a retry only when
+  the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours. The ledger holds every
+  attempt a job may take until it ends, so a third is --follow's to submit, reserved only once it is needed.
 - A fit job's shape: one A100 on four local SSDs (ONE_GPU) unless the spec names another. No arm has run on one GPU
   yet, so "canaries" names the arms that do first, and every other arm takes TWO_GPU, the live rounds' machine; with no
   canaries named every arm takes the round's shape, and the plan warns while that is one GPU.
@@ -42,35 +42,39 @@ One run and one fit job per trait and arm (FIT_ARMS). Each job scores its own ar
 the run on its VM (PARTNER_RUN), minutes after its fit. A merge job on CPUs (submit.sh merge) is submitted by --follow
 only where both fit jobs have ended, neither run holds the round's last step and each holds its arm's handoff, in the
 run that got further.
---follow also resubmits a job that failed where the next can resume from the mirror (Follower, RESUBMITTED): after preemptions that used up Batch's retries, an attempt's time
-cap with new restart units or steps on the mirror, and once each a VM that stopped answering, a push that kept failing,
-an unreachable GPU, a failed restore or last push. It never resubmits the driver's own error (an out-of-memory error
-fails the same way on the round's code), a time cap with nothing saved (stuck), a deleted job, more than
-max_resubmissions times for one planned job, or once the round's jobs have cost spend_cap_usd. Each resubmission is the
-job's command and environment on a free budget slot of its run like its own (train-3, ...), recorded under the round's
-staging (follow/chains) before it is submitted. With --watch it looks again every so many minutes until the round has
-ended (every job SUCCEEDED or ended failed, nothing waiting); a follow/STOP object or TERM stops it, one follower holds a
-round (follow/lease.json and a lock on its machine), and every action goes to its log (--state's <round>.log, copied to
-follow/follow.log). launcher/workspace/follow.sh runs it detached on the workspace app, and starts it again when the
-app restarts.
+--follow also resubmits a job that failed where the next can resume from the mirror (Follower, RESUBMITTED): after
+preemptions that used up Batch's retries, an attempt's time cap with new restart units or steps on the mirror, and once
+each a VM that stopped answering, a push that kept failing, an unreachable GPU, a failed restore or last push. It never
+resubmits the driver's own error (an out-of-memory error fails the same way on the round's code), a time cap with
+nothing saved (stuck), a deleted job, more than max_resubmissions times for one planned job, or once the round's jobs
+have cost spend_cap_usd. Each resubmission is the job's command and environment on a free slot of its run like
+its own (train-3, ...), recorded under the round's staging (follow/chains) before it is submitted. With --watch it looks
+again every so many minutes until the round has ended (every job SUCCEEDED or ended failed, nothing waiting); a
+follow/STOP object or TERM stops it, and every action goes to its log (--state's <round>.log, copied to
+follow/follow.log). A planned job's record is written only over the one that was read, so two followers of a round
+never submit for the same failure. launcher/workspace/follow.sh runs it detached on the workspace app, and starts it
+again when the app restarts.
 
 ROUND.json:
-  {"round": "r7", "source_commit": "<sha>",
-   "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...],
-   "canaries": ["l:snv_indel", "l:with_sv"]}
-  and optionally "arms", "run_prefix" (aou-<round>), the fit's "machine_type", "gpu_type", "gpu_count",
-  "run_disk_type" and "run_disk_gb" (ONE_GPU's; a named A2's GPUs from its name), "provisioning_model" (SPOT), "max_retries" (3 on Spot, else 0),
-  "through" (report, or export), "fit_slot" (train-1), "merge_slot" (train-2), "hourly_usd" (the budget
-  guard's rate; the priced rate rounded up), "env_from" (the first trait's base run), "config" (CONFIG_OVERRIDES' keys), "merge_cpu_machine_type" (a merge job's; CPU_MERGE's), "warm_start" (true: each arm from its own earlier model; false: every arm
-  cold), "max_run_hours" (8: a GPU job's attempt's cap, submit.sh's MAX_RUN_HOURS; null for the slot's),
-  "max_resubmissions" (4) and "spend_cap_usd" (three times the round's projected dollars). A trait may carry its own machine_type, gpu_type, gpu_count, run_disk_type and run_disk_gb, as a trait whose
-  codes outgrow one A100-40 does, and its "warm_from", the runs whose saved models start its arms (its base_run; name
-  both runs of a live pair, such as ["aou-wl5", "aou-wl1"], while their merge has not put both arms in one); a canary
-  is TRAIT:ARM, by the trait's code or name.
+  {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
+   "traits": [{"name": "ldl_cholesterol", "code": "l", "base_run": "aou-wl5"}, ...]}
+"spend_cap_usd" is the round's cost in dollars at which --follow stops submitting jobs. Each of these may be added:
+  canaries            the arms that try the round's shape first, TRAIT:ARM by the trait's code or name, such as "l:with_sv"
+  arms, run_prefix    both arms; aou-<round>
+  machine_type, gpu_type, gpu_count, run_disk_type, run_disk_gb   a fit job's shape (ONE_GPU; a named A2's GPUs from its name)
+  provisioning_model, max_retries   SPOT; 1 on Spot, else 0
+  max_run_hours       8: the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)
+  max_resubmissions   4: the jobs --follow submits for one planned job after it
+  through             report (or export)
+  env_from            the run whose env.tar is copied, or its round's: the first trait's base run
+  config              CONFIG_OVERRIDES' keys, for every run
+  warm_start          true: each arm from its own earlier model; false: every arm cold
+A trait may carry its own shape, as one whose codes outgrow one A100-40 does, and its "warm_from", the runs whose saved
+models start its arms (its base_run; name both runs of a pair, such as ["aou-wl5", "aou-wl1"], while neither holds both arms).
 The workspace's own settings come from the environment, as for submit.sh (WORKSPACE_ENVIRONMENT).
 
-Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes, minutes and dollars,
-never a value of the data.
+Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes and dollars, never a
+value of the data.
 """
 from __future__ import annotations
 
@@ -81,22 +85,25 @@ import contextlib
 import datetime
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import zipfile
 from pathlib import Path
 
 try:
-    from launcher.workspace import round_cost, spend
+    from launcher.workspace import budget_guard, spend
 except ImportError:  # run as a script, from its own directory
-    import round_cost
+    import budget_guard
     import spend
 
 HERE = Path(__file__).resolve().parent
@@ -124,6 +131,8 @@ WARM_PATTERN = "{run}/run/fit*/models/{{arm}}/{{trait}}"
 """A warm_from run's saved models under OPS_MOUNT as warm_start_models names them (``workspace_pipeline._warm_seeds``
 fills {arm} and {trait}): its completed fit's and its partial's (a FIT_ARMS run's own arm before its merge), each arm
 its own."""
+STARTS = ("warm_start_models", "mode_seed_models")
+"""The run config's keys that name saved models a fit starts from: a round's own, never taken from a base's config."""
 MEAN_FIELD = "product_mixture"
 """The draw law of a saved mean-field model, the only kind ``_warm_seeds`` starts a fit from (model.json's draw_laws)."""
 NULL_EFFECT = 1e-12
@@ -153,6 +162,8 @@ BASES = ".bases"
 LOCAL_SSD_GB = 375
 UV_EXTRAS = "--extra gpu"
 """A fit job's extras, which key its shared runtime (run_step.sh.template); a CPU job has none."""
+GPU_TYPES = {"a2-highgpu": "nvidia-tesla-a100", "a2-ultragpu": "nvidia-a100-80gb"}
+"""The GPU of each family of A2 machines."""
 ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 1, "run_disk_type": "local-ssd", "run_disk_gb": 4 * LOCAL_SSD_GB}
 """A fit job's shape by default: every logged arm's resident codes, 16.6-29.6 GB [real],
 fit one A100-40 beside the fit's own ~4 GB, and the fused sweep is one serial chain that a second device only shards.
@@ -163,49 +174,9 @@ CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", 
 """A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
 what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
 is a choice, not a measurement."""
-
-PHASES = (
-    ("start", "queue, boot and environment", "ag-infra"),
-    ("restore", "the run restored from its mirror and its base's", "ag-infra, ag-share"),
-    ("store_digest", "the store's content digest", "ag-setup, ag-resume"),
-    ("fit_setup", "the fit's set-up before Stage 0", "ag-setup"),
-    ("stage0", "Stage 0", "ag-stage0"),
-    ("band_fill", "the band, far field, moment starts and resident fill", "ag-fill, ag-stage0"),
-    ("eb", "empirical Bayes", "ag-sweep, ag-eb, ag-curv, ag-prior, ag-recover"),
-    ("score", "the job's scoring and effects of its own arm", "ag-score"),
-)
-"""A fit job's phases in order: (name, what, the owners of its minutes, shown beside them)."""
-FINISH = ("finish", "the later arm's job finishing the run on its VM", "ag-score")
-PREEMPTION = ("preemption", "what one preemption of the slowest job adds", "ag-restart, ag-resume")
-TIMELINES = {
-    # [real] The whole-genome rounds' minutes: restore 17 is 547 GB on pd-balanced; Stage 0 43-50 earlier, 65-73 in
-    # the live round; band 9-14, moment starts 25+ and fill ~20; a preemption restarts the arm. No job of those rounds
-    # scored its own arm or finished the run, so score and finish are projected's.
-    "today": {
-        "start": (10, 10), "restore": (17, 17), "store_digest": (12, 12), "fit_setup": (5, 5), "stage0": (43, 73),
-        "band_fill": (54, 59), "eb": (60, 300), "score": (4, 10), "finish": (3, 4), "preemption": (90, 90),
-    },
-    # The round's budget for its slowest arm. Score and report take 15: each arm scores its own held-out
-    # rows in its job (10) and the later one finishes the run (5).
-    "budget": {
-        "start": (5, 5), "restore": (8, 8), "store_digest": (0, 0), "fit_setup": (1, 1), "stage0": (8, 8),
-        "band_fill": (10, 10), "eb": (75, 75), "score": (10, 10), "finish": (5, 5), "preemption": (10, 10),
-    },
-    # The owners' projections, not run on a GPU or on Batch: restore 6.5-8.5 is the whole store on local SSD; digest 0
-    # with restore receipts; set-up 0.5 with the identity calls run at once, 5 without; band 0.2 and fill 0-20 (20
-    # without the Stage 0 tee); the arm's own scoring 3-8 and effects 1-2 in its job, then 3-4 to push, adopt the other
-    # arm's parts, finish and push again.
-    "projected": {
-        "start": (6, 9.5), "restore": (6.5, 8.5), "store_digest": (0, 0), "fit_setup": (0.5, 5), "stage0": (2.5, 4),
-        "band_fill": (0.2, 20.2), "eb": (2, 28), "score": (4, 10), "finish": (3, 4), "preemption": (16.5, 24),
-    },
-}
-"""Each phase's minutes (low, high) by timeline; a TIMELINE.json of the same form (a measured profile's) may replace one.
-score is the fit job's own scoring; finish, bringing the two arms to the report on the later arm's VM."""
-TARGET_MINUTES = 150
-"""The round's wall clock goal, submission to every report (2.5 h), one preemption's minutes within it."""
+FIT_SLOT, MERGE_SLOT = "train-1", "train-2"
+"""The planned jobs' names in their runs (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
 SHAPE_KEYS = ("machine_type", "gpu_type", "gpu_count", "run_disk_type", "run_disk_gb")
-
 
 
 class RoundError(ValueError):
@@ -218,7 +189,7 @@ class Unavailable(RoundError):
 
 
 class Contended(RoundError):
-    """Another follower holds the round, or took it from this one (Lease)."""
+    """An object that changed since it was read, so it was not written: another follower acted first."""
 
 
 # ---------------------------------------------------------------------------
@@ -247,9 +218,7 @@ def read_spec(raw: dict) -> dict:
     """The spec with its defaults, checked: a RoundError names the first key that is wrong."""
     known = {
         "round", "source_commit", "traits", "arms", "run_prefix", "provisioning_model", "max_retries", "through",
-        "fit_slot", "merge_slot", "hourly_usd", "env_from", "config",
-        "merge_cpu_machine_type", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd",
-        "max_run_hours", *SHAPE_KEYS,
+        "env_from", "config", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd", "max_run_hours", *SHAPE_KEYS,
     }
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -292,7 +261,7 @@ def read_spec(raw: dict) -> dict:
     if isinstance(spec["machine_type"], str):
         matched = re.fullmatch(r"a2-\w+-(\d+)g", spec["machine_type"])
         spec.setdefault("gpu_count", int(matched.group(1)) if matched else ONE_GPU["gpu_count"])
-        spec.setdefault("gpu_type", round_cost.GPU_TYPE.get(spec["machine_type"].rsplit("-", 1)[0], ONE_GPU["gpu_type"]))
+        spec.setdefault("gpu_type", GPU_TYPES.get(spec["machine_type"].rsplit("-", 1)[0], ONE_GPU["gpu_type"]))
     for key in SHAPE_KEYS:
         spec.setdefault(key, ONE_GPU[key])
     _shape(spec, "the round")
@@ -312,36 +281,26 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("provisioning_model", "SPOT")
     if spec["provisioning_model"] not in ("SPOT", "STANDARD"):
         raise RoundError("provisioning_model is SPOT or STANDARD")
-    spec.setdefault("max_retries", 3 if spec["provisioning_model"] == "SPOT" else 0)
+    spec.setdefault("max_retries", 1 if spec["provisioning_model"] == "SPOT" else 0)
     if not isinstance(spec["max_retries"], int) or not 0 <= spec["max_retries"] <= 10:
         raise RoundError("max_retries is 0 to 10 (Batch's limit)")
     spec.setdefault("through", "report")
     if spec["through"] not in ("report", "export"):
         raise RoundError("through is report or export: a round ends with every trait's report")
-    spec.setdefault("fit_slot", "train-1")
-    spec.setdefault("merge_slot", "train-2")
-    for key in ("fit_slot", "merge_slot"):
-        _match(r"[a-z][a-z0-9-]{0,20}", spec[key], key)
-    if spec["fit_slot"] == spec["merge_slot"]:
-        raise RoundError("a merge job goes on its own slot: the fit's slot still names each run's fit job")
     spec.setdefault("env_from", traits[0]["base_run"])
     _match(r"[a-z][a-z0-9-]{0,25}", spec["env_from"], "env_from")
     spec.setdefault("config", {})
     if not isinstance(spec["config"], dict) or not set(spec["config"]) <= set(CONFIG_OVERRIDES):
         raise RoundError(f"config sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key")
-    spec.setdefault("merge_cpu_machine_type", CPU_MERGE["machine_type"])
-    _match(r"[a-z0-9-]+", spec["merge_cpu_machine_type"], "merge_cpu_machine_type")
-    if spec.get("hourly_usd") is not None and (not isinstance(spec["hourly_usd"], int) or spec["hourly_usd"] < 1):
-        raise RoundError("hourly_usd is a whole number of dollars (budget_guard's rate)")
     spec.setdefault("max_resubmissions", 4)
     if isinstance(spec["max_resubmissions"], bool) or not isinstance(spec["max_resubmissions"], int) or not 0 <= spec["max_resubmissions"] <= 8:
         raise RoundError("max_resubmissions is 0 to 8: the jobs --follow submits for one planned job after it")
-    spec.setdefault("spend_cap_usd", None)
-    if spec["spend_cap_usd"] is not None and (isinstance(spec["spend_cap_usd"], bool) or not isinstance(spec["spend_cap_usd"], (int, float)) or not 0 < spec["spend_cap_usd"] <= 3000):
-        raise RoundError("spend_cap_usd is the round's dollars past which --follow submits nothing, up to the study's $3,000")
+    cap = spec.get("spend_cap_usd")
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap < math.inf:
+        raise RoundError("spend_cap_usd is needed: the round's cost in dollars at which --follow stops submitting jobs")
     spec.setdefault("max_run_hours", 8)
-    if spec["max_run_hours"] is not None and (isinstance(spec["max_run_hours"], bool) or not isinstance(spec["max_run_hours"], int) or not 1 <= spec["max_run_hours"] <= 72):
-        raise RoundError("max_run_hours is 1 to 72 whole hours, a GPU job's attempt's cap (submit.sh's MAX_RUN_HOURS), or null for the budget slot's")
+    if isinstance(spec["max_run_hours"], bool) or not isinstance(spec["max_run_hours"], int) or not 1 <= spec["max_run_hours"] <= 72:
+        raise RoundError("max_run_hours is 1 to 72 whole hours, the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)")
     return spec
 
 
@@ -361,20 +320,8 @@ def shape_of(spec: dict, trait: dict, arm: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Timelines and prices
+# Prices
 # ---------------------------------------------------------------------------
-def read_timeline(name: str) -> tuple:
-    """A timeline by name or from a JSON file of {phase: [low, high]}: (its label, its minutes)."""
-    if name in TIMELINES:
-        return name, TIMELINES[name]
-    raw = json.loads(Path(name).read_text(encoding="utf-8"))
-    phases = [phase for phase, _what, _owner in PHASES] + [FINISH[0], PREEMPTION[0]]
-    missing = sorted(set(phases) - set(raw))
-    if missing:
-        raise RoundError(f"the timeline {name} lacks {missing}")
-    return Path(name).name, {phase: (float(raw[phase][0]), float(raw[phase][1])) for phase in phases}
-
-
 def hourly(machine: str, model: str, disk_type: str, disk_gb: int) -> float:
     rate, unpriced = spend.usd_per_hour(machine, model, [{"type": disk_type, "sizeGb": disk_gb}])
     if rate is None or unpriced:
@@ -403,7 +350,7 @@ class Gcloud:
         except subprocess.TimeoutExpired:
             raise (RoundError if change else Unavailable)(f"gcloud {' '.join(arguments[:3])} did not finish in {COMMAND_SECONDS} s") from None
         if change and done.returncode != 0:
-            if PRECONDITION.search(done.stderr):
+            if budget_guard.PRECONDITION.search(done.stderr):
                 raise Contended(f"gcloud {' '.join(arguments[:2])}: the object changed since it was read")
             raise RoundError(f"gcloud {' '.join(arguments[:2])} failed: {done.stderr.strip()[-500:]}")
         return done
@@ -415,7 +362,7 @@ class Gcloud:
         if done.returncode == 0:
             return done.stdout
         error = done.stderr if text else done.stderr.decode("utf-8", "replace")
-        if ABSENT.search(error):
+        if budget_guard.ABSENT.search(error):
             return None
         raise Unavailable(f"gcloud {' '.join(arguments[:3])} failed: {error.strip()[-300:]}")
 
@@ -489,12 +436,16 @@ class Gcloud:
 
     def write(self, target: str, text: str, generation=None) -> None:
         """An object's text; where ``generation`` is given, only over that generation of it (0: where there is none),
-        else Contended."""
+        else Contended, unless the object holds ``text``: gcloud sent the write twice, and its second was refused."""
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "object"
             path.write_text(text, encoding="utf-8")
             match = [] if generation is None else [f"--if-generation-match={int(generation)}"]
-            self._run(["storage", "cp", str(path), self.url(target), *match], change=True)
+            try:
+                self._run(["storage", "cp", str(path), self.url(target), *match], change=True)
+            except Contended:
+                if self.read(target) != text:
+                    raise
 
     def job(self, name: str, project: str, region: str):
         """A job's record (gcloud batch jobs describe), or None where there is no such job."""
@@ -518,6 +469,13 @@ class Gcloud:
         return [[event["taskExecution"]["exitCode"] for event in task.get("status", {}).get("statusEvents", [])
                  if isinstance(event.get("taskExecution", {}).get("exitCode"), int)] for task in tasks]
 
+    def reserved(self) -> dict:
+        """The study's ledger's jobs, by name (budget_guard.py)."""
+        text = self.read(budget_guard.LEDGER)
+        if text is None:
+            raise Unavailable(f"the study has no ledger at {self.url(budget_guard.LEDGER)} (budget_guard.py)")
+        return json.loads(text)["jobs"]
+
     def stamped(self, path: str) -> dict:
         """Every object under the directory ``path``: its name relative to it, and when it was written (seconds since
         the epoch; a listing's time, which is UTC, is never shown)."""
@@ -532,10 +490,6 @@ class Gcloud:
                 except ValueError:
                     continue
         return found
-
-    def remove(self, path: str, generation=None) -> None:
-        match = [] if generation is None else [f"--if-generation-match={int(generation)}"]
-        self._run(["storage", "rm", self.url(path), *match], change=True)
 
 
 # ---------------------------------------------------------------------------
@@ -731,7 +685,8 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
             names = [name for name in archive.namelist() if re.fullmatch(r"scoring/\d+/coefficients\.npy", name)]
             if not names:
                 raise ValueError(f"{path} holds no scoring coefficients")
-            return max(_mean_absolute(archive.read(name)) for name in names)
+            # A NaN is the largest: ``max`` alone would pass over one that is not the first.
+            return max((_mean_absolute(archive.read(name)) for name in names), key=lambda scale: (math.isnan(scale), scale))
     except zipfile.BadZipFile as error:
         raise ValueError(f"{path}: {error}") from None
 
@@ -783,7 +738,7 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
                 scale = scales[folder]
                 if isinstance(scale, str):
                     refused.append(f"svpgs/{folder}: its coefficients were not read ({scale[-200:]})")
-                elif scale < NULL_EFFECT:
+                elif not scale >= NULL_EFFECT:  # nor is a NaN a fitted effect
                     refused.append(f"svpgs/{folder} is a collapsed null model (mean |b| {scale:.1e}, under {NULL_EFFECT:g})")
                 else:
                     found.append((folder, bool((shown.get("acceptance") or {}).get("accepted", False))))
@@ -805,9 +760,10 @@ def run_config(base: dict, run_id: str, trait: dict, spec: dict, accept_from) ->
     the base's source is known, and warm_start_models of its trait's warm_from runs (none where the spec's config names
     them)."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's accept_steps_from and warm starts, neither of them this run's.
+    # A base a round made carries that round's accept_steps_from and starts, neither of them this run's.
     config.pop("accept_steps_from", None)
-    config.pop("warm_start_models", None)
+    for key in STARTS:
+        config.pop(key, None)
     config.update(spec["config"])
     if accept_from is not None:
         config["accept_steps_from"] = accept_from
@@ -824,9 +780,10 @@ class Plan:
     each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the checks and
     the notes."""
 
-    def __init__(self, spec: dict, timeline_label: str, timeline: dict) -> None:
-        self.spec, self.timeline_label, self.timeline = spec, timeline_label, timeline
+    def __init__(self, spec: dict) -> None:
+        self.spec = spec
         self.staging = f"{ROUNDS}/{spec['round']}"
+        self.env_home = spec["env_from"]
         self.work = Path(tempfile.mkdtemp(prefix="round-"))
         self.files: dict = {}
         self.runs: list = []
@@ -843,16 +800,12 @@ def job_environment(spec: dict, run_id: str, slot: str, shape: dict, staging: st
     """submit.sh's variables for one job, but the workspace's (WORKSPACE_ENVIRONMENT): ``shape``'s machine and disk, its
     GPUs and the fit's extras where ``gpu`` (a CPU merge job has neither), and the job's ``own``
     (FIT_ARMS, PARTNER_RUN) where set."""
-    rate = hourly(shape["machine_type"], spec["provisioning_model"], shape["run_disk_type"], shape["run_disk_gb"])
     environment = {"RUN_ID": run_id, "BUDGET_SLOT": slot, "THROUGH": spec["through"], "STAGED_SOURCE": staging, "MACHINE_TYPE": shape["machine_type"]}
     if gpu:
         environment.update(GPU_TYPE=shape["gpu_type"], GPU_COUNT=str(shape["gpu_count"]))
-        if spec.get("max_run_hours"):
-            environment["MAX_RUN_HOURS"] = str(spec["max_run_hours"])
     environment.update({
-        "PROVISIONING_MODEL": spec["provisioning_model"], "MAX_RETRIES": str(spec["max_retries"]), "RUN_DISK_TYPE": shape["run_disk_type"],
+        "PROVISIONING_MODEL": spec["provisioning_model"], "MAX_RETRIES": str(spec["max_retries"]), "MAX_RUN_HOURS": str(spec["max_run_hours"]), "RUN_DISK_TYPE": shape["run_disk_type"],
         "RUN_DISK_GB": str(shape["run_disk_gb"]), "SHARED_RUNTIME": "1", "UV_EXTRAS": UV_EXTRAS if gpu else "",
-        "HOURLY_USD": str((spec.get("hourly_usd") if gpu else None) or math.ceil(rate)),
     })
     if base is not None:
         environment["BASE_RUN"] = base
@@ -861,14 +814,15 @@ def job_environment(spec: dict, run_id: str, slot: str, shape: dict, staging: st
 
 
 def _job(run_id: str, slot: str, command: str, environment: dict) -> dict:
-    """One job: submit.sh's ``command`` (fit or merge) with ``environment``, and its rate."""
+    """One job: submit.sh's ``command`` (fit or merge) with ``environment``, its rate and the most it can cost."""
     rate = hourly(environment["MACHINE_TYPE"], environment["PROVISIONING_MODEL"], environment["RUN_DISK_TYPE"], int(environment["RUN_DISK_GB"]))
-    return {"name": f"svpgs-{run_id}-{slot}", "run_id": run_id, "command": command, "environment": environment, "rate": rate}
+    most = budget_guard.most_usd(rate, int(environment["MAX_RUN_HOURS"]), int(environment["MAX_RETRIES"]))
+    return {"name": f"svpgs-{run_id}-{slot}", "run_id": run_id, "command": command, "environment": environment, "rate": rate, "most_usd": most}
 
 
-def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Path) -> Plan:
+def build(spec: dict, cloud, repository: Path) -> Plan:
     """The round's plan, with every check that reads (the bucket's, unless ``cloud`` is None: --offline)."""
-    plan = Plan(spec, timeline_label, timeline)
+    plan = Plan(spec)
     commit = plan.work / "source"
     try:
         plan.files = commit_tree(repository, spec["source_commit"], commit)
@@ -907,7 +861,9 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
         key = runtime_key(commit)
         published = any(name.endswith("COMPLETE") for name in cloud.listing(f"_runtime/{key}"))
         plan.check(published, f"runtime: a shared runtime is published for key {key}" + ("" if published else ": none; the first job of the round builds and publishes it"), failure="warn")
-        same = all(cloud.read(f"{spec['env_from']}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
+        # A run made by a round has no source and no env.tar of its own: both are in that round's staging.
+        plan.env_home = (cloud.read(f"{spec['env_from']}/STAGED_SOURCE") or spec["env_from"]).strip()
+        same = all(cloud.read(f"{plan.env_home}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
         plan.check(same, f"env.tar: {spec['env_from']}'s staged uv.lock and pyproject.toml are the commit's" + ("" if same else ": stage.sh a run at this commit and name it env_from"))
         staged = cloud.listing(f"{plan.staging}/source")
         recorded = cloud.read(f"{plan.staging}/source.sha256")
@@ -924,6 +880,11 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
                 bases[base] = json.loads(text)
         missing = sorted({trait["base_run"] for trait in spec["traits"]} - set(bases))
         plan.check(not missing, "bases: each has its run_config.json" + (f"; these have none: {', '.join(missing)}" if missing else ""))
+        for trait in spec["traits"]:
+            taken = bases.get(trait["base_run"], {})
+            shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key not in STARTS]
+            if shown:
+                plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
     trees: dict = {}
     downloaded: dict = {}
     found: dict = {}
@@ -970,7 +931,7 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
             config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
-        plan.jobs.append(_job(run_id, spec["fit_slot"], "fit", job_environment(spec, run_id, spec["fit_slot"], shape, plan.staging, base, FIT_ARMS=arm)))
+        plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
     started = [(run, *run["start"]) for run in plan.runs if run["start"]]
     if started:
         # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.
@@ -984,70 +945,52 @@ def build(spec: dict, timeline_label: str, timeline: dict, cloud, repository: Pa
         plan.check("cold" not in states, f"warm starts: {states.count('warm')} of {len(states)} arms start from an earlier model"
                    + (f", {states.count('cold')} cold (each named under its run)" if "cold" in states else ""), failure="warn")
     if len(spec["arms"]) > 1:
-        shape = dict(CPU_MERGE, machine_type=spec["merge_cpu_machine_type"])
         for first, second in zip(plan.jobs[::2], plan.jobs[1::2]):
             first["environment"]["PARTNER_RUN"], second["environment"]["PARTNER_RUN"] = second["run_id"], first["run_id"]
-            environment = job_environment(spec, first["run_id"], spec["merge_slot"], shape, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
-            plan.finishes.append(dict(_job(first["run_id"], spec["merge_slot"], "merge", environment), after=[first["name"], second["name"]],
-                                      runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"],
-                                      finisher=max(first, second, key=lambda entry: entry["rate"])))
+            environment = job_environment(spec, first["run_id"], MERGE_SLOT, CPU_MERGE, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
+            plan.finishes.append(dict(_job(first["run_id"], MERGE_SLOT, "merge", environment), after=[first["name"], second["name"]],
+                                      runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"]))
+    if cloud is not None:
+        try:
+            _generation, ledger = budget_guard.read()
+            budget_guard.bring_up_to_date(ledger)
+        except (budget_guard.BudgetError, budget_guard.GcloudError) as error:
+            raise RoundError(str(error)) from None
+        remaining, shown = budget_guard.left(ledger)
+        by_trait = [math.fsum(entry["most_usd"] for entry in plan.jobs + plan.finishes if entry["trait"] == trait["name"] and entry["name"] not in ledger["jobs"])
+                    for trait in spec["traits"]]
+        most = math.fsum(by_trait)
+        fits = most <= max(remaining, 0)
+        plan.check(fits, f"the study's money: {shown}; the round's jobs not yet in the ledger can cost at most ${most:.2f}, "
+                   f"each taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h"
+                   + ("" if fits else f". That is more than is left. {fitting(by_trait, remaining, spec['max_retries'])}"))
     return plan
 
 
-def projection(plan: Plan) -> dict:
-    """The round's minutes on the plan's timeline: a fit job's phases at the slowest arm's minutes, the run's finish after
-    the slowest arm, and the wall clock without and with one preemption."""
-    job = tuple(sum(plan.timeline[phase][end] for phase, _what, _owner in PHASES) for end in (0, 1))
-    after = plan.timeline[FINISH[0]] if plan.finishes else (0, 0)
-    preemption = plan.timeline[PREEMPTION[0]]
-    wall = (job[0] + after[0], job[1] + after[1])
-    return {"job": job, "finish": after, "wall": wall, "wall_preempted": (wall[0] + preemption[0], wall[1] + preemption[1])}
-
-
-def cost_jobs(plan: Plan, end: int) -> list:
-    """The plan's jobs for round_cost.project, at the low (0) or high (1) end of each phase. A trait's in-job finish is a
-    merge of its own, minutes on the dearer of its arms' machines after both. The CPU merge jobs, submitted only where no
-    arm's job finished its run, are left out."""
-    def job(name: str, environment: dict, trait: str, kind: str, minutes: dict, after: list) -> dict:
-        return {"name": name, "trait": trait, "kind": kind, "machine": environment["MACHINE_TYPE"], "model": environment["PROVISIONING_MODEL"],
-                "disk": {"type": environment["RUN_DISK_TYPE"], "sizeGb": int(environment["RUN_DISK_GB"])}, "minutes": minutes, "after": after}
-
-    minutes = {phase: plan.timeline[phase][end] for phase, _what, _owner in PHASES}
-    return [
-        *(job(entry["name"], entry["environment"], run["trait"], "fit", minutes, []) for entry, run in zip(plan.jobs, plan.runs)),
-        *(job(f"svpgs-{entry['run_id']}-finish", entry["finisher"]["environment"], entry["trait"], "merge", {"merge": plan.timeline[FINISH[0]][end]}, entry["after"])
-          for entry in plan.finishes),
-    ]
+def fitting(by_trait: list, remaining: float, max_retries: int) -> str:
+    """What of a round that can cost more than is left would fit: its first traits as the spec has them, or every trait
+    with fewer attempts a job (``most_usd`` is in proportion to them)."""
+    most = math.fsum(by_trait)
+    traits = sum(total <= remaining for total in itertools.accumulate(by_trait))
+    attempts = next((attempts for attempts in range(max_retries, 0, -1) if most * attempts / (1 + max_retries) <= remaining), 0)
+    ways = [f"the first {traits} of its {len(by_trait)} traits"] * (traits > 0) + [f"every trait at {attempts} attempt(s) a job (max_retries {attempts - 1})"] * (attempts > 0)
+    return f"What fits: {' or '.join(ways)}" if ways else f"Its cheapest trait alone, at one attempt a job, can cost ${min(filter(None, by_trait)) / (1 + max_retries):.2f}"
 
 
 def _shown(environment: dict) -> str:
     return " ".join(f"{name}='{value}'" if " " in value or not value else f"{name}={value}" for name, value in environment.items())
 
 
-def _span(pair, digits: int = 0) -> str:
-    low, high = pair
-    shown = f"{low:.{digits}f}", f"{high:.{digits}f}"
-    return shown[0] if shown[0] == shown[1] else f"{shown[0]}-{shown[1]}"
-
-
-def _digits(pair) -> int:
-    return 1 if pair[0] % 1 or pair[1] % 1 else 0
-
-
-def dollars(plan: Plan) -> list:
-    """The round's dollars: round_cost.py's projection at the high end of each phase (its expected preemptions, $ by
-    phase, and per arm, merge, trait and round against today's layout for the same traits with the target of a fifth),
-    with the low end's round."""
-    per_hour = round_cost.PREEMPTIONS_PER_HOUR
-    high, low = (round_cost.project(cost_jobs(plan, end), per_hour) for end in (1, 0))
-    today = round_cost.project(round_cost.layout_today([trait["name"] for trait in plan.spec["traits"]]), per_hour)
-    return [f"dollars (launcher/workspace/round_cost.py, every job at the high end of each phase; at the low end the round is ${low['usd']:.2f}):",
-            *("  " + line if line else "" for line in round_cost.report(high, per_hour, today).splitlines())]
+def dollars(plan: Plan) -> str:
+    """The most the round's planned jobs can cost, each attempt of each one running to its time cap, and the spend cap."""
+    spec = plan.spec
+    return (f"dollars (VM and disk time at launcher/workspace/spend.py's list prices): the {len(plan.jobs)} fit jobs and {len(plan.finishes)} CPU merges can cost at most "
+            f"${math.fsum(entry['most_usd'] for entry in plan.jobs + plan.finishes):.2f}, each taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h "
+            f"and {budget_guard.STARTUP_HOURS} h to start; --follow submits no job once the round has cost ${spec['spend_cap_usd']:.2f} (spend_cap_usd)")
 
 
 def render(plan: Plan) -> str:
     spec = plan.spec
-    projected = projection(plan)
     shapes = [run["shape"] for run in plan.runs]
     usual = max(shapes, key=shapes.count)
     lines = [
@@ -1085,23 +1028,7 @@ def render(plan: Plan) -> str:
     if plan.finishes:
         lines.append("  each trait: the later of its two arms' jobs finishes the run on its VM (PARTNER_RUN); --follow submits its CPU merge job only "
                      "where both jobs have ended, neither run holds the last step and each holds its arm's handoff")
-    owners = {phase: owner for phase, _what, owner in (*PHASES, FINISH, PREEMPTION)}
-    budget = {phase: high for phase, (_low, high) in TIMELINES["budget"].items() if phase != PREEMPTION[0]}
-
-    def row(phase: str, pair, note: str = "", label: str = "") -> str:
-        over = f"over its budget of {budget[phase]:g}" if phase in budget and pair[1] > budget[phase] else ""
-        shown = f"  {label or phase:<14} {_span(pair, _digits(pair)):>11}  {owners.get(phase, ''):<46} {'; '.join(part for part in (note, over) if part)}"
-        return shown.rstrip()
-
-    lines += ["", f"minutes per phase, slowest fit job, timeline {plan.timeline_label}:", f"  {'phase':<14} {'minutes':>11}  {'owner':<46} note"]
-    lines += [row(phase, plan.timeline[phase]) for phase, _what, _owner in PHASES]
-    lines.append(f"  {'fit job':<14} {_span(projected['job'], _digits(projected['job'])):>11}")
-    if plan.finishes:
-        lines.append(row(FINISH[0], projected["finish"], "on the later arm's VM, after its fit"))
-    verdict = "met" if projected["wall"][1] <= TARGET_MINUTES else "not met" if projected["wall"][0] > TARGET_MINUTES else "met at the low end only"
-    lines.append(f"  {'round':<14} {_span(projected['wall'], _digits(projected['wall'])):>11}  submission to every report; goal {TARGET_MINUTES}: {verdict}")
-    lines.append(row(PREEMPTION[0], projected["wall_preempted"], "the round with one preemption of the slowest job", label="+1 preemption"))
-    lines += ["", *dollars(plan)]
+    lines += ["", dollars(plan)]
     lines += ["", "checks:"] + [f"  [{state}] {text}" for state, text in plan.checks]
     lines.append("  [--execute] the staging's source.sha256 is the commit's (written before its tree) and its names and sizes are the "
                  "commit's files before any job is submitted, and each job checks its copy of the source against source.sha256")
@@ -1129,37 +1056,43 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
         cloud.upload(plan.work / "source", plan.staging)
         if cloud.listing(f"{plan.staging}/source") != expected:
             raise RoundError(f"svpgs/{plan.staging}/source is not the commit's tree after the copy; nothing was submitted")
-    environment = cloud.size(f"{plan.spec['env_from']}/env.tar")
+    environment = cloud.size(f"{plan.env_home}/env.tar")
     if environment is None:
-        raise RoundError(f"{plan.spec['env_from']} has no env.tar")
+        raise RoundError(f"svpgs/{plan.env_home} has no env.tar")
     if cloud.size(f"{plan.staging}/env.tar") != environment:
-        cloud.copy(f"{plan.spec['env_from']}/env.tar", f"{plan.staging}/env.tar")
+        cloud.copy(f"{plan.env_home}/env.tar", f"{plan.staging}/env.tar")
         if cloud.size(f"{plan.staging}/env.tar") != environment:
-            raise RoundError(f"env.tar of {plan.spec['env_from']} did not copy whole")
+            raise RoundError(f"svpgs/{plan.env_home}/env.tar did not copy whole")
 
 
 JOB_ENVIRONMENT = (
     "RUN_ID", "BUDGET_SLOT", "THROUGH", "STAGED_SOURCE", "BASE_RUN", "FIT_ARMS", "PARTNER_RUN", "MACHINE_TYPE", "GPU_TYPE",
     "GPU_COUNT", "PROVISIONING_MODEL", "MAX_RETRIES", "MAX_RUN_HOURS", "MAX_RUN_SECONDS", "RUN_DISK_TYPE", "RUN_DISK_GB", "SHARED_RUNTIME",
-    "UV_EXTRAS", "HOURLY_USD", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT",
+    "UV_EXTRAS", "TASK_COUNT", "STORE_SHARDS", "AFTER_SCRIPT", "REFIT",
 )
 """submit.sh's settings that are each job's: a job gets the plan's, or submit.sh's default, never the shell's."""
 SUBMIT_SECONDS = 1800
 
 
 def submit(entry: dict, launcher: Path) -> None:
-    """submit.sh with the job's command (fit or merge) and environment over the workspace's."""
+    """submit.sh with the job's command (fit or merge) and environment over the workspace's, in a process group of its own:
+    one cut short is ended whole, so nothing it started submits the job later."""
     missing = [name for name in WORKSPACE_ENVIRONMENT if not os.environ.get(name)]
     if missing:
         raise RoundError(f"the environment lacks the workspace's {missing}")
     environment = {name: value for name, value in os.environ.items() if name not in JOB_ENVIRONMENT}
-    try:
-        done = subprocess.run(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), capture_output=True,
-                              text=True, check=False, timeout=SUBMIT_SECONDS)
-    except subprocess.TimeoutExpired:
-        raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
-    if done.returncode != 0:
-        raise RoundError(f"{entry['name']} was not submitted: {done.stderr.strip()[-500:]}")
+    with subprocess.Popen(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True) as process:
+        try:
+            _output, errors = process.communicate(timeout=SUBMIT_SECONDS)
+        except BaseException as error:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(process.pid, signal.SIGKILL)
+            if isinstance(error, subprocess.TimeoutExpired):
+                raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
+            raise
+    if process.returncode != 0:
+        raise RoundError(f"{entry['name']} was not submitted: {errors.strip()[-500:]}")
     print(f"submitted {entry['name']}", flush=True)
 
 
@@ -1186,7 +1119,7 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
 # ---------------------------------------------------------------------------
 FOLLOW = "follow"
 """Under the round's staging, --follow's own objects: chains/<job>.json (each job it submitted for a planned job, with
-why), lease.json (the follower that holds the round), follow.log (every action), signal/<trait>.json (whether EB fitted
+why), follow.log (every action), signal/<trait>.json (whether EB fitted
 the trait's arms any genetic signal, ``Follower.signal``), and STOP, which a person writes to stop every follower of the
 round."""
 KILLED = ("exit-137", "exit-139")
@@ -1208,17 +1141,12 @@ job. Every other reason (the driver's error, such as an out-of-memory error, an 
 match, an unknown exit) is this round's code or data failing the same way again: it is never resubmitted, and the
 round's next staging is the fix."""
 ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITTED", "CANCELLATION_IN_PROGRESS", "DELETION_IN_PROGRESS")
-SUBMITTING_SECONDS = 600
-"""A recorded job Batch does not show is taken as still being submitted for this long, then as deleted."""
 MARKER_TIME = re.compile(r"^(\d{8}T\d{6}Z)_(.+)$")
-ABSENT = re.compile(r"matched no objects|NOT_FOUND|not found|No such object|\b404\b", re.IGNORECASE)
-"""A gcloud read's error that says what it reads is not there (an object, a listing's prefix, a job), not that it failed."""
-PRECONDITION = re.compile(r"\b412\b|precondition", re.IGNORECASE)
-"""A gcloud write's error that says the object is not at the generation the write named."""
-CONTENDED = 4
-"""round.py's exit where another follower holds the round: follow.sh does not start this one again."""
 COMMAND_SECONDS = 600
 """The longest one gcloud command may take; a read cut there is Unavailable, and the pass is tried again."""
+SUBMITTING_SECONDS = COMMAND_SECONDS + SUBMIT_SECONDS
+"""A recorded job Batch does not show is taken as still being submitted for this long: its record's write and its
+submission may take no longer."""
 
 
 def _local_time(seconds: float) -> str:
@@ -1229,13 +1157,6 @@ def _local_time(seconds: float) -> str:
         return datetime.datetime.fromtimestamp(seconds, ZoneInfo("America/Los_Angeles")).strftime("%Y-%m-%d %H:%M %Z")
     except Exception:  # noqa: BLE001 - no time zone data: the machine's own zone, named
         return datetime.datetime.fromtimestamp(seconds).astimezone().strftime("%Y-%m-%d %H:%M %Z")
-
-
-def spend_cap(plan: Plan) -> float:
-    """The round's default spend cap: three times round_cost.py's projection of its jobs at the high end of each phase
-    (cost_jobs). A follower submits nothing once the
-    round's jobs have cost it; jobs already running go on."""
-    return round(3 * round_cost.project(cost_jobs(plan, 1), round_cost.PREEMPTIONS_PER_HOUR)["usd"], 2)
 
 
 def classify(record: dict, exits: list, markers: list) -> tuple:
@@ -1279,15 +1200,12 @@ class Follower:
         self.root, self.log, self.resubmitting, self.clock = f"{plan.staging}/{FOLLOW}", log, resubmitting, clock
         self.records: dict = {}
         self.chains: dict = {}
+        # The generation each chain's record was read at, 0 where there was none.
+        self.generations: dict = {}
         self.ended: dict = {}
-        self.lease = None
-        # The planned jobs this follower's own submission of failed, by name (``send``).
-        self.unsent: set = set()
         # Each trait's verdict on its fitted arms (``signal``), None where they left no model to read.
         self.signals: dict = {}
-        self.cap = plan.spec["spend_cap_usd"] or spend_cap(plan)
-        budget = Path(os.environ.get("STUDY_BUDGET") or HERE / "study_budget.template.json")
-        self.slots = json.loads(budget.read_text(encoding="utf-8"))["slots"]
+        self.cap = plan.spec["spend_cap_usd"]
 
     def entries(self) -> list:
         """Every job of the plan: the fit jobs and the CPU merges."""
@@ -1320,15 +1238,15 @@ class Follower:
         self.chains = {}
 
     def chain(self, entry: dict) -> list:
-        """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a
-        record, the job the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
+        """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a job
+        on record, the one the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
         if entry["name"] not in self.chains:
-            text = self.cloud.read(f"{self.root}/chains/{entry['name']}.json")
-            if text is not None:
-                jobs = json.loads(text)["jobs"]
-            else:
+            path = self.path(entry)
+            self.generations[entry["name"]] = self.cloud.generation(path) or 0
+            text = self.cloud.read(path)
+            jobs = json.loads(text)["jobs"] if text is not None else []
+            if not jobs:
                 runs = entry.get("runs", [entry["run_id"]])
-                jobs = []
                 for run in runs:
                     name = f"svpgs-{run}-{entry['environment']['BUDGET_SLOT']}"
                     if self.record(name) is not None:
@@ -1337,6 +1255,16 @@ class Follower:
                         jobs.append({"name": name, "run_id": run, "slot": entry["environment"]["BUDGET_SLOT"], "environment": environment, "reason": "planned", "time": None})
             self.chains[entry["name"]] = jobs
         return self.chains[entry["name"]]
+
+    def path(self, entry: dict) -> str:
+        return f"{self.root}/chains/{entry['name']}.json"
+
+    def write_chain(self, entry: dict, jobs: list) -> None:
+        """The planned job's chain written over the record this pass read, else Contended."""
+        path = self.path(entry)
+        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n", generation=self.generations[entry["name"]])
+        self.generations[entry["name"]] = self.cloud.generation(path)
+        self.chains[entry["name"]] = jobs
 
     def state(self, entry: dict):
         """The chain's state: its latest job's (SUBMITTED for one just submitted), FAILED once it ended failed and will not
@@ -1373,16 +1301,12 @@ class Follower:
                 total += hours * tasks * (rate if rate is not None else entry["rate"])
         return total
 
-    def free_slot(self, run: str, slot: str):
-        """A budget slot of ``run`` for a resubmission: one with ``slot``'s allocation, not the round's own fit or merge
-        slot, that no reservation (budget_guard's, under the run's budget/slots) or job holds yet."""
-        spec = self.plan.spec
-        for candidate, amount in self.slots.items():
-            if amount != self.slots.get(slot) or candidate in (spec["fit_slot"], spec["merge_slot"]):
-                continue
-            if self.cloud.size(f"{run}/budget/slots/{candidate}.json") is None and self.record(f"svpgs-{run}-{candidate}") is None:
-                return candidate
-        return None
+    def free_slot(self, run: str) -> str:
+        """The first of train-3, train-4, ... (after FIT_SLOT and MERGE_SLOT) that names no job of ``run`` in Batch or in
+        the study's ledger."""
+        reserved = self.cloud.reserved()
+        return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
+                    if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
     def progressed(self, run: str, record: dict) -> bool:
         """Whether the run's mirror holds restart units or partial steps written after the job's last attempt began."""
@@ -1394,32 +1318,22 @@ class Follower:
         return any(stamp > since for stamp in written)
 
     def send(self, entry: dict, job: dict) -> bool:
-        """``job`` recorded in the entry's chain, then submitted; False where the spend cap stops it."""
+        """``job`` recorded in the entry's chain (``write_chain``), then submitted; False where the spend cap stops it. A
+        submission that failed is taken off the chain, for the next pass to try again, only where the study's ledger
+        lacks the job: budget_guard.py reserves each before it submits it, so one the ledger holds may be in Batch."""
         spent = self.spent()
         if spent >= self.cap:
             self.say("refused", job=job["name"], why=f"the round has spent ${spent:.0f} of its ${self.cap:.0f} cap (spend_cap_usd)")
             self.ended[entry["name"]] = ("FAILED", "spend cap")
             return False
-        if self.lease is not None:
-            # The round is still this follower's (Lease.renew raises Contended where another took it).
-            self.lease.renew()
         before = self.chain(entry)
-        jobs = before + [dict(job, time=self.clock())]
-        path = f"{self.root}/chains/{entry['name']}.json"
-        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n")
-        self.chains[entry["name"]] = jobs
+        self.write_chain(entry, before + [dict(job, time=self.clock(), id=uuid.uuid4().hex)])
         try:
             submit(dict(entry, name=job["name"], run_id=job["run_id"], environment=job["environment"]), self.launcher)
         except RoundError as error:
-            # Not submitted: the chain is as it was, and the next pass tries again (a planned job on a free slot where
-            # submit.sh reserved its own, ``follow``).
             self.say("not submitted", job=job["name"], reason=job["reason"], why=str(error)[-300:])
-            self.unsent.add(entry["name"])
-            if before:
-                self.cloud.write(path, json.dumps({"jobs": before}, indent=2) + "\n")
-            else:
-                self.cloud.remove(path)
-            self.chains[entry["name"]] = before
+            if job["name"] not in self.cloud.reserved():
+                self.write_chain(entry, before)
             raise
         self.say("submitted", job=job["name"], reason=job["reason"], spent_usd=round(spent, 2), cap_usd=self.cap)
         return True
@@ -1427,25 +1341,18 @@ class Follower:
     def send_planned(self, planned: dict, entry: dict, waiting: list) -> None:
         """The planned job ``entry`` (``planned``'s, or its CPU merge in the run that got further) submitted on its own
         slot where nothing reserved it. A slot reserved with no job in Batch and no chain is a job someone deleted, or
-        one whose submission did not make it: it is ended, not submitted again, unless this follower's own submission
-        of it failed (``unsent``), which goes on another slot like it once the reservation is SUBMITTING_SECONDS old (a
-        submission still running has its job by then). Before that it waits."""
+        one whose launcher stopped halfway: once the reservation is SUBMITTING_SECONDS old (a submission still running
+        has its job by then) it is ended, not submitted again. Before that it waits."""
         run, slot = entry["run_id"], entry["environment"]["BUDGET_SLOT"]
-        reserved = self.cloud.stamped(f"{run}/budget/slots").get(f"{slot}.json")
+        reserved = self.cloud.reserved().get(f"svpgs-{run}-{slot}")
         if reserved is not None:
-            if self.clock() - reserved < SUBMITTING_SECONDS:
+            if self.clock() - reserved.get("reserved_at", 0) < SUBMITTING_SECONDS:
                 waiting.append((planned["name"], {slot: "reserved just now, its job not yet in Batch"}))
                 return
-            if planned["name"] not in self.unsent:
-                why = f"its slot {slot} of {run} is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
-                self.ended[planned["name"]] = ("FAILED", why)
-                self.say("ended", job=planned["name"], why=why)
-                return
-            slot = self.free_slot(run, slot)
-            if slot is None:
-                self.ended[planned["name"]] = ("FAILED", f"{run} has no free budget slot like {entry['environment']['BUDGET_SLOT']}")
-                self.say("ended", job=planned["name"], why=self.ended[planned["name"]][1])
-                return
+            why = f"its slot {slot} of {run} is reserved and Batch has no job for it (deleted, or its submission failed): not submitted again"
+            self.ended[planned["name"]] = ("FAILED", why)
+            self.say("ended", job=planned["name"], why=why)
+            return
         self.send(planned, {"name": f"svpgs-{run}-{slot}", "run_id": run, "slot": slot, "environment": dict(entry["environment"], BUDGET_SLOT=slot),
                             "reason": "planned"})
 
@@ -1484,7 +1391,7 @@ class Follower:
                     self.signals[name] = None
                     self.say("signal not read", trait=name, why=str(error)[-300:])
                     continue
-                null = [arm for arm in arms if scales[arm] < NULL_EFFECT]
+                null = [arm for arm in arms if not scales[arm] >= NULL_EFFECT]
                 why = ("EB fitted no genetic signal: " + ", ".join(f"the {arm} arm's mean |b| is {scales[arm]:.1e}" for arm in null)
                        + f", under {NULL_EFFECT:g}; the pair is no SV test") if null else None
                 verdict = {"trait": name, "runs": [run["run_id"] for run in runs], "null_collapse": bool(null), "why": why,
@@ -1515,6 +1422,13 @@ class Follower:
                 continue
             state = self.state(entry)
             if state == "DELETED":
+                # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved
+                # (an "id": earlier records may name jobs older than the ledger).
+                if "id" in jobs[-1] and jobs[-1]["name"] not in self.cloud.reserved():
+                    self.say("never submitted", job=jobs[-1]["name"], why="the study's ledger never held it: the next pass tries again")
+                    if self.cloud.execute:
+                        self.write_chain(entry, jobs[:-1])
+                    continue
                 self.ended[entry["name"]] = ("FAILED", "deleted")
                 self.say("ended", job=jobs[-1]["name"], why="Batch no longer has the job (deleted): not resubmitted")
                 continue
@@ -1539,13 +1453,11 @@ class Follower:
                 why = f"{reason} ({detail}) with nothing new on the mirror since the attempt began: stuck, not resubmitted"
             elif not self.resubmitting:
                 why = f"{reason} ({detail}): resubmittable, but this pass does not resubmit"
-            slot = None if why else self.free_slot(latest["run_id"], latest["slot"])
-            if why is None and slot is None:
-                why = f"{reason} ({detail}): {latest['run_id']} has no free budget slot like {latest['slot']}"
             if why is not None:
                 self.ended[entry["name"]] = ("FAILED", why)
                 self.say("ended", job=latest["name"], reason=reason, why=why)
                 continue
+            slot = self.free_slot(latest["run_id"])
             if not self.cloud.execute:
                 self.say("would resubmit", job=latest["name"], reason=reason, detail=detail, slot=slot)
                 continue
@@ -1600,104 +1512,15 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
     return waiting
 
 
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (TypeError, ValueError, ProcessLookupError):
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-class Lease:
-    """The one follower of a round: a lock file on this machine (and the follower's pid beside it) and, in the bucket,
-    FOLLOW/lease.json naming the holder, taken and written again each pass and before each submission only over the
-    generation this follower last wrote (a generation precondition), so of two followers that read it at once one takes
-    it, and one whose lease another took (it had gone stale) stops before it submits anything (Contended). A follower
-    elsewhere whose lease is fresher than ``stale`` seconds holds the round: this one refuses to start. Released on every
-    exit, only where it is still this follower's."""
-
-    def __init__(self, cloud: Gcloud, plan: Plan, directory: Path, stale: float) -> None:
-        import uuid
-
-        self.cloud, self.path, self.stale = cloud, f"{plan.staging}/{FOLLOW}/lease.json", stale
-        self.directory, self.round = directory, plan.spec["round"]
-        self.me = {"host": os.uname().nodename, "pid": os.getpid(), "token": uuid.uuid4().hex}
-        self.handle = None
-        self.held = None
-
-    def __enter__(self):
-        import fcntl
-
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.directory / f"{self.round}.lock", "w")
-        try:
-            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.handle.close()
-            raise Contended(f"a follower of round {self.round} already runs on this machine (pid {self._pid()}): follow.sh stop it first")
-        try:
-            generation = self.cloud.generation(self.path)
-            text = None if generation is None else self.cloud.read(self.path)
-            if text is not None:
-                try:
-                    holder = json.loads(text)
-                except ValueError:
-                    holder = {}
-                age = time.time() - float(holder.get("time", 0))
-                dead = holder.get("host") == self.me["host"] and not _alive(holder.get("pid"))
-                if age < self.stale and not dead:
-                    raise Contended(f"round {self.round} is followed by pid {holder.get('pid')} on {holder.get('host')}, seen {age / 60:.0f} minutes ago: stop it first")
-            self.held = 0 if text is None else generation
-            self.renew()
-        except BaseException:
-            self.handle.close()
-            raise
-        (self.directory / f"{self.round}.pid").write_text(f"{os.getpid()}\n")
-        return self
-
-    def _pid(self) -> str:
-        try:
-            return (self.directory / f"{self.round}.pid").read_text().strip()
-        except OSError:
-            return "?"
-
-    def renew(self) -> None:
-        """The lease written again over the generation this follower holds; Contended where another follower took it."""
-        try:
-            self.cloud.write(self.path, json.dumps(dict(self.me, time=time.time())) + "\n", generation=self.held)
-        except Contended:
-            self.held = None
-            raise Contended(f"round {self.round}: another follower took the lease, so this one submits nothing more") from None
-        generation = self.cloud.generation(self.path)
-        if generation is None or json.loads(self.cloud.read(self.path) or "{}").get("token") != self.me["token"]:
-            self.held = None
-            raise Contended(f"round {self.round}: another follower wrote the lease, so this one submits nothing more")
-        self.held = generation
-
-    def __exit__(self, *raised) -> bool:
-        if self.held:
-            try:
-                self.cloud.remove(self.path, generation=self.held)
-            except RoundError:
-                pass
-        (self.directory / f"{self.round}.pid").unlink(missing_ok=True)
-        self.handle.close()
-        return False
-
-
 def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, minutes: float, directory: Path) -> int:
     """--follow: one pass (resubmissions, then the jobs that wait), and with --watch one every ``minutes`` until the round
     has ended: every chain SUCCEEDED or ended failed, nothing waiting. A STOP object under FOLLOW, or TERM or INT (follow.sh
-    stop), ends it between passes. With --execute it holds the round's Lease, so one follower runs, and logs every action
-    to ``directory``/<round>.log and FOLLOW/follow.log; a round that ended or was STOPped leaves ``directory``/rounds, so
-    follow.sh ensure does not start it again. A pass that fails (a read that failed, a submission refused) is logged and
-    the next one tries again; one whose lease another follower took ends the follower (Contended). Returns 0 where every
-    planned job SUCCEEDED or the follower was stopped, 1 where the round ended with a job failed. HUP is not caught: the
-    follower runs in its own session (follow.sh), and a terminal closing is no reason to stop."""
-    import signal
-
+    stop), ends it between passes. With --execute it logs every action to ``directory``/<round>.log and
+    FOLLOW/follow.log; a round that ended or was STOPped leaves ``directory``/rounds, so follow.sh ensure does not start
+    it again. A pass that fails (a read that failed, a submission refused, another follower that acted first) is logged
+    and the next one tries again. Returns 0 where every planned job SUCCEEDED or the follower was stopped, 1 where the
+    round ended with a job failed. HUP is not caught: the follower runs in its own session (follow.sh), and a terminal
+    closing is no reason to stop."""
     stopping: list = []
 
     def stop(number, _frame) -> None:
@@ -1710,67 +1533,57 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
     if log is not None:
         directory.mkdir(parents=True, exist_ok=True)
     follower = Follower(plan, cloud, launcher, project, region, log=log)
-    stale = max(3 * minutes * 60, 1800)
-    lease = Lease(cloud, plan, directory, stale) if cloud.execute else None
-    with lease if lease is not None else contextlib.nullcontext():
-        follower.lease = lease
-        follower.say("follow started", round=plan.spec["round"], pid=os.getpid(), every_minutes=minutes, cap_usd=follower.cap)
-        failures = 0
-        while True:
-            try:
-                if cloud.read(f"{plan.staging}/{FOLLOW}/STOP") is not None:
-                    follower.say("follow stopped", why=f"svpgs/{plan.staging}/{FOLLOW}/STOP exists")
-                    if cloud.execute:
-                        recorded.unlink(missing_ok=True)
-                    return 0
-                follower.forget()
-                follower.resubmit()
-                waiting = follow(plan, cloud, launcher, project, region, follower)
-                for name, states in waiting:
-                    print(f"{name}: " + ", ".join(f"{run} {state}" for run, state in states.items()), flush=True)
-                states = {entry["name"]: follower.state(entry) for entry in follower.entries()}
-                active = sorted(name for name, state in states.items() if state in ACTIVE)
-                if not waiting and not active:
-                    failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
-                              for name, state in states.items() if state != "SUCCEEDED"}
-                    null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
-                    follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
-                                 **({"no_genetic_signal": null} if null else {}))
-                    if cloud.execute:
-                        recorded.unlink(missing_ok=True)
-                    return 1 if failed else 0
-                if lease is not None:
-                    lease.renew()
-                failures = 0
-            except Contended as error:
-                follower.say("follow ended", why=str(error))
-                raise
-            except Exception as error:  # noqa: BLE001 - a failed pass is tried again; only a lost lease ends the follower
-                if minutes <= 0:
-                    raise
-                failures += 1
-                follower.say("pass failed", why=f"{type(error).__name__}: {str(error)[-300:]}", failures_in_a_row=failures)
+    follower.say("follow started", round=plan.spec["round"], pid=os.getpid(), every_minutes=minutes, cap_usd=follower.cap)
+    failures = 0
+    while True:
+        try:
+            if cloud.read(f"{plan.staging}/{FOLLOW}/STOP") is not None:
+                follower.say("follow stopped", why=f"svpgs/{plan.staging}/{FOLLOW}/STOP exists")
+                if cloud.execute:
+                    recorded.unlink(missing_ok=True)
+                return 0
+            follower.forget()
+            follower.resubmit()
+            waiting = follow(plan, cloud, launcher, project, region, follower)
+            for name, states in waiting:
+                print(f"{name}: " + ", ".join(f"{run} {state}" for run, state in states.items()), flush=True)
+            states = {entry["name"]: follower.state(entry) for entry in follower.entries()}
+            active = sorted(name for name, state in states.items() if state in ACTIVE)
+            if not waiting and not active:
+                failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
+                          for name, state in states.items() if state != "SUCCEEDED"}
+                null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
+                follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
+                             **({"no_genetic_signal": null} if null else {}))
+                if cloud.execute:
+                    recorded.unlink(missing_ok=True)
+                return 1 if failed else 0
+            failures = 0
+        except Exception as error:  # noqa: BLE001 - a failed pass is tried again
             if minutes <= 0:
-                return 0
-            # Passes that keep failing (the cloud unreachable) are spaced out to at most an hour.
-            deadline = time.time() + min(minutes * 60 * 2 ** min(failures, 6), max(minutes * 60, 3600))
-            while time.time() < deadline and not stopping:
-                time.sleep(min(5.0, max(deadline - time.time(), 0)))
-            if stopping:
-                follower.say("follow stopped", why=f"signal {stopping[0]}")
-                return 0
+                raise
+            failures += 1
+            follower.say("pass failed", why=f"{type(error).__name__}: {str(error)[-300:]}", failures_in_a_row=failures)
+        if minutes <= 0:
+            return 0
+        # Passes that keep failing (the cloud unreachable) are spaced out to at most an hour.
+        deadline = time.time() + min(minutes * 60 * 2 ** min(failures, 6), max(minutes * 60, 3600))
+        while time.time() < deadline and not stopping:
+            time.sleep(min(5.0, max(deadline - time.time(), 0)))
+        if stopping:
+            follower.say("follow stopped", why=f"signal {stopping[0]}")
+            return 0
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("spec", type=Path, help="The round's spec (ROUND.json).")
-    parser.add_argument("--timeline", default="budget", help="budget, today, projected, or a TIMELINE.json of each phase's [low, high] minutes.")
     parser.add_argument("--offline", action="store_true", help="Plan without reading the bucket (its checks are skipped).")
     parser.add_argument("--execute", action="store_true", help="Stage, write each run's config and submit the fit jobs (with --follow: the CPU merges and resubmissions).")
     parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume, and submit each CPU merge that is needed.")
     parser.add_argument("--watch", type=float, default=0.0, help="With --follow: look again every this many minutes until the round has ended.")
     parser.add_argument("--state", type=Path, default=Path.home() / ".svpgs-follow",
-                        help="With --follow --execute: the directory of the follower's lock, pid file and log (launcher/workspace/follow.sh's).")
+                        help="With --follow --execute: the directory of the follower's log (launcher/workspace/follow.sh's).")
     parser.add_argument("--repository", type=Path, default=HERE.parents[1], help="The git checkout holding the source commit.")
     args = parser.parse_args(argv)
     if args.offline and (args.execute or args.follow):
@@ -1778,20 +1591,16 @@ def main(argv=None) -> int:
     plan = None
     try:
         spec = read_spec(json.loads(args.spec.read_text(encoding="utf-8")))
-        label, timeline = read_timeline(args.timeline)
         bucket = os.environ.get("OPS_BUCKET", "")
         if not args.offline and not bucket:
             raise RoundError("OPS_BUCKET names the workspace's ops bucket (or plan --offline)")
         cloud = None if args.offline else Gcloud(bucket, args.execute)
-        plan = build(spec, label, timeline, cloud, args.repository)
+        plan = build(spec, cloud, args.repository)
         if args.follow:
             return watch(plan, cloud, HERE, os.environ.get("PROJECT_ID", ""), os.environ.get("REGION", ""), args.watch, args.state)
         print(render(plan), flush=True)
         if args.execute:
             execute(plan, cloud, HERE)
-    except Contended as error:
-        print(f"round: {error}", file=sys.stderr)
-        return CONTENDED
     except RoundError as error:
         print(f"round: {error}", file=sys.stderr)
         return 2
