@@ -16,7 +16,7 @@ Each model keeps its own hyperparameters, noise, lattice check, certificate and 
 group shares the store's reads, never a hyperparameter, so there is no cross-trait pooling of the prior. A group's
 models share its probes' and draws' seed and start lattice. The finite numerical tolerances and local empirical-Bayes maxima can also affect
 agreement with separate fits. A band-accelerated fit continues on the sample route before its final acceptance check.
-A binary model (0/1 targets) is a group of its own, fitted on its Polya-Gamma bound (``binary_likelihood``), on the same
+A binary model (0/1 targets) is a group of its own, fitted on its quadratic sites (``binary_likelihood``), on the same
 route; its reported noise variance is its whitened problem's known unit noise, which its predictive never reads.
 """
 
@@ -38,8 +38,7 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
-from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
-from sv_pgs.logistic_ep import assert_no_separation
+from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
@@ -64,7 +63,7 @@ from sv_pgs.progress import log
 from sv_pgs.restart_store import (
     REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key, unit_version,
 )
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs import warm_seeds
@@ -76,10 +75,11 @@ _EPSILON = float(np.finfo(np.float64).eps)
 def _move_lattice(
     prior: ScaleMixturePrior, hyperparameters: Sequence[MixtureHyperparameters],
     move: Callable[[ScaleMixturePrior, MixtureHyperparameters], tuple[ScaleMixturePrior, MixtureHyperparameters]],
+    transfer: Callable[[ScaleMixturePrior, ScaleMixturePrior, MixtureHyperparameters], MixtureHyperparameters],
 ) -> tuple[ScaleMixturePrior, list[MixtureHyperparameters]]:
-    """Move a group's shared prior once, transferring each model's own coefficients to it."""
+    """Move a group's shared prior once, each other model's own coefficients by ``transfer``, ``move``'s own."""
     moved, first = move(prior, hyperparameters[0])
-    return moved, [first, *(transfer_hyperparameters(prior, moved, item) for item in hyperparameters[1:])]
+    return moved, [first, *(transfer(prior, moved, item) for item in hyperparameters[1:])]
 
 
 @dataclass(frozen=True)
@@ -335,20 +335,21 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
 
 def _null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> _ModelFit:
     """A binary training set with no genetic column to fit: the covariates alone on the Bernoulli bound
-    (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its Polya-Gamma fixed point), its predictive's
+    (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
     intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
     remaining gain as the likelihood's pending one."""
-    ascent, alpha, covariance = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
-    log(f"stage2 wiring: null binary genetic model ({reason}); the covariates alone, bound {ascent.bound:.6g}")
+    state, ascent = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
+    alpha, covariance = state.detail
+    log(f"stage2 wiring: null binary genetic model ({reason}); the covariates alone, objective {ascent.bound:.6g}")
     base = _null_genetic_model(
         _CovariateFit(alpha=alpha, noise=1.0, degrees=labels.shape[0] - covariates.shape[1], explained=False, gram_pseudo_inverse=covariance),
         draw_count, reason,
     )
     scoring = dataclasses.replace(
         base.scoring, trait_type=TraitType.BINARY, covariate_covariance=covariance,
-        predictive_intercept_shift=calibrated_shift(ascent.state.predictor_mean, ascent.state.predictor_variance, labels),
+        predictive_intercept_shift=predictive_intercept_shift(state.mean, state.variance, labels),
     )
-    certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.remaining_gain]))
+    certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
     return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
 
 
@@ -600,9 +601,9 @@ def _fit_group(
     unresolved, a quadrature check left open, ...), is fitted again alone on the sample route, the reference route both
     compute; each such model's refusals say why.
 
-    A binary model (0/1 targets) is a group of its own, fitted on its Polya-Gamma bound (``binary_likelihood``): after the
+    A binary model (0/1 targets) is a group of its own, fitted on its quadratic sites (``binary_likelihood``): after the
     separation check, Stage 0 runs on its start's equal-weight problem (every weight 1/4, response 4 kappa, noise 4), where
-    the lattice and the EB start are exact, and the dual solver starts in that metric with its sites at xi = 0.
+    the lattice and the EB start are exact, and the dual solver starts in that metric with its sites at the training prevalence.
 
     With ``length_by_class`` (the hierarchical length-by-type prior) each variant class whose lengths vary bends the
     shared length smooth by its own learned deviation (``annotation_design``'s ``by_class``, ``BY_CLASS_ANNOTATIONS``);
@@ -723,8 +724,8 @@ def _fit_group(
     # sample-space buffer. Scoring still reads the original full store.
     fitted_samples = training_columns.size
     mask = np.ones((fitted_samples, count))
-    # A binary model's start is the equal-weight problem, whose noise is 1 / omega(0) = 4 exactly, in the response's units.
-    start_noise = np.full(count, 1.0 / POLYA_GAMMA_MEAN_AT_ZERO) if binary else covariate_residual_variance(store_targets, mask, covariates)
+    # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
+    start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     nodes, floor, top = _covering_lattice([stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)])
     seeded = seeds is not None and inference == "mean_field" and not binary
@@ -837,7 +838,7 @@ def _fit_group(
             probe_count=draw_count if inference == "ep" else 0,
             seed=_seed(seed, 0),
             probe_sample_indices=training_columns if fitted_samples != store.n_samples else None,
-            # A binary model's metric at its start sites: W = omega(0) on the training rows, at unit noise.
+            # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=np.column_stack([entry.weights for entry in fit_sites]) if binary else None,
         )
         # The models' seeds continue them where every one has a start; otherwise the fit starts from the prior.
@@ -968,9 +969,9 @@ def _fit_group(
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
                 if any(checks[model].extend for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice)
+                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice, density_past_top)
                 if any(checks[model].refine for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice)
+                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
                 try:
                     # Continued from the fit on the checked lattice (its hyperparameters carried to the moved lattice, its
                     # noise, its members' means and its mode mixture's components), not from the prior: on bench-sim chr22
@@ -1059,7 +1060,7 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
     order of their first models: the models whose training rows (as store columns), adjusted covariates and trait type
     are the same. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
     records, never a target, so these models share them and the dual solver's passes. A binary model is a group of its
-    own: its metric moves with its own Polya-Gamma sites."""
+    own: its metric moves with its own sites."""
     columns = np.asarray(store_columns, dtype=np.int64)
     groups: dict[tuple, list[int]] = {}
     for model, trait_type in enumerate(trait_types):
