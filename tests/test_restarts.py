@@ -12,7 +12,7 @@ from sv_pgs import fit_model, full_data_fit, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, load_statistics, save_statistics
 from sv_pgs.units import RECORD
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 
 _BLOCK_CAP = 64
 """Stage 0's least block cap (``genotype_statistics``)."""
@@ -99,7 +99,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
     samples = store.n_samples
     training = (np.arange(samples) < samples * 4 // 5)[:, None]
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
+    pin_route(monkeypatch, "gram")
 
     def fit(run: Path, work: str):
         (run / work).mkdir(parents=True)

@@ -15,7 +15,7 @@ import pytest
 from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, training_statistics, trait_problem, trait_store, write_store
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -205,7 +205,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     # far-field refinement round lowers the exact ELBO (by 0.00536 nats at the start's third round), which once left
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
-    from sv_pgs import fit_model, stage2_wiring
+    from sv_pgs import fit_model
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.model_acceptance import acceptance
@@ -234,8 +234,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
 
     monkeypatch.setattr(GramBand, "sweep", recorded)
     models = {}
-    for route, costs in (("samples", (0.0, np.inf)), ("band", (np.inf, 0.0))):
-        monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp, costs=costs: costs)
+    for route in ("samples", "gram"):
+        pin_route(monkeypatch, route)
         (tmp_path / route).mkdir()
         models[route] = fit_model.fit(fit_model.FitRequest(
             store=store, store_columns=np.arange(SAMPLES, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
@@ -245,8 +245,8 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
-    assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
-    coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
+    assert not any("band route" in reason for reason in models["gram"].refusals) and max(proximal_weights) > 0.0
+    coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "gram")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
     rows = np.asarray(models["samples"].scoring[0].store_rows)
     held_out = ~training

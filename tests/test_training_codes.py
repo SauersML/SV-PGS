@@ -20,7 +20,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from tests.budgets import cpu_budget, cuda_budget
+from tests.budgets import cpu_budget, cuda_budget, pin_route
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import BLOCK_CAP, TRAINING, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
@@ -259,7 +259,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
     from sv_pgs.artifact import save_model
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
+    pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     samples = store.n_samples
     held_out = np.arange(samples) >= samples * 4 // 5

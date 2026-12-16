@@ -34,7 +34,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
@@ -348,7 +348,7 @@ def _sample_route_oracles(monkeypatch: pytest.MonkeyPatch) -> list:
             self.order_seed = keywords.get("order_seed")
             made.append(self)
 
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_FullDataMeanField", Kept)
     return made
 

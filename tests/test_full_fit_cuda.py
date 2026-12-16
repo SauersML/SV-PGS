@@ -11,11 +11,10 @@ from scipy.special import expit
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
 
-PASS_COSTS = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}
 pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
 
 
@@ -31,13 +30,13 @@ def _scores(store, covariates, targets, budget, work_dir: Path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("devices, route", [(1, "samples"), (2, "samples"), (1, "band")])
+@pytest.mark.parametrize("devices, route", [(1, "samples"), (2, "samples"), (1, "gram")])
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], devices: int, route: str
 ) -> None:
     if DEVICE_COUNT < devices:
         pytest.skip("needs two CUDA devices")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: PASS_COSTS[route])
+    pin_route(monkeypatch, route)
     store, covariate, quantitative, genetic = trait_store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
     problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([quantitative, binary])

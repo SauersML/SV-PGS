@@ -16,21 +16,53 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model
+from sv_pgs import fit_model, full_data_fit, scale_mixture_ep, stage2_wiring
 from sv_pgs.artifact import load_model, predict, save_model
-from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.dosage_store import (
+    CODES_PER_DOSAGE,
+    VARIANT_CLASS_LEGEND,
+    VARIANT_CLASSES,
+    DosageStore,
+    VariantTable,
+    variant_column_directory,
+    write_column,
+    write_dosage_store,
+)
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from tests.budgets import cpu_budget
+from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
+from sv_pgs.model_acceptance import acceptance
+from sv_pgs.units import discard
+from tests.budgets import cpu_budget, pin_route
 from tests.stores import trait_store, write_store
+
+
+def _fit(store: DosageStore, covariate: np.ndarray | None, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **changes):
+    """``fit_models`` on every sample's row: a quantitative trait per column of ``targets``, adjusted for a constant and
+    ``covariate`` (None: the constant alone)."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    constant = np.ones((store.n_samples, 1))
+    covariates = constant if covariate is None else np.column_stack([constant, covariate])
+    models = training.shape[1]
+    arguments = dict(
+        store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates, covariate_columns=np.ones((models, covariates.shape[1]), dtype=bool),
+        trait_types=(TraitType.QUANTITATIVE,) * models, log_variance_offset=None, budget=cpu_budget(), draw_count=16,
+    )
+    return stage2_wiring.fit_models(store=store, targets=targets, training=training, work_dir=work_dir, seed=seed, **{**arguments, **changes})
+
+
+def _one_trait(root: Path):
+    """``trait_store``'s one trait, its last fifth held out: (store, covariate, targets [n, 1], training [n, 1])."""
+    store, covariate, targets, _genetic = trait_store(root, 7)
+    return store, covariate, targets[:, None], (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
 
 
 @pytest.fixture
 def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
-    from sv_pgs import full_data_fit
-
     def ended(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
@@ -41,9 +73,8 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     # Timing selects an accelerator only. Both routes retain the full-data likelihood.
-    from sv_pgs import stage2_wiring
 
-    monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
+    pin_route(monkeypatch, route)
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     samples = store.n_samples
     training = np.arange(samples) < samples * 4 // 5
@@ -59,7 +90,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
 
     monkeypatch.setattr(stage2_wiring, "DualGaussian", training_only_gaussian)
     # The outer loop's log and each joint trial's start state (``scale_mixture_ep._path_gain``), in order.
-    from sv_pgs import scale_mixture_ep
 
     events: list = []
     path_gain, engine_log = scale_mixture_ep._path_gain, scale_mixture_ep.log
@@ -116,24 +146,15 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
 def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The learned length smooth's shift of the log prior variance reaches the fit log, per class and decade of length:
     # here the store's one class, its records given lengths over five decades.
-    from sv_pgs import stage2_wiring
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     store.variant_table.annotations["sv_length"] = np.exp(np.random.default_rng(9).uniform(0.0, np.log(1e5), store.n_variants))
-    stage2_wiring.fit_models(
-        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
-        covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
-        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-    )
+    _fit(store, covariate, targets[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4)
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("ends", ["fitted", "raised"])
 def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, ends: str) -> None:
-    from threadpoolctl import threadpool_info, threadpool_limits
-
-    from sv_pgs import stage2_wiring
-
     class _Stopped(Exception):
         pass
 
@@ -153,21 +174,13 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
     with threadpool_limits(3, user_api="blas"):
         assert set(blas_threads()) == {3}
         with contextlib.nullcontext() if ends == "fitted" else pytest.raises(_Stopped):
-            stage2_wiring.fit_models(
-                store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
-                covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
-                trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-            )
+            _fit(store, covariate, targets[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4)
         assert inside and all(set(threads) == {1} for threads in inside)
         assert set(blas_threads()) == {3}
 
 
 @pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
 def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
-    from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory, write_column
-    from sv_pgs.stage2_wiring import fit_models
-    from tests.stores import write_store
-
     generator = np.random.default_rng(9)
     dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
     causal = [2, 11, 25]
@@ -178,11 +191,8 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     classes = np.zeros(50, dtype=np.uint8)
     classes[causal[1:]] = VARIANT_CLASSES.index(VariantClass.DELETION)
     write_column(variant_column_directory(tmp_path / "store", "chr22", "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
-    (tmp_path / "work").mkdir()
-    fitted = fit_models(
-        store=DosageStore.open(tmp_path / "store"), store_columns=np.arange(160), covariates=np.column_stack([np.ones(160), covariate]),
-        covariate_columns=np.ones((1, 2), dtype=bool), targets=target[:, None], training=np.ones((160, 1), dtype=bool),
-        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=0, draw_count=64,
+    fitted = _fit(
+        DosageStore.open(tmp_path / "store"), covariate, target[:, None], np.ones((160, 1), dtype=bool), tmp_path / "work", 0, draw_count=64,
         annotated_prior=False,
     )
     assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
@@ -190,10 +200,6 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
 
 def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """A store's quality column and a caller's offsets are validated by the same function."""
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.stage2_wiring import fit_models, store_log_reliability
-    from tests.stores import write_store
-
     generator = np.random.default_rng(6)
     samples, records = 12, 5
     milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
@@ -201,63 +207,29 @@ def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pyte
     store = DosageStore.open(tmp_path / "store")
 
     # No quality column: perfect measurement, said out loud rather than assumed in silence.
-    np.testing.assert_array_equal(store_log_reliability(store), np.zeros(records))
+    np.testing.assert_array_equal(stage2_wiring.store_log_reliability(store), np.zeros(records))
     assert "measured exactly" in capsys.readouterr().err
 
     store.variant_table.annotations["quality"] = np.array([1.0, 0.5, 0.0, 0.25, 0.75])
-    np.testing.assert_allclose(store_log_reliability(store), [0.0, np.log(0.5), -np.inf, np.log(0.25), np.log(0.75)])
+    np.testing.assert_allclose(stage2_wiring.store_log_reliability(store), [0.0, np.log(0.5), -np.inf, np.log(0.25), np.log(0.75)])
 
     for corrupt in ([1.0, 1.4, 0.5, 0.25, 0.75], [1.0, -0.3, 0.5, 0.25, 0.75], [1.0, np.nan, 0.5, 0.25, 0.75]):
         store.variant_table.annotations["quality"] = np.array(corrupt)
         with pytest.raises(ValueError, match="the store's quality column: every record's log reliability"):
-            store_log_reliability(store)
+            stage2_wiring.store_log_reliability(store)
         with pytest.raises(ValueError, match="the caller's log_variance_offset: every record's log reliability"):
-            store_log_reliability(store, np.array(corrupt) - 0.9)
+            stage2_wiring.store_log_reliability(store, np.array(corrupt) - 0.9)
 
     with pytest.raises(ValueError, match="the caller's log_variance_offset: every record's log reliability"):
-        fit_models(
-            store=store,
-            store_columns=np.arange(samples, dtype=np.int64),
-            covariates=np.ones((samples, 1)),
-            covariate_columns=np.ones((1, 1), dtype=bool),
-            targets=np.zeros((samples, 1)),
-            training=np.ones((samples, 1), dtype=bool),
-            trait_types=(TraitType.QUANTITATIVE,),
+        _fit(
+            store, None, np.zeros((samples, 1)), np.ones((samples, 1), dtype=bool), tmp_path / "fit", 1,
             log_variance_offset=np.array([0.0, 0.0, 0.3, 0.0, 0.0]),
-            budget=cpu_budget(),
-            work_dir=tmp_path / "fit",
-            seed=1,
-            draw_count=8,
         )
 
 
 def _made(path: Path) -> Path:
     path.mkdir(parents=True)
     return path
-
-
-def _fit_one_model(root: Path, milli: np.ndarray, training: np.ndarray, targets: np.ndarray, work_dir: Path):
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.stage2_wiring import fit_models
-    from tests.stores import write_store
-
-    write_store(root, [{"chr22": milli}])
-    store = DosageStore.open(root)
-    work_dir.mkdir(parents=True)
-    return store, fit_models(
-        store=store,
-        store_columns=np.arange(store.n_samples, dtype=np.int64),
-        covariates=np.ones((store.n_samples, 1)),
-        covariate_columns=np.ones((1, 1), dtype=bool),
-        targets=targets[:, None],
-        training=training[:, None],
-        trait_types=(TraitType.QUANTITATIVE,),
-        log_variance_offset=None,
-        budget=cpu_budget(),
-        work_dir=work_dir,
-        seed=1,
-        draw_count=4,
-    )
 
 
 @pytest.mark.parametrize(
@@ -285,7 +257,9 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     else:
         milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
         targets = np.full(samples, 3.5)
-    store, fitted = _fit_one_model(tmp_path / "store", milli, training, targets, tmp_path / "work")
+    write_store(tmp_path / "store", [{"chr22": milli}])
+    store = DosageStore.open(tmp_path / "store")
+    fitted = _fit(store, None, targets[:, None], training[:, None], tmp_path / "work", 1)
     (scoring,) = fitted.scoring
     expected = float(np.mean(targets[training]))
     assert scoring.store_rows.shape == (0,) and scoring.coefficients.shape == (0,)
@@ -321,11 +295,6 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
 
 
 def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path) -> None:
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-    from sv_pgs.stage2_wiring import stage0_candidates
-    from tests.stores import write_store
-
     generator = np.random.default_rng(4)
     samples, records = 90, 200
     frequency = np.concatenate([np.zeros(10), generator.uniform(0.0, 0.03, size=100), generator.uniform(0.03, 0.5, size=90)])
@@ -334,7 +303,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
-    candidates = stage0_candidates(store, columns, np.zeros(records))
+    candidates = stage2_wiring.stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
     statistics = compute_genotype_statistics(
@@ -345,8 +314,6 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
 
 
 def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() -> None:
-    from sv_pgs.stage2_wiring import model_groups
-
     generator = np.random.default_rng(3)
     rows = 30
     store_columns = generator.permutation(rows + 10)[:rows].astype(np.int64)
@@ -359,25 +326,12 @@ def test_models_with_the_same_rows_covariates_and_likelihood_form_one_group() ->
     training = np.column_stack([first, first, second, first, first, first, first])
     covariate_columns = np.array([covariates, covariates, covariates, ~covariates, covariates, covariates, covariates])
     quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
-    groups = model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
+    groups = stage2_wiring.model_groups(store_columns, covariate_columns, training, (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative))
     assert [group.tolist() for group in groups] == [[0, 1, 6], [2], [3], [4], [5]]
 
 
-def _fitted_group(store, covariate: np.ndarray, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, budget: ComputeBudget | None = None, **arguments):
-    from sv_pgs.stage2_wiring import fit_models
-
-    work_dir.mkdir(parents=True, exist_ok=True)
-    covariates = np.column_stack([np.ones(store.n_samples), covariate])
-    return fit_models(
-        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariates,
-        covariate_columns=np.ones((training.shape[1], covariates.shape[1]), dtype=bool), targets=np.where(training, targets, 0.0), training=training,
-        trait_types=(TraitType.QUANTITATIVE,) * training.shape[1], log_variance_offset=None, budget=budget or cpu_budget(), work_dir=work_dir, seed=seed,
-        draw_count=16, **arguments,
-    )
-
-
 def _three_traits(root: Path):
-    """The synthetic store (``test_full_data_fit._store``), its covariate, and three traits on its genetic value each on
+    """``trait_store``, its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],
     training [n, 6], the two held-out masks), the models in trait-major order: (trait 0, rows 0), (trait 0, rows 1), ..."""
     store, covariate, targets, genetic = trait_store(root, 7)
@@ -396,8 +350,6 @@ def _founder_segments(root: Path):
     """600 samples' hard calls at 400 records: haplotypes copied from six founders in segments of 10 to 30 records, one
     allele in 20 flipped. With them two covariates and three traits on the genetic value of 40 records:
     (store, covariates, targets [n, 3])."""
-    from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VariantTable, write_dosage_store
-
     samples, variants, founders = 600, 400, 6
     generator = np.random.default_rng(4)
     frequency = generator.uniform(0.05, 0.5, size=variants)
@@ -438,9 +390,6 @@ def _founder_segments(root: Path):
 def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
     Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
-    from sv_pgs import scale_mixture_ep, stage2_wiring
-    from sv_pgs.compute_budget import detect_compute_budget
-
     plans = []
     engine_log = scale_mixture_ep.log
 
@@ -451,21 +400,19 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
             assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
 
     monkeypatch.setattr(scale_mixture_ep, "log", counted)
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    pin_route(monkeypatch, "samples")
     store, covariates, targets = _founder_segments(tmp_path / "store")
     training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
     budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
-    fitted = _fitted_group(store, covariates, targets, training, tmp_path / "work", 4, budget)
+    fitted = _fit(store, covariates, targets, training, tmp_path / "work", 4, budget=budget)
     assert plans and all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
 
 
 def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
     """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
-    from sv_pgs import stage2_wiring
-
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    pin_route(monkeypatch, "samples")
     store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
-    expected = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
+    expected = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
     stopped = tmp_path / "kept" / "model0" / "band"
     stopped.mkdir(parents=True)
     (stopped / "half.bin").write_bytes(b"half")
@@ -475,7 +422,7 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
 
     monkeypatch.setattr(os, "rmdir", busy)
     capsys.readouterr()
-    kept = _fitted_group(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
+    kept = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
     assert capsys.readouterr().err.count("could not remove") >= 3
     np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
@@ -494,16 +441,13 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     alone on the band route this store's model 4 ends uncertified (its coefficients correlate 0.33 with its sample-route
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
     the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
-    from sv_pgs import stage2_wiring
-
-    from sv_pgs import scale_mixture_ep
 
     store, covariate, model_targets, training, held_out = _three_traits(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", (lambda band, source, xp: (0.0, np.inf)) if route == "samples" else (lambda band, source, xp: (np.inf, 0.0)))
+    pin_route(monkeypatch, route)
     lines: list[str] = []
     engine_log = scale_mixture_ep.log
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (lines.append(message), engine_log(message))[1])
-    together = _fitted_group(store, covariate, model_targets, training, tmp_path / "together", 5)
+    together = _fit(store, covariate, model_targets, training, tmp_path / "together", 5)
     # An inner step from a certified state never stands outside every basin (``fit_hyperparameters``: it is refused
     # and shortened). On the Gram route a polish from a state of error 1.36 took 101 and then 217 units there and came
     # back to a certified state of error 15.1 five fixed points later.
@@ -518,9 +462,9 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
             assert not (np.isfinite(errors.get(model, np.inf)) and value == np.inf), line
         if kind != "joint trial" or line.endswith(": accepted"):
             errors[model] = value
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    pin_route(monkeypatch, "samples")
     for model in (1, 4):  # another trait on each training set
-        alone = _fitted_group(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
+        alone = _fit(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
@@ -538,10 +482,8 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     """A group whose band-route joint fit has no certified start is fitted model by model on the same Stage 0, and a
     model whose band-route fit alone has none either is fitted on the sample route; each one's refusals say why. A stub
     refuses the band route's starts: the joint ones, or every one."""
-    from sv_pgs import stage2_wiring
-
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
+    pin_route(monkeypatch, "gram")
     engine = stage2_wiring.fit_empirical_bayes
     calls: list[tuple[int, bool]] = []
 
@@ -572,7 +514,7 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
 
     monkeypatch.setattr(stage2_wiring, "GramBand", RecordedBand)
     # Two traits on the first training set: one group.
-    fitted = _fitted_group(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
+    fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     # The joint start, then each model's own; where that is refused too, the model's sample-route fit. (A model the gate
     # would quarantine is fitted on the sample route after these.)
     expected = [(2, True), (1, True), (1, True)] if refused == "joint" else [(2, True), (1, True), (1, False), (1, True), (1, False)]
@@ -593,10 +535,8 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
     fatal terms quarantining that model alone and its refusals saying why, and the group's other models keep their fits:
     the failure neither kills the group nor repeats on a restart. A stub has the gate quarantine every band-route fit and
     refuses the first sample-route refit's start."""
-    from sv_pgs import stage2_wiring
-
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
+    pin_route(monkeypatch, "gram")
     monkeypatch.setattr(stage2_wiring, "_quarantine_codes", lambda fit: ["outer_criterion_met"])
     engine = stage2_wiring.fit_empirical_bayes
     refits: list[int] = []
@@ -609,7 +549,7 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    fitted = _fitted_group(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
+    fitted = _fit(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
     assert refits == [1, 1]
     stands = [reason for reason in fitted.certificate.refusals if reason.startswith("model 0: ")]
     assert any("its sample-route refit had no certified start, so it stands" in reason for reason in stands)
@@ -621,12 +561,8 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
 def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sample_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A fit from the band route's state that ends with the outer criterion unmet, and the remaining gain unmeasured, is
     fitted again alone on the sample route from the prior, which the gate accepts, its refusals saying why."""
-    from sv_pgs import stage2_wiring
-    from sv_pgs.fit_model import certificate_parts
-    from sv_pgs.model_acceptance import acceptance
-
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
+    pin_route(monkeypatch, "gram")
     engine = stage2_wiring.fit_empirical_bayes
 
     alone: list[bool] = []
@@ -647,10 +583,10 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
         return dataclasses.replace(fit, certified=np.full_like(fit.certified, met), search=search)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", by_route)
-    fitted = _fitted_group(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "work", 5)
+    fitted = _fit(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "work", 5)
     (reason,) = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
     assert reason.startswith("model 0: the band route's fit would be quarantined (outer_criterion_met") and reason.endswith("fitted again alone on the sample route")
-    parts = certificate_parts(fitted.certificate, 1)
+    parts = fit_model.certificate_parts(fitted.certificate, 1)
     decision = acceptance(parts.terms, parts.refusals)
     assert decision["accepted"], decision["issues"]
 
@@ -661,11 +597,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
 ) -> None:
     """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
     other fold trained on, have other genotypes, outcomes and covariates."""
-    from sv_pgs import stage2_wiring
-    from sv_pgs.dosage_store import DosageStore
-    from tests.stores import write_store
-
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
+    pin_route(monkeypatch, route)
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
@@ -681,12 +613,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
     for name, source, people, outcomes in (
         ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 1.0 - targets, targets)),
     ):
-        (tmp_path / name).mkdir()
-        fits.append(stage2_wiring.fit_models(
-            store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
-            covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
-            trait_types=(trait_type,) * 2, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
-        ))
+        fits.append(_fit(source, people, np.column_stack([outcomes, outcomes]), training, tmp_path / name, 5, trait_types=(trait_type,) * 2))
     (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
     assert not np.array_equal(other.coefficients, other_changed.coefficients)
     for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
@@ -695,17 +622,12 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
 
 
 def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sv_pgs import stage2_wiring
-
     generator = np.random.default_rng(9)
     samples, records = 40, 12
     milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
-    from sv_pgs.dosage_store import DosageStore
-    from tests.stores import write_store
 
     write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
-    from sv_pgs.units import discard
 
     fitted_groups: list[list[int]] = []
 
@@ -723,11 +645,7 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     targets = generator.normal(size=(samples, 3))
 
     def fit():
-        return stage2_wiring.fit_models(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.ones((samples, 1)),
-            covariate_columns=np.ones((3, 1), dtype=bool), targets=targets, training=training, trait_types=(TraitType.QUANTITATIVE,) * 3,
-            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / "work", seed=4, draw_count=4, identity={"store": "store"},
-        )
+        return _fit(store, None, targets, training, tmp_path / "work", 4, draw_count=4, identity={"store": "store"})
 
     first = fit()
     assert fitted_groups == [[0, 1], [2]]
@@ -749,11 +667,8 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
     A failed quadratic does the same; certified refits still advance until their lattice check passes. The modes are
     searched once, at the fit that is kept."""
-    from sv_pgs import scale_mixture_ep, stage2_wiring
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    pin_route(monkeypatch, "samples")
 
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
@@ -781,7 +696,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
-    fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert len(nodes) == (3 if refit == "certified" else 2)
     # Refinement bisects midpoint cells without shrinking their integration interval.
     assert nodes[1] == 2 * nodes[0]
@@ -808,10 +723,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
 def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
     ones certify, none is run again and the model is converged; its certificate counts the stage and its reasons name it."""
-    from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
 
@@ -829,10 +741,10 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
             for model, fit in enumerate(full_data_fit._ended_fits(oracle, tolerance))
         ]
 
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
-    fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
     assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
@@ -848,11 +760,8 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
 def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A seeded fit whose quadratic fails keeps the seed's reason and fits from the prior on the same lattice."""
-    from sv_pgs import scale_mixture_ep, stage2_wiring
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    store, covariate, targets, training = _one_trait(tmp_path / "store")
+    pin_route(monkeypatch, "samples")
     monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)
     monkeypatch.setattr(stage2_wiring.warm_seeds, "warm_start", lambda seed, prior, *arguments: SimpleNamespace(
         hyperparameters=scale_mixture_ep.initial_hyperparameters(prior), noise=1.0, mean=np.zeros(prior.variant_count),
@@ -873,7 +782,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.0, 0.5))
-    fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5, seeds=[object()])
+    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, seeds=[object()])
     assert len(calls) == 2
     assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
     assert any("fitted from the prior: the seeded quadratic failed" in reason for reason in fitted.certificate.refusals)
