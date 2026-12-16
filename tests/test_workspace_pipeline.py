@@ -82,8 +82,6 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.gatksv_store_rows import gatksv_block_rows
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from tests.oracles import fit_at_exponent, normal_law
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 from sv_pgs.output_tables import check_exportable
