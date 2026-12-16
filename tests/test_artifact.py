@@ -30,13 +30,12 @@ from sv_pgs.artifact import (
     store_digest,
     write_predictions,
 )
-from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import main
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
-from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.fast_scoring import ScoringModel, posterior_predictive_probability
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
@@ -162,6 +161,48 @@ def test_a_product_mixture_law_is_saved_as_its_parameters_and_draws_the_same_num
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
     assert isinstance(loaded, ProductMixtureDraws)
     np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
+
+
+def test_a_model_saved_with_its_first_mode_s_noise_is_loaded_at_its_mixture_s(
+    tmp_path: Path, store_root: Path, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Two modes of noise 0.50 and 0.54 at weights 0.6 and 0.4: the mixture's is 0.516, where the first mode's was saved."""
+    from sv_pgs.draw_laws import ProductMixtureDraws
+    from sv_pgs.warm_seeds import seeds_from_model
+
+    generator = np.random.default_rng(13)
+    model = _model(generator, store_root)
+    first = model.scoring[0]
+    rows, noises = first.store_rows.shape[0], np.array([0.50, 0.54])
+    law = ProductMixtureDraws(
+        class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, rows) / noises[:, None],
+        log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
+        shift=generator.normal(size=(2, rows)), weights=np.array([0.6, 0.4]), key=(11, 12), draw_count=first.draw_count,
+    )
+    for name, noise in (("right", 0.516), ("old", 0.50)):
+        scoring = replace(first, posterior_draws=law, covariate_covariance=noise * np.diag([0.3, 0.2, 0.1]))
+        save_model(tmp_path / name, replace(model, noise_variance=np.array([noise, 1.0]), scoring=(scoring, model.scoring[1])))
+    metadata = json.loads((tmp_path / "old/model.json").read_text())
+    del metadata["noise_variance_of"]
+    (tmp_path / "old/model.json").write_text(json.dumps(metadata))
+    caplog.set_level("INFO", logger="sv_pgs.artifact")
+    right = load_model(tmp_path / "right")
+    assert not caplog.text
+    old = load_model(tmp_path / "old")
+    (said,) = caplog.messages
+    assert said == "ldl/fold0 was saved with its first mode's noise variance; loaded with its mixture's, 1.032 times that"
+    np.testing.assert_allclose(old.noise_variance, [0.516, 1.0], rtol=1e-14)
+    np.testing.assert_array_equal(right.noise_variance, [0.516, 1.0])
+    np.testing.assert_allclose(old.scoring[0].covariate_covariance, right.scoring[0].covariate_covariance, rtol=1e-14)
+    people, covariates = np.arange(_SAMPLES), generator.normal(size=(_SAMPLES, _COVARIATES))
+    expected, found = (predict(each, DosageStore.open(store_root), people, covariates, _budget()) for each in (right, old))
+    np.testing.assert_allclose(found.predictive_variance, expected.predictive_variance, rtol=1e-13)
+    np.testing.assert_array_equal(found.predictive_mean, expected.predictive_mean)
+    # As the start of a fit it gives its first mode that mode's own noise, the number in the file.
+    assert seeds_from_model(old, "old", 1 << 26)["ldl/fold0"].noise == pytest.approx(0.50, rel=1e-14)
+    # Saved again, it holds the mixture's and is not corrected twice.
+    save_model(tmp_path / "again", old)
+    np.testing.assert_array_equal(load_model(tmp_path / "again").noise_variance, old.noise_variance)
 
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
