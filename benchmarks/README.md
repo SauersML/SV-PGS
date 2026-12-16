@@ -16,6 +16,20 @@ docstring says what it measures, which arguments it takes and which packages it 
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
+## Results
+
+Each finished experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it
+again. `results/README.md` explains the files.
+
+<!-- results: made by benchmarks/summarize.py -->
+| Question | Answer | Folder |
+|---|---|---|
+| How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
+| Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+<!-- end of results -->
+
+## Where things are
+
 **In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
 against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
 and says where the plan can be read and which two hashes cannot be checked here.
