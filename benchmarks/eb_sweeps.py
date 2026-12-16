@@ -161,13 +161,13 @@ class _Ledger:
         patch(_FullDataMeanField, "__call__", call_of)
 
         def eb_of(original):
-            def fit_hyperparameters(prior, starts, oracle, working_bytes, tolerance):
+            def fit_hyperparameters(prior, starts, oracle, working_bytes, tolerance, courses):
                 stage = len(ledger.runs) + 1
                 outer, ledger.run = ledger.run, {"stage": stage, "oracle": id(getattr(oracle, "_oracle", oracle)), "models": len(starts), "calls": 0, "sweeps": 0}
                 ledger.phase.append(f"eb:{stage}")
                 started = time.perf_counter()
                 try:
-                    fits = original(prior, starts, oracle, working_bytes, tolerance)
+                    fits = original(prior, starts, oracle, working_bytes, tolerance, courses)
                     ledger.run.update(iterations=[int(fit.iterations) for fit in fits], halvings=[int(fit.halvings) for fit in fits],
                                       certified=[bool(fit.certified) for fit in fits])
                     return fits
