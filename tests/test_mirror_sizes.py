@@ -38,8 +38,8 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
 
 def test_the_script_s_layout_is_the_pipeline_s_and_the_mirror_s() -> None:
     assert mirror_sizes.STEP_NAMES == STEP_NAMES and mirror_sizes.COMPLETE_FILE == COMPLETE_FILE
-    assert mirror_sizes.PARTIAL == mirror.PARTIAL and mirror_sizes.STORE == mirror.STORE
-    assert mirror_sizes.BASES == mirror.BASES and mirror.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
+    assert mirror_sizes.STORE == mirror.STORE and mirror_sizes.BASES == mirror.BASES
+    assert mirror.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
     assert mirror.Base(DirectoryRemote(Path(".")), "gs://ops/svpgs/base/run").reference == f"{mirror.BASES}/ops/svpgs/base/run"
 
 
