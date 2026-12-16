@@ -1,35 +1,12 @@
-"""GATK-SV call sets as a genotype source for the dosage store.
+"""A GATK-SV VCF as a genotype source for the dosage store: per kept record one small integer per sample and a no-call mask.
 
-Reads a GATK-SV VCF (the AoU srWGS SV release, the public 1kGP freeze) record
-by record and returns, per kept record, one small-integer value per sample
-plus a no-call mask:
+- A **copy-number record** (SVTYPE CNV or FILTER MULTIALLELIC) carries the copy number from FORMAT/CN, else RD_CN, with that
+  field's phred quality (CNQ, RD_GQ). Its GT is a placeholder.
+- **Every other record** carries its ALT allele count from GT. A call with any missing allele is a no-call.
 
-- **Copy-number records** (``SVTYPE=CNV`` or FILTER ``MULTIALLELIC``) carry the
-  integer copy number from FORMAT/CN, falling back per sample to FORMAT/RD_CN.
-  Their GT is not a genotype: AoU writes ``.``, the 1kGP freeze a placeholder
-  ``0/1``. They get class ``COPY_NUMBER``. Each sample's copy number keeps the
-  phred quality of the field it came from, CNQ for CN and RD_GQ for RD_CN, for
-  the row's reported r^2 (``gatksv_store_rows``).
-- **Every other record** carries its ALT allele count 0/1/2 from GT. A call with
-  any missing allele (``./.``, ``./1``) is a no-call.
-
-FILTER policy: a record is kept only when all its FILTER values are PASS (or the
-field is ``.``), with ``MULTIALLELIC`` also allowed on copy-number records.
-Every UNRESOLVED breakend, HIGH_NCR, LIKELY_REFERENCE_ARTIFACT or
-VARIABLE_ACROSS_BATCHES record is dropped. Breakends are dropped even when they
-pass, and so are any other multi-ALT record and a symbolic one with neither SVLEN
-nor END, whose extent nothing states; an insertion needs none and stays, its
-length unknown (NaN). So is a copy-number record with a
-copy number past the store's uint8 range: a satellite-scale array such as the
-1kGP chr16 pericentromeric HGSV_208635, whose median copy number is 241 and
-whose maximum is 652. Every drop is counted by reason.
-
-No-calls are kept as a mask, never filled here. AoU's genotype filter turns
-uncertain carriers into no-calls, so missingness depends on the genotype; the
-store rows fill them inside the measurement model, from the imputed DS where
-it has the same SV (``gatksv_store_rows``).
-Samples keep this call set's own IDs (research IDs in AoU); joining them to
-the store's samples is the crosswalk's job, never a join by name.
+No-calls stay a mask, which the store rows fill (``gatksv_store_rows``): the All of Us release turns uncertain carriers into
+no-calls, so missingness depends on the genotype. Samples keep the call set's own IDs. The crosswalk joins them to the
+store's samples, never a match of names.
 """
 
 from __future__ import annotations
@@ -59,15 +36,9 @@ MISSING_QUALITY = int(np.iinfo(np.uint16).max)
 class GatksvBlock:
     """Kept records of one read, columnar, in file order.
 
-    ``refs`` and ``alts`` are each record's REF and its ALT alleles joined by
-    commas, as the file writes them. ``values[r, i]`` is the ALT allele count (0..2) or, where
-    ``is_copy_number[r]``, the integer copy number (0..254) of sample ``i``;
-    it is 0 wherever ``no_call[r, i]``. ``quality[r, i]`` is the phred quality
-    of a copy number (CNQ, or RD_GQ where RD_CN gave it), MISSING_QUALITY where
-    the field holds none and on every ALT-count record. ``svtypes`` is the
-    token each record was typed with: its SVTYPE, ``CNV`` for every
-    copy-number record.
-    """
+    ``values`` [records, samples] are ALT allele counts (0..2), or copy numbers (0..254) where ``is_copy_number``, and 0 at a
+    ``no_call``; ``quality`` is a copy number's phred quality or MISSING_QUALITY. ``alts`` joins a record's ALT alleles by
+    commas. ``svtypes`` is the token a record was typed with, CNV for every copy-number record."""
 
     chromosomes: tuple[str, ...]
     positions: I64Array
@@ -88,11 +59,8 @@ class GatksvBlock:
         return int(self.positions.shape[0])
 
     def aligned_to_store_samples(self, source_columns: I64Array) -> GatksvBlock:
-        """This block with one column per store sample, in store order.
-
-        ``source_columns`` comes from ``sample_crosswalk.source_columns_for_store_samples``;
-        a store sample the call set does not carry (column -1) is a no-call.
-        """
+        """This block with one column per store sample, in store order. A sample the call set does not carry is a no-call:
+        column -1 of ``sample_crosswalk.source_columns_for_store_samples``."""
         present = source_columns >= 0
 
         def aligned(values: Any, absent: int) -> Any:
@@ -151,12 +119,8 @@ def _format_integers(record: Any, field: str) -> tuple[I64Array, BoolArray] | No
 
 
 class GatksvSource:
-    """One GATK-SV VCF read as store records.
-
-    ``skipped_records`` counts every dropped record by reason and
-    ``kept_record_count`` the kept ones; both are complete once ``blocks()``
-    is exhausted.
-    """
+    """One GATK-SV VCF read as store records. ``skipped_records`` counts every dropped record by reason and
+    ``kept_record_count`` the kept ones; both are complete once ``blocks()`` is exhausted."""
 
     def __init__(self, vcf_path: str | Path) -> None:
         self.vcf_path = Path(vcf_path)
@@ -171,6 +135,8 @@ class GatksvSource:
 
     @staticmethod
     def _skip_reason(record: Any, svtype: str | None, filter_values: tuple[str, ...], copy_number: bool) -> str | None:
+        """Why the record is dropped, or None. A symbolic record that states neither SVLEN nor END has no known extent; an
+        insertion needs none and stays, its length NaN."""
         allowed = {PASSING_FILTER, COPY_NUMBER_FILTER} if copy_number else {PASSING_FILTER}
         if not set(filter_values) <= allowed:
             return "FILTER " + ";".join(filter_values)
@@ -231,8 +197,7 @@ class GatksvSource:
                 position = int(record.POS)
                 svlen = _info_integer(record, "SVLEN")
                 end = _info_integer(record, "END")
-                # A copy-number record is typed as a CNV whatever its SVTYPE, so it
-                # lands in COPY_NUMBER with the usual |SVLEN| / END length.
+                # A copy-number record is typed as a CNV whatever its SVTYPE.
                 typed_svtype = "CNV" if copy_number else svtype
                 variant_class, length = variant_class_and_length(
                     pos=position,
@@ -244,6 +209,7 @@ class GatksvSource:
                 )
                 if copy_number:
                     copy_numbers, no_call, quality = self._copy_numbers(record)
+                    # A satellite array can have hundreds of copies, more than a code holds.
                     if int(copy_numbers.max(initial=0)) > MAXIMUM_CODE:
                         self.skipped_records[f"copy number above {MAXIMUM_CODE}"] += 1
                         continue

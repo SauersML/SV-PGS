@@ -1,62 +1,12 @@
 """The rows a GATK-SV call set adds to the dosage store next to the imputed source.
 
-Per chromosome, from the kept GATK-SV records aligned to the store's samples
-(``GatksvBlock.aligned_to_store_samples``) and the imputed source's SV records
-with their store codes:
+Every record that some store sample is called at becomes a row of its own; the others are listed and dropped. Its no-calls
+are filled with what is best predicted from the person's ancestry group and, where an imputed record may be the same SV
+(``pairing_evidence``), from that record's DS (``_filled_row``). The two records stay columns of their own. No phenotype is
+used.
 
-1. Every GATK-SV record that some store sample is called at becomes a row of its
-   own. A record no store sample has a call for carries nothing and is dropped
-   (listed).
-2. Candidate pairs with the imputed records come from ``sv_fusion.candidate_pairs``
-   on the records' SVTYPEs, so only bi-allelic DEL, DUP, INS and CPX records pair;
-   a copy-number record never does. A pair's evidence is the Fisher z of the
-   correlation of the imputed DS with the call over the called samples, given
-   their ancestry groups. Pairs with z >= ``sv_fusion.MINIMUM_PAIRING_Z`` are
-   resolved one to one in order of decreasing z (``one_to_one``); the two stay
-   columns of their own.
-3. Each no-call is filled with E[B | what is known of the person], the best linear prediction of the call from their
-   ancestry group and, where the record has a candidate imputed record that varies with it, that record's DS (the
-   candidate with the largest Fisher z): m_g + s (DS - a_g), with m_g and a_g the means of the call and the DS over
-   the group's called samples and s the pooled within-group slope. A call set may cover a small part of the store, so
-   the fills are most of a row. Filled with the whole store's mean instead, a record whose frequency differs between
-   groups tells its called people from the others within each group: the column then measures call-set membership.
-4. Each row's reported r^2, the measurement model's no-truth reliability for a direct call: the squared correlation
-   within groups of the row D with the genotype G. Two kinds of error lower it.
-   - A call's own: 0 for a hard-call ALT count, the call set's own claim of exactness, and e_i = 10^(-Q_i / 10) for a
-     copy number of phred quality Q_i (CNQ, or RD_GQ where RD_CN gave it), a miscall moving it by about one copy.
-     GATK-SV calls a copy number from the read depth at fixed cutoffs, whatever its frequency, so the error does not
-     depend on G: it is part of Var(D) and not of Cov(D, G).
-   - A fill's: a fill is a conditional mean, so its error is part of Var(G) and not of D. Its variance is that of the
-     calls about their group's prediction less the mean e_i. The calls' variance is
-     s^2 + t^2 / (t^2 + V_g) (u_g - s^2): the variance u_g of the group's n_g called samples counts beside the one pooled
-     over the groups, s^2, by how well it is known, with V_g = (m_4 - s^4) / n_g its sampling variance (m_4 the pooled
-     fourth moment of the departures) and t^2 the variance between the groups' true ones, the u_g's less the mean V_g.
-     So a few called people who agree do not make the others of their group known. The error of m_g itself moves all of
-     a group's fills alike, so it is no part of the variance within the group.
-   With S the row's sum of squares about its group means, E the sum of the calls' e_i and F that of the fills' error
-   variances, n Cov(D, G) = S - E and n Var(G) = S - E + F, so r^2 = (S - E)^2 / (S (S - E + F)): S / (S + F) for hard
-   calls, and 1 - E / S for a copy number without a no-call. That is too low where the depth is noisy, as e_i, the tail
-   of the next state against the called one's, exceeds the chance of a miscall.
-   A row takes 0, which the model turns into a -inf offset, where each group's called samples share one value, where
-   copy numbers vary by no more than their errors, or where a called copy number has no quality.
-   ``reliability_sources`` names the rule (RELIABILITY_SOURCES).
-5. The check on item 4, for a row with a paired imputed record. The called samples show that record's squared
-   correlation b with the call, which item 4 takes as the genotype. A filled row of r^2 a then correlates with it within
-   sqrt(a b) +- sqrt((1 - a)(1 - b)): the three correlations of the row, the record and the genotype must form a
-   correlation matrix. A row that reports more than its fills leave it lies outside (``conflict_z``). A row without a
-   no-call is its own calls and cannot, so an r^2 that overstates the calls themselves passes unseen.
-
-Fill statistics run over every store sample. They use genotypes and ancestry only, never a phenotype.
-Codes follow the store encoding: an ALT count x is round(127 x), and a copy-number row's copy
-number c is round(c k) with k = floor(254 / its maximum called copy number), its
-value c - its modal called copy number (``copy_number``); each row carries its
-``codes_per_unit`` and ``value_origin``. A predicted call outside the stored range
-is clipped to it, and every entry whose code the clip changed is counted.
-
-A chromosome's records can be read in blocks (``gatksv_block_rows``): each block's
-rows and its candidate pairs' evidence need only the imputed records it pairs
-with, and the pairs of every block are resolved one to one together
-(``one_to_one``), so no imputed record pairs twice across blocks.
+Codes follow the store encoding: an ALT count x is round(127 x), and a copy number c is round(c k) with
+k = floor(254 / the row's largest called copy number), its value c less the modal called copy number (``copy_number``).
 """
 
 from __future__ import annotations
@@ -74,7 +24,8 @@ MAXIMUM_ALLELE_COUNT = 2
 PHRED_SCALE = 10.0
 """A phred quality is Q = -10 log10 P(miscall)."""
 RELIABILITY_SOURCES = ("hard_call", "copy_number_quality", "no_called_variation", "errors_exceed_variation", "no_quality")
-"""Which rule gave a row's reported r^2 (``GatksvRows.reliability_sources`` indexes it; module docstring, item 4)."""
+"""Which rule gave a row's reported r^2 (``GatksvRows.reliability_sources`` indexes it). The last three give 0, which the
+model turns into a -inf offset."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -94,10 +45,9 @@ class ImputedSvRecords:
 
 @dataclass(frozen=True, slots=True)
 class PairEvidence:
-    """Every candidate pair of an imputed record and a GATK-SV record (an index into its block), with the Fisher z of
-    the within-group correlation of the imputed DS with the call over the record's called samples (0 where undefined),
-    the within-group least-squares slope of the call on the DS there (NaN where undefined), and the ``conflict_z`` of the
-    filled row's reported r^2 (0 where the pair has no slope)."""
+    """Every candidate pair of an imputed record and a GATK-SV record (an index into its block). Over the called samples and
+    within ancestry groups: the Fisher z of the DS's correlation with the call (0 where undefined) and the call's
+    least-squares slope on the DS (NaN where undefined). ``conflicts`` is each pair's ``conflict_z``, 0 without a slope."""
 
     imputed_records: I64Array
     gatksv_records: I64Array
@@ -108,17 +58,11 @@ class PairEvidence:
 
 @dataclass(frozen=True, slots=True)
 class GatksvRows:
-    """The GATK-SV records that stay rows of their own, every no-call filled.
+    """The rows, every no-call filled; a row's value is ``codes / codes_per_unit + value_origin``.
 
-    ``filled_from_imputed[r]`` says the no-calls of row ``r`` were predicted
-    from a paired imputed DS. ``lengths`` are the records' SV lengths (|SVLEN|
-    or END span, NaN where unknown), which a symbolic record's REF/ALT do not carry, for the
-    store's length annotation. A row's value is ``codes / codes_per_unit +
-    value_origin``. ``reported_reliability`` is each row's no-truth r^2 and
-    ``reliability_sources`` the rule that gave it (RELIABILITY_SOURCES).
-    ``unobserved_records`` are the block records no store sample has a call
-    for, dropped.
-    """
+    ``lengths`` are the SV lengths (|SVLEN| or END span, NaN where unknown), ``filled_from_imputed`` says which rows' fills used
+    a paired imputed DS, ``clipped_counts`` how many entries' codes the stored range changed, and ``unobserved_records`` which
+    of the block's records no store sample has a call for."""
 
     gatksv_records: I64Array
     lengths: F64Array
@@ -133,12 +77,8 @@ class GatksvRows:
 
 
 def gatksv_sites(block: GatksvBlock) -> SvSites:
-    """The block's records on ``sv_fusion``'s coordinates.
-
-    VCF POS is the padding base before a symbolic SV, so the first affected
-    base is POS + 1; END is the last affected base, so the exclusive end is
-    END + 1. An insertion is the point after its anchor.
-    """
+    """The block's records on ``sv_fusion``'s coordinates. VCF POS is the base before a symbolic SV and END its last affected
+    base, so the first affected base is POS + 1 and the exclusive end END + 1. An insertion is the point after its anchor."""
     kinds = np.asarray(block.svtypes)
     starts = block.positions + 1
     ends = np.where(kinds == "INS", starts + 1, np.maximum(block.ends + 1, starts + 1))
@@ -189,9 +129,12 @@ def _within_groups(dosage: F64Array, values: F64Array, groups: I64Array, group_c
 
 
 def conflict_z(filled: float, called: float, reliability: float, called_count: int) -> float:
-    """How far a paired record's correlation with the ``filled`` row lies outside what the row's reported r^2 allows,
-    given its correlation with the calls (module docstring, item 5), in standard errors: at most 1 / sqrt(n) for a
-    correlation over n samples."""
+    """How far a paired record's correlation with the ``filled`` row lies outside what the row's reported r^2 allows, in units
+    of 1 / sqrt(``called_count``), the most its standard error can be.
+
+    With b the record's correlation with the calls, taken as the genotype, and a the row's r^2, the three correlations form a
+    correlation matrix only where the filled one is within sqrt((1 - a)(1 - b^2)) of b sqrt(a). A row without a no-call is
+    its own calls, so an r^2 that overstates the calls themselves passes unseen."""
     centre, spread = called * np.sqrt(reliability), np.sqrt((1.0 - reliability) * max(1.0 - called * called, 0.0))
     return float(max(abs(filled - centre) - spread, 0.0) * np.sqrt(called_count))
 
@@ -224,10 +167,28 @@ def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_grou
 def _filled_row(
     calls: F64Array, called: BoolArray, errors: F64Array, groups: I64Array, group_count: int, codes: U8Array | None, slope: float
 ) -> tuple[F64Array, float]:
-    """One record's values with every no-call filled, and the row's r^2 (module docstring, items 3 and 4).
+    """One record's values with every no-call filled, and the row's reported r^2.
 
-    ``errors`` are the called samples' miscall variances, and ``codes`` and ``slope`` the paired imputed record's
-    codes with the slope of the call on them, or None."""
+    **The fill** is the best linear prediction of the call, m_g + slope (DS - a_g), with m_g and a_g the means of the call and
+    of the paired imputed record's DS (``codes``, or None) over the called samples of the person's ancestry group g. Fills can
+    be most of a row. With the whole store's mean instead, a record whose frequency differs between groups would tell the
+    called people from the others within each group.
+
+    **r^2** is the squared correlation of the row D with the genotype G within groups. A call's own error, of variance e_i
+    (``errors``), is part of Var(D) and not of Cov(D, G). A fill is a conditional mean, so its error is part of Var(G) and not
+    of D. With S the row's sum of squares about its group means, E the sum of the e_i and F that of the fills' error
+    variances, n Cov(D, G) = S - E and n Var(G) = S - E + F:
+
+        r^2 = (S - E)^2 / (S (S - E + F)), and 0 where S <= E.
+
+    For a copy number that is too low where the depth is noisy: e_i, the next state's tail against the called one's, exceeds
+    the chance of a miscall.
+
+    A fill's error variance is that of the calls about their group's prediction less the mean e_i. The calls' is
+    s^2 + t^2 / (t^2 + V_g) (u_g - s^2): the variance u_g of the group's n_g called samples counts beside the pooled one s^2
+    by how well it is known, V_g = (m_4 - s^4) / n_g being its sampling variance (m_4 the departures' pooled fourth moment)
+    and t^2 the variance between the groups' true ones. So a few called people who agree do not make the rest of their group
+    known. The error of m_g moves a group's fills alike and is no part of the variance within it."""
     called_groups = groups[called]
     counts = np.bincount(called_groups, minlength=group_count)
     prediction = _group_means(calls[called], called_groups, group_count)[groups]
@@ -255,12 +216,10 @@ def _filled_row(
 
 
 def gatksv_block_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_groups: I64Array) -> tuple[GatksvRows, PairEvidence]:
-    """Every called record of one block of GATK-SV records as a row, each no-call filled, and every candidate pair's
-    evidence, unresolved (``one_to_one`` resolves a chromosome's pairs together).
+    """The rows of one block of records, aligned to the store's samples, and every candidate pair's evidence.
 
-    ``gatksv`` holds the block's records aligned to the store's samples, ``imputed`` the imputed SV records of
-    the same chromosome it may pair with, and ``sample_groups`` each store sample's ancestry group.
-    """
+    ``imputed`` holds the imputed SV records of the chromosome that the block may pair with, and ``sample_groups`` each store
+    sample's ancestry group. ``one_to_one`` resolves the pairs of all blocks together, so no imputed record pairs twice."""
     sample_count = gatksv.values.shape[1]
     group_count = int(sample_groups.max(initial=0)) + 1
     evidence = pairing_evidence(gatksv, imputed, sample_groups)
@@ -286,6 +245,8 @@ def gatksv_block_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_gro
         calls = gatksv.values[record].astype(np.float64)
         copy_number = bool(gatksv.is_copy_number[record])
         quality = gatksv.quality[record, called]
+        # A miscall moves a copy number by about one copy. GATK-SV calls it from the depth at fixed cutoffs, whatever its
+        # frequency, so the error does not depend on G. An ALT count is taken as exact, which is the call set's own claim.
         errors = np.power(PHRED_SCALE, -quality.astype(np.float64) / PHRED_SCALE) if copy_number else np.zeros(quality.shape[0])
         pair = strongest_pair.get(record)
         values, reliability[row] = _filled_row(
