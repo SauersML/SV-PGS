@@ -1028,3 +1028,61 @@ def test_a_single_models_complement_is_the_per_column_one() -> None:
         np.testing.assert_allclose(models.complement(values, single), complement @ values, rtol=0.0, atol=1e-10)
         np.testing.assert_allclose(models.sample_to_design(values, single), root[:, None] * (complement @ values), rtol=0.0, atol=1e-10)
         np.testing.assert_allclose(models.complement(values, mixed)[:, 0], (complement @ values)[:, 0], rtol=0.0, atol=1e-10)
+
+
+def test_a_block_within_its_tolerance_is_never_refused_and_a_wrong_one_is(monkeypatch) -> None:
+    """The EP certificate's probes accuse a good block at up to their level; the exact trace then decides. With the dense
+    posterior's variances no probe seed refuses the fixed point, though some accuse a block; with one block's information
+    half too large every seed refuses it."""
+    from types import SimpleNamespace
+
+    from sv_pgs import full_data_fit
+    from sv_pgs.marginal_variances import BlockGrams
+    from sv_pgs.tie_members import TieGroups
+
+    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(51)
+    model, variant_count = 0, genotypes.shape[1]
+    posterior_precision, _mean, _alpha, _rss, design = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, model)
+    gram = noise[model] * design.T @ design
+    blocks = tuple(np.arange(start, stop) for start, stop in bounds)
+    grams = BlockGrams(
+        blocks=blocks, within=tuple(gram[np.ix_(block, block)] for block in blocks),
+        next_cross=tuple(gram[np.ix_(block, following)] for block, following in zip(blocks, blocks[1:])), scale=1.0 / noise[model],
+    )
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=training, targets=response, offsets=offsets, covariates=covariates, grams=grams, probe_count=7, seed=3,
+    )
+    gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, 0.1), probe_residual_ratio=np.sqrt(EPS))
+    accused = []
+    certify = full_data_fit.block_information_certificate
+
+    def counted(*arguments):
+        certificate = certify(*arguments)
+        accused.append(int(np.count_nonzero(certificate.violated)))
+        return certificate
+
+    zeros = np.zeros(variant_count)
+    monkeypatch.setattr(full_data_fit, "block_information_certificate", counted)
+    monkeypatch.setattr(full_data_fit, "tilted_moments", lambda *_: SimpleNamespace(mean=zeros, variance=np.ones(variant_count)))
+    monkeypatch.setattr(full_data_fit, "tilted_cumulants", lambda *_: (zeros, zeros))
+    monkeypatch.setattr(full_data_fit, "cavity_tolerance", lambda *_: np.full(len(blocks), 0.01))
+    oracle = object.__new__(full_data_fit._FullDataFixedPoints)
+    vars(oracle).update(
+        gaussian=gaussian, prior=None, working_bytes=0, ties=TieGroups(np.arange(variant_count), np.ones(variant_count), variant_count), site_precision=precision,
+        member_blocks=blocks, draw_count=2, effective=np.ones(MODEL_COUNT), noise=noise, undecided_blocks=0,
+    )
+    exact = np.diag(np.linalg.inv(posterior_precision)).copy()
+    for seed in range(40):
+        oracle.generator = np.random.default_rng(seed)
+        oracle._information(model, exact, exact, grams, None, None)
+    assert sum(accused) > 0
+
+    wrong = exact.copy()
+    bulk = np.setdiff1d(blocks[2], gaussian.bulk_solves[model].resolved)
+    wrong[bulk] -= 0.5 * (1.0 / precision[bulk, model] - exact[bulk])
+    error = oracle._information_error(model, wrong, list(blocks), 1e-10)
+    np.testing.assert_allclose(error, np.where(np.arange(len(blocks)) == 2, 1.0 / 1.5 - 1.0, 0.0), atol=1e-6)
+    for seed in range(10):
+        oracle.generator = np.random.default_rng(seed)
+        with pytest.raises(full_data_fit.NoFixedPoint, match="fail the cavity information certificate in 1 of"):
+            oracle._information(model, wrong, wrong, grams, None, None)
