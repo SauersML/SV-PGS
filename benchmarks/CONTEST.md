@@ -17,7 +17,7 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `elastic` | LDAK's elastic net | individuals, hard calls |
 | `lasso` | bigstatsr's penalized regression | individuals |
 | `ridge` | GBLUP | individuals |
-| `sbayesrc` | SBayesRC with annotations | summary statistics |
+| `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics |
 | `ldpred2` | LDpred2-auto | summary statistics |
 | `prscs` | PRS-CS-auto | summary statistics |

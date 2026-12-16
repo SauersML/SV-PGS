@@ -9,7 +9,7 @@ held-out people. The methods run as their authors run them:
 - ``ldpred2``: LDpred2-auto of bigsnpr with its tutorial's settings: 3 cM windows, 30 chains, the chain filter, on the
   records with a minor allele frequency of 1% or more.
 - ``sbayesrc``: SBayesRC of its own R package at its defaults with the same annotations SV-PGS reads, on the same records
-  as LDpred2, with 4 cM blocks.
+  as LDpred2, with 4 cM blocks. ``sbayesrc_plain`` is the same without annotations.
 - ``lasso``: bigstatsr's penalized regression on the individuals (linear or logistic), on every record.
 - ``ridge``: GBLUP with its heritability by restricted maximum likelihood, on every record.
 
@@ -39,7 +39,7 @@ from benchmarks.simulate import SIZES, simulate
 WINDOW_CM = 3.0  # LDpred2's tutorial
 BLOCK_CM = 4.0  # SBayesRC's default blocks
 MINOR_ALLELE_FLOOR = 0.01
-METHODS = ("svpgs", "ldpred2", "sbayesrc", "lasso", "ridge")
+METHODS = ("svpgs", "ldpred2", "sbayesrc", "sbayesrc_plain", "lasso", "ridge")
 CHUNK = 4096
 CHROMOSOME_SPACING_CM = 1e4  # keeps every window inside its chromosome
 SCRIPT = pathlib.Path(__file__).with_name("methods.R")
@@ -132,7 +132,7 @@ def ldpred2(codes, centimorgans: np.ndarray, covariates: np.ndarray, outcome: np
         return means, np.fromfile(folder / "beta.bin", dtype="<f8")
 
 
-def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
+def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int, annotated: bool = True) -> tuple[np.ndarray, np.ndarray]:
     """The mean dosages and SBayesRC's effects of records in genetic order, from the files its package reads."""
     count, centimorgans, marginal = records["centimorgans"].size, records["centimorgans"], Marginal(codes, covariates, outcome)
     blocks = genetic_blocks(records)
@@ -158,10 +158,11 @@ def sbayesrc(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outc
                         info.write(f"{chromosome}\t{names[row]}\t{centimorgans[row]:.6f}\t{records['position'][row]}\tA\tC\t{means[row] / 2:.8f}\t{outcome.size}\n")
                         gwas.write(f"{names[row]}\tA\tC\t{means[row] / 2:.8f}\t{effect:.10g}\t{error:.10g}\tNA\t{outcome.size}\n")
                 index.write(f"{block + 1}\t{chromosome}\t{rows[0]}\t{names[rows[0]]}\t{rows[-1]}\t{names[rows[-1]]}\t{rows.size}\n")
-        annotations = annotation_table(records)
-        with open(folder / "annotations.txt", "w") as handle:
-            handle.write("\t".join(["SNP", "Intercept", *annotations]) + "\n")
-            handle.writelines(f"{name}\t1\t" + "\t".join(f"{value:.6g}" for value in values) + "\n" for name, values in zip(names, np.column_stack(list(annotations.values()))))
+        if annotated:
+            annotations = annotation_table(records)
+            with open(folder / "annotations.txt", "w") as handle:
+                handle.write("\t".join(["SNP", "Intercept", *annotations]) + "\n")
+                handle.writelines(f"{name}\t1\t" + "\t".join(f"{value:.6g}" for value in values) + "\n" for name, values in zip(names, np.column_stack(list(annotations.values()))))
         run_r("sbayesrc", folder, 1, cores)
         return means, np.fromfile(folder / "beta.bin", dtype="<f8")
 
@@ -225,7 +226,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
     rows = np.arange(codes.shape[0])
-    outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR), **rivals()}
+    outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR), **rivals()}
     outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR)
     if method in outside:
         fit, floor = outside[method]

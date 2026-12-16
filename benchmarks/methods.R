@@ -42,7 +42,7 @@ if (method == "ldpred2") {
     file.remove(file.path(ld, paste0("b", index, ".ldm.full.bin")))
   }
   LDstep4(outDir = ld)
-  sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path("sbrc"), annot = path("annotations.txt"))
+  sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path("sbrc"), annot = if (file.exists(path("annotations.txt"))) path("annotations.txt") else "")
   fitted <- data.table::fread(path("sbrc.txt"))
   save_effects(fitted$BETA[match(data.table::fread(path("gwas.ma"))$SNP, fitted$SNP)])
 } else if (method == "lasso") {
