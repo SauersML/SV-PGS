@@ -203,14 +203,18 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
         return np.stack([future.result() for future in futures])
 
 
-def component_noise(law: ProductMixtureDraws, component: int, noise: float) -> float:
-    """The noise variance of the law's ``component``, from the first's (``noise``): each component's omega is its
-    members' squared projected columns over its own noise (``full_data_fit._mode_mixture``), so omega_0 / omega_c is
-    sigma_c^2 / sigma_0^2 at every member; the median over the members where both are positive, the first's own where
-    none is."""
-    first, other = np.asarray(law.omega[0], dtype=np.float64), np.asarray(law.omega[component], dtype=np.float64)
-    usable = (first > 0.0) & (other > 0.0)
-    return float(noise) * float(np.median(first[usable] / other[usable])) if usable.any() else float(noise)
+def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
+    """The noise variance sigma_c^2 of each of the law's components, the main fixed point's first, from the mixture's
+    (``noise`` = sum_c w_c sigma_c^2, which a fit returns). A component's omega is its members' squared projected columns
+    over its own noise (``full_data_fit._mode_mixture``), so r_c = sigma_c^2 / sigma_0^2 is omega_0 / omega_c at every
+    member (the median over the members where both are positive; one where none is), and sigma_0^2 = noise / sum_c w_c r_c."""
+    omega = np.asarray(law.omega, dtype=np.float64)
+    ratios = np.ones(omega.shape[0])
+    for component in range(1, omega.shape[0]):
+        usable = (omega[0] > 0.0) & (omega[component] > 0.0)
+        if usable.any():
+            ratios[component] = np.median(omega[0][usable] / omega[component][usable])
+    return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
 
 
 def seeds_from_model(
@@ -223,7 +227,7 @@ def seeds_from_model(
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
     # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
+    # nothing of its fit ended unresolved, its mode search included (``FitCertificate.budget_unresolved``), and
     # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
     # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
     counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
@@ -235,15 +239,16 @@ def seeds_from_model(
             continue
         count = int(counts[index])
         components = component_means(law, working_bytes, count, host_bytes, cpu_threads) if 0 < count <= len(law.shift) else None
+        noises = component_noises(law, float(noise))
         seeds[name] = Seed(
             source=source, model_name=name, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
             signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), means=main_means(law, working_bytes) if components is None else components[0].copy(),
             class_index=np.asarray(law.class_index, dtype=np.int64), log_scale=np.asarray(law.log_scale, dtype=np.float64),
             log_density=np.asarray(law.log_density, dtype=np.float64), log_variance_grid=np.asarray(law.log_variance_grid, dtype=np.float64),
-            hyperparameters=hyperparameters, noise=float(noise), sites_digest=model.provenance.sites_digest,
+            hyperparameters=hyperparameters, noise=float(noises[0]), sites_digest=model.provenance.sites_digest,
             problem_digest=model.provenance.problem_digest, offset_digest=model.provenance.offset_digest,
             components=components, settled=components is not None and int(budgeted[index]) == 0 and bool(whole[index]), digest=digest,
-            component_noises=None if components is None else np.array([component_noise(law, component, float(noise)) for component in range(count)]),
+            component_noises=None if components is None else noises[:count].copy(),
             weights=None if components is None else np.asarray(law.weights, dtype=np.float64)[:count].copy(),
         )
     return seeds
