@@ -79,6 +79,17 @@ class BlockRows:
         return product - loading @ (loading.T @ right), diagonal - np.einsum("ij,ij->i", loading, loading)
 
 
+    def scores(self, factor: ThinFactor) -> NDArray[np.float32]:
+        """Z = X vectors / sqrt(values) [n, r], orthonormal columns: Z' Z of two blocks is all the LD between their directions."""
+        turn = (factor.vectors / np.sqrt(factor.values)).astype(np.float32)
+        out, loading = np.empty((self.codes.shape[1], turn.shape[1]), dtype=np.float32), np.zeros((self.basis.shape[1], turn.shape[1]))
+        for chosen, part in self.parts():
+            np.matmul(part.T, turn, out=out[chosen])
+            loading += self.basis[chosen].T @ out[chosen]
+        out -= self.basis.astype(np.float32) @ loading.astype(np.float32)
+        return out
+
+
 def _below(basis: NDArray[np.float64], image: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
     """Eigenvectors and values, from the largest down, of Nystroem's image (basis' image)^-1 image' for an orthonormal ``basis``
     and ``image`` = A basis. The products come in float32, so A is shifted by their rounding first and the values back after."""
