@@ -154,6 +154,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     # The certificate is bound to the returned state: a restored best-ELBO state withholds the outer loop's terms.
     if certificate.restored_best[0]:
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
+        assert any("nodes returned its best-ELBO state" in refusal for refusal in certificate.refusals)
     else:
         assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
     assert certificate.budget_unresolved[0] == 0 and certificate.mixture_components[0] == len(fit.member_components) >= 1
@@ -331,7 +332,7 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     assert oracle.allowance_spent[0] and refused_calls[0] > 0
     certificate = ended.certificate
     assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
-    assert any(f"spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
+    assert any(f"nodes spent its allowance of {allowance} sweeps" in refusal for refusal in certificate.refusals)
     # Past its allowance the stage solved only once more, at its held point (the outer loop's last call).
     assert len(solved_after) <= 1
     assert int(oracle.model_passes[0]) < spent
@@ -395,7 +396,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     assert refused == [[None]]
     certificate = ended.certificate
     assert not certificate.outer_criterion_met[0] and certificate.budget_unresolved[0] >= 1
-    assert any("spent its allowance of 1 sweeps" in refusal for refusal in certificate.refusals)
+    assert any("nodes spent its allowance of 1 sweeps" in refusal for refusal in certificate.refusals)
     assert any(
         "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the EP fixed point "
         "(the test's)" in refusal for refusal in certificate.refusals
