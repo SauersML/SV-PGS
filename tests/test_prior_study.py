@@ -1,9 +1,12 @@
 """The traits of the prior study come from the prior they claim, and the oracle's prior is that prior."""
 
+import json
+import sys
+
 import numpy as np
 import pytest
 
-from benchmarks.prior_study import traits
+from benchmarks.prior_study import arms, traits
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -143,11 +146,54 @@ def test_a_replacement_nobody_calls_is_an_error():
         pass
 
 
+@pytest.fixture(scope="module")
+def small_cohort(tmp_path_factory):
+    """900 people, 600 of them to train, and 200 records, every second one a near copy of the one before, with one trait."""
+    root, rng = tmp_path_factory.mktemp("cohort"), np.random.default_rng(7)
+    records, people = 200, 900
+    genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
+    genotypes[1::2] = np.where(rng.random((records // 2, people)) < 0.9, genotypes[::2], genotypes[1::2])
+    np.save(root / "observed_truth.npy", (127 * genotypes).astype(np.uint8))
+    deleted = np.where(rng.random(records) < 0.2, rng.integers(50, 5_000, records), 0)
+    position = 10_000 * np.arange(1, records + 1)
+    np.savez(
+        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + deleted, alt_len=np.ones(records, dtype=np.int64), cls=np.where(deleted > 0, 1, 0),
+        len_change=-deleted, svtype=np.full(records, "."), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5,
+        log_tss_distance=np.log1p(rng.uniform(0, 1e5, records)),
+    )
+    np.savez(
+        root / "samples.npz", is_test=np.arange(people) >= 600, sex=rng.integers(0, 2, people), age=rng.uniform(20, 80, people), batch=rng.integers(0, 2, people),
+        group=rng.integers(0, 2, people), group_names=np.array(["first", "second"]), realized_proportions=rng.dirichlet(np.ones(5), people),
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(traits, "HERITABILITIES", (0.5,))
+        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal"])
+        traits.main()
+    return root
+
+
+@pytest.mark.parametrize("arm", arms.ARMS)
+def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
+    # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
+    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
+    replaced, names = arms.replaced, []
+
+    def required(module, required=True, **values):
+        names.extend(values)
+        return replaced(module, required="hyper_step" not in values or arm not in ("one_gaussian", "oracle"), **values)
+
+    monkeypatch.setattr(arms, "replaced", required)
+    options = ["--train", "600", "--scenarios", "infinitesimal", "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+    arms.main()
+    record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
+    assert not record.get("failed") and record["r2"] > 0.3
+    assert arm == "exact_gaussian" or names and record["stages"]
+
+
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     import weakref
     from types import SimpleNamespace
-
-    from benchmarks.prior_study import arms
 
     class Fit:
         certified, refusal, unresolved = False, "", 1
