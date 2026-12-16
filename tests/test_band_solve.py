@@ -17,11 +17,13 @@ from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
 
 
-@pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
-@pytest.mark.parametrize(("samples", "share"), [(2_000, 0.05), (300, 0.5), (120, 0.8)])
-def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: int, share: float, wider: int) -> None:
-    """Three levels of signal: with few people and a strong prior the band alone is far from R, or not even definite. ``wider``
-    pairs of neighbours have posteriors wider than their likelihoods, which leaves R a negative direction for each pair."""
+BANDS = [(2_000, 0.05), (300, 0.5), (120, 0.8)]
+"""People and the prior's share: three levels of signal. With few people and a strong prior the band alone is far from R, or not even definite."""
+
+
+def banded_problem(samples: int, share: float, wider: int) -> tuple[GramBand, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """(band, D, omega, T, R) with LD past the band. ``wider`` pairs of neighbours have posteriors wider than their likelihoods, which
+    leaves R a negative direction for each pair."""
     generator = np.random.default_rng(5)
     width, blocks = 40, 10
     count = width * blocks
@@ -42,7 +44,13 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     diagonal = np.abs(precision) + omega
     # Columns that depend on one another, over nine orders of magnitude.
     right = np.sqrt(diagonal)[:, None] * (generator.standard_normal((count, 8)) * np.logspace(0, -9, 8)) @ generator.standard_normal((8, 12))
-    total = np.diag(precision) + gram / noise
+    return band, diagonal, omega, right, np.diag(precision) + gram / noise
+
+
+@pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
+@pytest.mark.parametrize(("samples", "share"), BANDS)
+def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: int, share: float, wider: int) -> None:
+    band, diagonal, omega, right, total = banded_problem(samples, share, wider)
     assert (np.linalg.eigvalsh(total)[0] < 0.0) == (wider > 0)
     dense = right.T @ np.linalg.solve(total, right)
     factor = BandFactor(band, diagonal, omega)
@@ -129,6 +137,35 @@ def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path
     np.testing.assert_allclose(few, whole[:2, :2], atol=1e-6 * np.linalg.norm(whole))
     np.testing.assert_allclose(more, whole[:4, :4], atol=1e-6 * np.linalg.norm(whole))
     assert asked == [2, prior.coefficient_map.shape[1]]
+
+
+def test_a_factor_the_device_does_not_hold_goes_to_the_host_for_good(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    banded = oracle([0])
+    banded.solver_band = GramBand(statistics, 1 << 22)
+    expected, form, form_on, on_host = _curvature(banded, starts[0], prior), banded._inverse_form, banded._inverse_form_on, []
+    device = SimpleNamespace(asarray=np.asarray, full=np.full, int64=np.int64)
+
+    def full(side, *given):
+        on_host.append(side is np)
+        if side is not np:
+            raise MemoryError("no room")
+        return form_on(side, *given)
+
+    def on_device(*given):
+        with monkeypatch.context() as patch:
+            patch.setattr(banded.gaussian, "array_module", device)
+            return form(*given)
+
+    monkeypatch.setattr(banded, "_inverse_form_on", full)
+    monkeypatch.setattr(banded, "_inverse_form", on_device)
+    capsys.readouterr()
+    for _curve in range(2):
+        np.testing.assert_allclose(_curvature(banded, starts[0], prior), expected, rtol=1e-9)
+    assert on_host == [False, True, True]
+    assert capsys.readouterr().err.count("the device does not hold them: no room") == 1
 
 
 def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Path) -> None:
