@@ -24,8 +24,7 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``marginal_variances.ld_extent``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is (0.71 on the two-chromosome test store at h2 = 0.5, where a fit on the band alone ended
-uncertified [own-sim]). So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
 solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
 (``far_field_ratio``).
@@ -604,9 +603,7 @@ def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, f
     |b| (|b| + |b+1|) float32 Grams) and its products by the work (n |b|; |b| (|b| + 2 |b+1|)). Every sweep, product
     and solve of the fit is a whole number of such passes in either space, so the cheaper pass is the cheaper fit. The
     samples' read counts only where the devices cannot hold the codes (``holds_codes``): a held set is read from the
-    store once, to fill it, and every later pass is its products alone. Charged a read per pass, an All of Us chr22
-    fit's sample pass measured 7 s where its sweeps took 0.4 s [real], and at the whole genome the band route chosen
-    on that count read an 82 GB band the devices could not hold at every sweep."""
+    store once, and every later pass is its products alone."""
     xp = array_module
 
     def synchronized() -> float:
@@ -780,14 +777,12 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     ones, so the band holds the LD the data show and 2 p w float32 entries in place of Stage 0's sum of squared block
     widths. An extent is never capped: a region whose LD reaches far (admixture's local-ancestry tracts, an inversion)
     keeps its wide parts, and each block's extent is logged. ``null_scale`` is kappa, the unlinked pairs' measured
-    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``), without which a
-    pooled cross-ancestry cohort's extents ran to every block's edge.
+    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
+    over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
 
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
     parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen. The whole genome takes the sample route (``pass_costs``), and copying the band
-    there read Stage 0's 150-169 GB of Grams and wrote 82-98 GB, 9-14 minutes of an arm [real], for a band the fit
-    then released. Written whole, the files are the ones the band was always written as, byte for byte."""
+    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
     from sv_pgs.lag_profiles import lag_pairs
     from sv_pgs.marginal_variances import extent_from_profile
 
@@ -871,9 +866,8 @@ def far_field_scale(
     and projected on the covariates as Stage 0 projects its Grams, and their pairwise r^2 over the pairs no block reaches
     (``starts`` the blocks' first columns and ``linked[b]`` whether blocks b and b + 1 are neighbours: pairs in other
     blocks than a column's own and its linked neighbours'). Stage 0's blocks serve before the band is cut: the extent
-    test reads its excess against this kappa (``summary_band``). On bench-sim chr22 [sim] the pooled
-    cohort's pairs beyond 20 Mb sit at 1.30 / n' (0.30 / n' above chance at 150 standard errors: between-group structure
-    the PCs leave), so chance alone would under-state the far field. m is the least count whose chance standard error,
+    test reads its excess against this kappa (``summary_band``). Structure that the covariates leave, as in a cohort pooled
+    over ancestries, puts kappa above 1. m is the least count whose chance standard error,
     2 / m for m (m - 1) / 2 pairs of chi-square(1) r^2 n', is within the fit's resolution 1 / (2K) of the scale: 4K
     columns, one read of each, never a pass over the store; none at all where ``codes``, the training codes Stage 0's pass
     kept (``training_codes.TrainingCodes``), hold them, which give the store's own codes."""

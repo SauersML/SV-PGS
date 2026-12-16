@@ -14,10 +14,9 @@ class _Schedules(threading.local):
 
 _schedules = _Schedules()
 
-# Numba's workqueue threading layer, the one it falls back to on a host with neither TBB nor GNU OpenMP (the Batch VM
-# image has no libgomp), is not thread-safe: two threads launching parallel kernels at once abort the process ("Nested
-# parallel kernel launch detected", exit 134) or crash it (exit 139), as the stage-0 host pool's code conversions did
-# in the All of Us fit. Every parallel launch holds this lock; each launch uses every worker anyway.
+# Numba's workqueue threading layer, its fallback where neither TBB nor GNU OpenMP is installed, is not thread-safe: two
+# threads launching parallel kernels at once abort or crash the process. Every parallel launch holds this lock; each
+# launch uses every worker anyway.
 _LAUNCH = threading.Lock()
 
 
@@ -36,21 +35,12 @@ def _one_worker(kernel, workers, arguments):
 
 
 def row_kernel(kernel, node_visits: int, *arguments):
-    """Measure one worker against the caller's pool for each new workload shape.
+    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work.
 
-    Numba's thread mask is local to the calling thread. This changes neither
-    the compiled kernel nor any within-row summation or downstream reduction.
-    Kernels must completely overwrite their outputs on every call. After an
-    untimed warmup, time both schedules (including mask changes) and remember
-    the faster one for that kernel, worker count and the octave of the work
-    and of every array extent. No arrays are retained, and the caller's worker
-    count is never increased. Timing selects only a schedule for identical
-    arithmetic, never an estimator.
-
-    Exact shapes and visit counts as the key retimed nearly every call of a
-    kernel whose step count changes per call (a line search's), and a retime
-    runs the kernel three times, once on one worker: a 16-core fit spent hours
-    on one core there (bench-sim chr22, 5,000 training samples).
+    The first call of a shape warms up, then times both schedules and remembers the faster one. A shape is the kernel,
+    the worker count, and the octave of ``node_visits`` and of every array extent: exact sizes would be timed again at
+    nearly every call of a kernel whose step count changes. A kernel must overwrite its outputs completely, since a
+    timing runs it three times. The arithmetic is the same in either schedule.
     """
     workers = numba.get_num_threads()
     if workers == 1:
