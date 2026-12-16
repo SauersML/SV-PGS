@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from benchmarks.bench_real import frequency_tables
-from sv_pgs import workspace_pipeline
+from sv_pgs import output_tables, workspace_pipeline
 
 
 def _records(generator: np.random.Generator) -> pd.DataFrame:
@@ -42,7 +42,7 @@ def test_the_tables_are_the_effects_step_s_lines_from_the_per_record_columns(tmp
 
     with (tmp_path / "out" / "frequency_alpha.tsv").open() as handle:
         written = list(csv.reader(handle, delimiter="\t"))
-    assert written[0] == list(workspace_pipeline.FREQUENCY_ALPHA_COLUMNS)
+    assert written[0] == list(output_tables.FREQUENCY_ALPHA.columns)
     expected = []
     for path in paths:
         # the table as written (six significant digits), read back as the script reads it
@@ -60,4 +60,4 @@ def test_the_tables_are_the_effects_step_s_lines_from_the_per_record_columns(tmp
     assert all(row["prior_alpha"] == "" for row in rows)
     deletion = next(row for row in rows if row["arm"] == "with_sv" and row["variant_class"] == "deletion")
     assert float(deletion["alpha_minus_snv"]) < 0.0 and float(deletion["posterior_alpha_ci_low"]) < float(deletion["posterior_alpha"])
-    workspace_pipeline.check_exportable(tmp_path / "out" / "effect_by_frequency.tsv")
+    output_tables.check_exportable(tmp_path / "out" / "effect_by_frequency.tsv")
