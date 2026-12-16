@@ -2135,6 +2135,24 @@ def _store_gates(config: WorkspaceConfig, facts: Sequence[Mapping[str, Any]]) ->
 
 
 
+def _finish_store(config: WorkspaceConfig, root: Path, facts: Sequence[Mapping[str, Any]], halves: tuple[HalfSamples, ...], **manifest: Any) -> None:
+    """Write the feature identities and the ``manifest`` of the store at ``root`` from its chromosomes' ``facts``, and open it: its
+    samples are ``halves``."""
+    _write_json(root / IDENTITY_FILE, {chromosome: fact["feature_identity"] for chromosome, fact in zip(config.chromosomes, facts)})
+    write_store_manifest(
+        root, chromosomes=config.chromosomes, record_counts=[fact["records"] for fact in facts], chromosome_sites_md5=[fact["sites_md5"] for fact in facts],
+        half_sample_counts=[len(half.names) for half in halves], half_samples=halves, **manifest,
+    )
+    with DosageStore.open(root) as store:
+        if store.half_samples() != halves:
+            raise ValueError("the written store's sample manifests differ from those it was made of.")
+
+
+def _chromosome_facts(directory: Path, chromosomes: Sequence[str]) -> list[dict[str, Any]]:
+    """The fact file of each chromosome of the step in ``directory`` (``_record_chromosome``)."""
+    return [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in chromosomes]
+
+
 def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
     """The dosage store, with its variant table, from popped BCFs checked against their strata sidecar, or from plain imputed
     VCF/BCFs checked against the first batch's records."""
@@ -2165,24 +2183,10 @@ def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
     remaining = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     if remaining:
         raise StepPart(f"the store holds {len(config.chromosomes) - len(remaining)} of its chromosomes; {remaining} are another shard's.")
-    facts = [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in config.chromosomes]
-    _write_json(root / IDENTITY_FILE, {chromosome: fact["feature_identity"] for chromosome, fact in zip(config.chromosomes, facts)})
+    facts = _chromosome_facts(directory, config.chromosomes)
     measurements = ["imputed_dosage"] * len(config.imputed_halves) + (["long_read_calls"] if config.truth_calls is not None else [])
     gates = _store_gates(config, facts)
-    write_store_manifest(
-        root,
-        chromosomes=config.chromosomes,
-        record_counts=[fact["records"] for fact in facts],
-        chromosome_sites_md5=[fact["sites_md5"] for fact in facts],
-        half_sample_counts=[len(half.names) for half in samples.halves],
-        half_samples=samples.halves,
-        half_measurements=measurements,
-        gates=gates,
-        recalibrated=False,
-    )
-    with DosageStore.open(root) as store:
-        if store.half_samples() != samples.halves:
-            raise ValueError("the written store's sample manifests differ from the samples step's.")
+    _finish_store(config, root, facts, samples.halves, half_measurements=measurements, gates=gates, recalibrated=False)
     return {
         "input": "plain" if config.popped is None else "popped",
         "records": int(sum(fact["records"] for fact in facts)),
@@ -2839,7 +2843,6 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     with DosageStore.open(source_root) as source:
         halves = source.half_samples()
         attributes = dict(source.manifest_attributes)
-        half_sample_counts = [int(count) for count in np.diff(source.half_sample_starts)]
     pending = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     for chromosome in pending:
         _clear_chromosome(root, chromosome, len(halves), directory)
@@ -2860,8 +2863,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
             list(pool.map(_direct_chromosome_task, tasks))
     _remove_own(directory / "blocks", directory)  # with those of a run stopped after it wrote a chromosome's record
-    facts = [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in config.chromosomes]
-    _write_json(root / IDENTITY_FILE, {chromosome: fact["feature_identity"] for chromosome, fact in zip(config.chromosomes, facts)})
+    facts = _chromosome_facts(directory, config.chromosomes)
     # A single pair can contradict its row, such as two events taken for one; most of many pairs do only where the rows'
     # reported r^2 are wrong as a whole. One or two pairs, in a small region, cannot tell the two apart and stop it too.
     pairs, conflicts = (sum(fact[name] for fact in facts) for name in ("pairs", "pairs_in_conflict"))
@@ -2876,21 +2878,10 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         "filter_policy": GATKSV_FILTER_POLICY,
         "rows": int(sum(fact["direct_rows"] for fact in facts)),
     }
-    write_store_manifest(
-        root,
-        chromosomes=config.chromosomes,
-        record_counts=[fact["records"] for fact in facts],
-        chromosome_sites_md5=[fact["sites_md5"] for fact in facts],
-        half_sample_counts=half_sample_counts,
-        half_samples=halves,
-        half_measurements=attributes["half_measurements"],
-        gates=attributes["gates"],
-        recalibrated=bool(attributes["recalibrated"]),
-        direct_calls=call_set,
+    _finish_store(
+        config, root, facts, halves, half_measurements=attributes["half_measurements"], gates=attributes["gates"],
+        recalibrated=bool(attributes["recalibrated"]), direct_calls=call_set,
     )
-    with DosageStore.open(root) as store:
-        if store.half_samples() != halves:
-            raise ValueError("the merged store's sample manifests differ from the measurement step's store.")
 
     # The direct rows' measurement model: the no-truth form per ancestry group from their reported r^2 and the fitted
     # cohort's moments in their own units, pooled over the groups as the measurement step pools the imputed records'.
