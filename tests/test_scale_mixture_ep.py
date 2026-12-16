@@ -1545,6 +1545,24 @@ def test_a_release_climbs_to_where_v_has_a_value(monkeypatch, steps, there):
     assert fit.halvings == 0 and len(solved) == steps + 3
 
 
+def test_a_release_that_finds_no_value_is_taken_back_and_the_search_goes_on(monkeypatch):
+    """Block 0 is freed first, and with it free V has no value anywhere and E - P does not rise. Its promise stays open. Block 1 is
+    freed next, and gains what it promised."""
+    freed = lambda hyperparameters: frozenset(np.flatnonzero(np.isfinite(hyperparameters.log_smoothing)))
+    value = lambda hyperparameters: np.nan if 0 in freed(hyperparameters) else 2.0 * len(freed(hyperparameters))
+
+    def propose(place, held_edges, *held):
+        weights, blocks = place.log_smoothing.copy(), [block for block in (0, 1) if block not in held_edges | freed(place)][:1]
+        weights[blocks] = 0.0
+        return replace(place, log_smoothing=weights), 2.0 * len(blocks)
+
+    # Solved in turn: the start, block 0's release and the trials from there, block 1's release.
+    climb = lambda solves: (0.5 if 1 < solves < engine.EB_STALL_TRIALS + 2 else 0.0, 1.0)
+    _start, fit, _solved = _scripted_fit(monkeypatch, np.inf, value, propose, (0.0, 1.0, 0.0), climb)
+    assert freed(fit.hyperparameters) == {1}, fit.refusal
+    assert fit.remaining_gain == 2.0 and not fit.certified
+
+
 def test_a_step_of_one_release_frees_one_block():
     """From the start with every penalty weight infinite the model frees several blocks in one step, and with
     ``one_release`` a single one."""

@@ -4723,6 +4723,10 @@ class _Peak:
     decrement: float
 
 
+class _Lost(Exception):
+    """The walk on the far side of a release cannot go on, and has not reached a place to judge it at."""
+
+
 class _Finished(Exception):
     """A search has its answer, with the line that reports one it gave up on."""
 
@@ -4800,6 +4804,7 @@ class _Search:
                 fit, line = finished.fit, finished.line
             except NoResponse as error:
                 ending = self._ends(np.inf, None, f"its fixed point has no response: {error}")
+                assert isinstance(ending, _Finished)
                 fit, line = ending.fit, ending.line
             if not (yield from self._goes_on(fit)):
                 self.fit = fit
@@ -5037,17 +5042,28 @@ class _Search:
 
     def _release(self, plan: _Plan) -> _Trials[None]:
         """A step that frees infinite weights. Its x-part is the whole way from one density to another, with
-        nothing to halve toward, so it is taken without a test, x is polished there, and ``_settle_release`` judges the two
-        polished places."""
-        left, gains = self.place, self.gains
+        nothing to halve toward, so it is taken without a test."""
         point = yield from self._solve(plan.step.hyperparameters)
         reached = None if point is None else self._placed(plan.step.hyperparameters, point)
         if reached is None:
-            self._refuse_release(plan.step.hyperparameters, left, gains, unjudged=plan.predicted)
-            return
+            self._refuse_release(plan.step.hyperparameters, self.place, self.gains, unjudged=plan.predicted)
+        else:
+            yield from self._visit(plan, reached)
+
+    def _visit(self, plan: _Plan, reached: _Place) -> _Trials[None]:
+        """x is polished at ``reached``, the far end of the plan's step, and ``_settle_release`` judges the two polished places.
+        A walk that finds none there is taken back too: its promise stays open, and the search goes on from where it was, with
+        its budget of trials."""
+        left, gains = self.place, self.gains
         self.anchor = left, gains, plan.predicted
         self._arrive(reached)
-        yield from self._polish(plan.remaining)
+        try:
+            yield from self._polish(plan.remaining)
+        except (_Lost, NoResponse) as lost:
+            log(f"eb outer: model {self.model} takes a release back: {lost}")
+            self.anchor = None
+            self._refuse_release(reached.hyperparameters, left, gains, unjudged=plan.predicted)
+            self.stalled = 0
 
     def _joint(self, plan: _Plan) -> _Trials[None]:
         """The joint step to the weights' maximum and x's there. A refused one is halved while a shorter one can still
@@ -5509,13 +5525,15 @@ class _Search:
             reason = f"no certified rise of V in {self.stalled} trials, its no-progress budget (``scale_mixture_ep.EB_STALL_TRIALS``)"
             raise self._ends(np.inf, None, reason)
 
-    def _ends(self, remaining: float, decrement: float | None, reason: str) -> _Finished:
-        """The uncertified answer: where the search stands, or the certified place that a release or an inner step left, or the best
-        polished place where that is higher for certain. ``decrement`` None means that place's own."""
-        left = self.departure if self.anchor is None else self.anchor[0]
-        if left is not None:
-            self._stand_at(left, displaced=True)
-            self.anchor = self.departure = None
+    def _ends(self, remaining: float, decrement: float | None, reason: str) -> _Finished | _Lost:
+        """The uncertified answer: where the search stands, or the certified place that an inner step left, or the best polished
+        place where that is higher for certain. ``decrement`` None means that place's own. On the far side of a release only
+        that walk ends (``_visit``)."""
+        if self.anchor is not None:
+            return _Lost(reason)
+        if self.departure is not None:
+            self._stand_at(self.departure, displaced=True)
+            self.departure = None
         if self.best is not None and self._below_best():
             # Without its state: the place was left for a V that rose for certain, so nothing more is planned from it.
             decrement = self.best.decrement
