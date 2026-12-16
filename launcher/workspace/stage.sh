@@ -41,10 +41,8 @@ cp "$config" "$work/run_config.json"
 destination="gs://${OPS_BUCKET}/svpgs/${RUN_ID}"
 # One tarball, which a job reads in one stream rather than file by file over the bucket mount.
 tar -C "$work" -cf "$work/env.tar" bin python uv-cache
-# Each part is removed before its copy, so a restage at a later commit leaves no file of the earlier one behind.
-for part in source bin python uv-cache; do
-  if gcloud storage ls "$destination/$part" > /dev/null 2>&1; then gcloud storage rm -r "$destination/$part"; fi
-done
+# Removed before its copy, so a restage at a later commit leaves no file of the earlier one behind.
+if gcloud storage ls "$destination/source" > /dev/null 2>&1; then gcloud storage rm -r "$destination/source"; fi
 gcloud storage cp -r "$work/source" "$destination/"
 gcloud storage cp "$work/env.tar" "$destination/env.tar"
 gcloud storage cp "$work/run_config.json" "$destination/run_config.json"

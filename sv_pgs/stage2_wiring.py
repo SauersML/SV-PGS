@@ -64,7 +64,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, WarmStart, facts, load_statistics, save_statistics, unit_key,
+    REQUEST, CodeCache, RestartStore, discard, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.step_code import unit_digests
@@ -74,16 +74,6 @@ from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
 _EPSILON = float(np.finfo(np.float64).eps)
-
-
-def _remove_group_scratch(directory: Path) -> None:
-    """Release unreachable solver/ledger cycles before deleting their memory-mapped LD files.
-
-    NFS keeps an unlinked but mapped file as .nfs*, so rmtree otherwise fails with ENOTEMPTY after a successful fit.
-    Refcounting alone cannot release closures and cache-eviction callbacks that refer back to their owners.
-    """
-    gc.collect()
-    shutil.rmtree(directory)
 
 
 def _move_lattice(
@@ -603,7 +593,6 @@ def _fit_group(
     restart: RestartStore | None = None,
     group: str = "group",
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     evaluation: GroupEvaluation | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
@@ -654,12 +643,14 @@ def _fit_group(
     reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
     targets, the configuration, the devices and Stage 0's modules; its block cap a resource choice it records, reused
     where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
-    their own inputs and producing definitions), each block's codes (``CodeCache``) and each model's best mean-field
-    start (``WarmStart``, keyed by ``request_key``). A ``store_key`` of None (a caller that did not digest the store)
-    keys this call's products to it alone."""
+    their own inputs and producing definitions) and each block's codes (``CodeCache``). A ``store_key`` of None (a
+    caller that did not digest the store) keys this call's products to it alone.
+
+    A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
+    fit it would have been. ``fit_full_data``'s ``warm_start`` keeps the best state but not the outer loop's own (its
+    refused releases, step radii and sweeps spent), from which a fit can end at another optimum."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
-    request_key = request_key if request_key is not None else uuid.uuid4().hex
     # No variant is filtered by rarity or any threshold. Only a derived bound may leave one out.
     config = ModelConfig(minimum_minor_allele_frequency=0.0)
     binary = trait_type == TraitType.BINARY
@@ -849,7 +840,7 @@ def _fit_group(
         elif laid_out:
             band.release()
             band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
-            shutil.rmtree(work_dir / "band")
+            discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
@@ -960,7 +951,7 @@ def _fit_group(
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                 inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, monitor=watched, mode_orders=mode_orders,
-                **{"warm_start": WarmStart(restart, group, request_key), **continuation},
+                **continuation,
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
                 # The band's far-field stopping estimate can miss a slowly converging direction: a grouped fixture
@@ -974,7 +965,7 @@ def _fit_group(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                     inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
                     start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
-                    warm_start=WarmStart(restart, group, request_key), mixture_start=fit.mixture_start(), mode_orders=mode_orders,
+                    mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
             return fit
 
@@ -997,9 +988,8 @@ def _fit_group(
                     position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
                     for position, entry in enumerate(starting)
                 }
-                # Not from the restart store's states either: the seeded fit kept its own there, under this prior's key. The
-                # seeded search keeps its mode starts.
-                fit = solve(fit_prior, warm_start=None, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
+                # The seeded search keeps its mode starts.
+                fit = solve(fit_prior, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
@@ -1147,7 +1137,6 @@ def fit_models(
     restart: RestartStore | None = None,
     identity: Mapping[str, str] | None = None,
     store_key: str | None = None,
-    request_key: str | None = None,
     seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
@@ -1165,7 +1154,7 @@ def fit_models(
     ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
     digests), so a fit whose checkpoints no longer match logs which named input changed; a group is fitted again unless
     every one of its models is, and a group's seed is the request's with its models' indices, so a rerun fits it the same
-    way. A group's other units (Stage 0, the band, its codes and EB starts: ``_fit_group``) are released once its models
+    way. A group's other units (Stage 0, the band and its codes: ``_fit_group``) are released once its models
     are checkpointed. ``seeds`` (one per model, None for a model without one) are the earlier fits the models' empirical
     Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a sequence per model) and ``mode_orders`` make
     each mode search the seeded one (``_fit_group``); the caller's ``identity`` names them (``fit_model.fit_identity``)."""
@@ -1205,7 +1194,7 @@ def fit_models(
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.
             if group_dir.exists():
-                _remove_group_scratch(group_dir)
+                discard(group_dir)
             group_dir.mkdir(parents=True)
             log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on {rows.shape[0]:,} training rows")
             started = time.perf_counter()
@@ -1235,7 +1224,6 @@ def fit_models(
                         restart,
                         group_dir.name,
                         store_key,
-                        request_key,
                         None if seeds is None else [seeds[int(model)] for model in group],
                         group_evaluation,
                         **({} if mode_orders is None else {
@@ -1259,7 +1247,7 @@ def fit_models(
         # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work
         # directory never holds more than one group's.
         if group_dir.exists():
-            _remove_group_scratch(group_dir)
+            discard(group_dir)
         for model, fit in zip(group.tolist(), group_fits):
             alpha = np.zeros(adjusted.shape[0])
             alpha[adjusted] = fit.scoring.alpha
