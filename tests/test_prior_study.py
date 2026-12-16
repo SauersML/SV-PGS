@@ -55,6 +55,20 @@ def test_the_yes_no_traits_have_the_effects_of_the_quantitative_one_behind_them(
         np.testing.assert_array_equal(traits.draw_effects(name, 3, table, variance, 0.05)["effects"], traits.draw_effects(behind, 3, table, variance, 0.05)["effects"])
 
 
+@pytest.mark.parametrize("cases", [0.5, 0.2, 0.05, 0.02])
+def test_a_unit_of_liability_is_worth_what_one_variant_of_known_effect_shows(cases):
+    """The exact log odds ratio of one variant in a population where everything else is normal."""
+    from scipy.optimize import brentq
+    from scipy.special import logit
+    from scipy.stats import binom, norm
+
+    effect, copies = 0.05, np.arange(3)
+    share, rest = binom.pmf(copies, 2, 0.3), np.sqrt(1.0 - 2 * 0.3 * 0.7 * effect**2)
+    threshold = brentq(lambda t: share @ norm.sf((t - effect * copies) / rest) - cases, -5.0, 5.0)
+    ratios = np.diff(logit(norm.sf((threshold - effect * copies) / rest)))
+    np.testing.assert_allclose(ratios, effect * arms.log_odds_per_liability(cases), rtol=0.02)
+
+
 def test_tail_nodes_give_a_t_distribution():
     from scipy import stats
 
@@ -345,6 +359,22 @@ def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small
     assert seen["truth"] - seen["without_svs"] == svs > 0
     assert not any(record.get("failed") for record in records.values())
     assert (small_cohort / "observed_truth.npy").read_bytes() == before
+
+
+def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp_path, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["traits", "--cohort", str(small_cohort), "--seeds", "1", "--scenarios", "cases_10", "--heritabilities", "0.5"])
+    traits.main()
+    options = ["--train", "600", "--scenarios", "cases_10", "--heritabilities", "0.5", "--seeds", "0"]
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", "oracle", "--out", str(tmp_path), *options])
+    arms.main()
+    folder = tmp_path / "oracle_truth_all_n600" / "cases_10_h0.5_s0"
+    record, prior = json.loads((folder / "result.json").read_text()), dict(np.load(folder / "prior.npz"))
+    drawn = dict(np.load(small_cohort / "study" / "cases_10_h0.5_s0" / "truth.npz"))
+    given = np.exp(prior["log_scale"]) * (np.exp(prior["log_density"]) @ np.exp(prior["nodes"]))[prior["class_index"]]
+    on_liability = np.exp(drawn["log_scale"]) * (drawn["weights"] @ np.exp(drawn["nodes"]))[drawn["class_index"]]
+    expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * arms.log_odds_per_liability(0.1))
+    np.testing.assert_allclose(given, expected, rtol=1e-6)
+    assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
 
 
 def test_the_svs_keep_the_prior_they_are_given_and_the_others_learn_theirs(small_cohort, tmp_path, monkeypatch):

@@ -8,7 +8,8 @@ and scoring):
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
   likelihood (``exact_reml``). Its difference from ``one_gaussian`` is what the engine's inference costs.
-- ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
+- ``oracle``: the prior the effects were drawn from, given; nothing about it is learned. A yes/no trait's is turned from the
+  liability it was drawn on into the log odds the engine fits (``truth_of``).
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
   tells only SVs from other records (``traits.SV_SCENARIOS``).
 - ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
@@ -290,6 +291,24 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
         yield
 
 
+def log_odds_per_liability(cases: float) -> float:
+    """The log odds that one unit of liability is worth where a share ``cases`` of the people are cases: the slope of
+    logit P(liability > t) at the threshold t. One variant's log odds ratio is its effect on the liability times this, to 2% for an
+    effect of 0.05; over the study's traits with heritability up to 0.05 the best logistic slope differs by less than 4%."""
+    return float(norm.pdf(norm.ppf(1.0 - cases)) / (cases * (1.0 - cases)))
+
+
+def truth_of(folder: Path) -> dict[str, np.ndarray]:
+    """A trait's truth in the units of its fit: for a yes/no trait the effects, the genetic value and the prior's variances are
+    those of the log odds, not of the liability they were drawn on."""
+    truth = dict(np.load(folder / "truth.npz"))
+    cases = traits.PREVALENCE.get(folder.name.rsplit("_h", 1)[0])
+    if cases is not None:
+        unit = log_odds_per_liability(cases)
+        truth |= {"per_allele": unit * truth["per_allele"], "genetic_value": unit * truth["genetic_value"], "log_scale": truth["log_scale"] + 2.0 * np.log(unit)}
+    return truth
+
+
 def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[float], seeds: list[int]) -> list[Path]:
     return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in seeds]
 
@@ -430,7 +449,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
-    truth = dict(np.load(folders[0] / "truth.npz"))
+    truth = truth_of(folders[0])
     annotations = {"quality": cohort.quality}
     if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
@@ -599,7 +618,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
     }
     if result["scores"] is None:
         return {**record, "r2": 0.0, "failed": True}
-    truth, covariates = dict(np.load(folder / "truth.npz")), cohort.covariates[cohort.test]
+    truth, covariates = truth_of(folder), cohort.covariates[cohort.test]
     values, (means, lower, upper) = class_genetic_values(cohort, truth), result["scores"]
     outcome = truth["phenotype"][cohort.test]
 
@@ -711,13 +730,13 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
-    if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
-        parser.error("exact_gaussian is a linear model: it takes no binary scenario")
+    if args.arm == "exact_gaussian" and set(args.scenarios) & set(traits.PREVALENCE):
+        parser.error("exact_gaussian is a linear model: it takes no yes/no scenario")
     if args.arm == "svs_given" and not set(args.scenarios) <= set(traits.SV_SCENARIOS) - {"sv_0"}:
         parser.error(f"svs_given takes only {', '.join(name for name in traits.SV_SCENARIOS if name != 'sv_0')}: the truth of the others has no class of SVs with effects")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_group)
     # A given prior is one scenario's at one heritability. The engine fits every binary trait alone.
-    binary = [name for name in args.scenarios if name.startswith("binary")]
+    binary = [name for name in args.scenarios if name in traits.PREVALENCE]
     linear = [name for name in args.scenarios if name not in binary]
     together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm in ("oracle", "svs_given") else [(linear, args.heritabilities)] if linear else []
     each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
