@@ -106,13 +106,13 @@ class FitRequest:
     the EB monitor's, which only logs). ``log_variance_offset`` [store records] is each record's log measurement
     reliability, log r^2 <= 0, the prior's variance offset (-inf: the record carries no signal); None takes r^2 from
     the store's ``quality`` column. The fit's scratch is ``work_dir``; its restart units (``restart_store``: Stage 0
-    and its LD store, the band, the codes, the EB starts and the completed models' checkpoints) are kept in
+    and its LD store, the band, the codes and the completed models' checkpoints) are kept in
     ``restart_dir``, by default ``work_dir`` itself, which a caller places outside any directory an edit can set aside
     (``workspace_pipeline``'s fit step: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
     ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
     certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
     identity names each seed's saved model (``Seed.digest``), so a completed model is never taken for the fit from
-    another start (its empirical Bayes' saved starts are resumed whatever the seed: ``fit_identity``). ``mode_seeds`` and
+    another start. ``mode_seeds`` and
     ``mode_orders`` make each model's mode search the seeded one (``full_data_fit._mode_mixture``), which the identity
     names as it names the seeds.
 
@@ -287,9 +287,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
     (``warm_seeds.content_digest``: a checkpoint holds the fit from its start; a fit without seeds keeps the identity
     it had). The deployment prevalences are applied to the returned models after the checkpoints and are not part of
-    it. ``request`` is the identity without the source and the seeds: a mean-field start (``restart_store.WarmStart``)
-    is solved again by whatever engine reads it, and is the newer progress on the same problem whatever seed it began
-    from, so a preempted fit resumes its own even where the retry chose another seed."""
+    it."""
     identity = {
         "source": unit_digests()["model"],
         "store": store_key,
@@ -350,7 +348,6 @@ def fit(request: FitRequest) -> FittedModel:
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
         identity=identity,
         store_key=store_key,
-        request_key=unit_key({name: value for name, value in identity.items() if name not in ("source", "seeds", "modes")}),
         seeds=seeds,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
@@ -405,7 +402,8 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
 
     The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
     that leaves it, and the same command goes on from its restart units (``restart_store``: each is keyed by its inputs,
-    so none made from other ones is read). One command at a time fits a model path.
+    so none made from other ones is read): finished models are kept, the others start again. One command at a time fits
+    a model path.
     """
     target = Path(model_path)
     if target.exists():
@@ -427,7 +425,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
     work_dir.mkdir(exist_ok=True)
-    log(f"fit: working in {work_dir}; a fit stopped before its model is saved goes on from there")
+    log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
         model = fit(
             FitRequest(
@@ -449,6 +447,6 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
         )
         save_model(target, model)
     except BaseException:
-        log(f"fit: stopped before its model was saved; the same command goes on from {work_dir}")
+        log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     shutil.rmtree(work_dir)

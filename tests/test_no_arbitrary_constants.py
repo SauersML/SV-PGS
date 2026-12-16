@@ -379,6 +379,8 @@ def _literals() -> list[tuple[str, int, str, object]]:
     for path in _scanned_modules():
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
+        shared = finder.found and any(module == path.name for module, *_ in rows)
+        assert not shared, f"two modules named {path.name} hold constants, and the tables tell modules apart by file name only"
         rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 
