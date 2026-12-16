@@ -2,7 +2,7 @@
 
     SVPGS_DUAL_RESPONSE=1 python -m benchmarks.release_probe DIR OUT --people 5000 [--calls 12]
 
-The fit runs as it is (``scale_fit``'s first ``--people`` people) until its fixed points have been solved ``--calls`` times at
+The fit runs as it is (``scale_fit``'s first ``--people`` people, its sweeps over the samples) until its fixed points have been solved ``--calls`` times at
 a finite weight. At that x, with the weights held, three explanations of a decrement that does not fall are separated:
 
 1. The solve's tolerance: the decrement again with only the fixed point solved tighter.
@@ -140,7 +140,7 @@ def main() -> None:
     stage2_wiring.GramBand = Band
     full_data_fit._FullDataMeanField.__call__ = watched
     try:
-        scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None)
+        scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None, "samples")
     except Done:
         print("PROBE finished", flush=True)
     else:
