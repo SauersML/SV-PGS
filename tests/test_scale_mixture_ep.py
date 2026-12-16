@@ -2890,6 +2890,46 @@ def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(
     assert fit.remaining_gain == left and fit.certified == (left == 0.0)
 
 
+def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
+    """The first plan frees a penalty weight, which loses a nat at its own fixed point and is put back. The next plan, from
+    the same state with that weight held, promises a nat by a move of x: it is tried, and the fit certifies where it leads."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, target, holds = start.coefficients.size, start.coefficients + 1.0, []
+
+    def value(hyperparameters):
+        return -1.0 if np.isfinite(hyperparameters.log_smoothing[0]) else float(np.array_equal(hyperparameters.coefficients, target))
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
+        holds.append(0 in held_edges)
+        freed = (np.arange(start.log_smoothing.size) == 0) & (not holds[-1])
+        return engine.HyperStep(
+            hyperparameters=MixtureHyperparameters(coefficients=target if holds[-1] else hyperparameters.coefficients, log_smoothing=np.where(freed, 0.0, np.inf)),
+            evidence=1.0, evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: engine._State(
+        value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0,
+        polished=True, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and holds == [False, True, True]
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, target)
+    np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
+
+
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
     value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
