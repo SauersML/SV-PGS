@@ -794,14 +794,12 @@ class PanelSweeps:
                 of_members = state.mean, state.variance, state.third, state.fourth, state.pieces, state.shift, state.squares, state.log_scale, device.classes
                 *found, shifts, squares, log_scale, classes = (_to_host(values[at]) for values in of_members)
                 log_density, grid, noise = (_to_host(values) for values in (state.log_density, state.grid, state.noise))
-            laws = np.empty((rows.shape[0], 5))
             for model in range(worst.shape[0]):
                 shift, square, log_variance = shifts[:, model], squares[:, model], log_scale[:, model, None] + grid
                 omega = square / noise[model]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_variance)
-                launch(tilted_laws, shift, omega, classes, log_density[model], node_variance, log_variance, laws)
-                log_normalizer, mean, variance, third, fourth = laws.T
+                log_normalizer, mean, variance, third, fourth = launch(tilted_laws, shift, omega, classes, log_density[model], node_variance, log_variance).T
                 pull, shrink, spread = shift * mean, 0.5 * omega * (mean * mean + variance), mean * mean + variance
                 size = np.abs(pull) + shrink + np.abs(log_normalizer)
                 expected = np.column_stack([mean, variance, third, fourth, pull - shrink - log_normalizer, square * variance, size])
