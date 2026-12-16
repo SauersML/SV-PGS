@@ -1098,8 +1098,8 @@ def fit_models(
 
     Each completed model is checkpointed on its own under ``checkpoint_key``, a restart unit whose facts are ``identity``
     (``fit_model.fit_identity``), so a fit whose checkpoints no longer match logs which input changed. A group is fitted
-    again unless all its models are checkpointed, with a seed made from the request's and its models' indices, so a rerun
-    fits it the same way; its other units are released once they are. ``evaluation`` holds each model's evaluation rows for
+    again unless all its models are checkpointed, with the request's ``seed`` as every group is, so a rerun fits it the
+    same way and a model's start and search orders are those it has alone; its other units are released once they are. ``evaluation`` holds each model's evaluation rows for
     the EB monitor, with the intercept first as in ``covariates``."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
