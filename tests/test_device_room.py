@@ -1,4 +1,5 @@
 """Line passes and kernel chunks use current device room and recover from refused allocations on CPU fakes."""
+from types import SimpleNamespace
 import weakref
 
 import numpy as np
