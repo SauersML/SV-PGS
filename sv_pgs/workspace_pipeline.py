@@ -70,6 +70,7 @@ import gzip
 import hashlib
 import importlib
 import inspect
+import itertools
 import json
 import logging
 import multiprocessing
@@ -5028,7 +5029,8 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     for name, lines in summaries.items():
         with (directory / name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, list(summaries))
+    passed, refused = _checked_exportable([directory / name for name in summaries])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable, "not_exportable": refused,
@@ -5890,7 +5892,8 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     for file_name, lines in tables:
         with (directory / file_name).open("w", newline="", encoding="utf-8") as handle:
             csv.writer(handle, delimiter="\t").writerows(lines)
-    exportable, refused = _checked_exportable(directory, [file_name for file_name, _lines in tables])
+    passed, refused = _checked_exportable([directory / file_name for file_name, _lines in tables])
+    exportable = [path.name for path in passed]
     _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
         "files": exportable,
@@ -5916,12 +5919,15 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
 @dataclass(frozen=True, slots=True)
 class ExportRule:
     """The columns the export check reads in one table (``check_exportable``): ``sizes``, the counts whose suppression
-    hides the row's ``values``; and ``partitions``, each a shown count with the counts of its parts, shown or suppressed
-    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20."""
+    hides the row's ``values``; ``partitions``, each a shown count with the counts of its parts, shown or suppressed
+    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20; and ``cell``,
+    the report cell and level whose participants every row counts in a table without those columns, the level empty where
+    the table does not name it."""
 
     sizes: tuple[str, ...] = ()
     values: tuple[str, ...] = ()
     partitions: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    cell: tuple[str, str] | None = None
 
 
 def export_rules() -> dict[str, ExportRule]:
@@ -5934,7 +5940,7 @@ def export_rules() -> dict[str, ExportRule]:
         "comparison.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_value")),
         "quarantined.tsv": ExportRule(),
         "uncertified.tsv": ExportRule(),
-        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel")),
+        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel"), cell=("fold", "")),
         "partial_r2.tsv": ExportRule(participants, PARTIAL_R2_COLUMNS[PARTIAL_R2_COLUMNS.index("partial_r2") :]),
         "paired_differences.tsv": ExportRule(participants, PAIRED_DIFFERENCE_COLUMNS[PAIRED_DIFFERENCE_COLUMNS.index("estimate") :]),
         "meta_analysis.tsv": ExportRule(),
@@ -5944,7 +5950,7 @@ def export_rules() -> dict[str, ExportRule]:
             ("variants",), EFFECT_SUMMARY_COLUMNS[EFFECT_SUMMARY_COLUMNS.index("expected_positive") :], (("variants", ("positive_mean", "negative_mean")),)
         ),
         "effect_length_correlation.tsv": ExportRule(("variants",), ("spearman_rho",)),
-        "genetic_variance.tsv": ExportRule(("n",), ("value",)),
+        "genetic_variance.tsv": ExportRule(("n",), ("value",), cell=("all", "all")),
         "prior_by_length.tsv": ExportRule(("variants",), PRIOR_BY_LENGTH_COLUMNS[PRIOR_BY_LENGTH_COLUMNS.index("prior_variance") :]),
         "prior_enrichment.tsv": ExportRule(("variants",), PRIOR_ENRICHMENT_COLUMNS[PRIOR_ENRICHMENT_COLUMNS.index("prior_variance") :]),
         "effect_by_frequency.tsv": ExportRule(("variants",), EFFECT_BY_FREQUENCY_COLUMNS[EFFECT_BY_FREQUENCY_COLUMNS.index("heterozygosity") :]),
@@ -5954,16 +5960,44 @@ def export_rules() -> dict[str, ExportRule]:
         # Its record counts are not participants', and every record in a value has 21 or more expected carriers.
         "locus_variance.tsv": ExportRule(),
         # benchmarks/bench_real/aou_compare.py's comparison of the arms and LDpred2 on the same held-out people.
-        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper")),
+        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper"), cell=("all", "all")),
     }
 
 
-def check_exportable(path: Path) -> None:
+def _shown_participants(row: Mapping[str, str]) -> tuple[int | None, int | None, int | None]:
+    """A row's (rows, cases, controls) as it shows them; None where it does not."""
+    count = int(row["n"]) if (row.get("n") or "").isdigit() else None
+    cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
+    return count, cases, None if count is None or cases is None else count - cases
+
+
+def _shown_by_cell(paths: Sequence[Path]) -> dict[tuple[str, int], dict[tuple[str, str], set[int]]]:
+    """Every participant count the tables of ``paths`` show, by trait and kind (``_shown_participants``' place) and then by
+    report cell and level. A table that counts no participants has none."""
+    shown: dict[tuple[str, int], dict[tuple[str, str], set[int]]] = {}
+    for path in paths:
+        rule = export_rules()[Path(path).name]
+        if "n" not in rule.sizes:
+            continue
+        for row in _read_table(path):
+            cell = rule.cell or (row.get("cell") or "", row.get("level") or "")
+            for kind, count in enumerate(_shown_participants(row)):
+                if count is not None:
+                    shown.setdefault((row["trait"], kind), {}).setdefault(cell, set()).add(count)
+    return shown
+
+
+def check_exportable(path: Path, beside: Sequence[Path] = ()) -> None:
     """Refuse a table no export rule names (``export_rules``), or one whose rule's counts show a count of 1 to 20, a
     value beside a suppressed count or beside a count of 0, a partition whose shown parts leave a rest of 1 to 20, or,
     in a table of cells, an all cell whose count (rows, a disease's cases or its controls) less one grouping's shown
     levels' is 1 to 20. Rows are compared within the rows that agree on every column but the cell, the counts and the
-    values (one trait's one arm and metric, say), as a reader would set them side by side."""
+    values (one trait's one arm and metric, say), as a reader would set them side by side.
+
+    A table that counts participants is read together with the tables ``beside`` it, which this check has passed. Two
+    counts of one cell can be those of different folds, so the table is refused where two counts shown for one cell differ
+    by 1 to 20, or where a trait's all cell less one grouping's levels, each at the largest count any of the tables
+    shows, is 1 to 20."""
     rule = export_rules().get(Path(path).name)
     if rule is None:
         raise ValueError(f"{path}: no export rule names this table, so nothing says which of its columns count.")
@@ -5992,6 +6026,15 @@ def check_exportable(path: Path) -> None:
                 shown = sum(int(row[member]) for member in members if (row.get(member) or "").isdigit())
                 if leaves(int(row[total]) - shown):
                     raise ValueError(f"{path}: the parts of {total} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+    for cells in _shown_by_cell((path, *beside)).values() if "n" in rule.sizes else ():
+        if any(leaves(abs(one - other)) for counts in cells.values() for one, other in itertools.combinations(counts, 2)):
+            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
+        for grouping in {cell for cell, _level in cells} - {"all"}:
+            levels = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
+            # A table that names no level counts one of the levels shown, or one the others hide.
+            levels += [count for count in cells.get((grouping, ""), ()) if count not in levels]
+            if any(leaves(total - sum(levels)) for total in cells.get(("all", "all"), ())):
+                raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
     if not rows or not {"cell", "level", "n"} <= set(rows[0]):
         return
     key_columns = [column for column in rows[0] if column not in {"cell", "level", *rule.sizes, *parts, *rule.values}]
@@ -5999,34 +6042,28 @@ def check_exportable(path: Path) -> None:
     for row in rows:
         groups.setdefault(tuple(row[column] for column in key_columns), []).append(row)
 
-    def counted(row: dict[str, str]) -> tuple[int | None, int | None, int | None]:
-        # (rows, cases, controls) as the row shows them; None where it does not.
-        count = int(row["n"]) if row["n"].isdigit() else None
-        cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
-        return count, cases, None if count is None or cases is None else count - cases
-
     for members in groups.values():
         for whole in (row for row in members if row["cell"] == "all"):
             for grouping in {row["cell"] for row in members} - {"all"}:
-                levels = [counted(row) for row in members if row["cell"] == grouping]
-                for index, total in enumerate(counted(whole)):
+                levels = [_shown_participants(row) for row in members if row["cell"] == grouping]
+                for index, total in enumerate(_shown_participants(whole)):
                     if total is not None and leaves(total - sum(level[index] or 0 for level in levels)):
                         raise ValueError(f"{path}: the all cell less the {grouping} levels it shows leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
 
 
-def _checked_exportable(directory: Path, names: Sequence[str]) -> tuple[list[str], dict[str, str]]:
-    """The tables of ``names`` in ``directory`` that the export check passes (``check_exportable``), and why it refuses
-    each of the others: a refused table stays in the step's directory and is never listed for export."""
-    passed: list[str] = []
+def _checked_exportable(paths: Sequence[Path]) -> tuple[list[Path], dict[str, str]]:
+    """The tables of ``paths`` that the export check passes (``check_exportable``), each beside those passed before it,
+    and by name why it refuses each of the others: a refused table stays in its step's directory and is never staged."""
+    passed: list[Path] = []
     refused: dict[str, str] = {}
-    for name in names:
+    for path in paths:
         try:
-            check_exportable(directory / name)
+            check_exportable(path, passed)
         except ValueError as error:
-            LOGGER.warning("workspace pipeline: %s is not exportable: %s", name, error)
-            refused[name] = str(error)
+            LOGGER.warning("workspace pipeline: %s is not exportable: %s", path.name, error)
+            refused[path.name] = str(error)
         else:
-            passed.append(name)
+            passed.append(path)
     return passed, refused
 
 
@@ -6035,15 +6072,18 @@ EXPORT_SOURCES = ("report", "effects")
 
 
 def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
-    exportable = {
-        name: run.output(step) / name
-        for step in EXPORT_SOURCES
-        for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
-    }
+    """The config's tables, copied out of the steps that list them. Every listed table is checked beside those before it,
+    in EXPORT_SOURCES' order, whether or not this config stages them: they may leave the workspace at different times and
+    are read together all the same."""
+    passed, refused = _checked_exportable([
+        run.output(step) / name for step in EXPORT_SOURCES for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
+    ])
+    exportable = {path.name: path for path in passed}
     for name in run.config.export:
+        if name in refused:
+            raise ValueError(refused[name])
         if name not in exportable:
             raise ValueError(f"{name!r} is not a report output; only {sorted(exportable)} can be staged.")
-        check_exportable(exportable[name])
         shutil.copy2(exportable[name], directory / name)
     return {"staged": list(run.config.export), "sent": "nothing: moving a staged file out of the workspace is the user's action"}
 

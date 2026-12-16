@@ -2785,6 +2785,93 @@ def test_export_refuses_a_table_without_a_rule_and_counts_the_shown_ones_would_g
     check_exportable(effects)
 
 
+def _counts_table(path: Path, rows: list[tuple[object, ...]]) -> Path:
+    """An exported table with the columns the export check reads, from rows of its cell and level (where its rows name
+    one), people and cases (where it counts them)."""
+    names = [("trait", "cell", "level", "n", "cases"), ("trait", "n", "cases"), ("trait", "n")]
+    header = next(columns for columns in names if len(columns) == 1 + len(rows[0]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join("\t".join(map(str, line)) for line in [header, *(("t2d", *row) for row in rows)]) + "\n")
+    return path
+
+
+_CELLS: list[tuple[object, ...]] = [
+    ("all", "all", 1368, 400), ("fold", "0", 500, 150), ("fold", "1", 428, 125), ("fold", "2", 440, 125),
+    ("ancestry", "eur", 1000, 300), ("ancestry", "mid", 120, 40), ("ancestry", "sas", 200, 60),
+]
+"""A disease's counts as accuracy.tsv shows them: the mid and sas people of folds without a case of theirs, 8 and 40, are
+left out."""
+
+
+def test_export_refuses_a_table_whose_counts_beside_another_s_give_back_one_to_twenty(tmp_path: Path) -> None:
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", _CELLS)
+    check_exportable(accuracy)
+
+    def paired(*changed: tuple[object, ...]) -> Path:
+        return _counts_table(tmp_path / "partial_r2.tsv", [next((row for row in changed if row[:2] == cell[:2]), cell) for cell in _CELLS if cell[0] != "fold"])
+
+    check_exportable(paired(), [accuracy])
+    # All 128 mid people beside the 120 the metric is read on; 5 cases, and 3 controls, more than the other table's.
+    for changed in (("ancestry", "mid", 128, 40), ("ancestry", "eur", 1026, 305), ("ancestry", "eur", 1024, 321)):
+        table = paired(changed)
+        check_exportable(table)
+        with pytest.raises(ValueError, match="two counts shown for one cell"):
+            check_exportable(table, [accuracy])
+    # Tables whose rows name no cell count the all cell's people.
+    for name, more in (("genetic_variance.tsv", ()), ("compare.tsv", (400,))):
+        check_exportable(_counts_table(tmp_path / name, [(1389, *more)]), [accuracy])
+        table = _counts_table(tmp_path / name, [(1388, *more)])
+        check_exportable(table)
+        with pytest.raises(ValueError, match="two counts shown for one cell"):
+            check_exportable(table, [accuracy])
+    # Two metrics of one table.
+    with pytest.raises(ValueError, match="two counts shown for one cell"):
+        check_exportable(_counts_table(tmp_path / "comparison.tsv", [*_CELLS, ("ancestry", "mid", 128, 40)]))
+
+
+def test_export_refuses_a_table_that_shows_a_level_another_hides_for_a_small_one(tmp_path: Path) -> None:
+    hidden = ("suppressed", "suppressed")
+    # 15 amr people: each table hides another level with them, and the two tables together leave the 15.
+    whole, small, eur = ("all", "all", 1335, 400), ("ancestry", "amr", "1-20 (suppressed)", "suppressed"), ("ancestry", "eur", 1000, 300)
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", [whole, small, eur, ("ancestry", "mid", *hidden), ("ancestry", "sas", 200, 60)])
+    partial = _counts_table(tmp_path / "partial_r2.tsv", [whole, small, eur, ("ancestry", "mid", 120, 40), ("ancestry", "sas", *hidden)])
+    for table in (accuracy, partial):
+        check_exportable(table)
+    with pytest.raises(ValueError, match="all cell less the ancestry levels"):
+        check_exportable(partial, [accuracy])
+    # The panel's fold is not named: one of the folds shown, or the one hidden with a fold of 12.
+    folds = [("all", "all", 1452, 400), ("fold", "0", 500, 150), ("fold", "1", 500, 150), ("fold", "2", *hidden), ("fold", "3", "1-20 (suppressed)", "suppressed")]
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", folds)
+    check_exportable(_counts_table(tmp_path / "panel.tsv", [(500, 150)]), [accuracy])
+    panel = _counts_table(tmp_path / "panel.tsv", [(440, 100)])
+    check_exportable(panel)
+    with pytest.raises(ValueError, match="all cell less the fold levels"):
+        check_exportable(panel, [accuracy])
+
+
+def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path: Path) -> None:
+    listed = {"report": {"accuracy.tsv": _CELLS}, "effects": {"genetic_variance.tsv": [(1388,)]}}
+    for step, tables in listed.items():
+        for name, rows in tables.items():
+            _counts_table(tmp_path / step / name, rows)
+        (tmp_path / step / workspace_pipeline.EXPORTABLE_FILE).write_text(json.dumps(list(tables)))
+    out = tmp_path / "export"
+    out.mkdir()
+
+    def export(*names: str) -> dict[str, object]:
+        return workspace_pipeline._export_step(SimpleNamespace(output=lambda step: tmp_path / step, config=SimpleNamespace(export=names)), out)
+
+    assert export("accuracy.tsv")["staged"] == ["accuracy.tsv"]
+    with pytest.raises(ValueError, match="genetic_variance.tsv: two counts shown for one cell"):
+        export("genetic_variance.tsv")
+    assert [path.name for path in out.iterdir()] == ["accuracy.tsv"]
+    with pytest.raises(ValueError, match="is not a report output"):
+        export("per_person.tsv")
+    # Its own step's check sees no table of the report, and so lists it.
+    passed, refused = workspace_pipeline._checked_exportable([tmp_path / "effects" / "genetic_variance.tsv"])
+    assert [path.name for path in passed] == ["genetic_variance.tsv"] and refused == {}
+
+
 def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     generator = np.random.default_rng(12)
     values = generator.gamma(2.0, size=103)
