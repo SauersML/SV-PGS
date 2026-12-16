@@ -416,7 +416,10 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int) -> dict:
             rows[name] |= {**problem.summary(family.hyperparameters(optima[name])), "own_evidence": own, "own_r2_slope": problem.accuracy(mean), "own_error_by_block": rounded(problem.errors(mean))}
     # The exact optimum, climbed from EP's or the bound's; again from any other optimum that turns out higher.
     guide = next(name for name in ("ep", "bound", "corrected") if name in optima)
-    metric = curvature(Evidence(problem, family, guide), optima[guide])
+    try:
+        metric = curvature(Evidence(problem, family, guide), optima[guide])
+    except (ArithmeticError, np.linalg.LinAlgError):  # EP may have a solution at a prior and none beside it
+        metric = curvature(Evidence(problem, family, "bound"), optima[guide])
     start, climbs = optima[guide], []
     while True:
         current, mean, left = climb(problem, family, start, metric, sweeps, newton_steps, 101 + 50 * len(climbs))
@@ -516,6 +519,28 @@ def engine_prior(problem: Problem, best: MixtureHyperparameters, sweeps: int) ->
             "log_weights": np.round(values.log_smoothing, 1).tolist(), **against_exact(problem, best, values, sweeps)}
 
 
+def compact(setting, rows: dict) -> str:
+    """One data set in a few short lines: per prior the exact evidence lost and its Monte Carlo error, r2 and slope of the exact
+    posterior mean and of the method's own, h2, and the smallest eigenvalue of R; with near copies the loss and the exact
+    posterior mean's error by their correlation."""
+    best = rows["exact"]
+    lines = [f"LINE {setting} true h2 {rows['truth']['h2']:.5f}; best: r2 {best['exact_r2_slope'][0]:.4f} slope {best['exact_r2_slope'][1]:.2f} h2 {best['h2']:.5f}"]
+    for name in ("ridge", "bound", "corrected", "ep"):
+        row = rows[name]
+        if "exact_r2_slope" not in row:
+            lines.append(f"  {name}: no solution")
+            continue
+        lost, error = (best["exact_evidence"][0] - row["exact_evidence"], best["exact_evidence"][1]) if name == "ridge" else (-row["exact_evidence_less_best"][0], row["exact_evidence_less_best"][1])
+        own = f", own {row['own_r2_slope'][0]:.4f} {row['own_r2_slope'][1]:.2f}" if "own_r2_slope" in row else ""
+        eigenvalue = f", eig {row['smallest_eigenvalue']:.2g}" if "smallest_eigenvalue" in row else ""
+        lines.append(f"  {name}: lost {lost:.3f} ({error:.3f}), r2 {row['exact_r2_slope'][0]:.4f} {row['exact_r2_slope'][1]:.2f}{own}, h2 {row['h2']:.5f}{eigenvalue}{' NOT USABLE' if 'NOT_USABLE' in row else ''}")
+        if len(setting) > 4 and "less_best_by_block" in row:
+            levels = len(COPY_LEVELS)
+            lines.append("    by r " + ", ".join(f"{level}: lost {-sum(row['less_best_by_block'][index::levels]):.3f} error {sum(row['error_by_block'][index::levels]) / sum(best['error_by_block'][index::levels]):.3f}x"
+                                                   for index, level in enumerate(COPY_LEVELS)))
+    return "\n".join(lines)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--part", choices=["fixed", "learned", "response", "engine"], required=True)
@@ -528,6 +553,7 @@ def main() -> None:
     parser.add_argument("--sweeps", type=int, default=2_000)
     parser.add_argument("--newton-steps", type=int, default=2)
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
+    parser.add_argument("--done", help="for ``learned``: a log whose finished data sets are left out")
     parser.add_argument("--copies", nargs="*", default=[], help="settings with near copies, before all others: seed,people,heritability,truth")
     parser.add_argument("--workers", type=int, default=8)
     arguments = parser.parse_args()
@@ -553,12 +579,18 @@ def main() -> None:
                     found = {"engine": engine_prior(problem, LogNormalFamily(problem).hyperparameters(np.array(rows["exact"]["parameters"])), arguments.sweeps)}
                 print(arguments.part.upper(), json.dumps({"setting": rows["setting"], **found}, default=float), flush=True)
             return
-        for setting in added + settings:
+        finished = []
+        if arguments.done:
+            with open(arguments.done, encoding="utf-8") as log:
+                finished = [tuple(json.loads(line[len("RESULT "):])["setting"]) for line in log if line.startswith("RESULT ")]
+        for setting in [setting for setting in added + settings if setting not in finished]:
             print("\n####", setting, flush=True)
             if arguments.part == "fixed":
                 fixed_prior(problem_of(setting), arguments.sweeps, True)
             else:
-                print("RESULT", json.dumps({"setting": setting, **learned_prior(problem_of(setting), arguments.sweeps, arguments.newton_steps)}, default=float), flush=True)
+                rows = learned_prior(problem_of(setting), arguments.sweeps, arguments.newton_steps)
+                print("RESULT", json.dumps({"setting": setting, **rows}, default=float), flush=True)
+                print(compact(setting, rows), flush=True)
 
 
 if __name__ == "__main__":
