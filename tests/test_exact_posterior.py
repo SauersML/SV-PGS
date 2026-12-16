@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 from scipy.special import expit, log_expit, logsumexp
 
+from benchmarks.gibbs import log_evidence, sample
 from sv_pgs.binary_likelihood import BernoulliSites, GaussianPriorStep, bernoulli_ascent
 from sv_pgs.mean_field import MeanFieldFixedPoints
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
@@ -88,6 +89,20 @@ def test_linked_variants_bound_the_evidence_and_ep_keeps_the_exact_mean():
     _evidence, mean, covariance = _exact(statistics, log_weights, ep.noise)
     move = ep.mean - mean
     assert float(move @ np.linalg.solve(covariance, move)) < 0.1**2
+
+
+def test_the_gibbs_reference_is_the_exact_posterior():
+    statistics, _prior, _hyperparameters, log_weights = _problem(linked=True)
+    evidence, mean, covariance = _exact(statistics, log_weights, 1.0)
+    design, target = np.asarray(statistics.projected), np.asarray(statistics.projected_target)
+    problem = design.T @ design, design.T @ target, 1.0, log_weights[None, :], np.zeros(4, dtype=np.int64), np.tile(np.exp(_NODES), (4, 1))
+    chains = sample(*problem, sweeps=50_000, seed=5)
+    deviation = np.sqrt(np.diag(covariance))
+    np.testing.assert_allclose(chains.mean.mean(axis=0), mean, atol=0.02 * deviation.min())
+    np.testing.assert_allclose(chains.variance, deviation**2, rtol=0.03)
+    null = -0.5 * (statistics.sample_count - statistics.covariate_rank) * np.log(2.0 * np.pi) - 0.5 * float(target @ target)
+    value, error = log_evidence(*problem, sweeps=5_000, seed=6)
+    assert abs(value - (evidence - null)) < 0.02 + 4.0 * error
 
 
 def test_the_binary_bound_is_below_the_exact_evidence_and_the_exact_mean_risk_is_the_prevalence():
