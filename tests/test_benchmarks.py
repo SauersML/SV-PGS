@@ -121,6 +121,23 @@ def test_a_constant_score_explains_nothing():
         assert found["r2"] == found["genetic_r2"] == 0.0
 
 
+def test_a_score_that_points_the_wrong_way_has_a_negative_r2():
+    rng = np.random.default_rng(5)
+    covariates, genetic = rng.normal(size=(300, 2)), rng.normal(size=300)
+    outcome = genetic + rng.normal(size=300)
+    right, wrong = (compare_commits.accuracy("quantitative", outcome, genetic, covariates, sign * genetic, None) for sign in (1, -1))
+    assert right["genetic_r2"] == pytest.approx(1) and right["r2"] > 0.3
+    assert (wrong["genetic_r2"], wrong["r2"]) == (-right["genetic_r2"], -right["r2"])
+
+
+def test_an_outcome_without_a_known_genetic_value_has_only_its_own_r2(tmp_path):
+    outcome = np.random.default_rng(6).normal(size=40)
+    np.savez(tmp_path / "traits.npz", expression_s0=outcome)
+    np.savez(tmp_path / "people.npz", covariates=np.ones((40, 1)), training=np.arange(40) < 20)
+    found = compare_commits.evaluate(tmp_path, "expression_s0", {"genetic_mean": outcome[20:]})
+    assert found["r2"] == pytest.approx(1) and "genetic_r2" not in found
+
+
 def test_gmrm_groups_take_the_flags_as_numbers():
     codes = np.random.default_rng(4).choice(np.array([0, 127, 254], dtype=np.uint8), size=(6, 200))
     records = {

@@ -34,6 +34,16 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 - `all` has every record. `small` has no structural variant and no tandem repeat, while the trait still depends on them.
 - Methods that take annotations get the class, length, gene and exon membership, distance to the nearest gene start and four columns of noise. None gets the prior the effects came from.
 
+## Measured outcomes
+
+The simulated traits come from the family of SV-PGS's own prior, so the contest has a second part in which nothing is simulated (`expression.py`): the expression of each gene of chromosome 22 in the 730 people of MAGE, from the records within 1 Mb of its transcription start.
+
+- A gene is held out in one fifth of the people, about 146, and trained on the rest. Genes take the five fifths in turn, so each counts once.
+- Covariates are MAGE's own 66: sex, 5 components of ancestry and 60 factors of expression.
+- The genetic value is unknown. The main measure is `r2`, the outcome's, and the main comparison is the paired difference from SV-PGS over all genes with a 95% t interval. Neighbouring genes share records and people, so this interval is somewhat too narrow.
+- Genes that may belong to the set kept for a last confirmation are left out.
+- It says how methods do with few people and few causal records, and nothing about large cohorts.
+
 ## Seeds
 
 - **5 and 6** settle open options of the other methods, each in the way that helps that method most. No result from them is reported as a comparison.
@@ -47,7 +57,7 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 
 ## Measures
 
-- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0.
+- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0, and one that points the wrong way a negative value.
 - **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. A method is called better or worse only when that interval excludes zero.
 - **By scenario:** the same difference within one scenario. There are hundreds of these intervals, and one in twenty misses its true value, so a single one is a lead and not a verdict.
 - **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope, wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.

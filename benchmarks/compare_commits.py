@@ -187,6 +187,7 @@ def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | No
 
 
 def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
+    """An r2 is negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
     result = {}
     residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
     constant = not predicted.any()
@@ -195,9 +196,11 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: n
         ranks = rankdata(score)
         result["auc"] = float((ranks[cases].mean() - (cases.sum() + 1) / 2) / (~cases).sum())
     else:
-        result["r2"] = 0.0 if constant else float((residual @ predicted) ** 2 / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
+        along = residual @ predicted
+        result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
     if not np.isnan(genetic).any():
-        result["genetic_r2"] = 0.0 if constant else float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
+        correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
+        result["genetic_r2"] = float(correlation * abs(correlation))
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result
