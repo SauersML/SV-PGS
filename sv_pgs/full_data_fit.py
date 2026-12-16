@@ -322,6 +322,11 @@ class FullDataFit:
     component_noises: tuple[F64Array, ...] = ()
     mixture_settled: BoolArray | None = None
 
+    @property
+    def main_noise(self) -> F64Array:
+        """The main fixed point's own noise per model, which a continuation starts from; ``noise_variance`` is the mixture's."""
+        return self.component_noises[0]
+
     def mixture_start(self) -> MixtureStart | None:
         """This fit's mode mixture as the start of a continuation's (``MixtureStart``: the band fit's continuation on the
         samples, a lattice check's refit), or None where it has none: a binary model, whose components
@@ -2292,6 +2297,8 @@ def fit_full_data(
         orders=mode_orders,
     )
     refusals.extend(mixture.refusals)
+    # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
+    noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
     far_field = np.zeros(model_count)
     far_field_scale = np.zeros(model_count)
@@ -2304,7 +2311,7 @@ def fit_full_data(
     digests = np.stack([
         state_digest(
             [mixture.mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
-             np.array([float(fixed_points.noise[model])])]
+             np.array([float(noise[model])])]
             + [part[:, model] for shift, omega in mixture.components for part in (shift, omega)]
             + [mixture.weights[:, model], covariate_coefficients[:, model]]
         )
@@ -2326,7 +2333,7 @@ def fit_full_data(
         covariate_coefficients=covariate_coefficients,
         working_bytes=int(working_bytes),
         hyperparameters=hyperparameters,
-        noise_variance=fixed_points.noise,
+        noise_variance=noise,
         certificate=FitCertificate(
             remaining_gain=np.array([fit.remaining_gain for fit in fits]) * withheld,
             newton_decrement=np.array([fit.newton_decrement for fit in fits]) * withheld,

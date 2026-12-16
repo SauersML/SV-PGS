@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
-from sv_pgs.warm_seeds import main_means, read_seeds
+from sv_pgs.warm_seeds import component_noises, main_means, read_seeds
 from tests.test_warm_seeds import _WORKING_BYTES, _held_out_scores, _request_arguments, arms  # noqa: F401 (``arms`` is the module's fixture)
 
 
@@ -65,7 +65,9 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
     # took on average (a solve stopped on a plateau goes on into its mode: 5-11 sweeps against 3 when written).
     assert eb <= 10 and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)
     assert bool(warm.certificate["outer_criterion_met"][0]) == bool(cold.certificate["outer_criterion_met"][0])
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
+    main_noises = [component_noises(fit.scoring[0].posterior_draws, fit.noise_variance[0])[0] for fit in (warm, cold)]
+    np.testing.assert_allclose(*main_noises, rtol=1e-3)
+    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1.0 / fit_model.DRAW_COUNT)
     # The same main fixed point. The mixture holds the saved modes at their fixed points here, no more of them: 4 of the
     # 18 components (22% of the cold weight) went on 5-216 resolutions into held modes, which moved the mixture's mean
     # 12 resolutions and its coefficients to correlation 0.997 with the cold fit's when written [sim].
