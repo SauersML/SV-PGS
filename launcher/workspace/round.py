@@ -31,8 +31,9 @@ What a round uses:
   for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
   values) and says per arm whether it starts warm and from which model, or cold and why; a trait whose two arms would
   start unlike (one warm, one cold) fails the plan, since the comparison's difference must be the data's, not the starts'.
-- Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 3 under the job templates' RETRY_TASK lifecycle (a retry only when
-  the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours.
+- Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 1 under the job templates' RETRY_TASK lifecycle (a retry only when
+  the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours. The ledger holds every
+  attempt a job may take until it ends, so a third is --follow's to submit, reserved only once it is needed.
 - A fit job's shape: one A100 on four local SSDs (ONE_GPU) unless the spec names another. No arm has run on one GPU
   yet, so "canaries" names the arms that do first, and every other arm takes TWO_GPU, the live rounds' machine; with no
   canaries named every arm takes the round's shape, and the plan warns while that is one GPU.
@@ -61,7 +62,7 @@ ROUND.json:
   canaries            the arms that try the round's shape first, TRAIT:ARM by the trait's code or name, such as "l:with_sv"
   arms, run_prefix    both arms; aou-<round>
   machine_type, gpu_type, gpu_count, run_disk_type, run_disk_gb   a fit job's shape (ONE_GPU; a named A2's GPUs from its name)
-  provisioning_model, max_retries   SPOT; 3 on Spot, else 0
+  provisioning_model, max_retries   SPOT; 1 on Spot, else 0
   max_run_hours       8: the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)
   max_resubmissions   4: the jobs --follow submits for one planned job after it
   through             report (or export)
@@ -275,7 +276,7 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("provisioning_model", "SPOT")
     if spec["provisioning_model"] not in ("SPOT", "STANDARD"):
         raise RoundError("provisioning_model is SPOT or STANDARD")
-    spec.setdefault("max_retries", 3 if spec["provisioning_model"] == "SPOT" else 0)
+    spec.setdefault("max_retries", 1 if spec["provisioning_model"] == "SPOT" else 0)
     if not isinstance(spec["max_retries"], int) or not 0 <= spec["max_retries"] <= 10:
         raise RoundError("max_retries is 0 to 10 (Batch's limit)")
     spec.setdefault("through", "report")
@@ -914,7 +915,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
-        plan.jobs.append(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)))
+        plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
     started = [(run, *run["start"]) for run in plan.runs if run["start"]]
     if started:
         # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.
@@ -940,10 +941,24 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         except (budget_guard.BudgetError, budget_guard.GcloudError) as error:
             raise RoundError(str(error)) from None
         remaining, shown = budget_guard.left(ledger)
-        most = math.fsum(entry["most_usd"] for entry in plan.jobs + plan.finishes if entry["name"] not in ledger["jobs"])
-        plan.check(most <= remaining, f"the study's money: {shown}; the round's jobs not yet in the ledger can cost at most ${most:.2f}"
-                   + ("" if most <= remaining else ", more than is left: name fewer traits, or lower max_run_hours or max_retries"))
+        by_trait = [math.fsum(entry["most_usd"] for entry in plan.jobs + plan.finishes if entry["trait"] == trait["name"] and entry["name"] not in ledger["jobs"])
+                    for trait in spec["traits"]]
+        most = math.fsum(by_trait)
+        fits = most <= max(remaining, 0)
+        plan.check(fits, f"the study's money: {shown}; the round's jobs not yet in the ledger can cost at most ${most:.2f}, "
+                   f"each taking {1 + spec['max_retries']} attempts of {spec['max_run_hours']} h"
+                   + ("" if fits else f". That is more than is left. {fitting(by_trait, remaining, spec['max_retries'])}"))
     return plan
+
+
+def fitting(by_trait: list, remaining: float, max_retries: int) -> str:
+    """What of a round that can cost more than is left would fit: its first traits as the spec has them, or every trait
+    with fewer attempts a job (``most_usd`` is in proportion to them)."""
+    most = math.fsum(by_trait)
+    traits = sum(total <= remaining for total in itertools.accumulate(by_trait))
+    attempts = next((attempts for attempts in range(max_retries, 0, -1) if most * attempts / (1 + max_retries) <= remaining), 0)
+    ways = [f"the first {traits} of its {len(by_trait)} traits"] * (traits > 0) + [f"every trait at {attempts} attempt(s) a job (max_retries {attempts - 1})"] * (attempts > 0)
+    return f"What fits: {' or '.join(ways)}" if ways else f"Its cheapest trait alone, at one attempt a job, can cost ${min(filter(None, by_trait)) / (1 + max_retries):.2f}"
 
 
 def _shown(environment: dict) -> str:

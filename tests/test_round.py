@@ -257,7 +257,7 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
 
 def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_misplace_a_job(tmp_path) -> None:
     spec = planner.read_spec(_spec("abc1234"))
-    assert (spec["max_retries"], spec["run_disk_type"], spec["run_disk_gb"], spec["provisioning_model"]) == (3, "local-ssd", 1500, "SPOT")
+    assert (spec["max_retries"], spec["run_disk_type"], spec["run_disk_gb"], spec["provisioning_model"]) == (1, "local-ssd", 1500, "SPOT")
     assert spec["arms"] == list(planner.ARMS) and spec["env_from"] == "aou-wl5"
     assert planner.read_spec(_spec("abc1234", provisioning_model="STANDARD"))["max_retries"] == 0
     # The fit's shape: one A100 where the spec names none of it, a named A2's GPUs from its
@@ -308,15 +308,15 @@ def test_the_eleven_trait_round_and_the_most_it_can_cost(tmp_path, capsys) -> No
         assert entry["environment"]["RUN_ID"] == run_id == f"aou-r7-{trait['code']}{planner.ARM_DIGITS[arm]}"
         assert {key: entry["environment"][key] for key in ("SHARED_RUNTIME", "RUN_DISK_TYPE", "RUN_DISK_GB", "MAX_RETRIES", "PROVISIONING_MODEL",
                                                            "STAGED_SOURCE", "FIT_ARMS", "BUDGET_SLOT", "MAX_RUN_HOURS")} == {
-            "SHARED_RUNTIME": "1", "RUN_DISK_TYPE": "local-ssd", "RUN_DISK_GB": "1500", "MAX_RETRIES": "3", "PROVISIONING_MODEL": "SPOT",
+            "SHARED_RUNTIME": "1", "RUN_DISK_TYPE": "local-ssd", "RUN_DISK_GB": "1500", "MAX_RETRIES": "1", "PROVISIONING_MODEL": "SPOT",
             "STAGED_SOURCE": "_rounds/r7", "FIT_ARMS": arm, "BUDGET_SLOT": "train-1", "MAX_RUN_HOURS": "8"}
     assert planner.main([str(tmp_path / "round.json"), "--offline", "--repository", str(repository)]) == 0
     shown = capsys.readouterr().out
     assert "offline: the bucket was not read" in shown and "dry run: nothing was changed" in shown and "svpgs-aou-r7-l1-train-1" in shown
-    # 4 attempts x (8 h + 1 h to start) of 22 a2-highgpu-2g on Spot ($4.40802/h) with 1500 GiB of local SSD ($0.0433 per
+    # 2 attempts x (8 h + 1 h to start) of 22 a2-highgpu-2g on Spot ($4.40802/h) with 1500 GiB of local SSD ($0.0433 per
     # GiB and 730 h), and of 11 n2d-standard-16 on Spot ($0.327008/h) with 200 GB of pd-balanced ($0.10).
-    most = 4 * 9 * (22 * (4.40802 + 0.0433 * 1500 / 730) + 11 * (0.327008 + 0.10 * 200 / 730))
-    assert f"can cost at most ${most:.2f}, each taking 4 attempts of 8 h and 1 h to start" in shown
+    most = 2 * 9 * (22 * (4.40802 + 0.0433 * 1500 / 730) + 11 * (0.327008 + 0.10 * 200 / 730))
+    assert f"can cost at most ${most:.2f}, each taking 2 attempts of 8 h and 1 h to start" in shown
     assert "once the round has cost $100.00 (spend_cap_usd)" in shown
 
 
@@ -404,8 +404,8 @@ def test_the_later_arm_finishes_the_run_and_a_cpu_merge_is_the_fallback(tmp_path
 def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp_path, cloud) -> None:
     repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
-    fits = 2 * 4 * 9 * (4.40802 + 0.0433 * 1500 / 730)
-    merge = 4 * 9 * (0.327008 + 0.10 * 200 / 730)
+    fits = 2 * 2 * 9 * (4.40802 + 0.0433 * 1500 / 730)
+    merge = 2 * 9 * (0.327008 + 0.10 * 200 / 730)
     # Another run's jobs hold the rest: one dollar too little, then one dollar over.
     for other, missing in ((2250 - fits - merge + 1, True), (2250 - fits - merge - 1, False)):
         _ledger(fake, [("svpgs-aou-r6-l1-train-1", other, 0)])
@@ -413,6 +413,8 @@ def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp
         ((state, text),) = [check for check in plan.checks if check[1].startswith("the study's money")]
         assert state == ("FAIL" if missing else "ok") and f"${other:.2f} reserved for 1 jobs" in text and f"can cost at most ${fits + merge:.2f}" in text
         if missing:
+            # Half of it, one attempt a job in place of two, is well within what is left.
+            assert text.endswith("What fits: every trait at 1 attempt(s) a job (max_retries 0)")
             with pytest.raises(planner.RoundError, match="more than is left"):
                 planner.execute(plan, planner.Gcloud(BUCKET, True), cloud)
             assert not (fake / "submitted.jsonl").exists() and not (fake / "gcs" / BUCKET / "svpgs/_rounds").exists()
@@ -423,6 +425,14 @@ def test_a_round_the_study_cannot_pay_for_is_refused_before_anything_changes(tmp
     (fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER).unlink()
     with pytest.raises(planner.RoundError, match="nothing is started"):
         planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+
+
+def test_a_round_that_costs_too_much_is_told_what_fits() -> None:
+    # $1,100 at 4 attempts a job: 6 traits are $600, 2 attempts $550 and 3 attempts $825.
+    assert planner.fitting([100.0] * 11, 600, 3) == "What fits: the first 6 of its 11 traits or every trait at 2 attempt(s) a job (max_retries 1)"
+    # A first trait already reserved costs nothing more; the second alone is over.
+    assert planner.fitting([0.0, 700.0], 600, 0) == "What fits: the first 1 of its 2 traits"
+    assert planner.fitting([300.0, 200.0], 90, 1) == "Its cheapest trait alone, at one attempt a job, can cost $100.00"
 
 
 def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, cloud, capsys) -> None:
