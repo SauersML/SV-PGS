@@ -1829,7 +1829,7 @@ def _objective_ceiling(prior: ScaleMixturePrior, penalty: F64Array, cavity: Cavi
 
 
 def _maximize_coefficients(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, start: F64Array, cavity: Cavity, working_bytes: int, tolerance: float, refused: float = np.inf
 ) -> tuple[F64Array, _Objective]:
     """Trust-region Newton ascent of the penalized objective at fixed penalty weights.
 
@@ -1845,6 +1845,9 @@ def _maximize_coefficients(
     gradient instead, taken where its decrement in the current metric falls, as the outer loop judges its inner
     steps, so x reaches a stationary point to the gradient's resolution when the tolerance asks for it (the
     engine's verification harness asks with tolerance 0: the value's rounding is not the gradient's).
+
+    It ends too once the objective is above ``refused``, a level above which the caller takes no point: the ascent
+    never comes back below it.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
     ceiling = _objective_ceiling(prior, penalty, cavity)
@@ -1866,7 +1869,7 @@ def _maximize_coefficients(
         # The objective's own rounding (its terms' and their summation's) plus the penalized value's arithmetic.
         rounding = objective.rounding + _EPSILON * abs(value)
         definite = float(spectrum[0][0]) > 0.0
-        if definite and 0.5 * float(gradient @ ascent) <= tolerance:
+        if value > refused or (definite and 0.5 * float(gradient @ ascent) <= tolerance):
             return coefficients, objective
         if ceiling - value <= tolerance:
             # No x gains the tolerance over this one: the objective's ceiling (``_objective_ceiling``) is within it.
@@ -3781,6 +3784,10 @@ def _evidence_once(
     penalty = _penalty_matrix(prior, log_smoothing)
     null_basis = prior.null_basis
     complement = _null_complement(null_basis)
+    # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
+    # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
+    # from such a point runs outwards without end: it is left there.
+    refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
     inner_tolerance = tolerance
@@ -3788,10 +3795,12 @@ def _evidence_once(
     previous = None
     while True:
         if maximize:
-            coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance)
+            coefficients, objective = _maximize_coefficients(prior, log_smoothing, coefficients, cavity, working_bytes, inner_tolerance, refused)
         else:
             objective = _data_objective(prior, coefficients, cavity, working_bytes)
         value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
+        if value > refused:
+            return None
         try:
             fixed = _profiled_factor(-hessian, null_basis, complement)
         except np.linalg.LinAlgError:
@@ -3842,9 +3851,7 @@ def _evidence_once(
         # nothing. On ENSG00000100385.14 [real, snv], a gene the data do not see, a release trial's maximizer walked
         # an indefinite C to |x| = 3.7e5 and reported V = 27,112 nats from the quadratic alone; the outer loop took
         # it and every state after it had a decrement of 5e7.
-        anchor_term = abs(_anchor_value(prior, coefficients)[0])
-        data_ceiling = _data_ceiling(cavity)
-        if np.isfinite(data_ceiling) and anchor_term > data_ceiling - objective.value + tolerance:
+        if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
             return None
     total_covariance = profiled_total.inverse
     evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
