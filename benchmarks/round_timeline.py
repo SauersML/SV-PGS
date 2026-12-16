@@ -5,13 +5,13 @@
 
 The log is a driver's progress log (launcher/workspace/run_step.sh's progress-task<i>.full.log, or the fixture's). Each
 pipeline step ends with one line ``timing: step_<name> <seconds> s state=<reused|computed|part|failed>``
-(``workspace_pipeline._run_step``), and the phases inside a step end with their own timing lines (sv_pgs/phase_timer.py),
+(``all_of_us.pipeline._run_step``), and the phases inside a step end with their own timing lines (sv_pgs/phase_timer.py),
 which benchmarks/profile_log.py reads. A line belongs to the step whose line follows it: one driver writes its log in
 order, so everything between one step's line and the next is the next step's work (a log of several drivers at once,
 interleaved, cannot be read this way). It prints:
 1. each step: its state, its start as an offset from the log's start (never a clock time), its seconds, the phases
    inside it with their counts and seconds, and its unattributed seconds, the part of the step no phase line covers
-   (a fit's set-up before its first Stage 0 that fit_open and fit_filter do not cover);
+   (a fit's set-up before its first Stage 0 that fit_open and fit_request do not cover);
 2. every phase's count and seconds over the log, with its sweeps, rounds or models where the phase has them;
 3. the problems: a driver run (``Timeline.drivers``) with a step missing between its first and its last, a step that
    failed, a phase no rule here knows, an engine phase outside the fit, a scoring batch outside the score step or a
@@ -27,7 +27,7 @@ printed beside an earlier signature's, so a change's claim (fewer sweeps, a dige
 against the same fixture before and after it.
 
 --fixture runs the whole pipeline, samples to export, with the production measurement model, engine, artifacts and
-scorer on the CPU (``workspace_pipeline.workspace_bindings``), on the synthetic workspace inputs of
+scorer on the CPU (``all_of_us.config.workspace_bindings``), on the synthetic workspace inputs of
 tests/test_workspace_pipeline.py (two chromosomes of popped batches in two imputation halves, long-read truth calls, a
 GATK-SV call set, a disease and a lab trait), as the round fits them: one model per trait and arm (cross_fit false),
 both arms, each trait on its own panel weight. It is deterministic: one CPU thread, the inputs' and the fit's seeds
@@ -56,10 +56,10 @@ except ImportError:  # run as a script, from its own directory
     import profile_log
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
-"""``workspace_pipeline.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
+"""``all_of_us.run.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
 not import sv_pgs."""
 ARM_PARTS = ("score", "effects")
-"""``workspace_pipeline.ARM_PARTS``: after an arm's partial fit, the only steps its run passes, each doing its arm's part
+"""``all_of_us.run.ARM_PARTS``: after an arm's partial fit, the only steps its run passes, each doing its arm's part
 (the report is the finishing run's)."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
@@ -74,14 +74,14 @@ iterate, the response's posterior solves and its genotype products."""
 ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
-FIT_PHASES = ("fit_open", "fit_filter")
-"""The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's filter (``fit_filter``)."""
-KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "file_digest", "genotype_file_fingerprint")
-"""A step's key (``timing: <step>_key``, ``workspace_pipeline._run_step``) and its inputs' identities (``_each``): every
+FIT_PHASES = ("fit_open", "fit_request")
+"""The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
+KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "bytes_digest", "genotype_file_fingerprint")
+"""A step's key (``timing: <step>_key``, ``all_of_us.pipeline._run_step``) and its inputs' identities (``all_of_us.run.each``): every
 step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read
-back, ``workspace_pipeline._arm_scores``)."""
+back, ``all_of_us.score._arm_scores``)."""
 OTHER_PHASES = ("store_restore", "tree_digest")
 """The job's restore (run_step.sh, before the driver's first step) and a store's digest (a fit's, a score's)."""
 JOB_PHASES = ("store_restore",)
@@ -208,9 +208,9 @@ def problems(timeline: Timeline) -> list:
             for name in LOOP_PHASES:
                 if names.count(name) < step.groups:
                     found.append(f"fit: {step.groups} groups fitted, {names.count(name)} {name} lines")
-            # A fit that set out to fit an arm (its filter line, just before the fitter) fits or resumes a group; one
-            # whose every model was on disk (a merge of the arms' runs) has no filter line and fits nothing.
-            if step.groups + step.resumed == 0 and step.state == "computed" and "fit_filter" in names:
+            # A fit that set out to fit an arm (its request line, just before the fitter) fits or resumes a group; one
+            # whose every model was on disk (a merge of the arms' runs) has no request line and fits nothing.
+            if step.groups + step.resumed == 0 and step.state == "computed" and "fit_request" in names:
                 found.append("fit: computed with no group fitted or resumed")
         if step.name == "score" and step.state == "computed" and "score_batch" not in names and "score_arm" not in names:
             found.append("score: computed with no scoring batch and no arm's scores")
@@ -284,11 +284,8 @@ def run_fixture(directory: Path) -> str:
     import os
 
     from sv_pgs import all_of_us, gram_space, stage2_wiring
-    from sv_pgs.workspace_pipeline import (
-        WorkspaceConfig,
-        run_pipeline,
-        workspace_bindings,
-    )
+    from all_of_us.config import WorkspaceConfig, workspace_bindings
+    from all_of_us.pipeline import run_pipeline
     from tests.oracles import fit_at_exponent
     from tests.test_workspace_pipeline import (
         BUDGET,

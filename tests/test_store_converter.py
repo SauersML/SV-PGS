@@ -4,7 +4,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     MAXIMUM_CODE,
@@ -41,21 +40,7 @@ from sv_pgs.store_converter import (
     write_store_manifest,
 )
 from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks
-
-
-def _budget(cpu_threads: int) -> ComputeBudget:
-    return ComputeBudget(
-        device_kind="cpu",
-        device_ids=(),
-        device_names=(),
-        device_bytes=(),
-        device_compute_capabilities=(),
-        host_bytes=1 << 30,
-        cpu_threads=cpu_threads,
-    )
-
-
-_BUDGET = _budget(1)
+from tests.oracles import recalibrated_codes
 
 
 def test_core_spans_cover_the_changed_reference_bases() -> None:
@@ -141,20 +126,9 @@ def test_tr_loci_need_sorted_disjoint_intervals() -> None:
         tr_loci(np.array([0, 5]), np.array([10, 20]), np.array([1]), np.array([2]), np.array([0]))
 
 
-def recalibrated_codes(codes, groups, scales):
-    """The codes of D* = mu_g + kappa (DS - mu_g), written out on whole arrays of dosage thousandths."""
-    milli = (codes.astype(np.int64) * 2000 + 127) // 254
-    recalibrated = np.empty_like(milli)
-    for group in np.unique(groups):
-        members = groups == group
-        mean = milli[:, members].mean(axis=1, keepdims=True)
-        recalibrated[:, members] = np.clip(np.floor(mean + scales[:, group : group + 1] * (milli[:, members] - mean) + 0.5), 0, 2000)
-    return encode_dosage_milli(recalibrated)
-
-
 def _assembled(root, batches, groups, scales, fill, threads=1):
     """The codes ``assemble_half`` stores for a half of these batches, with its sums and no-call counts."""
-    sums = assemble_half(root, 0, "chr22", batches, groups, scales, fill, codec="zstd", budget=_budget(threads))
+    sums = assemble_half(root, 0, "chr22", batches, groups, scales, fill, codec="zstd", threads=threads)
     stored = np.empty((batches[0].shape[0], groups.shape[0]), dtype=np.uint8)
     CodeArray(dosage_array_directory(root, 0, "chr22")).read_rows_into(0, stored.shape[0], stored)
     return stored, *sums, np.asarray(open_column(statistic_column_directory(root, 0, "chr22", "no_calls"))[0])
@@ -283,7 +257,7 @@ def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
         batches.append(decode_batch(path, expected, groups, 1, tmp_path / f"batch{index}.npy"))
 
     root = tmp_path / "store"
-    sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), None, _fill_of(batches), codec="raw", budget=_BUDGET)
+    sums, squares = assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.zeros(5, dtype=np.int64), None, _fill_of(batches), codec="raw", threads=1)
 
     dosage_milli = np.rint(np.hstack([np.asarray(dosages) for dosages in _BATCH_DOSAGES]) * 1000).astype(np.uint16)
     corrected = value_matched_background(dosage_milli, expected.kept_paths, expected.carrying_paths).dosage_milli
@@ -386,8 +360,8 @@ def test_a_long_read_half_joins_the_imputed_halves_on_the_same_sites(tmp_path) -
 
     root = tmp_path / "store"
     fill = _fill_of([*imputed, long_read])
-    imputed_sums, imputed_squares = assemble_half(root, 0, "chr22", [batch.codes for batch in imputed], np.zeros(5, dtype=np.int64), None, fill, codec="raw", budget=_BUDGET)
-    long_read_sums, long_read_squares = assemble_half(root, 1, "chr22", [long_read.codes], np.zeros(2, dtype=np.int64), None, fill, codec="zstd", budget=_BUDGET)
+    imputed_sums, imputed_squares = assemble_half(root, 0, "chr22", [batch.codes for batch in imputed], np.zeros(5, dtype=np.int64), None, fill, codec="raw", threads=1)
+    long_read_sums, long_read_squares = assemble_half(root, 1, "chr22", [long_read.codes], np.zeros(2, dtype=np.int64), None, fill, codec="zstd", threads=1)
     positions = expected.positions
     ref_lengths = np.array([len(site[1]) for site in _SITES], dtype=np.int32)
     alt_lengths = np.array([len(site[2]) for site in _SITES], dtype=np.int32)
@@ -466,7 +440,7 @@ def test_a_long_read_no_call_takes_its_groups_measured_mean(tmp_path) -> None:
     assert batches[0].no_calls.tolist() == [1, 0, 0]
 
     root = tmp_path / "store"
-    assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.array([0, 1, 0, 1]), None, _fill_of(batches), codec="raw", budget=_BUDGET)
+    assemble_half(root, 0, "chr22", [batch.codes for batch in batches], np.array([0, 1, 0, 1]), None, _fill_of(batches), codec="raw", threads=1)
 
     # Record 0: group 1 has no measurement, so both take the pooled mean (1000 + 2000) / 2.
     # Record 1: sample 2's group 0 measured 0|0 in the other batch, so 0.

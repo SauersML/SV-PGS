@@ -1,4 +1,4 @@
-"""A run mirror in a local directory for the tests, in place of GCS (``run_mirror.GcsRemote``)."""
+"""A run mirror in a local directory for the tests, in place of GCS (``all_of_us.mirror.GcsRemote``)."""
 from __future__ import annotations
 
 import copy
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import google_crc32c
 
-from sv_pgs.run_mirror import Version, _HashingFile, _RangeWriter
+from all_of_us.mirror import Version, _HashingFile, _RangeWriter
 
 
 class DirectoryRemote:

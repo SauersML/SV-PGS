@@ -2,9 +2,9 @@
 reserved or submitted; and a yes asked of a person where a finished fit would have to be run again.
 
 A step is kept where the run's mirror (or a base's, for a step before the fit) holds it finished by the version the
-staged source writes (workspace_pipeline.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
+staged source writes (all_of_us.run.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
 also makes a step again, which only the job can see, once it has restored the run onto its disk: it then stops before it
-converts a finished store or repeats a finished fit (workspace_pipeline._stop_before_repeating). Submitted again with
+converts a finished store or repeats a finished fit (all_of_us.pipeline._stop_before_repeating). Submitted again with
 REFIT=1, the question is asked whatever this list says of the fit, and the yes lets the job repeat it.
 
 It reads submit.sh's variables, prints the list on stderr and, after a yes, 1 on stdout. It changes nothing.
@@ -26,7 +26,7 @@ except ImportError:  # run as a script, from its own directory
 def steps_of(cloud, run: str, base: str, source: str) -> tuple:
     """Each finished step's holder, and for each step in order why the job runs it, or None where it is kept. With fit_regions in
     the run's config the fit and the steps after it are each region's own, as regions/<region>/<step>."""
-    text = cloud.read(f"{source}/source/sv_pgs/workspace_pipeline.py")
+    text = cloud.read(f"{source}/source/all_of_us/run.py")
     if text is None:
         raise planner.RoundError(f"svpgs/{source}/source is not staged")
     wanted, config = planner.step_versions(text), json.loads(cloud.read(f"{run}/run_config.json") or "{}")

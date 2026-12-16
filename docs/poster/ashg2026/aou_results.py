@@ -70,12 +70,14 @@ try:
 except ImportError:  # run as a script from this directory, as figures.py is
     import figures  # type: ignore[no-redef]
 
+from all_of_us import config as config_step
+from all_of_us.effects import JACKKNIFE_BLOCKS, SHORT_INDEL_CLASS
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
-from sv_pgs import output_tables, workspace_pipeline as pipeline
+from sv_pgs import output_tables
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.held_out_comparison import meta_analysis
 
-ARMS = pipeline.ARMS
+ARMS = config_step.ARMS
 BASELINE = "ldpred2_auto"
 STACKED = f"{BASELINE}+with_sv"
 STACKED_STRUCTURAL = f"{BASELINE}+structural"
@@ -85,7 +87,7 @@ PAIRS = (
 )
 """Each (candidate, baseline) difference the summary reads, with its column prefix: the SV gain within SV-PGS, each arm
 against LDpred2-auto, and what LDpred2-auto gains when SV-PGS's score (``stack_gain``) or only its structural part
-(``stack_sv_gain``) is stacked with it on the same people (workspace_pipeline.stacked_scores)."""
+(``stack_sv_gain``) is stacked with it on the same people (all_of_us.held_out.stacked_scores)."""
 COMPARE_PAIRS = {"with_sv - snv_indel": "sv_gain", "with_sv - ldpred2": "with_sv_vs_ldpred2", "snv_indel - ldpred2": "snv_indel_vs_ldpred2"}
 """compare.tsv's paired scores (aou_compare.PAIRS, first less second) by the PAIRS prefix each gives."""
 CONFIDENCE_QUANTILE = 1.959963984540054
@@ -213,13 +215,15 @@ def read_table(path: Path) -> list[dict[str, str]]:
     a value."""
     with path.open(newline="", encoding="utf-8") as handle:
         lines = list(csv.reader(handle, delimiter="\t"))
-    if not lines or tuple(lines[0]) != SCHEMAS[path.name] or any(len(line) != len(lines[0]) for line in lines[1:]):
+    # A comparison.tsv exported before it had the column certified says nothing of it: blank, not known.
+    earlier = tuple(column for column in SCHEMAS[path.name] if column != "certified")
+    if not lines or tuple(lines[0]) not in (SCHEMAS[path.name], earlier) or any(len(line) != len(lines[0]) for line in lines[1:]):
         raise ValueError(f"{path}: its columns are not those of the pipeline's {path.name}; refused.")
     try:
         output_tables.check_exportable(path)
     except ValueError as error:
         raise ValueError(f"{path}: refused by the export check ({str(error).rsplit(': ', 1)[-1].rstrip('.')}).") from None
-    rows = [dict(zip(lines[0], line)) for line in lines[1:]]
+    rows = [{**dict.fromkeys(SCHEMAS[path.name], ""), **dict(zip(lines[0], line))} for line in lines[1:]]
     if any(row.get("metric") in DISEASE_METRICS and not row.get("cases") for row in rows):
         raise ValueError(f"{path}: a disease metric is shown without its case count; refused.")
     return rows
@@ -535,7 +539,7 @@ def meta_rows(exports: Exports) -> list[dict[str, str]]:
 
 def loci_rows(exports: Exports) -> list[dict[str, str]]:
     """Per panel window and trait (LOCI_COLUMNS), the with_sv model's genetic variance in the window split by class:
-    SNVs, short indels and every structural class (workspace_pipeline.locus_classes); blank where locus_variance.tsv
+    SNVs, short indels and every structural class (all_of_us.effects.locus_classes); blank where locus_variance.tsv
     shows no value."""
     windows: dict[tuple[str, str], dict[str, dict[str, str]]] = {}
     for row in exports.tables["locus_variance"]:
@@ -546,13 +550,13 @@ def loci_rows(exports: Exports) -> list[dict[str, str]]:
         whole = classes.get("all")
         if whole is None:
             continue
-        structural = {name: number(row["window_share"]) for name, row in classes.items() if name not in ("all", "snv", pipeline.SHORT_INDEL_CLASS)}
+        structural = {name: number(row["window_share"]) for name, row in classes.items() if name not in ("all", "snv", SHORT_INDEL_CLASS)}
         shown = {name: share for name, share in structural.items() if math.isfinite(share)}
         top = max(shown, key=shown.get) if shown else ""
         rows.append({
             "trait": trait, "locus": locus, "kind": whole["kind"], "chromosome": whole["chromosome"], "start": whole["start"], "end": whole["end"],
             "genome_share": whole["genome_share"], "snv_share": classes.get("snv", {}).get("window_share", ""),
-            "short_indel_share": classes.get(pipeline.SHORT_INDEL_CLASS, {}).get("window_share", ""),
+            "short_indel_share": classes.get(SHORT_INDEL_CLASS, {}).get("window_share", ""),
             "sv_share": text(sum(shown.values())) if shown else "", "top_sv_class": top, "top_sv_class_share": text(shown[top]) if top else "",
             "snv_indel_genome_share": arms.get("snv_indel", {}).get("all", {}).get("genome_share", ""), "rare_left_out": whole["rare_left_out"],
         })
@@ -866,7 +870,7 @@ REVIEW_NOTES = {
                      "covariance column says which.",
     "flags": f"{STATUS_MARK}: a quarantined or uncertified fit (quarantined.tsv, uncertified.tsv); left out of every meta-analysis made here.",
     "enrichment": "Heritability enrichment: an SV class's share of the with_sv model's posterior genetic variance over its share of the fitted "
-                  f"records, with {pipeline.JACKKNIFE_BLOCKS}-block jackknife intervals; LD between records is left out of each record's variance.",
+                  f"records, with {JACKKNIFE_BLOCKS}-block jackknife intervals; LD between records is left out of each record's variance.",
     "loci": "Each panel window's share of the with_sv model's posterior genetic variance by class (SNVs, short indels, each SV class); a record "
             f"with fewer than {MINIMUM_REPORTED_PARTICIPANTS} expected carriers enters no value.",
     "suppression": "Every input passed output_tables.check_exportable; suppressed cells stay blank and are never filled from another table.",
@@ -1105,8 +1109,8 @@ def loci_review(plt, exports: Exports):
     windows = {key: classes for key, classes in windows.items() if math.isfinite(number(classes.get("all", {}).get("genetic_variance")))}
     if not windows:
         return None
-    structural = list(dict.fromkeys(kind for classes in windows.values() for kind in classes if kind not in ("all", "snv", pipeline.SHORT_INDEL_CLASS)))
-    order = [("snv", "#D9D9D9"), (pipeline.SHORT_INDEL_CLASS, "#A6A6A6")]
+    structural = list(dict.fromkeys(kind for classes in windows.values() for kind in classes if kind not in ("all", "snv", SHORT_INDEL_CLASS)))
+    order = [("snv", "#D9D9D9"), (SHORT_INDEL_CLASS, "#A6A6A6")]
     order += [(kind, colour) for kind, colour in zip(structural, (BLUE, ORANGE, GREEN, VERMILLION, PURPLE, SKY, YELLOW, BLACK))]
 
     def share(classes: dict[str, dict[str, str]], kind: str) -> float:
