@@ -70,6 +70,29 @@ def test_a_mandatory_lease_evicts_idle_caches_newest_first_and_never_one_in_use(
     assert broker.held(HOST) == 100
 
 
+def test_a_kept_block_is_charged_once_and_stays_charged_while_it_is_read():
+    broker = MemoryBroker({HOST: 100})
+    cache: dict[str, np.ndarray] = {}
+
+    def read(name: str) -> np.ndarray:
+        lease = broker.reserve(HOST, 50, name)
+        values = np.empty(50, dtype=np.uint8)
+        lease.release_with(values)
+        cache[name] = values
+        lease.keep(lambda: cache.pop(name))
+        return values
+
+    read("first")
+    second = read("second")
+    assert broker.held(HOST) == broker.reclaimable(HOST) == 100
+    room = broker.reserve(HOST, 50, "both are evicted, and only the first one's bytes are free")
+    assert not cache and broker.held(HOST) == 100 and broker.reclaimable(HOST) == 0
+    room.release()
+    assert broker.held(HOST) == 50
+    del second
+    assert broker.held(HOST) == 0
+
+
 class _Refused(Exception):
     pass
 
@@ -250,6 +273,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
     from sv_pgs.config import TraitType
+    from tests.oracles import normal_law
     from tests.test_dosage_store import _two_half_dosage, _write_store
 
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
@@ -257,7 +281,7 @@ def test_the_dosage_ring_and_the_scorer_charge_one_ledger(tmp_path: Path):
         rows = np.arange(0, store.n_variants, 3, dtype=np.int64)
         model = ScoringModel(
             store_rows=rows, signed_means=np.zeros(rows.shape[0]), signed_scales=np.ones(rows.shape[0]), coefficients=np.full(rows.shape[0], 0.01),
-            posterior_draws=np.zeros((rows.shape[0], 2)), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
+            posterior_draws=normal_law(np.zeros(rows.shape[0]), np.ones(rows.shape[0]), 2), alpha=np.zeros(1), trait_type=TraitType.QUANTITATIVE, predictive_intercept_shift=0.0,
             covariate_draws=np.zeros((1, 2)), covariate_covariance=np.zeros((1, 1)),
         )
         plan = ScoringPlan.from_models([model])

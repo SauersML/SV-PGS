@@ -44,17 +44,16 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 
 ## The biobank pipeline
 
-`sv-pgs workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
+`all-of-us workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, calibrates the
 imputed dosages where long-read calls exist to calibrate them on, can add directly called structural variants, fits
 every trait with and without structural variants, and compares the two on held-out people. Each step is checkpointed,
 so a rerun resumes where the last one stopped.
 
-- The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
-- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json).
-  It leaves `direct_sv` null: a directly called variant that few people have a call for is still read as measured exactly.
-- The other commands: `uv run sv-pgs --help`
+- The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
+- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
+- The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
 
 ## Where things are
 
@@ -64,12 +63,13 @@ so a rerun resumes where the last one stopped.
 | [`docs/formats.md`](docs/formats.md) | input and output files |
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
-| `sv_pgs/` | the package |
-| `launcher/workspace/` | the biobank pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
+| `sv_pgs/` | the library |
+| `all_of_us/` | the biobank pipeline, one module per step; the library imports nothing of it |
+| `launcher/workspace/` | that pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
-In the package, a fit goes through these modules in this order:
+In the library, a fit goes through these modules in this order:
 
 1. `fit_model` checks the request and opens the genotypes (`dosage_store`).
 2. `genotype_statistics` passes once over the store and divides it into LD blocks (`ld_partition`).
@@ -77,8 +77,8 @@ In the package, a fit goes through these modules in this order:
 4. `stage2_wiring` and `full_data_fit` fit the effects under it, with `mean_field`, `dual_solve` and `binary_likelihood`.
 5. `artifact` and `fast_scoring` save the model and score people.
 
-`compute_budget` and `memory_broker` say what of the machine a fit may use. The biobank pipeline is
-`workspace_pipeline`, with `all_of_us` for the phenotypes and `cohort` for the people and their folds.
+`compute_budget` and `memory_broker` say what of the machine a fit may use. `all_of_us/pipeline.py` lists the biobank
+pipeline's steps in their order.
 
 ## Tests
 

@@ -23,6 +23,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
+from tests.oracles import normal_law
 
 
 _READERS = 2
@@ -110,7 +111,7 @@ def dense_reference(codes: np.ndarray, model: ScoringModel) -> tuple[np.ndarray,
     moments = (codes, model.store_rows, model.signed_means, model.signed_scales)
     mean_score = dense_scores(*moments, model.coefficients[:, None])[0]
     mean_bound = score_rounding_bound(*moments, model.coefficients[:, None])[0]
-    draws = np.asarray(model.posterior_draws)
+    draws = model.posterior_draws.tile(0, model.store_rows.shape[0])
     draw_scores = dense_scores(*moments, draws)
     deviations = draw_scores - mean_score[None, :]
     variance = np.mean(deviations**2, axis=0)
@@ -134,8 +135,7 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
                 signed_means=means,
                 signed_scales=scales,
                 coefficients=coefficients,
-                posterior_draws=coefficients[:, None]
-                + random_generator.normal(0.0, 0.02, size=(rows.shape[0], draw_count)),
+                posterior_draws=normal_law(coefficients, np.full(rows.shape[0], 0.02), draw_count),
                 alpha=np.array([0.3 * fold - 0.1, 0.5, -0.25]),
                 trait_type=TraitType.QUANTITATIVE,
                 predictive_intercept_shift=0.0,
@@ -144,25 +144,6 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
             )
         )
     return models
-
-
-def test_every_model_scores_to_its_dense_standardized_product_in_one_read():
-    random_generator = np.random.default_rng(0)
-    codes = random_codes(random_generator, variant_count=180, sample_count=90)
-    models = two_fold_models(codes, random_generator)
-    source = InMemoryCodes(codes)
-    plan = ScoringPlan.from_models(models)
-
-    scores = score_genetic(source, plan, cpu_budget(plan, sample_count=90, block_rows=16, threads=3))
-
-    assert scores.means.shape == (90, 2)
-    assert np.all(np.isnan(scores.variances))
-    for model_index, model in enumerate(models):
-        effects = model.coefficients[:, None]
-        expected = dense_scores(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        bound = score_rounding_bound(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        assert_within(scores.means[:, model_index], expected, bound)
-    assert np.array_equal(_rows_read(source, plan), plan.store_rows)
 
 
 def test_posterior_draws_give_the_variance_around_the_exact_mean_score_in_the_same_read():
@@ -258,7 +239,7 @@ def test_a_binary_model_without_posterior_draws_is_rejected():
             signed_means=np.zeros(2),
             signed_scales=np.ones(2),
             coefficients=np.zeros(2),
-            posterior_draws=np.zeros((2, 0)),
+            posterior_draws=normal_law(np.zeros(2), np.ones(2), 0),
             covariate_draws=np.zeros((1, 0)),
             covariate_covariance=np.zeros((1, 1)),
                 alpha=np.array([0.0]),
@@ -323,8 +304,6 @@ def test_cuda_scores_equal_cpu_scores():
 
 class _RefusingLaw:
     """A draw law that fails if any tile is asked of it: mean prediction must never generate a draw."""
-
-    kind = "refusing"
 
     def __init__(self, rows: int, draw_count: int) -> None:
         self.shape = (rows, draw_count)

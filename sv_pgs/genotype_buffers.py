@@ -44,7 +44,7 @@ FLOAT32_EXACT_ROWS = 2 ** (np.finfo(np.float32).nmant + 1) // (SIGNED_CODE_OFFSE
 """Largest sample count whose float32 sum of ``s_i s_j`` stays an exact integer in any order (1,040)."""
 
 LAYOUT_ALIGNMENT = 64
-"""Column alignment of every group range: int8 tensor-core operands need aligned rows."""
+"""Column alignment of the profile samples and of the others: int8 tensor-core operands need aligned rows."""
 
 PROFILE_SAMPLE_TARGET = 16384
 """Size of the cut-cost profile subsample. A cut cost ``C`` (a sum of squared correlations)
@@ -62,19 +62,14 @@ _CUDA_GRAM_PANEL = 512
 
 @dataclass(frozen=True, slots=True)
 class SampleLayout:
-    """Buffer columns: included samples grouped, each group aligned, profile samples first.
+    """Buffer columns: the pass's samples, the profile's first, both runs padded to ``LAYOUT_ALIGNMENT``.
 
-    ``source_columns[k]`` is the store column behind buffer column ``k`` (``-1``: a zero pad
-    column, which adds nothing to any product). Group ``g`` spans ``group_range(g)``, and its
-    profile samples, every ``stride``-th included sample in store order (independent of the
-    group labels), span ``profile_range(g)`` at its front.
-    """
+    ``source_columns[k]`` is the store column behind buffer column ``k`` (``-1``: a zero pad column, which adds nothing to
+    any product). The profile samples are every ``stride``-th sample in store order."""
 
     source_columns: NDArray[np.int64]
-    group_offsets: NDArray[np.int64]
-    group_widths: NDArray[np.int64]
-    group_counts: NDArray[np.int64]
-    profile_counts: NDArray[np.int64]
+    sample_count: int
+    profile_count: int
     store_width: int
 
     @property
@@ -82,29 +77,13 @@ class SampleLayout:
         return int(self.source_columns.shape[0])
 
     @property
-    def group_count(self) -> int:
-        return int(self.group_counts.shape[0])
-
-    @property
-    def profile_count(self) -> int:
-        return int(self.profile_counts.sum())
-
-    @property
     def profile_width(self) -> int:
-        return sum(_aligned(int(count)) for count in self.profile_counts)
-
-    def group_range(self, group: int) -> tuple[int, int]:
-        start = int(self.group_offsets[group])
-        return start, start + int(self.group_widths[group])
-
-    def profile_range(self, group: int) -> tuple[int, int]:
-        start = int(self.group_offsets[group])
-        return start, start + _aligned(int(self.profile_counts[group]))
+        return _aligned(self.profile_count)
 
     @property
     def gram_dtype(self) -> np.dtype:
-        """int32 when every group's Gram is exact in it (at most ``INT32_EXACT_ROWS`` samples), else int64."""
-        return np.dtype(np.int32 if int(self.group_counts.max()) <= INT32_EXACT_ROWS else np.int64)
+        """int32 when a Gram is exact in it (at most ``INT32_EXACT_ROWS`` samples), else int64."""
+        return np.dtype(np.int32 if self.sample_count <= INT32_EXACT_ROWS else np.int64)
 
 
 def _aligned(count: int) -> int:
@@ -115,43 +94,21 @@ def _aligned_rows(count: int) -> int:
     return -(-count // _ROW_ALIGNMENT) * _ROW_ALIGNMENT
 
 
-def build_sample_layout(sample_groups: NDArray[np.int64], profile_target: int = PROFILE_SAMPLE_TARGET) -> SampleLayout:
-    """Lay out store columns labelled ``0..G-1`` by ``sample_groups`` (``-1`` excludes a column)."""
-    groups = np.asarray(sample_groups, dtype=np.int64)
-    if groups.ndim != 1 or np.any(groups < -1):
-        raise ValueError("sample_groups must be 1-D labels in -1 (excluded) or 0..G-1")
-    included = np.flatnonzero(groups >= 0)
-    if included.shape[0] < 3:
-        raise ValueError("Stage 0 needs at least three included samples")
-    group_count = int(groups.max()) + 1
-    is_profile = np.zeros(groups.shape[0], dtype=np.bool_)
-    is_profile[included[:: -(-included.shape[0] // profile_target)]] = True
-    columns: list[NDArray[np.int64]] = []
-    offsets = np.zeros(group_count, dtype=np.int64)
-    widths = np.zeros(group_count, dtype=np.int64)
-    counts = np.zeros(group_count, dtype=np.int64)
-    profile_counts = np.zeros(group_count, dtype=np.int64)
-    cursor = 0
-    for group in range(group_count):
-        members = np.flatnonzero(groups == group)
-        if members.shape[0] == 0:
-            raise ValueError(f"sample group {group} is empty")
-        profile_members = members[is_profile[members]]
-        profile_pad = np.full(_aligned(profile_members.shape[0]) - profile_members.shape[0], -1, dtype=np.int64)
-        ordered = np.concatenate((profile_members, profile_pad, members[~is_profile[members]]))
-        padded = np.concatenate((ordered, np.full(_aligned(ordered.shape[0]) - ordered.shape[0], -1, dtype=np.int64)))
-        offsets[group], widths[group] = cursor, padded.shape[0]
-        counts[group], profile_counts[group] = members.shape[0], profile_members.shape[0]
-        columns.append(padded)
-        cursor += padded.shape[0]
-    return SampleLayout(
-        source_columns=np.concatenate(columns),
-        group_offsets=offsets,
-        group_widths=widths,
-        group_counts=counts,
-        profile_counts=profile_counts,
-        store_width=int(groups.shape[0]),
-    )
+def build_sample_layout(columns: NDArray[np.int64], store_width: int, profile_target: int = PROFILE_SAMPLE_TARGET) -> SampleLayout:
+    """Lay out the store's ``columns`` (sorted, distinct); a pass reads no other sample."""
+    kept = np.asarray(columns, dtype=np.int64)
+    if kept.ndim != 1 or kept.shape[0] < 3:
+        raise ValueError("Stage 0 needs at least three samples")
+    if kept[0] < 0 or kept[-1] >= store_width or np.any(np.diff(kept) <= 0):
+        raise ValueError("Stage 0's samples must be sorted, distinct store columns")
+    is_profile = np.zeros(kept.shape[0], dtype=np.bool_)
+    is_profile[:: -(-kept.shape[0] // profile_target)] = True
+    profile, others = kept[is_profile], kept[~is_profile]
+    start = _aligned(profile.shape[0])
+    source_columns = np.full(start + _aligned(others.shape[0]), -1, dtype=np.int64)
+    source_columns[: profile.shape[0]] = profile
+    source_columns[start : start + others.shape[0]] = others
+    return SampleLayout(source_columns=source_columns, sample_count=kept.shape[0], profile_count=profile.shape[0], store_width=store_width)
 
 
 def _laid_out_columns(layout: SampleLayout, columns: NDArray[np.float64] | None) -> NDArray[np.float64] | None:
@@ -190,7 +147,7 @@ def host_buffer_bytes(layout: SampleLayout, capacity_rows: int, block_cap: int, 
     then, while the coupling is built in panels and after, the Gram and the coupling squared for the fit's sums
     (``genotype_statistics._project_block``), so all three squares are live at once.
     The writer holds the previous block's float32 projected and adjacent Grams. Every other array is a column of width
-    ``w``: ``G + 7`` fp64 arrays ``cross_columns`` wide (the block's cross-products per group; their raw, centred and
+    ``w``: 8 fp64 arrays ``cross_columns`` wide (the block's cross-products; their raw, centred and
     standardized rows; the covariate loading, the projected score and its temporary; the previous block's loading and
     the writer's copy) and at most 28 vectors (moments, scales, the tie screen's positions and signs, and the fit's sums:
     the lag profile and the squared Grams' column and row sums), or a constant per worker (its GEMM and cross-product
@@ -200,11 +157,11 @@ def host_buffer_bytes(layout: SampleLayout, capacity_rows: int, block_cap: int, 
     buffer = rows * (layout.width + 4 * _chunks(layout.profile_width) * _HOST_SAMPLE_CHUNK + 16)
     staging = (_STAGING_BUFFERS + 1) * (block_cap // 2 + LAYOUT_ALIGNMENT) * layout.store_width
     square = block_cap * block_cap
-    grams = 2 * layout.group_count * layout.gram_dtype.itemsize * square
-    sample_rows = 2 * block_cap * _chunks(int(layout.group_widths.max())) * _HOST_SAMPLE_CHUNK * 4
+    grams = 2 * layout.gram_dtype.itemsize * square
+    sample_rows = 2 * block_cap * _chunks(layout.width) * _HOST_SAMPLE_CHUNK * 4
     projection = (8 + 4 + 4) * square + workers * 2 * _HOST_PANEL * block_cap * 8
     written = (4 + 4) * square
-    columns = block_cap * 8 * ((layout.group_count + 7) * cross_columns + 28)
+    columns = block_cap * 8 * (8 * cross_columns + 28)
     workers_scratch = workers * (_HOST_PANEL * _HOST_PANEL * (8 + 4) + _HOST_CROSS_ROWS * _CROSS_SAMPLE_CHUNK * 8)
     return buffer + staging + grams + max(sample_rows, projection) + written + columns + workers_scratch + layout.width * cross_columns * 8
 
@@ -216,8 +173,7 @@ def cuda_buffer_bytes(layout: SampleLayout, capacity_rows: int, tile_rows: int, 
     band_rows = _aligned_rows(block_cap + tile_rows)
     band = band_rows * _aligned_rows(tile_rows) * (4 + 8)
     gram_rows = _aligned_rows(block_cap)
-    long_group = int(layout.group_widths.max()) > _CUDA_SAMPLE_CHUNK
-    gram = layout.group_count * gram_rows * gram_rows * 8 + gram_rows * gram_rows * (4 + (8 if long_group else 0))
+    gram = gram_rows * gram_rows * (8 + 4 + (8 if layout.width > _CUDA_SAMPLE_CHUNK else 0))
     # the Gram against the previous block has the same shape bound as the block's own
     adjacent = gram
     cross = layout.width * cross_columns * 8 + block_cap * _CROSS_SAMPLE_CHUNK * 8
@@ -247,10 +203,7 @@ class HostGenotypeBuffer:
         included_column = int(layout.source_columns[layout.source_columns >= 0][0])
         self._gather = np.where(layout.source_columns >= 0, layout.source_columns, included_column)
         self._pad_columns = np.flatnonzero(layout.source_columns < 0)
-        self._profile_columns = np.concatenate(
-            [np.arange(*layout.profile_range(group)) for group in range(layout.group_count)]
-        )
-        self._profile = np.zeros((_chunks(self._profile_columns.shape[0]), rows, _HOST_SAMPLE_CHUNK), dtype=np.float32)
+        self._profile = np.zeros((_chunks(layout.profile_width), rows, _HOST_SAMPLE_CHUNK), dtype=np.float32)
         self._profile_sums = np.zeros(rows, dtype=np.int64)
         self._profile_squares = np.zeros(rows, dtype=np.int64)
         self._cross = _laid_out_columns(layout, cross_product_columns)
@@ -307,7 +260,7 @@ class HostGenotypeBuffer:
             target = self._buffer[slot + start : slot + stop]
             np.subtract(gathered.view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=target)
             target[:, self._pad_columns] = 0
-            profile = np.take(target, self._profile_columns, axis=1)
+            profile = target[:, : self.layout.profile_width]
             _store_chunked(self._profile, slice(slot + start, slot + stop), profile)
             self._profile_sums[slot + start : slot + stop] = profile.sum(axis=1, dtype=np.int64)
             self._profile_squares[slot + start : slot + stop] = np.square(profile.astype(np.int32)).sum(axis=1, dtype=np.int64)
@@ -351,18 +304,16 @@ class HostGenotypeBuffer:
         self._parallel(weigh, panels)
         return row_parts.sum(axis=0), column_parts.sum(axis=0)
 
-    def _group_values(self, slot: int, rows: int, group: int, sums: NDArray[np.int64] | None) -> NDArray[np.float32]:
-        """Rows ``[slot, slot + rows)`` of one group's samples as chunk-major float32; their sums
-        go into ``sums`` when it is given."""
-        low, high = self.layout.group_range(group)
+    def _float_rows(self, slot: int, rows: int, sums: NDArray[np.int64] | None = None) -> NDArray[np.float32]:
+        """Rows ``[slot, slot + rows)`` as chunk-major float32; their sums go into ``sums`` when it is given."""
         block = self._buffer[slot : slot + rows]
-        values = np.empty((_chunks(high - low), rows, _HOST_SAMPLE_CHUNK), dtype=np.float32)
+        values = np.empty((_chunks(self.layout.width), rows, _HOST_SAMPLE_CHUNK), dtype=np.float32)
 
         def convert(row_range: tuple[int, int]) -> None:
             start, stop = row_range
-            _store_chunked(values, slice(start, stop), block[start:stop, low:high])
+            _store_chunked(values, slice(start, stop), block[start:stop])
             if sums is not None:
-                sums[start:stop] = block[start:stop, low:high].sum(axis=1, dtype=np.int64)
+                sums[start:stop] = block[start:stop].sum(axis=1, dtype=np.int64)
 
         self._parallel(convert, self._row_ranges(rows, -(-rows // self._worker_count)))
         return values
@@ -370,44 +321,36 @@ class HostGenotypeBuffer:
     def block_statistics(
         self, slot: int, rows: int
     ) -> tuple[NDArray[np.int64], NDArray, NDArray[np.float64] | None]:
-        """Exact per-group sums ``(G, rows)``, Grams ``(G, rows, rows)`` (``layout.gram_dtype``) and cross-products."""
-        groups = self.layout.group_count
-        sums = np.zeros((groups, rows), dtype=np.int64)
-        grams = np.empty((groups, rows, rows), dtype=self.layout.gram_dtype)
-        for group in range(groups):
-            values = self._group_values(slot, rows, group, sums[group])
-            _host_exact_products(values, values, self._parallel, self._worker_count, symmetric=True, out=grams[group])
-        return sums, grams, None if self._cross is None else self.cross_products(slot, rows)
+        """Exact sums ``(rows,)``, Gram ``(rows, rows)`` (``layout.gram_dtype``) and cross-products."""
+        sums = np.zeros(rows, dtype=np.int64)
+        gram = np.empty((rows, rows), dtype=self.layout.gram_dtype)
+        values = self._float_rows(slot, rows, sums)
+        _host_exact_products(values, values, self._parallel, self._worker_count, symmetric=True, out=gram)
+        return sums, gram, None if self._cross is None else self.cross_products(slot, rows)
 
-    def cross_block_grams(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> NDArray:
-        """Exact per-group Grams between two blocks' rows, ``sum_{i in g} s_i^(1) s_i^(2)T``
-        ``(G, first_rows, second_rows)``: adjacent LD blocks' coupling."""
-        grams = np.empty((self.layout.group_count, first_rows, second_rows), dtype=self.layout.gram_dtype)
-        for group in range(self.layout.group_count):
-            first = self._group_values(first_slot, first_rows, group, None)
-            second = self._group_values(second_slot, second_rows, group, None)
-            _host_exact_products(first, second, self._parallel, self._worker_count, symmetric=False, out=grams[group])
-        return grams
+    def cross_block_gram(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> NDArray:
+        """The exact Gram between two blocks' rows, ``sum_i s_i^(1) s_i^(2)T`` ``(first_rows, second_rows)``: adjacent LD
+        blocks' coupling."""
+        gram = np.empty((first_rows, second_rows), dtype=self.layout.gram_dtype)
+        first, second = self._float_rows(first_slot, first_rows), self._float_rows(second_slot, second_rows)
+        _host_exact_products(first, second, self._parallel, self._worker_count, symmetric=False, out=gram)
+        return gram
 
     def cross_products(self, slot: int, rows: int) -> NDArray[np.float64]:
-        """Per-group ``sum_i s_i y_i^T`` ``(G, rows, columns)`` in fp64, in a fixed summation order."""
+        """``sum_i s_i y_i^T`` ``(rows, columns)`` in fp64, in a fixed summation order."""
         if self._cross is None:
             raise ValueError("the buffer was built without cross-product columns")
         cross = self._cross
         block = self._buffer[slot : slot + rows]
-        result = np.zeros((self.layout.group_count, rows, cross.shape[1]), dtype=np.float64)
-        for group in range(self.layout.group_count):
-            low, high = self.layout.group_range(group)
+        result = np.zeros((rows, cross.shape[1]), dtype=np.float64)
 
-            def panel(row_range: tuple[int, int]) -> None:
-                start, stop = row_range
-                total = np.zeros((stop - start, cross.shape[1]), dtype=np.float64)
-                for sample_low in range(low, high, _CROSS_SAMPLE_CHUNK):
-                    sample_high = min(sample_low + _CROSS_SAMPLE_CHUNK, high)
-                    total += block[start:stop, sample_low:sample_high].astype(np.float64) @ cross[sample_low:sample_high]
-                result[group, start:stop] = total
+        def panel(row_range: tuple[int, int]) -> None:
+            start, stop = row_range
+            for low in range(0, self.layout.width, _CROSS_SAMPLE_CHUNK):
+                high = min(low + _CROSS_SAMPLE_CHUNK, self.layout.width)
+                result[start:stop] += block[start:stop, low:high].astype(np.float64) @ cross[low:high]
 
-            self._parallel(panel, self._row_ranges(rows, _HOST_CROSS_ROWS))
+        self._parallel(panel, self._row_ranges(rows, _HOST_CROSS_ROWS))
         return result
 
     def move_rows(self, source_slot: int, target_slot: int, rows: int) -> None:
@@ -517,6 +460,23 @@ _CUBLAS_COMPUTE_32I = 72
 _CUBLAS_GEMM_DEFAULT = -1
 
 
+def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
+    """``output[c, r] = sum_k left[r, k] right[c, k]`` in int32, exact while the sum fits, on the current stream.
+
+    The one form cuBLAS multiplies int8 in (``CUBLAS_OP_T``, ``CUBLAS_OP_N``): both factors hold the summed dimension
+    contiguously. Each array may be a view with longer rows; every size and offset is a multiple of 4."""
+    cublas, (rows, depth), columns = cupy.cuda.cublas, left.shape, right.shape[0]
+    handle = cupy.cuda.device.get_cublas_handle()
+    cublas.setStream(handle, cupy.cuda.get_current_stream().ptr)
+    one, zero = np.ones(1, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    # An array of one row may have any stride, so none is taken below its row.
+    cublas.gemmEx(
+        handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, rows, columns, depth,
+        one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
+        zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
+    )
+
+
 class CudaGenotypeBuffer:
     """The genotype buffer on one CUDA device (see the module docstring).
 
@@ -558,8 +518,6 @@ class CudaGenotypeBuffer:
         self._square_sum = cupy.ReductionKernel(
             "T value", "int64 total", "(long long)value * value", "a + b", "total = a", "0", "stage0_square_sum"
         )
-        self._one = np.ones(1, dtype=np.int32)
-        self._zero = np.zeros(1, dtype=np.int32)
 
     def close(self) -> None:
         with self._device:
@@ -624,36 +582,15 @@ class CudaGenotypeBuffer:
                  np.int32(self.layout.width), target, np.int64(self.layout.width), self._invalid),
             )
             self._consumed[staging_index].record(self._compute)
-            sums = cupy.zeros(rows, dtype=cupy.int64)
-            squares = cupy.zeros(rows, dtype=cupy.int64)
-            for group in range(self.layout.group_count):
-                low, high = self.layout.profile_range(group)
-                sums += target[:, low:high].sum(axis=1, dtype=cupy.int64)
-                squares += self._square_sum(target[:, low:high], axis=1)
-            self._profile_sums[slot : slot + rows] = sums
-            self._profile_squares[slot : slot + rows] = squares
+            profile = target[:, : self.layout.profile_width]
+            self._profile_sums[slot : slot + rows] = profile.sum(axis=1, dtype=cupy.int64)
+            self._profile_squares[slot : slot + rows] = self._square_sum(profile, axis=1)
 
     def check_codes(self) -> None:
         """Raise if any loaded code exceeded the dosage range (code 255 = missing)."""
         with self._device:
             if int(self._invalid.get(stream=self._compute)[0]):
                 raise ValueError(f"a dosage code above {MAXIMUM_CODE} (missing) reached Stage 0")
-
-    def _gemm(self, left_row: int, left_rows: int, right_row: int, right_rows: int, sample_low: int, samples: int,
-              output: Any, output_offset: int, output_lead: int, accumulate: bool) -> None:
-        """Column-major ``output[r + c * lead] (+)= sum_k s[left_row + r, k] s[right_row + c, k]``."""
-        cublas = self._cupy.cuda.cublas
-        handle = self._cupy.cuda.device.get_cublas_handle()
-        cublas.setStream(handle, self._compute.ptr)
-        width = self.layout.width
-        base = self._buffer.data.ptr
-        cublas.gemmEx(
-            handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, left_rows, right_rows, samples,
-            self._one.ctypes.data, base + left_row * width + sample_low, _CUDA_R_8I, width,
-            base + right_row * width + sample_low, _CUDA_R_8I, width,
-            (self._one if accumulate else self._zero).ctypes.data, output.data.ptr + 4 * output_offset,
-            _CUDA_R_32I, output_lead, _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
-        )
 
     def pair_weights(
         self, window_slot: int, tile_slot: int, tile_rows: int, maximum_distance: int
@@ -665,10 +602,8 @@ class CudaGenotypeBuffer:
         padded_window, padded_tile = _aligned_rows(window_rows), _aligned_rows(tile_rows)
         with self.context():
             band = cupy.empty((padded_tile, padded_window), dtype=cupy.int32)
-            for group in range(self.layout.group_count):
-                low, high = self.layout.profile_range(group)
-                self._gemm(window_slot, padded_window, tile_slot, padded_tile, low, high - low, band, 0,
-                           padded_window, accumulate=group > 0)
+            profile = self._buffer[:, : self.layout.profile_width]
+            int8_products(cupy, profile[window_slot : window_slot + padded_window], profile[tile_slot : tile_slot + padded_tile], band)
             weights = cupy.empty((tile_rows, window_rows), dtype=cupy.int64)
             threads = 256
             self._pair_weights(
@@ -683,70 +618,56 @@ class CudaGenotypeBuffer:
             return weights.sum(axis=0).get(stream=self._compute), weights.sum(axis=1).get(stream=self._compute)
 
     def block_statistics(self, slot: int, rows: int) -> tuple[Any, Any, Any]:
-        """Exact per-group sums ``(G, rows)``, Grams ``(G, rows, rows)`` and cross-products, on the device."""
+        """Exact sums ``(rows,)``, Gram ``(rows, rows)`` and cross-products, on the device."""
         cupy = self._cupy
-        padded = _aligned_rows(rows)
-        long_group = int(self.layout.group_widths.max()) > _CUDA_SAMPLE_CHUNK
+        padded, width = _aligned_rows(rows), self.layout.width
+        long = width > _CUDA_SAMPLE_CHUNK
         with self.context():
-            block = self._buffer[slot : slot + rows]
-            sums = cupy.stack([block[:, low:high].sum(axis=1, dtype=cupy.int64)
-                               for low, high in map(self.layout.group_range, range(self.layout.group_count))])
-            grams = cupy.empty((self.layout.group_count, rows, rows), dtype=cupy.int64 if long_group else cupy.int32)
+            sums = self._buffer[slot : slot + rows].sum(axis=1, dtype=cupy.int64)
+            gram = cupy.empty((rows, rows), dtype=cupy.int64 if long else cupy.int32)
             output = cupy.empty((padded, padded), dtype=cupy.int32)
-            for group in range(self.layout.group_count):
-                low, high = self.layout.group_range(group)
-                total = None
-                for chunk_low in range(low, high, _CUDA_SAMPLE_CHUNK):
-                    chunk_samples = min(_CUDA_SAMPLE_CHUNK, high - chunk_low)
-                    for panel_row in range(0, padded, _CUDA_GRAM_PANEL):
-                        self._gemm(slot + panel_row, min(_CUDA_GRAM_PANEL, padded - panel_row), slot + panel_row,
-                                   padded - panel_row, chunk_low, chunk_samples, output,
-                                   panel_row * padded + panel_row, padded, accumulate=False)
-                    if long_group:
-                        total = output.astype(cupy.int64) if total is None else total + output
-                lower = (output if total is None else total)[:rows, :rows]
-                index = cupy.arange(rows)
-                # By row panels: a whole block's condition and result (5 bytes a pair) are not in cuda_buffer_bytes, and
-                # beside the AoU chr22 with_sv arm's 29,696-row block they ran the A100 out of memory.
-                for panel_row in range(0, rows, _CUDA_GRAM_PANEL):
-                    panel = slice(panel_row, min(panel_row + _CUDA_GRAM_PANEL, rows))
-                    grams[group, panel] = cupy.where(index[panel, None] >= index[None, :], lower[panel], lower.T[panel])
+            total = None
+            for low in range(0, width, _CUDA_SAMPLE_CHUNK):
+                codes = self._buffer[slot : slot + padded, low : low + _CUDA_SAMPLE_CHUNK]
+                for panel_row in range(0, padded, _CUDA_GRAM_PANEL):
+                    int8_products(cupy, codes[panel_row : panel_row + _CUDA_GRAM_PANEL], codes[panel_row:], output[panel_row:, panel_row:])
+                if long:
+                    total = output.astype(cupy.int64) if total is None else total + output
+            lower = (output if total is None else total)[:rows, :rows]
+            index = cupy.arange(rows)
+            # By row panels: a whole block's condition and result (5 bytes a pair) are not in cuda_buffer_bytes, and
+            # beside the AoU chr22 with_sv arm's 29,696-row block they ran the A100 out of memory.
+            for panel_row in range(0, rows, _CUDA_GRAM_PANEL):
+                panel = slice(panel_row, min(panel_row + _CUDA_GRAM_PANEL, rows))
+                gram[panel] = cupy.where(index[panel, None] >= index[None, :], lower[panel], lower.T[panel])
             cross = None if self._cross is None else self.cross_products(slot, rows)
-        return sums, grams, cross
+        return sums, gram, cross
 
-    def cross_block_grams(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any:
-        """Exact per-group Grams between two blocks' rows ``(G, first_rows, second_rows)``, on the device."""
+    def cross_block_gram(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any:
+        """The exact Gram between two blocks' rows ``(first_rows, second_rows)``, on the device."""
         cupy = self._cupy
-        first_padded, second_padded = _aligned_rows(first_rows), _aligned_rows(second_rows)
-        long_group = int(self.layout.group_widths.max()) > _CUDA_SAMPLE_CHUNK
+        first_padded, second_padded, width = _aligned_rows(first_rows), _aligned_rows(second_rows), self.layout.width
         with self.context():
-            grams = cupy.empty((self.layout.group_count, first_rows, second_rows), dtype=cupy.int64 if long_group else cupy.int32)
-            # column-major [first_padded, second_padded]: entry (r, c) at c * first_padded + r
             output = cupy.empty((second_padded, first_padded), dtype=cupy.int32)
-            for group in range(self.layout.group_count):
-                low, high = self.layout.group_range(group)
-                total = None
-                for chunk_low in range(low, high, _CUDA_SAMPLE_CHUNK):
-                    self._gemm(first_slot, first_padded, second_slot, second_padded, chunk_low, min(_CUDA_SAMPLE_CHUNK, high - chunk_low),
-                               output, 0, first_padded, accumulate=False)
-                    if long_group:
-                        total = output.astype(cupy.int64) if total is None else total + output
-                grams[group] = (output if total is None else total)[:second_rows, :first_rows].T
-        return grams
+            total = None
+            for low in range(0, width, _CUDA_SAMPLE_CHUNK):
+                codes = self._buffer[:, low : low + _CUDA_SAMPLE_CHUNK]
+                int8_products(cupy, codes[first_slot : first_slot + first_padded], codes[second_slot : second_slot + second_padded], output)
+                if width > _CUDA_SAMPLE_CHUNK:
+                    total = output.astype(cupy.int64) if total is None else total + output
+            return cupy.ascontiguousarray((output if total is None else total)[:second_rows, :first_rows].T)
 
     def cross_products(self, slot: int, rows: int) -> Any:
-        """Per-group ``sum_i s_i y_i^T`` ``(G, rows, columns)`` in fp64 cuBLAS GEMMs, on the device."""
+        """``sum_i s_i y_i^T`` ``(rows, columns)`` in fp64 cuBLAS GEMMs, on the device."""
         cupy = self._cupy
         if self._cross is None:
             raise ValueError("the buffer was built without cross-product columns")
         with self.context():
             block = self._buffer[slot : slot + rows]
-            result = cupy.zeros((self.layout.group_count, rows, self._cross.shape[1]), dtype=cupy.float64)
-            for group in range(self.layout.group_count):
-                low, high = self.layout.group_range(group)
-                for chunk_low in range(low, high, _CROSS_SAMPLE_CHUNK):
-                    chunk_high = min(chunk_low + _CROSS_SAMPLE_CHUNK, high)
-                    result[group] += block[:, chunk_low:chunk_high].astype(cupy.float64) @ self._cross[chunk_low:chunk_high]
+            result = cupy.zeros((rows, self._cross.shape[1]), dtype=cupy.float64)
+            for low in range(0, self.layout.width, _CROSS_SAMPLE_CHUNK):
+                high = min(low + _CROSS_SAMPLE_CHUNK, self.layout.width)
+                result += block[:, low:high].astype(cupy.float64) @ self._cross[low:high]
         return result
 
     def move_rows(self, source_slot: int, target_slot: int, rows: int) -> None:

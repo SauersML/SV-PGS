@@ -300,6 +300,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
             source=source, training=np.ones((_TRAINING, 1)), targets=targets[training, None], offsets=np.zeros((_TRAINING, 1)),
             covariates=covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11, probe_sample_indices=training,
         )
-        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field")
+        fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
         means.append(fit.member_mean[:, 0])
     assert np.corrcoef(*means)[0, 1] > 0.999

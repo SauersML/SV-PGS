@@ -8,7 +8,7 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, DenseDraws, ProductMixtureDraws, _uniforms, tile_rows
+from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms, tile_rows
 from sv_pgs.scale_mixture_ep import _components
 
 
@@ -69,8 +69,8 @@ def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_d
     np.testing.assert_array_equal(whole, pieces)
     chosen = np.array([3, 40, 41, 96])
     np.testing.assert_array_equal(law.subset(chosen).tile(0, 4), whole[chosen])
-    np.testing.assert_array_equal(np.asarray(law), whole)
-    assert tile_rows(law, 1) == 1 and tile_rows(DenseDraws(whole), 8 * 13 * 5) == 5
+    np.testing.assert_array_equal(ProductMixtureDraws.from_arrays(law.arrays()).tile(0, 97), whole)
+    assert tile_rows(law, 1) == 1 and tile_rows(law, 5 * (law.tile_row_bytes() + 8 * 13)) == 5
 
 
 def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
