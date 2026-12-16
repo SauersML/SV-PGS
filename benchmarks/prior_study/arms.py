@@ -192,7 +192,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
             yield
         return
     members: dict[str, np.ndarray] = {}
-    production_fit = stage2_wiring.fit_full_data
+    production_fit = stage2_wiring.fit_empirical_bayes
 
     def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
         members["log_variance"] = log_genotype_variance
@@ -227,7 +227,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) ->
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given),
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_empirical_bayes=fit_given),
         replaced(stage2_wiring, required=False, lattice_check=lambda *_arguments: unmoved),  # a failed fit is not checked
         replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
     ):
@@ -339,7 +339,7 @@ def learning_watched() -> Iterator[list[Stage]]:
     stages are kept."""
     stages: list[Stage] = []
     tried: dict[int, set[str]] = {}
-    learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_full_data
+    learn, search, whole = full_data_fit._timed_hyperparameters, scale_mixture_ep.hyper_step, stage2_wiring.fit_empirical_bayes
 
     def searched(prior, *arguments, held_edges=frozenset(), **options) -> HyperStep:
         caller = sys._getframe(2).f_locals  # the outer loop's ``plan(model)`` or its search of one model, past the wrapper of ``replaced``
@@ -364,7 +364,7 @@ def learning_watched() -> Iterator[list[Stage]]:
 
     with (
         replaced(full_data_fit, required=False, _timed_hyperparameters=watched), replaced(scale_mixture_ep, required=False, hyper_step=searched),
-        replaced(stage2_wiring, required=False, fit_full_data=begun),
+        replaced(stage2_wiring, required=False, fit_empirical_bayes=begun),
     ):
         yield stages
 

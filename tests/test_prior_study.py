@@ -244,16 +244,16 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
-    monkeypatch.setattr(arms.stage2_wiring, "fit_full_data", lambda **_arguments: None)
+    monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
     oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
-        arms.stage2_wiring.fit_full_data(starts=["a start"])
+        arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
-        arms.stage2_wiring.fit_full_data()
+        arms.stage2_wiring.fit_empirical_bayes()
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
