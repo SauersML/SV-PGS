@@ -1487,10 +1487,6 @@ def _block_solve(point: _LoopPoint, vector: F64Array, tilted_only: bool = False)
     return np.concatenate([(c * first - b * second) / determinant, (a * second - b * first) / determinant])
 
 
-_RATE_SWEEPS = 3
-"""The sweeps that measure a solve's contraction: three ELBOs make two gains, and two gains a rate."""
-
-
 class _PassBudget(Exception):
     """A second-start solve used the first start's count of passes without converging: abandoned, not refused."""
 
@@ -2276,12 +2272,7 @@ class _FullDataMeanField:
         measured remainder (the geometric extrapolation of the last two gains, ``mean_field``) plus the noise's
         pending gain is within the tolerance, or the solve's derived work budget (``SweepBudget``) is spent, which
         raises ``FloatingPointError`` (the trial is refused, counted in ``unresolved``, and never reported solved).
-        ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent.
-
-        Where the ELBO's gains fall by rho a sweep, the means' steps fall by sqrt(rho), so the means' limit lies sqrt(rho)
-        / (1 - sqrt(rho)) last steps on. The solve jumps there where rho says more sweeps are left than measuring it
-        again takes: a sweep reads only the means and their residual, which is affine in them, so the jump reads no
-        store. A jump whose next sweep ends below the ELBO it left is undone and is the solve's last."""
+        ``pass_budget`` caps the model's own passes (``model_passes``): ``_PassBudget`` where they are spent."""
         solve = self._solve_steps(model, hyperparameters, pass_budget)
         swept = None
         try:
@@ -2345,9 +2336,6 @@ class _FullDataMeanField:
         gain: float | None = None
         previous_gain: float | None = None
         pending_noise: float | None = None
-        # What undoes the jump the next sweep starts from: the means and residual it left, and the gain before it.
-        undo: tuple[F64Array, F64Array, float | None] | None = None
-        jumping = True
         passes_at_entry = int(self.model_passes[model])
         budget = self._sweep_budget(model, hyperparameters)
         started = time.perf_counter()
@@ -2365,20 +2353,11 @@ class _FullDataMeanField:
             if pending_noise is not None:
                 elbo = elbo + float(self.noise_gain[model]) if elbo is not None else None
                 self.noise[model] = pending_noise
-            means, residual = self.mean[:, model].copy(), self.residual[model].copy()
             divergence, weighted_variance, residual_square, sizes = yield
             sweeps += 1
-            finite = bool(np.isfinite(divergence) and np.isfinite(weighted_variance) and np.isfinite(residual_square))
-            if not finite and undo is None:
+            if not (np.isfinite(divergence) and np.isfinite(weighted_variance) and np.isfinite(residual_square)):
                 raise FloatingPointError(f"model {model}: a mean-field sweep is not finite")
-            value, rounding = self._elbo(model, divergence, weighted_variance, residual_square, sizes) if finite else (-np.inf, 0.0)
-            if undo is not None:
-                if value < elbo:
-                    self.mean[:, model], self.residual[model], previous_gain = undo
-                    undo, jumping, pending_noise = None, False, None
-                    continue
-                # The jump's rise is not a sweep's gain: the rate is measured again from here.
-                undo = elbo = previous_gain = None
+            value, rounding = self._elbo(model, divergence, weighted_variance, residual_square, sizes)
             if self.sites[model] is None:
                 pending_noise = (residual_square + weighted_variance) / float(self.residual_dimension[model])
                 self.noise_gain[model] = noise_gain(pending_noise, float(self.noise[model]), int(self.training_counts[model]), int(self.covariate_rank[model]))
@@ -2390,7 +2369,6 @@ class _FullDataMeanField:
             if gain is not None and gain < -rounding:
                 raise FloatingPointError(f"model {model}: a mean-field sweep lowered the ELBO by {-gain:.3g} nats: the bound's ascent is broken")
             self.elbo[model] = value
-            rate = np.inf
             if gain is None:
                 remaining = np.inf
             elif gain <= rounding:
@@ -2429,11 +2407,6 @@ class _FullDataMeanField:
                     f"ceiling {budget.ceiling:.6g} from {budget.first:.6g} in steps of at least {budget.step:.3g}) with {remaining:.3g} nats "
                     "extrapolated to go: unresolved"
                 )
-            if jumping and 0.0 < rate < 1.0 and np.log(tolerance / remaining) / np.log(rate) > _RATE_SWEEPS:
-                undo = self.mean[:, model].copy(), self.residual[model].copy(), previous_gain
-                contraction = np.sqrt(rate)
-                self.mean[:, model] += contraction / (1.0 - contraction) * (self.mean[:, model] - means)
-                self.residual[model] += contraction / (1.0 - contraction) * (self.residual[model] - residual)
 
     def _iterate(self, site_precision: F64Array, noise: F64Array) -> None:
         """The dual solver's factor at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian
