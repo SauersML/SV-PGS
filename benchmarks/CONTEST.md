@@ -47,7 +47,11 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
 ## Seeds
 
-- **5 and 6** settle open options of the other methods, each in the way that helps that method most. No result from them is reported as a comparison.
+- **5 and 6** settle open options of the other methods, each in the way that helps that method most: the highest mean `genetic_r2` over the ten scenarios at heritability 5%. No result from them is reported as a comparison. Four methods have such options, and none of their results enters a table before the option is written here:
+  - `gvamp`: how many steps its inner estimation of the prior takes (its default of 2, 100 or 1,000);
+  - `megaprs`, `megaprs_annotated`: whether it estimates an inflation of the statistics (`--no-scale`);
+  - `sbayesrc`, `sbayesrc_plain`: the starting shares of its mixture, which are meant for millions of records;
+  - `prscs`: the global scale, learned or fixed at 0.01 or 0.0001, as its authors advise for small samples.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
 
