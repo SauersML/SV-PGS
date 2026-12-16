@@ -27,7 +27,8 @@ Inference is exact in T_i, which is one-dimensional: EM over the complete data
   bound with the mass-weighted strip modulus, bounded in closed form (its strip width searched per person),
   and the ends by a tail bound (``level_posterior``). Duplicated
   readings, whose integrand spikes, need no separate treatment: their modulus bound is large, so their step
-  is small. At every node come each occasion's component responsibilities.
+  is small. The sums over the lattice's components depend on one residual only, so they are tabulated
+  (``_NoiseTables``) and a person costs their nodes times their occasions, however fine the lattice.
 - M-steps (ECME, Liu and Rubin 1994): gamma and tau^2 by PX-EM (the levels' prior mean expanded and absorbed
   into the intercept, Liu, Rubin and Wu 1998), then the density's coefficients by Newton on the exact penalized
   marginal likelihood, whose curvature is the observed information by Louis' identity. Where that curvature is
@@ -49,13 +50,16 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import NamedTuple
 
+import numba
 import numpy as np
 import scipy.linalg
-from scipy.special import digamma, log_ndtr, logsumexp, polygamma
+from scipy.special import digamma, polygamma
 from scipy.stats import chi2
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.host_kernels import launch
 from sv_pgs.scale_mixture_ep import (
     ROUGHNESS_ORDER,
     MixtureHyperparameters,
@@ -76,14 +80,10 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _HALF_PRECISION = _EPSILON**0.5
 _LOG_TWO_PI = float(np.log(2.0 * np.pi))
 _GOLDEN = 0.5 * (3.0 - np.sqrt(5.0))
-# The E-step's float64 arrays per (person, node, occasion, component) entry live at once: the log components and,
-# at most, the modulus bound's terms with their logsumexp temporary, or the responsibilities and their weighted
-# product, or one logsumexp temporary; and one more while a grown grid's components replace the last.
 _FLOAT64_BYTES = 8
-_ENTRY_BYTES = 4 * _FLOAT64_BYTES
-# Rounded operations behind each (node, occasion, component) term of the split information: the product with the
-# responsibility and the division by s (R1, R2), a square, two scalings, a subtraction and the accumulation.
-_SPLIT_OPERATIONS_PER_TERM = 8
+# Rounded operations behind each (node, occasion) term of the split information: a Hermite weight (7), its product with
+# a table entry, the interpolation's sums (5), the noise score's square, the node's weight and the accumulation.
+_SPLIT_OPERATIONS_PER_TERM = 16
 
 
 def _logsumexp(values: F64Array, axis: int) -> F64Array:
@@ -118,7 +118,7 @@ def _resolvable_gaps(distinct: F64Array) -> BoolArray:
 
 @dataclass(frozen=True)
 class Occasions:
-    """Every occasion's person (0..m-1, each present), positive reading and fixed-effect design row, the value the
+    """Every occasion's person (0..m-1, each present, in order), positive reading and fixed-effect design row, the value the
     reading was computed from as recorded, and the reading's derivative in it: the value itself and 1 for a reading
     that is the recorded value; recorded creatinine and the CKD-EPI 2021 equation's derivative for an eGFR; the treated
     value and the correction's derivative for an untreated equivalent."""
@@ -132,8 +132,8 @@ class Occasions:
     def __post_init__(self) -> None:
         if not np.all(self.values > 0.0):
             raise ValueError("readings must be positive: the Box-Cox transform is defined on y > 0")
-        if np.any(np.bincount(self.person_index) == 0):
-            raise ValueError("every person index below the largest must have an occasion")
+        if self.person_index[0] != 0 or not np.all(np.isin(np.diff(self.person_index), (0, 1))):
+            raise ValueError("the occasions must be sorted by person, and every person index below the largest must have one")
         if self.design.shape[0] != self.values.shape[0]:
             raise ValueError("the design needs one row per occasion")
         if np.linalg.matrix_rank(self.design) < self.design.shape[1]:
@@ -147,7 +147,7 @@ class Occasions:
 
     @property
     def person_count(self) -> int:
-        return int(self.person_index.max()) + 1
+        return int(self.person_index[-1]) + 1
 
     @property
     def resolution(self) -> float:
@@ -203,7 +203,7 @@ class OccasionModelFit:
         return float(masses @ np.exp(self.prior.log_variance_grid))
 
 
-# ------------------------------------------------------------------ the exact level posterior
+# ------------------------------------------------------------------ the noise density's tables
 
 
 def person_tolerance(person_count: int) -> float:
@@ -212,32 +212,396 @@ def person_tolerance(person_count: int) -> float:
     return float(-np.expm1(-EVIDENCE_TOLERANCE / person_count))
 
 
-def strip_half_width(level_variance: float, occasion_count: int, occasion_variance: float, relative_tolerance: float) -> float:
-    """The strip |Im T| < b maximizing the certified step for J Gaussian occasions of variance s, whose modulus
-    bound is exactly M(b) = e^(b^2 c / 2) L with c = 1 / tau^2 + J / s: b = sqrt(2 ln(2 / eps) / c)."""
-    curvature = 1.0 / level_variance + occasion_count / occasion_variance
-    return float(np.sqrt(2.0 * np.log(2.0 / relative_tolerance) / curvature))
+class PastMemoryBudget(MemoryError):
+    """A noise-density lattice whose matrices or tables, or a person's certified trapezoid rule, that the memory budget
+    does not hold."""
 
 
-def gaussian_step(level_variance: float, occasion_count: int, occasion_variance: float, relative_tolerance: float) -> float:
-    """The trapezoid step in T with relative error at most ``relative_tolerance`` for J Gaussian occasions of
-    variance s, and for any J occasions whose variances are all at least s.
+# The rows x K float64 matrices live at once, at most: in the engine's prior (the sum-to-zero basis, the roughness
+# factor, the coefficient map, the penalty and its eigenvectors) and, beside it, a least-squares refit of its
+# coefficients (the matrix's copy and its two singular-vector factors), K x K each; in the tables (the exponents, the
+# probabilities, their relative slope, the three derivatives stacked and a product's two temporaries), points x K.
+_LATTICE_MATRICES = 8
 
-    On the strip |Im T| < b every Gaussian factor N(x + i y; mu, v) has modulus N(x; mu, v) e^(y^2 / (2 v)), so
-    the integrand's absolute integral along the strip is at most M(b) <= e^(b^2 c / 2) L, with
-    c = 1 / tau^2 + J / s. The trapezoid rule's error is at most 2 M(b) / (e^(2 pi b / h) - 1) (Trefethen and
-    Weideman 2014, Theorem 5.1), so h = 2 pi b / ln(1 + 2 e^(b^2 c / 2) / eps) at b = ``strip_half_width``.
+
+def _check_lattice(rows: int, node_count: int, working_bytes: int) -> None:
+    if rows * node_count * _LATTICE_MATRICES * _FLOAT64_BYTES > working_bytes:
+        raise PastMemoryBudget(f"a noise-density lattice of {node_count} nodes at {rows} rows exceeds the {working_bytes} byte budget")
+
+
+class _NoiseTables(NamedTuple):
+    """The noise density's functions of one residual e, at the points e_g = c sinh(g h), c^2 the smallest variance.
+
+    Everything the E-step needs of an occasion at a level T depends on e = r - T alone, and is even in e. So the sums
+    over the lattice's K components are taken here, once per E-step, and an occasion at a level costs one quintic
+    Hermite interpolation in asinh(|e| / c). A table's three entries per point are a function's value and its first
+    two derivatives in units of h.
     """
-    curvature = 1.0 / level_variance + occasion_count / occasion_variance
-    half_width = strip_half_width(level_variance, occasion_count, occasion_variance, relative_tolerance)
-    return float(2.0 * np.pi * half_width / np.log1p(2.0 * np.exp(0.5 * half_width * half_width * curvature) / relative_tolerance))
+
+    scale: float
+    cells_per_unit: float
+    log_density: F64Array  # log f(e): points x 3
+    precision: F64Array  # E[1 / s | e]: points x 3
+    probabilities: F64Array  # rho_k(e) = P(component k | e): points x 3 x K
+    directions: F64Array  # D, R x K: rho's leading singular directions
+    features: F64Array  # D rho, then the noise score's mean and variance (``_louis_sums``): points x 3 x (R + 2)
+    strips: F64Array  # 0, then strip half-widths b, each twice the last
+    envelopes: F64Array  # log sum_k pi_k e^(b^2 / (2 s_k)) N(e; 0, s_k), which falls with |e|: strips x points
+
+
+def _log_density_table(log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int) -> tuple[float, F64Array, F64Array]:
+    """h, e^2 and log f = log sum_k e^(log_heights_k - rates_k e^2) at the points up to past ``extent``, each with its
+    derivatives. h is halved until the interpolated log f meets the exact one within ``tolerance`` (or its rounding)
+    at every cell's midpoint, where a Hermite interpolant errs most."""
+    spacing, floor = 1.0, 0.5 / rates[0]
+
+    def exponents(squares: F64Array) -> F64Array:
+        return log_heights - squares[:, None] * rates
+
+    while True:
+        points = spacing * np.arange(np.ceil(np.arcsinh(extent / np.sqrt(floor)) / spacing) + 2.0)
+        _check_lattice(points.shape[0], rates.shape[0], working_bytes)
+        squares = floor * np.stack([np.square(np.sinh(points)), spacing * np.sinh(2.0 * points), 2.0 * spacing * spacing * np.cosh(2.0 * points)], axis=1)
+        terms = exponents(squares[:, 0])
+        value = _logsumexp(terms, axis=1)
+        probabilities = np.exp(terms - value[:, None])
+        mean = probabilities @ rates
+        spread = probabilities @ np.square(rates) - np.square(mean)
+        slope, bend = -squares[:, 1] * mean, np.square(squares[:, 1]) * spread - squares[:, 2] * mean
+        middle = _logsumexp(exponents(floor * np.square(np.sinh(points[:-1] + 0.5 * spacing))), axis=1)
+        interpolated = 0.5 * (value[:-1] + value[1:]) + 5.0 / 32.0 * (slope[:-1] - slope[1:]) + (bend[:-1] + bend[1:]) / 64.0
+        if np.all(np.abs(interpolated - middle) <= tolerance + rates.shape[0] * _EPSILON * np.abs(middle)):
+            return spacing, squares, np.stack([value, slope, bend], axis=1)
+        spacing *= 0.5
+
+
+def _product(left: F64Array, right: F64Array) -> F64Array:
+    """Two functions' product, each given by its value and first two derivatives along the last axis."""
+    value = left[..., 0] * right[..., 0]
+    slope = left[..., 1] * right[..., 0] + left[..., 0] * right[..., 1]
+    bend = left[..., 2] * right[..., 0] + 2.0 * left[..., 1] * right[..., 1] + left[..., 0] * right[..., 2]
+    return np.stack([value, slope, bend], axis=-1)
+
+
+def _noise_tables(
+    log_masses: F64Array, variances: F64Array, extent: float, strips: F64Array, tolerance: float, louis: bool, working_bytes: int
+) -> _NoiseTables:
+    log_heights, rates = log_masses - 0.5 * (_LOG_TWO_PI + np.log(variances)), 0.5 / variances
+    spacing, squares, log_density = _log_density_table(log_heights, rates, extent, tolerance, working_bytes)
+    rho = np.exp(log_heights - squares[:, :1] * rates - log_density[:, :1])
+    relative = -squares[:, 1:2] * rates - log_density[:, 1:2]
+    probabilities = np.stack([rho, rho * relative, rho * (np.square(relative) - squares[:, 2:] * rates - log_density[:, 2:])], axis=1)
+    mean = probabilities @ rates
+    directions, features = np.zeros((0, variances.shape[0])), np.zeros((squares.shape[0], 3, 0))
+    if louis:
+        eigenvalues, vectors = np.linalg.eigh(rho.T @ rho)
+        directions = vectors[:, eigenvalues > _EPSILON * variances.shape[0] * eigenvalues[-1]].T
+        score = _product(squares, mean) - np.array([0.5, 0.0, 0.0])
+        spread = _product(_product(squares, squares), probabilities @ np.square(rates) - _product(mean, mean))
+        features = np.concatenate([probabilities @ directions.T, score[..., None], spread[..., None]], axis=2)
+    envelopes = np.empty((strips.shape[0], squares.shape[0]))
+    launch(_fill_envelopes, log_heights, rates, squares[:, 0], strips, envelopes)
+    return _NoiseTables(float(np.sqrt(variances[0])), 1.0 / spacing, log_density, 2.0 * mean, probabilities, directions, features, strips, envelopes)
+
+
+@numba.njit(parallel=True, cache=True, error_model="numpy")
+def _fill_envelopes(log_heights, rates, squares, strips, envelopes):
+    for point in numba.prange(squares.shape[0]):
+        for strip in range(strips.shape[0]):
+            terms = log_heights + (strips[strip] * strips[strip] - squares[point]) * rates
+            largest = np.max(terms)
+            envelopes[strip, point] = largest + np.log(np.sum(np.exp(terms - largest)))
+
+
+@numba.njit(cache=True, error_model="numpy", inline="always")
+def _cell(residual, scale, cells_per_unit):
+    """The table cell of a residual, and its place in it from 0 to 1."""
+    ratio = abs(residual) / scale
+    position = np.log(ratio + np.sqrt(ratio * ratio + 1.0)) * cells_per_unit
+    return int(position), position - int(position)
+
+
+@numba.njit(cache=True, error_model="numpy", inline="always")
+def _hermite(place):
+    """The quintic Hermite weights of the value, slope and bend at a cell's near end, then at its far end."""
+    square, rest = place * place, 1.0 - place
+    cube = square * place
+    far = cube * (10.0 + place * (6.0 * place - 15.0))
+    return (
+        1.0 - far, place - cube * (6.0 + place * (3.0 * place - 8.0)), 0.5 * square * rest * rest * rest,
+        far, cube * (place * (7.0 - 3.0 * place) - 4.0), 0.5 * cube * rest * rest,
+    )
+
+
+@numba.njit(cache=True, error_model="numpy", inline="always")
+def _interpolated(table, cell, weights):
+    near, far = table[cell], table[cell + 1]
+    return weights[0] * near[0] + weights[1] * near[1] + weights[2] * near[2] + weights[3] * far[0] + weights[4] * far[1] + weights[5] * far[2]
+
+
+@numba.njit(parallel=True, cache=True, error_model="numpy")
+def _interpolate(residuals, scale, cells_per_unit, table, values):
+    for row in numba.prange(residuals.shape[0]):
+        cell, place = _cell(residuals[row], scale, cells_per_unit)
+        values[row] = _interpolated(table, cell, _hermite(place))
+
+
+# ------------------------------------------------------------------ the exact level posterior
+
+
+@numba.njit(cache=True, error_model="numpy", inline="always")
+def _log_ceiling(own, low, high, envelope, tables):
+    """The largest log prod_j g(r_j - T) over low <= T <= high can be, log g the envelope: each factor at the table
+    point below the reading's distance from the interval."""
+    total = 0.0
+    for reading in own:
+        distance = max(max(low - reading, reading - high), 0.0)
+        total += envelope[min(_cell(distance, tables.scale, tables.cells_per_unit)[0], envelope.shape[0] - 1)]
+    return total
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _prior_tail(distance, level_variance, tail):
+    """log of bounds on the integrals of |T|^m N(T; 0, tau^2) over T > distance, m = 0, 1, 2. For a = distance / tau
+    >= 0 they are Phi(-a), tau phi(a) and tau^2 (a phi(a) + Phi(-a)), with Phi(-a) <= 2 phi(a) / (a + sqrt(a^2 + 2))
+    (Komatsu 1955); below 0 the whole moments 1, tau sqrt(2 / pi) and tau^2 bound them."""
+    log_scale = 0.5 * np.log(level_variance)
+    if distance < 0.0:
+        tail[0], tail[1], tail[2] = 0.0, log_scale + 0.5 * np.log(2.0 / np.pi), 2.0 * log_scale
+        return
+    standardized = distance * np.exp(-log_scale)
+    log_density = -0.5 * (_LOG_TWO_PI + standardized * standardized)
+    survival = 2.0 / (standardized + np.sqrt(standardized * standardized + 2.0))
+    tail[0], tail[1], tail[2] = log_density + np.log(survival), log_density + log_scale, log_density + np.log(standardized + survival) + 2.0 * log_scale
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _tail_holds(own, edge, side, step, level_variance, bounds, tables, tail):
+    """Whether h sum |T|^m F(T) over the nodes beyond ``edge`` (above it at side 1, below at -1) is within ``bounds``
+    (logs), m = 0, 1, 2.
+
+    The occasions' product is at most its ``_log_ceiling`` there. The prior's terms are, on each interval where
+    |T|^m N(T; 0, tau^2) is monotone, at most its integral plus h times its largest value: two such pieces for m = 0
+    and four for m > 0 (modes at +-sqrt(m) tau), the largest value past the edge at max(edge, sqrt(m) tau).
+    """
+    ceiling = _log_ceiling(own, edge if side > 0 else -np.inf, np.inf if side > 0 else edge, tables.envelopes[0], tables)
+    _prior_tail(side * edge, level_variance, tail)
+    for power in range(3):
+        peak = max(side * edge, np.sqrt(power * level_variance))
+        log_peak = -0.5 * (_LOG_TWO_PI + np.log(level_variance) + peak * peak / level_variance) + (power * np.log(peak) if power else 0.0)
+        if not ceiling + np.logaddexp(tail[power], np.log((4.0 if power else 2.0) * step) + log_peak) <= bounds[power]:
+            return False
+    return True
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _log_moduli(own, first_level, step, count, level_variance, strip, tables, tail, moduli):
+    """log of a bound on the strip modulus M_m(b), m = 0, 1, 2: the integral of |T^m F| along |Im T| = y < b.
+
+    There |N(e + i y; 0, s)| = N(e; 0, s) e^(y^2 / (2 s)) and |T^m| <= (|x| + b)^m, so M_m(b) is at most the integral
+    of (|x| + b)^m N(x; 0, tau^2) e^(b^2 / (2 tau^2)) prod_j W(r_j - x), log W the strip's envelope. Between two nodes
+    each factor is at most its value at the interval's point nearest its centre and (|x| + b)^m at the end farthest
+    from 0, an upper Riemann sum on the trapezoid's own nodes; past the end nodes the occasions are at most their
+    ``_log_ceiling`` and (|x| + b)^m expands into the prior's tail moments. Every component counts by its own mass, so
+    a narrow one of little mass costs little.
+    """
+    half_width, envelope = tables.strips[strip], tables.envelopes[strip]
+    lift, log_width = 0.5 * half_width * half_width / level_variance, np.log(half_width)
+    log_prior = lift - 0.5 * (_LOG_TWO_PI + np.log(level_variance)) + np.log(step)
+    moduli[:] = -np.inf
+    for side in (-1, 1):
+        edge = first_level if side < 0 else first_level + (count - 1) * step
+        ceiling = lift + _log_ceiling(own, edge if side > 0 else -np.inf, np.inf if side > 0 else edge, envelope, tables)
+        _prior_tail(side * edge, level_variance, tail)
+        moduli[0] = np.logaddexp(moduli[0], ceiling + tail[0])
+        moduli[1] = np.logaddexp(moduli[1], ceiling + np.logaddexp(tail[1], log_width + tail[0]))
+        moduli[2] = np.logaddexp(moduli[2], ceiling + np.logaddexp(np.logaddexp(tail[2], np.log(2.0) + log_width + tail[1]), 2.0 * log_width + tail[0]))
+    logs = np.empty(count - 1)
+    for interval in range(count - 1):
+        left = first_level + interval * step
+        nearest = max(max(left, -left - step), 0.0)
+        logs[interval] = log_prior - 0.5 * nearest * nearest / level_variance + _log_ceiling(own, left, left + step, envelope, tables)
+    largest = np.max(logs)
+    sums = np.zeros(3)
+    for interval in range(count - 1):
+        left = first_level + interval * step
+        farthest, term = max(abs(left), abs(left + step)) + half_width, np.exp(logs[interval] - largest)
+        for power in range(3):
+            sums[power] += term
+            term *= farthest
+    for power in range(3):
+        moduli[power] = np.logaddexp(moduli[power], largest + np.log(sums[power]))
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _certified_step(own, first_level, step, count, level_variance, strip, log_shares, tables, tail, moduli):
+    """The largest step the strip certifies: the trapezoid rule's error is at most 2 M_m(b) / (e^(2 pi b / h) - 1)
+    (Trefethen and Weideman 2014, Theorem 5.1), so h <= 2 pi b / ln(1 + 2 M_m(b) / e^log_shares_m)."""
+    _log_moduli(own, first_level, step, count, level_variance, strip, tables, tail, moduli)
+    return 2.0 * np.pi * tables.strips[strip] / np.logaddexp(0.0, np.log(2.0) + np.max(moduli - log_shares))
+
+
+_DONE, _PAST_TABLES, _TOO_MANY_NODES, _NOT_FINITE = range(4)
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _person_posterior(own, person, level_variance, tolerance, node_limit, searching, tables, grid, summary, own_sums, mass, scatter, split):
+    """One person's E-step (``level_posterior``), added to their chunk's sums; returns what came of it."""
+    step, centre, below, above = grid[0, person], grid[1, person], grid[2, person], grid[3, person]
+    last_strip = tables.strips.shape[0] - 1
+    strip = int(min(max(np.rint(np.log2(grid[4, person] / tables.strips[1])), 0.0) + 1.0, float(last_strip)))
+    log_totals, tail, moduli = np.empty(3), np.empty(3), np.empty(3)
+    log_prior = -0.5 * (_LOG_TWO_PI + np.log(level_variance))
+    while True:
+        low, high = -max(np.ceil(below / step), 1.0), max(np.ceil(above / step), 1.0)
+        while True:
+            if not high - low < node_limit:
+                return _TOO_MANY_NODES
+            first_level, count = centre + low * step, int(high - low) + 1
+            logs = np.empty(count)
+            for node in range(count):
+                level = first_level + node * step
+                logs[node] = log_prior - 0.5 * level * level / level_variance
+                for reading in own:
+                    cell, place = _cell(reading - level, tables.scale, tables.cells_per_unit)
+                    if cell >= tables.log_density.shape[0] - 1:
+                        return _PAST_TABLES
+                    logs[node] += _interpolated(tables.log_density, cell, _hermite(place))
+            largest = np.max(logs)
+            if not np.isfinite(largest):
+                return _NOT_FINITE
+            weights = np.exp(logs - largest)
+            sums = np.zeros(3)
+            for node in range(count):
+                term = weights[node]
+                for power in range(3):
+                    sums[power] += term
+                    term *= abs(first_level + node * step)
+            log_totals[:] = largest + np.log(sums * step)
+            # The relative error's shares: half to the trapezoid rule, a quarter to each tail.
+            bounds = np.log(0.25 * tolerance) + log_totals
+            lower = _tail_holds(own, first_level, -1, step, level_variance, bounds, tables, tail)
+            upper = _tail_holds(own, centre + high * step, 1, step, level_variance, bounds, tables, tail)
+            if lower and upper:
+                break
+            low, high = (low if lower else 2.0 * low), (high if upper else 2.0 * high)
+        below, above = -low * step, high * step
+        # An integral is at least its lattice sum over 1 + tolerance.
+        log_shares = np.log(0.5 * tolerance / (1.0 + tolerance)) + log_totals
+        certified = _certified_step(own, first_level, step, count, level_variance, strip, log_shares, tables, tail, moduli)
+        if searching or step > certified:
+            for move in (-1, 1):
+                while 1 <= strip + move <= last_strip:
+                    trial = _certified_step(own, first_level, step, count, level_variance, strip + move, log_shares, tables, tail, moduli)
+                    if not trial > certified:
+                        break
+                    strip, certified = strip + move, trial
+            searching = False
+        if step <= certified:
+            break
+        # A lattice sum moves by at most a factor 1 +- tolerance between certified grids, which moves the certified step
+        # by less than a factor 1 + tolerance: shrinking by that much more leaves room below the next certificate, where
+        # shrinking to it exactly creeps toward it from above.
+        step = certified / (1.0 + tolerance)
+    # The next grid's reaches are these, halved while their tail bounds hold.
+    while 0.5 * below >= step and _tail_holds(own, centre - 0.5 * below, -1, step, level_variance, bounds, tables, tail):
+        below *= 0.5
+    while 0.5 * above >= step and _tail_holds(own, centre + 0.5 * above, 1, step, level_variance, bounds, tables, tail):
+        above *= 0.5
+    weights /= sums[0]
+    mean = second = 0.0
+    node_sums = np.zeros((count, tables.features.shape[2]))
+    for node in range(count):
+        level, weight = first_level + node * step, weights[node]
+        mean += weight * level
+        second += weight * level * level
+        for occasion in range(own.shape[0]):
+            cell, place = _cell(own[occasion] - level, tables.scale, tables.cells_per_unit)
+            parts = _hermite(place)
+            precision = weight * _interpolated(tables.precision, cell, parts)
+            own_sums[0, occasion] += precision
+            own_sums[1, occasion] += precision * level
+            # Depositing the weight on the table is the interpolation's adjoint: a table's product with the deposits is
+            # its function's posterior expectation, summed over the occasions.
+            for part in range(3):
+                mass[cell, part] += weight * parts[part]
+                mass[cell + 1, part] += weight * parts[3 + part]
+                near, far = tables.features[cell, part], tables.features[cell + 1, part]
+                for feature in range(node_sums.shape[1]):
+                    node_sums[node, feature] += parts[part] * near[feature] + parts[3 + part] * far[feature]
+    if node_sums.shape[1]:
+        _louis_sums(weights, node_sums, first_level, step, own.shape[0], level_variance, scatter, split)
+    summary[0, person], summary[1, person], summary[2, person], summary[3, person], summary[4, person] = log_totals[0], mean, second, certified, count
+    # The next step starts halfway in log between the certified one and the largest admissible here, so it grows while
+    # the certificate allows and falls back by one re-integration when it does not.
+    grid[0, person], grid[1, person], grid[2, person], grid[3, person], grid[4, person] = np.sqrt(step * certified), mean, below, above, tables.strips[strip]
+    return _DONE
+
+
+@numba.njit(cache=True, error_model="numpy")
+def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_variance, scatter, split):
+    """Adds a person's part of Louis' identity: Var_T(sum_j D rho_j(T)), and the information for (log tau^2, a), a
+    scaling every noise variance by e^a, with its terms' magnitudes.
+
+    The complete-data scores of the two are t = T^2 / (2 tau^2) - 1/2 and sum_j (e_j^2 / (2 s) - 1/2), and minus their
+    derivatives t + 1/2 and the sum without its halves. Given T each occasion's component is independent, so the noise
+    score's mean and variance at a node are the sums over occasions of the last two features.
+    """
+    size = node_sums.shape[1] - 2
+    means = np.zeros(size)
+    level_mean = noise_mean = level_square = noise_square = cross = cross_size = 0.0
+    for node in range(weights.shape[0]):
+        weight, sums = weights[node], node_sums[node]
+        for row in range(size):
+            means[row] += weight * sums[row]
+            for column in range(size):
+                scatter[row, column] += weight * sums[row] * sums[column]
+        level_score, noise_score = 0.5 * (first_level + node * step) ** 2 / level_variance - 0.5, sums[size]
+        level_mean += weight * level_score
+        noise_mean += weight * noise_score
+        level_square += weight * level_score * level_score
+        noise_square += weight * (sums[size + 1] + noise_score * noise_score)
+        cross += weight * level_score * noise_score
+        cross_size += weight * abs(level_score * noise_score)
+    for row in range(size):
+        for column in range(size):
+            scatter[row, column] -= means[row] * means[column]
+    for sign, row in ((-1.0, 0), (1.0, 1)):
+        split[row, 0] += level_mean + 0.5 + sign * level_square + level_mean * level_mean
+        split[row, 1] += noise_mean + 0.5 * occasion_count + sign * noise_square + noise_mean * noise_mean
+    split[0, 2] += level_mean * noise_mean - cross
+    split[1, 2] += abs(level_mean * noise_mean) + cross_size
+
+
+@numba.njit(parallel=True, cache=True, error_model="numpy")
+def _posterior_kernel(
+    residuals, first, chunks, level_variance, tolerance, node_limit, searching, tables, grid, summary, occasion_sums, outcome, mass, scatter, split
+):
+    for chunk in numba.prange(chunks.shape[0] - 1):
+        for person in range(chunks[chunk], chunks[chunk + 1]):
+            own = slice(first[person], first[person + 1])
+            outcome[person] = _person_posterior(
+                residuals[own], person, level_variance, tolerance, node_limit, searching, tables, grid, summary, occasion_sums[:, own],
+                mass[chunk], scatter[chunk], split[chunk],
+            )
+
+
+class LevelGrid(NamedTuple):
+    """Each person's trapezoid rule in T, the start of their next E-step: the step, the centre, the reach below and
+    above it, and the strip half-width b of the step's certificate."""
+
+    step: F64Array
+    centre: F64Array
+    lower_reach: F64Array
+    upper_reach: F64Array
+    half_width: F64Array
 
 
 @dataclass(frozen=True)
 class LevelPosterior:
-    """The exact E-step for a set of persons: level moments, log-likelihoods, the sufficient statistics of the
-    M-step (counts per component, each occasion's E[1/s] and E[T/s]) and of Louis' identity, and each person's
-    admissible trapezoid step at these parameters (the start of the next E-step)."""
+    """The exact E-step: every person's log-likelihood and level moments, the sufficient statistics of the M-step
+    (counts per component, each occasion's E[1/s] and E[T/s]) and of Louis' identity, and each person's admissible
+    trapezoid step at these parameters and their grid for the next E-step."""
 
     log_likelihood: F64Array
     level_mean: F64Array
@@ -253,390 +617,77 @@ class LevelPosterior:
     grid: LevelGrid
 
 
-def _log_components(residuals: F64Array, levels: F64Array, log_masses: F64Array, variances: F64Array) -> F64Array:
-    """log pi_k N(r_j - T_n; 0, s_k): persons x nodes x occasions x components."""
-    deviations = residuals[:, None, :] - levels[:, :, None]
-    # One full-size array, filled in place (the E-step's memory accounting counts it once).
-    components = np.square(deviations)[..., None] * (-0.5 / variances)
-    components += log_masses - 0.5 * (_LOG_TWO_PI + np.log(variances))
-    return components
-
-
-def _log_prior(levels: F64Array, level_variance: float) -> F64Array:
-    return -0.5 * (_LOG_TWO_PI + np.log(level_variance)) - 0.5 * np.square(levels) / level_variance
-
-
-def _log_occasion_density(residuals: F64Array, points: F64Array, log_masses: F64Array, variances: F64Array) -> F64Array:
-    """log f(r_j - T_p) at one point T_p per person: persons x occasions."""
-    return _logsumexp(_log_components(residuals, points[:, None], log_masses, variances)[:, 0], axis=2)
-
-
-# The level integrals certified: of F, |T| F and T^2 F (L_i and the two moments' absolute integrals).
-def _log_prior_tail_moments(distance: F64Array, level_variance: float) -> F64Array:
-    """log of the integral of |T|^m N(T; 0, tau^2) over T > distance, for m = 0, 1, 2 (persons x 3). For
-    a = distance / tau >= 0 these are Phi(-a), tau phi(a) and tau^2 (a phi(a) + Phi(-a)); below 0 they are the
-    whole moments 1, tau sqrt(2 / pi) and tau^2 less the tails beyond -distance."""
-    scale = np.sqrt(level_variance)
-    standardized = np.abs(distance) / scale
-    log_survival = log_ndtr(-standardized)
-    log_density = -0.5 * (_LOG_TWO_PI + np.square(standardized))
-    with np.errstate(divide="ignore"):  # a = 0: the first term of the second moment's tail is 0
-        second = np.logaddexp(np.log(standardized) + log_density, log_survival)
-    beyond = np.stack([log_survival, np.log(scale) + log_density, 2.0 * np.log(scale) + second], axis=1)
-    whole = np.array([0.0, np.log(scale) + 0.5 * (np.log(2.0) - np.log(np.pi)), 2.0 * np.log(scale)])
-    within = whole + np.log(-np.expm1(beyond - whole))
-    return np.where((distance >= 0.0)[:, None], beyond, within)
-
-
-def _log_prior_sum_bound(distance: F64Array, level_variance: float, steps: F64Array) -> F64Array:
-    """log of a bound on h sum over the nodes beyond ``distance`` of |T|^m N(T; 0, tau^2), m = 0, 1, 2.
-
-    On each interval where a function is monotone, its trapezoid terms sum to at most its integral plus h times
-    its largest value there. |T|^m N(T; 0, tau^2) has two monotone pieces for m = 0 and four for m > 0 (modes
-    at +-sqrt(m) tau), and its largest value past ``distance`` is at max(distance, sqrt(m) tau).
-    """
-    powers = np.arange(3.0)
-    pieces = np.where(powers > 0.0, 4.0, 2.0)
-    peak = np.maximum(distance[:, None], np.sqrt(powers * level_variance)[None, :])
-    # |T|^0 = 1, also at the m = 0 peak T = 0.
-    log_power = powers * np.log(np.where(powers > 0.0, np.abs(peak), 1.0))
-    log_peak = log_power - 0.5 * (_LOG_TWO_PI + np.log(level_variance) + np.square(peak) / level_variance)
-    return np.logaddexp(_log_prior_tail_moments(distance, level_variance), np.log(pieces * steps[:, None]) + log_peak)
-
-
-def _log_tail(
-    residuals: F64Array, edge: F64Array, level_variance: float, log_masses: F64Array, variances: F64Array, steps: F64Array,
-    upper: bool,
-) -> F64Array:
-    """log of a bound on h sum over the nodes beyond ``edge`` (above it when ``upper``) of |T|^m F(T), m = 0, 1, 2.
-
-    Past the edge each f(r_j - T) is at most f(r_j - edge) when r_j lies on the edge's inner side (it decreases
-    away from r_j) and at most f(0) otherwise, and the prior's terms are bounded by ``_log_prior_sum_bound``
-    (the prior is symmetric, so the lower tail is the upper one beyond -edge).
-    """
-    inner = residuals <= edge[:, None] if upper else residuals >= edge[:, None]
-    at_edge = _log_occasion_density(residuals, edge, log_masses, variances)
-    at_peak = float(logsumexp(log_masses - 0.5 * (_LOG_TWO_PI + np.log(variances))))
-    occasions = np.sum(np.where(inner, at_edge, at_peak), axis=1)
-    return occasions[:, None] + _log_prior_sum_bound(edge if upper else -edge, level_variance, steps)
-
-
-def _log_widened_tail(
-    residuals: F64Array, edge: F64Array, level_variance: float, log_weights: F64Array, variances: F64Array, half_width: F64Array,
-    upper: bool,
-) -> F64Array:
-    """log of a bound on the integral beyond ``edge`` (above it when ``upper``) of the strip modulus's majorant
-    (|x| + b)^m N(x; 0, tau^2) e^(b^2 / (2 tau^2)) prod_j W_j(x), m = 0, 1, 2 (``_log_modulus_bound``).
-
-    Past the edge each W_j(x) is at most W_j at the edge when r_j lies on the edge's inner side and at most
-    W_j(r_j) otherwise, as in ``_log_tail``; (|x| + b)^m expands into the prior's tail moments."""
-    log_normalizers = -0.5 * (_LOG_TWO_PI + np.log(variances))
-    deviations = residuals - edge[:, None]
-    at_edge = _logsumexp(log_weights[:, None, :] + log_normalizers - 0.5 * np.square(deviations)[..., None] / variances, axis=2)
-    at_peak = _logsumexp(log_weights + log_normalizers, axis=1)
-    inner = residuals <= edge[:, None] if upper else residuals >= edge[:, None]
-    occasions = np.sum(np.where(inner, at_edge, at_peak[:, None]), axis=1)
-    tails = _log_prior_tail_moments(edge if upper else -edge, level_variance)
-    log_width = np.log(half_width)
-    moments = np.stack([
-        tails[:, 0],
-        np.logaddexp(tails[:, 1], log_width + tails[:, 0]),
-        _logsumexp(np.stack([tails[:, 2], np.log(2.0) + log_width + tails[:, 1], 2.0 * log_width + tails[:, 0]], axis=1), axis=1),
-    ], axis=1)
-    return occasions[:, None] + moments + (0.5 * np.square(half_width) / level_variance)[:, None]
-
-
-def _log_modulus_bound(
-    residuals: F64Array, levels: F64Array, valid: np.ndarray, steps: F64Array, level_variance: float, log_masses: F64Array,
-    variances: F64Array, half_width: F64Array,
-) -> F64Array:
-    """log of a bound on the strip modulus M_m(b), m = 0, 1, 2, at each person's b (persons x 3).
-
-    On |Im T| = y < b, |N(e + i y; 0, s)| = N(e; 0, s) e^(y^2 / (2 s)) and |T^m| <= (|x| + b)^m, so with
-    w_k = pi_k e^(b^2 / (2 s_k)) and W_j(x) = sum_k w_k N(r_j - x; 0, s_k), M_m(b) is at most the integral of
-    g(x) = (|x| + b)^m N(x; 0, tau^2) e^(b^2 / (2 tau^2)) prod_j W_j(x) (the mass-weighted
-    modulus). Between two neighbouring nodes each Gaussian factor is largest at the point
-    of the interval nearest its centre and (|x| + b)^m at the end farthest from 0, so h times their product
-    bounds g's integral there (an upper Riemann sum on the trapezoid's own nodes); beyond the end nodes,
-    ``_log_widened_tail``. The bound tightens as h does and weights every component by its own mass, so a narrow
-    component of little mass costs little.
-    """
-    log_weights = log_masses[None, :] + (0.5 * np.square(half_width))[:, None] / variances[None, :]
-    log_normalizers = -0.5 * (_LOG_TWO_PI + np.log(variances))
-    left, right = levels[:, :-1], levels[:, 1:]
-    intervals = valid[:, 1:]
-    nearest = np.maximum(np.maximum(left[:, :, None] - residuals[:, None, :], residuals[:, None, :] - right[:, :, None]), 0.0)
-    terms = np.square(nearest)[..., None] * (-0.5 / variances)
-    terms += (log_weights + log_normalizers)[:, None, None, :]
-    occasions = _logsumexp(terms, axis=3).sum(axis=2)
-    del terms
-    to_zero = np.maximum(np.maximum(left, -right), 0.0)
-    farthest = np.maximum(np.abs(left), np.abs(right)) + half_width[:, None]
-    log_prior = _log_prior(to_zero, level_variance) + (0.5 * np.square(half_width) / level_variance)[:, None]
-    log_interior = np.where(intervals, log_prior + occasions, -np.inf)
-    interior = _log_moment_sums(log_interior, farthest, steps, 0.0)
-    counts = valid.sum(axis=1)
-    first, last = levels[:, 0], levels[np.arange(levels.shape[0]), counts - 1]
-    below = _log_widened_tail(residuals, first, level_variance, log_weights, variances, half_width, upper=False)
-    above = _log_widened_tail(residuals, last, level_variance, log_weights, variances, half_width, upper=True)
-    return _logsumexp(np.stack([interior, below, above], axis=2), axis=2)
-
-
-class LatticeTooLarge(MemoryError):
-    """A noise-density lattice whose K x K matrices exceed the memory budget."""
-
-
-# The lattice's K x K float64 matrices live at once, at most: in the engine's prior (the sum-to-zero basis, the
-# roughness factor, the coefficient map, the penalty and its eigenvectors) and, beside it, a least-squares refit
-# of its coefficients (the matrix's copy and its two singular-vector factors).
-_LATTICE_MATRICES = 8
-
-
-def _check_lattice(node_count: int, working_bytes: int) -> None:
-    if node_count * node_count * _LATTICE_MATRICES * _FLOAT64_BYTES > working_bytes:
-        raise LatticeTooLarge(f"a noise-density lattice of {node_count} nodes exceeds the {working_bytes} byte budget")
-
-
-class PieceTooLarge(MemoryError):
-    """An E-step piece whose persons x nodes x J x K working arrays exceed the memory budget."""
-
-
-def _log_moment_sums(log_integrand: F64Array, levels: F64Array, steps: F64Array, offset: F64Array | float) -> F64Array:
-    """log of h sum_n (|T_n| + offset)^m exp(log_integrand) for m = 0, 1, 2 (persons x 3; offset per person)."""
-    with np.errstate(divide="ignore"):  # the node at T = 0 has |T|^m = 0 for m > 0
-        log_magnitude = np.log(np.abs(levels) + np.reshape(offset, (-1, 1)))
-    log_powers = np.stack([np.zeros_like(log_magnitude), log_magnitude, 2.0 * log_magnitude], axis=2)
-    return _logsumexp(log_integrand[:, :, None] + log_powers, axis=1) + np.log(steps)[:, None]
-
-
-@dataclass(frozen=True)
-class LevelGrid:
-    """Each person's trapezoid rule in T, the start of their next E-step (NaN: none yet): the step, the centre,
-    the reach below and above it, and the strip half-width b of the step's certificate."""
-
-    step: F64Array
-    centre: F64Array
-    lower_reach: F64Array
-    upper_reach: F64Array
-    half_width: F64Array
-
-    @staticmethod
-    def unset(persons: int) -> LevelGrid:
-        empty = np.full(persons, np.nan)
-        return LevelGrid(empty, empty.copy(), empty.copy(), empty.copy(), empty.copy())
-
-    def take(self, rows: I64Array | slice) -> LevelGrid:
-        """A copy of the rows' entries."""
-        return LevelGrid(*(np.array(getattr(self, name)[rows]) for name in ("step", "centre", "lower_reach", "upper_reach", "half_width")))
-
-
-def _level_grid(
-    residuals: F64Array, level_variance: float, log_masses: F64Array, variances: F64Array, steps: F64Array,
-    centres: F64Array, lower_reach: F64Array, upper_reach: F64Array, relative_tolerance: float, working_bytes: int,
-) -> tuple[F64Array, np.ndarray, F64Array, F64Array, F64Array, F64Array, F64Array, F64Array]:
-    """Trapezoid nodes on each person's grid c_p + n h_p (persons x nodes, a validity mask), the log components
-    at them (``_log_components``), each occasion's log density and the log integrand there, the log integrals
-    of |T|^m F, m = 0, 1, 2 (persons x 3), and the reaches below and above the centre to start the next grid at.
-
-    Each side starts at its reach and doubles until every one of its tail bounds (``_log_tail``, which bounds
-    the omitted nodes' terms) is at most a quarter of relative_tolerance times its integral so far. The reach
-    returned for the next grid is the accepted one halved while its tail bound still holds. The centre and
-    reaches set only the cost.
-    """
-    lower = -np.maximum(np.ceil(lower_reach / steps), 1.0)
-    upper = np.maximum(np.ceil(upper_reach / steps), 1.0)
-    while True:
-        # Checked in floating point before any persons x nodes array exists (or an integer count overflows): the
-        # grid's own index, mask and nodes are smaller than the components per entry the budget counts.
-        widest = float(np.max(upper - lower)) + 1.0
-        if not residuals.shape[0] * widest * residuals.shape[1] * variances.shape[0] * _ENTRY_BYTES <= working_bytes:
-            raise PieceTooLarge(f"{residuals.shape[0]} persons need {widest:.3g} level nodes each")
-        counts = (upper - lower).astype(np.int64) + 1
-        width = int(counts.max())
-        offsets = np.arange(width)[None, :]
-        valid = offsets < counts[:, None]
-        levels = centres[:, None] + (lower[:, None] + np.minimum(offsets, counts[:, None] - 1)) * steps[:, None]
-        log_components = _log_components(residuals, levels, log_masses, variances)
-        per_occasion = _logsumexp(log_components, axis=3)
-        log_integrand = np.where(valid, _log_prior(levels, level_variance) + per_occasion.sum(axis=2), -np.inf)
-        log_totals = _log_moment_sums(log_integrand, levels, steps, 0.0)
-        if not np.all(np.isfinite(log_totals[:, 0])):
-            raise FloatingPointError("a person's level integral is not finite")
-        bound = np.log(0.25 * relative_tolerance) + log_totals
-
-        def holds(offset: F64Array, side_upper: bool) -> np.ndarray:
-            tail = _log_tail(residuals, centres + offset, level_variance, log_masses, variances, steps, upper=side_upper)
-            return np.all(tail <= bound, axis=1)
-
-        grow_lower, grow_upper = ~holds(lower * steps, False), ~holds(upper * steps, True)
-        if not (np.any(grow_lower) or np.any(grow_upper)):
-            break
-        lower = np.where(grow_lower, 2.0 * lower, lower)
-        upper = np.where(grow_upper, 2.0 * upper, upper)
-    reaches = []
-    for extent, side_upper in ((-lower * steps, False), (upper * steps, True)):
-        tightening = np.ones(extent.shape[0], dtype=bool)
-        while np.any(tightening):
-            half = np.where(tightening, 0.5 * extent, extent)
-            tightening &= (half >= steps) & holds(half if side_upper else -half, side_upper)
-            extent = np.where(tightening, half, extent)
-        reaches.append(extent)
-    return levels, valid, log_components, per_occasion, log_integrand, log_totals, reaches[0], reaches[1]
-
-
 def level_posterior(
-    residuals: F64Array, level_variance: float, log_masses: F64Array, variances: F64Array, relative_tolerance: float,
+    residuals: F64Array, first: I64Array, level_variance: float, log_masses: F64Array, variances: F64Array, relative_tolerance: float,
     start: LevelGrid | None, louis: bool, working_bytes: int,
 ) -> LevelPosterior:
-    """The exact E-step for persons with J occasions each (``residuals`` is persons x J).
+    """The exact E-step for the persons whose residuals are ``residuals[first[i]:first[i + 1]]``.
 
     L_i and the absolute moment integrals I_m of |T| F and T^2 F each have relative error at most
-    ``relative_tolerance``: half from the trapezoid rule, a quarter from each truncated tail. The trapezoid
-    rule's error is at most 2 M_m(b) / (e^(2 pi b / h) - 1) for any strip |Im T| < b (Trefethen and Weideman
-    2014, Theorem 5.1), with M_m(b) bounded by ``_log_modulus_bound``, so a person's step h is certified when
-    h <= min_m 2 pi b / ln(1 + 2 M_m(b) / (eps I_m)), I_m at least its lattice sum over 1 + relative_tolerance.
+    ``relative_tolerance``: half from the trapezoid rule (``_certified_step``), a quarter from each truncated tail
+    (``_tail_holds``). The tables add half of double precision times it.
 
-    Every b is valid, so b only sets the cost: a person keeps the b of their ``start``, and one without it, or
-    whose step it does not certify, moves b by factors of 2 while the certified step grows. ``start`` (None, or
-    NaN entries) otherwise begins at the Gaussian posterior of occasions at the density's harmonic-mean variance:
-    its mean as the centre, its standard deviation as the reaches, its ``gaussian_step`` and strip. Steps shrink
-    to the certified step until every person's is.
+    ``start`` sets only the cost, since every strip half-width b is valid and each side's reach doubles until its tail
+    bound holds, and a step above its certified one shrinks to it. Without one a person begins at the Gaussian
+    posterior of occasions at the density's harmonic-mean variance s: its mean as the centre, its standard deviation
+    as the reaches, and the best strip, b = sqrt(2 ln(2 / eps) / c), and step for J such occasions, whose modulus is
+    e^(b^2 c / 2) L with c = 1 / tau^2 + J / s. That b, and the b of a person whose step it does not certify, then
+    moves by factors of 2 while the certified step grows.
+
+    People are taken in about sqrt(n) chunks of equally many occasions, each with its own sums, added in order: the
+    result does not depend on the number of workers.
     """
-    persons, occasion_count = residuals.shape
-    trapezoid_share = 0.5 * relative_tolerance
-    harmonic = 1.0 / float(np.exp(_logsumexp(log_masses - np.log(variances), axis=0)))
-    precision = 1.0 / level_variance + occasion_count / harmonic
-    start = LevelGrid.unset(persons) if start is None else start
-
-    def filled(values: F64Array, default: F64Array | float) -> F64Array:
-        return np.where(np.isnan(values), default, values)
-
-    steps = filled(start.step, gaussian_step(level_variance, occasion_count, harmonic, trapezoid_share))
-    centres = filled(start.centre, residuals.sum(axis=1) / harmonic / precision)
-    lower_reach = filled(start.lower_reach, 1.0 / np.sqrt(precision))
-    upper_reach = filled(start.upper_reach, 1.0 / np.sqrt(precision))
-    half_widths = filled(start.half_width, strip_half_width(level_variance, occasion_count, harmonic, trapezoid_share))
-    searched = np.isnan(start.half_width)
-    grid_size = variances.shape[0]
-    log_likelihood, level_mean, level_second = np.empty(persons), np.empty(persons), np.empty(persons)
-    occasion_precision, occasion_shift = np.empty((persons, occasion_count)), np.empty((persons, occasion_count))
-    admissible = np.empty(persons)
-    counts, missing = np.zeros(grid_size), np.zeros((grid_size, grid_size))
-    split, magnitude, operations = np.zeros((2, 2)), np.zeros((2, 2)), 0
-    # Only the persons whose step is not yet certified are integrated again.
-    pending = np.arange(persons)
-    while pending.size:
-        levels, valid, log_components, per_occasion, log_integrand, log_totals, lower_next, upper_next = _level_grid(
-            residuals[pending], level_variance, log_masses, variances, steps[pending], centres[pending], lower_reach[pending],
-            upper_reach[pending], relative_tolerance, working_bytes,
+    persons, grid_size, share = first.shape[0] - 1, variances.shape[0], 0.5 * relative_tolerance
+    occasion_counts = np.diff(first)
+    harmonic = float(np.exp(-_logsumexp(log_masses - np.log(variances), axis=0)))
+    widest = np.sqrt(2.0 * np.log(2.0 / share) * level_variance)
+    extent = 2.0 * (float(np.max(np.abs(residuals))) + widest)
+    if not (level_variance > 0.0 and np.isfinite(extent + harmonic)):
+        raise FloatingPointError("the level variance, a residual or the noise density is not finite")
+    if start is None:
+        curvature = 1.0 / level_variance + occasion_counts / harmonic
+        deviation, half_width = 1.0 / np.sqrt(curvature), np.sqrt(2.0 * np.log(2.0 / share) / curvature)
+        step = 2.0 * np.pi * half_width / np.log1p((2.0 / share) ** 2)
+        begun = np.stack([step, np.add.reduceat(residuals, first[:-1]) / harmonic / curvature, deviation, deviation, half_width])
+    else:
+        begun = np.stack(start)
+    # From the best strip of the most occasions, all at the smallest variance, to the prior's own.
+    narrowest = widest / np.sqrt(1.0 + float(occasion_counts.max()) * level_variance / variances[0])
+    strips = np.concatenate([[0.0], narrowest * np.exp2(np.arange(np.ceil(np.log2(widest / narrowest)) + 1.0))])
+    chunks = np.unique(np.append(np.searchsorted(first, np.linspace(0.0, first[-1], int(np.ceil(np.sqrt(persons))) + 1)[:-1]), persons))
+    node_limit = working_bytes / (_FLOAT64_BYTES * numba.get_num_threads() * (grid_size + 2))
+    while True:
+        tables = _noise_tables(log_masses, variances, extent, strips, _HALF_PRECISION * relative_tolerance, louis, working_bytes)
+        directions = tables.directions
+        grid, summary, occasion_sums, outcome = begun.copy(), np.empty((5, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
+        mass = np.zeros((chunks.shape[0] - 1, *tables.log_density.shape))
+        scatter, split = np.zeros((chunks.shape[0] - 1, directions.shape[0], directions.shape[0])), np.zeros((chunks.shape[0] - 1, 2, 3))
+        launch(
+            _posterior_kernel, residuals, first, chunks, float(level_variance), relative_tolerance, node_limit, start is None, tables, grid, summary,
+            occasion_sums, outcome, mass, scatter, split,
         )
-        log_lower = log_totals - np.log1p(relative_tolerance)
-
-        def certified_at(rows: I64Array, width: F64Array) -> F64Array:
-            log_modulus = _log_modulus_bound(
-                residuals[pending[rows]], levels[rows], valid[rows], steps[pending[rows]], level_variance, log_masses, variances, width
-            )
-            ratio = np.log(2.0) + log_modulus - log_lower[rows] - np.log(trapezoid_share)
-            return np.min(2.0 * np.pi * width[:, None] / np.logaddexp(0.0, ratio), axis=1)
-
-        everyone = np.arange(pending.size)
-        widths = half_widths[pending]
-        certified = certified_at(everyone, widths)
-        search = np.flatnonzero(searched[pending] | (steps[pending] > certified))
-        for factor in (0.5, 2.0):
-            moving = search
-            while moving.size:
-                trial = widths[moving] * factor
-                trial_certified = certified_at(moving, trial)
-                better = trial_certified > certified[moving]
-                widths[moving[better]], certified[moving[better]] = trial[better], trial_certified[better]
-                moving = moving[better]
-        searched[pending] = False
-        half_widths[pending] = widths
-        lower_reach[pending], upper_reach[pending] = lower_next, upper_next
-        admissible[pending] = certified
-        done = steps[pending] <= certified
-        rows = pending[done]
-        # A view, not a copy, when every person is certified (the usual case).
-        finished = slice(None) if np.all(done) else np.flatnonzero(done)
-        log_likelihood[rows] = log_totals[finished, 0]
-        weights = np.exp(log_integrand[finished] - _logsumexp(log_integrand[finished], axis=1)[:, None])
-        node_levels = levels[finished]
-        level_mean[rows] = np.sum(weights * node_levels, axis=1)
-        level_second[rows] = np.sum(weights * np.square(node_levels), axis=1)
-        responsibility = log_components[finished] - per_occasion[finished][..., None]
-        del log_components
-        np.exp(responsibility, out=responsibility)
-        weighted = weights[:, :, None, None] * responsibility
-        # The sums over persons, nodes and occasions are matrix products over their flattened entries (BLAS).
-        flat_weighted = weighted.reshape(-1, grid_size)
-        piece_counts = flat_weighted.sum(axis=0)
-        counts += piece_counts
-        if louis:
-            # Var(C_i | z_i) = E_T[sum_j (diag rho_j - rho_j rho_j')] + Var_T(sum_j rho_j(T)).
-            node_sums = responsibility.sum(axis=2)
-            mean_sums = np.matmul(weights[:, None, :], node_sums)[:, 0, :]
-            flat_sums = node_sums.reshape(-1, grid_size)
-            missing += (
-                np.diag(piece_counts)
-                - flat_weighted.T @ responsibility.reshape(-1, grid_size)
-                + (flat_sums * weights.reshape(-1, 1)).T @ flat_sums
-                - mean_sums.T @ mean_sums
-            )
-            # The level/noise split: Louis' identity for (log tau^2, a), a scaling every noise variance by e^a.
-            # The complete-data scores are t = T^2 / (2 tau^2) - 1/2 and sum_j (e_j^2 / (2 s) - 1/2), e_j = r_j - T;
-            # given T each occasion's component is independent, so E and Var of the noise score at a node are
-            # sums over occasions of e^2 R1 / 2 - 1/2 and e^4 (R2 - R1^2) / 4, R_p = sum_k rho_k / s_k^p.
-            squares = np.square(residuals[rows][:, None, :] - node_levels[:, :, None])
-            first = responsibility @ (1.0 / variances)
-            second = responsibility @ (1.0 / np.square(variances))
-            noise_score = np.sum(0.5 * squares * first - 0.5, axis=2)
-            noise_variance = 0.25 * np.sum(np.square(squares) * (second - np.square(first)), axis=2)
-            level_score = 0.5 * np.square(node_levels) / level_variance - 0.5
-            complete = np.stack([
-                np.sum(weights * (level_score + 0.5), axis=1),
-                np.sum(weights * 0.5 * np.sum(squares * first, axis=2), axis=1),
-            ])
-            means = np.stack([np.sum(weights * level_score, axis=1), np.sum(weights * noise_score, axis=1)])
-            raw = np.stack([
-                np.sum(weights * np.square(level_score), axis=1),
-                np.sum(weights * (noise_variance + np.square(noise_score)), axis=1),
-            ])
-            cross = np.sum(weights * level_score * noise_score, axis=1)
-            split += np.array([
-                [np.sum(complete[0] - raw[0] + np.square(means[0])), -np.sum(cross - means[0] * means[1])],
-                [-np.sum(cross - means[0] * means[1]), np.sum(complete[1] - raw[1] + np.square(means[1]))],
-            ])
-            off_diagonal = np.sum(np.sum(weights * np.abs(level_score * noise_score), axis=1) + np.abs(means[0] * means[1]))
-            magnitude += np.array([
-                [np.sum(complete[0] + raw[0] + np.square(means[0])), off_diagonal],
-                [off_diagonal, np.sum(complete[1] + raw[1] + np.square(means[1]))],
-            ])
-            # Per (node, occasion, component) term: a product with rho, a square, two scalings and the sums.
-            operations += responsibility.size * _SPLIT_OPERATIONS_PER_TERM
-        node_precision = weighted @ (1.0 / variances)
-        occasion_precision[rows] = node_precision.sum(axis=1)
-        occasion_shift[rows] = np.sum(node_precision * node_levels[:, :, None], axis=1)
-        # A lattice sum moves by at most a factor 1 +- relative_tolerance between certified grids, which moves the
-        # certified step by less than a factor 1 + relative_tolerance: shrinking by that much more leaves room
-        # below the next certificate, where shrinking to it exactly creeps toward it from above.
-        steps[pending[~done]] = certified[~done] / (1.0 + relative_tolerance)
-        pending = pending[~done]
+        if not np.any(outcome == _PAST_TABLES):
+            break
+        extent *= 2.0
+    if np.any(outcome == _NOT_FINITE):
+        raise FloatingPointError("a person's level integral is not finite")
+    if np.any(outcome == _TOO_MANY_NODES):
+        raise PastMemoryBudget(f"{np.count_nonzero(outcome == _TOO_MANY_NODES)} persons need more than {node_limit:.3g} level nodes each")
+    mass, probabilities = mass.sum(axis=0), tables.probabilities
+    counts = np.einsum("gd,gdk->k", mass, probabilities)
+    missing = np.zeros((grid_size, grid_size))
+    if louis:
+        # Var(C_i | z_i) = E_T[sum_j (diag rho_j - rho_j rho_j')] + Var_T(sum_j rho_j(T)); the product rho rho' is
+        # interpolated by its own derivatives.
+        value, slope, bend = probabilities[:, 0], probabilities[:, 1], probabilities[:, 2]
+        crossed = value.T @ (0.5 * mass[:, :1] * value + mass[:, 1:2] * slope + mass[:, 2:] * bend) + slope.T @ (mass[:, 2:] * slope)
+        missing = np.diag(counts) - crossed - crossed.T + directions.T @ scatter.sum(axis=0) @ directions
+    information, magnitude = split.sum(axis=0)[:, [[0, 2], [2, 1]]]
     return LevelPosterior(
-        log_likelihood=log_likelihood,
-        level_mean=level_mean,
-        level_second_moment=level_second,
-        counts=counts,
-        occasion_precision=occasion_precision,
-        occasion_shift=occasion_shift,
-        missing_information=missing,
-        split_information=split,
-        split_magnitude=magnitude,
-        split_operations=operations,
-        admissible_step=admissible,
-        # The next step starts halfway in log between the certified one and the largest admissible here, so it
-        # grows while the certificate allows and falls back by one re-integration when it does not.
-        grid=LevelGrid(np.sqrt(steps * np.maximum(admissible, steps)), level_mean.copy(), lower_reach, upper_reach, half_widths),
+        log_likelihood=summary[0], level_mean=summary[1], level_second_moment=summary[2], counts=counts, occasion_precision=occasion_sums[0],
+        occasion_shift=occasion_sums[1], missing_information=missing, split_information=information, split_magnitude=magnitude,
+        split_operations=int(summary[4] @ occasion_counts) * _SPLIT_OPERATIONS_PER_TERM + grid_size,
+        admissible_step=summary[3], grid=LevelGrid(*grid),
     )
 
 
@@ -751,22 +802,6 @@ class _State:
     hyperparameters: MixtureHyperparameters
 
 
-@dataclass(frozen=True)
-class _Expectation:
-    log_likelihood: float
-    level_mean: F64Array
-    level_second_moment: F64Array
-    counts: F64Array
-    occasion_precision: F64Array
-    occasion_shift: F64Array
-    missing_information: F64Array
-    split_information: F64Array
-    split_magnitude: F64Array
-    split_operations: int
-    # Every person's trapezoid rule at this E-step, the start of the next.
-    grid: LevelGrid
-
-
 def _density_prior(nodes: F64Array, top: float, occasion_count: int) -> ScaleMixturePrior:
     """The noise density's lattice as the engine's one-class prior; every node is a kernel node (no mass below
     the resolution variance, the first node)."""
@@ -812,13 +847,10 @@ class _Model:
         self.transformed, log_jacobian = box_cox(occasions.values, exponent)
         self.log_jacobian = float(log_jacobian.sum())
         self.resolution_variance = float(np.min(np.square(np.exp(log_jacobian) * occasions.slopes * occasions.resolution))) / 12.0
-        counts = np.bincount(occasions.person_index)
-        order = np.argsort(occasions.person_index, kind="stable")
-        sorted_persons = occasions.person_index[order]
-        self.groups = [order[counts[sorted_persons] == count].reshape(-1, count) for count in np.unique(counts)]
+        self.first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
         self.relative_tolerance = person_tolerance(occasions.person_count)
-        # Each person's last trapezoid rule, the start of their next E-step.
-        self.grid = LevelGrid.unset(occasions.person_count)
+        # Everyone's last trapezoid rule, the start of the next E-step (None: none yet).
+        self.grid: LevelGrid | None = None
         # The coefficients that give a constant 1 when the design's columns span it (for PX-EM), else None.
         ones = np.ones(occasions.values.shape[0])
         constant = np.linalg.lstsq(occasions.design, ones, rcond=None)[0]
@@ -850,7 +882,7 @@ class _Model:
         spacing = spacing_bound(float(occasions.values.shape[0]), EVIDENCE_TOLERANCE)
         extent = max(top + (top - floor), floor + (ROUGHNESS_ORDER + 1) * spacing)
         nodes = np.arange(floor, extent + spacing, spacing)
-        _check_lattice(nodes.shape[0], self.working_bytes)
+        _check_lattice(nodes.shape[0], nodes.shape[0], self.working_bytes)
         prior = _density_prior(nodes, top, occasions.values.shape[0])
         # J / (J - 1) over the repeated occasions only: a singleton's J - 1 is 0, and it has no deviation to scale.
         repeated_counts = counts[occasions.person_index[repeated]]
@@ -860,67 +892,25 @@ class _Model:
     def residuals(self, state: _State) -> F64Array:
         return self.transformed - self.occasions.design @ state.fixed_effects
 
-    def expectation(self, state: _State, louis: bool, start: LevelGrid | None = None, adopt: bool = True) -> _Expectation:
-        """The exact E-step over every person, in pieces whose working arrays fit ``working_bytes``, from the grids
-        ``start`` (default: the model's current grids), which it adopts as current when ``adopt``."""
-        occasions = self.occasions
-        residuals = self.residuals(state)
-        log_masses = class_log_density(state.prior, state.hyperparameters.coefficients)[0]
-        variances = np.exp(state.prior.log_variance_grid)
-        level_mean, level_second = np.empty(occasions.person_count), np.empty(occasions.person_count)
-        precision, shift = np.empty(residuals.shape[0]), np.empty(residuals.shape[0])
-        counts = np.zeros(variances.shape[0])
-        missing = np.zeros((variances.shape[0], variances.shape[0]))
-        split, magnitude, operations = np.zeros((2, 2)), np.zeros((2, 2)), 0
-        log_likelihood = self.log_jacobian
-        # A piece's arrays are as wide as its widest grid, so persons are pieced by their last node count to within
-        # a factor of 2 (none yet: one piece per occasion count).
-        grid = (self.grid if start is None else start).take(slice(None))
-        with np.errstate(invalid="ignore"):
-            node_counts = np.nan_to_num((grid.lower_reach + grid.upper_reach) / grid.step, nan=0.0)
-        pending = []
-        for rows in self.groups:
-            size_class = np.floor(np.log2(1.0 + node_counts[occasions.person_index[rows[:, 0]]]))
-            pending += [rows[size_class == value] for value in np.unique(size_class)]
-        while pending:
-            piece = pending.pop()
-            persons = occasions.person_index[piece[:, 0]]
-            try:
-                posterior = level_posterior(
-                    residuals[piece], state.level_variance, log_masses, variances, self.relative_tolerance,
-                    grid.take(persons), louis, self.working_bytes,
-                )
-            except PieceTooLarge:
-                if piece.shape[0] == 1:
-                    raise
-                pending += [piece[: piece.shape[0] // 2], piece[piece.shape[0] // 2 :]]
-                continue
-            log_likelihood += float(posterior.log_likelihood.sum())
-            level_mean[persons] = posterior.level_mean
-            level_second[persons] = posterior.level_second_moment
-            precision[piece] = posterior.occasion_precision
-            shift[piece] = posterior.occasion_shift
-            counts += posterior.counts
-            missing += posterior.missing_information
-            split += posterior.split_information
-            magnitude += posterior.split_magnitude
-            operations += posterior.split_operations
-            for name in ("step", "centre", "lower_reach", "upper_reach", "half_width"):
-                getattr(grid, name)[persons] = getattr(posterior.grid, name)
-        if adopt:
-            self.grid = grid
-        return _Expectation(log_likelihood, level_mean, level_second, counts, precision, shift, missing, split, magnitude, operations, grid)
+    def expectation(self, state: _State, louis: bool, start: LevelGrid | None) -> LevelPosterior:
+        return level_posterior(
+            self.residuals(state), self.first, state.level_variance, class_log_density(state.prior, state.hyperparameters.coefficients)[0],
+            np.exp(state.prior.log_variance_grid), self.relative_tolerance, start, louis, self.working_bytes,
+        )
 
-    def trial(self, state: _State, louis: bool, start: LevelGrid) -> _Expectation | None:
-        """The E-step at a speculative point (an extrapolation or a Newton step), or None where its level integrals
-        are not finite or a person's certified rule needs more nodes than memory allows: the point is then
-        rejected, never approximated. It leaves the model's grids unchanged."""
+    def trial(self, state: _State, start: LevelGrid) -> LevelPosterior | None:
+        """The E-step, with Louis' information, at a speculative point (an extrapolation or a Newton step), or None
+        where its level integrals are not finite or a person's certified rule needs more nodes than memory allows: the
+        point is then rejected, never approximated."""
         try:
-            return self.expectation(state, louis, start, adopt=False)
-        except (PieceTooLarge, FloatingPointError):
+            return self.expectation(state, True, start)
+        except (PastMemoryBudget, FloatingPointError):
             return None
 
-    def level_step(self, state: _State, expectation: _Expectation) -> _State:
+    def log_likelihood(self, expectation: LevelPosterior) -> float:
+        return self.log_jacobian + float(expectation.log_likelihood.sum())
+
+    def level_step(self, state: _State, expectation: LevelPosterior) -> _State:
         """The PX-EM step (Liu, Rubin and Wu 1998) of gamma and tau^2 at a fixed density.
 
         EM runs in the model expanded by a prior mean a, T_i ~ N(a, tau^2): gamma by weighted least squares
@@ -937,7 +927,7 @@ class _Model:
         level_variance = float(np.mean(expectation.level_second_moment)) - offset * offset
         return _State(fixed_effects, level_variance, state.prior, state.hyperparameters)
 
-    def newton_direction(self, state: _State, expectation: _Expectation, log_smoothing: F64Array) -> tuple[F64Array, float] | None:
+    def newton_direction(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[F64Array, float] | None:
         """The Newton direction of the density's coefficients on the exact penalized marginal log-likelihood and
         its decrement (the quadratic model's gain, g' d / 2), or None where its curvature is not negative definite.
 
@@ -959,7 +949,7 @@ class _Model:
             return None
         return allowed @ reduced_direction, 0.5 * float(gradient @ reduced_direction)
 
-    def em_map(self, state: _State, expectation: _Expectation, log_smoothing: F64Array) -> _State:
+    def em_map(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> _State:
         """EM's own update from one E-step: gamma and tau^2 (``level_step``) and the density maximizing the expected
         counts' penalized multinomial log-likelihood (``maximize_count_density``). It never lowers the penalized
         log-likelihood."""
@@ -967,12 +957,11 @@ class _Model:
         coefficients = maximize_count_density(state.prior, log_smoothing, expectation.counts, state.hyperparameters.coefficients)
         return self._with_density(levels, coefficients, log_smoothing)
 
-    def squarem_step(self, state: _State, expectation: _Expectation, log_smoothing: F64Array) -> tuple[_State, _Expectation]:
+    def squarem_step(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[_State, LevelPosterior]:
         """Two EM updates extrapolated by SQUAREM (Varadhan and Roland 2008, scheme S3): with r = F(x) - x and
         v = F(F(x)) - 2 F(x) + x, x' = x - 2 a r + a^2 v at a = -|r| / |v| (at most -1, where x' = F(F(x))),
         kept when its penalized log-likelihood is at least that of F(F(x)) (and its E-step exists, ``trial``). The
-        parameters are gamma, log tau^2 and the density's allowed coefficients. The model's grids are not changed;
-        the caller adopts the returned E-step's."""
+        parameters are gamma, log tau^2 and the density's allowed coefficients."""
         allowed = _allowed(state.prior, log_smoothing)
 
         def vector(point: _State) -> F64Array:
@@ -984,9 +973,9 @@ class _Model:
             return self._with_density(levels, allowed @ values[size + 1 :], log_smoothing)
 
         first = self.em_map(state, expectation, log_smoothing)
-        first_expectation = self.expectation(first, louis=False, start=expectation.grid, adopt=False)
+        first_expectation = self.expectation(first, False, expectation.grid)
         second = self.em_map(first, first_expectation, log_smoothing)
-        second_expectation = self.expectation(second, louis=True, start=first_expectation.grid, adopt=False)
+        second_expectation = self.expectation(second, True, first_expectation.grid)
         origin, once, twice = vector(state), vector(first), vector(second)
         change, curvature = once - origin, twice - 2.0 * once + origin
         curvature_norm = float(np.linalg.norm(curvature))
@@ -996,7 +985,7 @@ class _Model:
         if steplength == -1.0:
             return second, second_expectation
         extrapolated = point(origin - 2.0 * steplength * change + steplength * steplength * curvature)
-        extrapolated_expectation = self.trial(extrapolated, True, second_expectation.grid)
+        extrapolated_expectation = self.trial(extrapolated, second_expectation.grid)
         if extrapolated_expectation is not None and self.penalized(extrapolated, extrapolated_expectation) >= self.penalized(second, second_expectation):
             return extrapolated, extrapolated_expectation
         return second, second_expectation
@@ -1005,11 +994,11 @@ class _Model:
     def _with_density(state: _State, coefficients: F64Array, log_smoothing: F64Array) -> _State:
         return _State(state.fixed_effects, state.level_variance, state.prior, MixtureHyperparameters(coefficients, log_smoothing.copy()))
 
-    def penalized(self, state: _State, expectation: _Expectation) -> float:
+    def penalized(self, state: _State, expectation: LevelPosterior) -> float:
         coefficients = state.hyperparameters.coefficients
-        return expectation.log_likelihood - 0.5 * float(coefficients @ _penalty_matrix(state.prior, state.hyperparameters.log_smoothing) @ coefficients)
+        return self.log_likelihood(expectation) - 0.5 * float(coefficients @ _penalty_matrix(state.prior, state.hyperparameters.log_smoothing) @ coefficients)
 
-    def converge(self, state: _State, log_smoothing: F64Array) -> tuple[_State, _Expectation, bool]:
+    def converge(self, state: _State, log_smoothing: F64Array) -> tuple[_State, LevelPosterior, bool]:
         """ECME (Liu and Rubin 1994) to the penalized maximum at one penalty weight; returns the state and its
         E-step with Louis' information.
 
@@ -1026,19 +1015,19 @@ class _Model:
         """
         allowed = _allowed(state.prior, log_smoothing)
         state = self._with_density(state, allowed @ (allowed.T @ state.hyperparameters.coefficients), log_smoothing)
-        expectation = self.expectation(state, louis=True)
+        expectation = self.expectation(state, True, self.grid)
         previous = np.inf
         while True:
             refined = self._refined(state, expectation)
             if refined.prior.grid_size != state.prior.grid_size:
-                state, expectation, previous = refined, self.expectation(refined, louis=True), np.inf
+                state, expectation, previous = refined, self.expectation(refined, True, expectation.grid), np.inf
             base = self.penalized(state, expectation)
             candidate = candidate_expectation = None
             newton = self.newton_direction(state, expectation, log_smoothing)
             decrement = np.inf if newton is None else newton[1]
             if newton is not None:
                 trial = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + newton[0], log_smoothing)
-                trial_expectation = self.trial(trial, True, expectation.grid)
+                trial_expectation = self.trial(trial, expectation.grid)
                 if trial_expectation is not None and self.penalized(trial, trial_expectation) > base:
                     candidate, candidate_expectation = trial, trial_expectation
             if candidate is None:
@@ -1059,43 +1048,40 @@ class _Model:
                     return state, expectation, edge or newton_certified
             previous = increment
 
-    def _refined(self, state: _State, expectation: _Expectation) -> _State:
+    def _refined(self, state: _State, expectation: LevelPosterior) -> _State:
         """Halve the lattice's spacing until its trapezoid in t meets the engine's spacing bound for these
         occasions, h <= pi^2 / ln(1 + 2 sum_j M_j / Z_j / tol) (``spacing_bound``), taken in logs: an occasion far
         outside the density's mass has a majorant ratio past double precision's range.
 
         At t + i pi/2 a node's kernel N(e; 0, i e^t) has modulus (2 pi e^t)^(-1/2), so each occasion's majorant
-        ratio is sum_k pi_k (2 pi s_k)^(-1/2) / f(e), taken at its posterior mean level. A lattice whose matrices
-        exceed the memory budget raises ``LatticeTooLarge``.
+        ratio is sum_k pi_k (2 pi s_k)^(-1/2) / f(e) = f(0) / f(e), taken at its posterior mean level. A lattice whose
+        matrices exceed the memory budget raises ``PastMemoryBudget``.
         """
         residuals = self.residuals(state) - expectation.level_mean[self.occasions.person_index]
+        log_densities = np.empty_like(residuals)
         while True:
             log_masses = class_log_density(state.prior, state.hyperparameters.coefficients)[0]
-            log_heights = log_masses - 0.5 * (_LOG_TWO_PI + state.prior.log_variance_grid)
-            variances = np.exp(state.prior.log_variance_grid)
-            peak = float(_logsumexp(log_heights, axis=0))
-            # The occasions x nodes kernel values, a chunk of occasions at a time within the budget.
-            chunk = max(1, self.working_bytes // (_ENTRY_BYTES * variances.shape[0]))
-            log_ratios = np.concatenate([
-                np.maximum(peak - _logsumexp(log_heights[None, :] - 0.5 * np.square(part)[:, None] / variances[None, :], axis=1), 0.0)
-                for part in np.array_split(residuals, -(-residuals.shape[0] // chunk))
-            ])
-            log_ratio_sum = float(_logsumexp(log_ratios, axis=0))
+            rates = 0.5 * np.exp(-state.prior.log_variance_grid)
+            spacing, _squares, table = _log_density_table(
+                log_masses + 0.5 * np.log(rates / np.pi), rates, float(np.max(np.abs(residuals))), _HALF_PRECISION * self.relative_tolerance, self.working_bytes
+            )
+            launch(_interpolate, residuals, float(np.sqrt(0.5 / rates[0])), 1.0 / spacing, table, log_densities)
+            log_ratio_sum = float(_logsumexp(table[0, 0] - log_densities, axis=0))
             bound = np.pi**2 / np.logaddexp(0.0, np.log(2.0) + log_ratio_sum - np.log(EVIDENCE_TOLERANCE))
             nodes = state.prior.log_variance_grid
             if nodes[1] - nodes[0] <= bound:
                 return state
-            _check_lattice(2 * nodes.shape[0], self.working_bytes)
+            _check_lattice(2 * nodes.shape[0], 2 * nodes.shape[0], self.working_bytes)
             prior, hyperparameters = halved_lattice(state.prior, state.hyperparameters)
             state = _State(state.fixed_effects, state.level_variance, prior, hyperparameters)
 
-    def evidence(self, state: _State, expectation: _Expectation) -> float:
+    def evidence(self, state: _State, expectation: LevelPosterior) -> float:
         masses = np.exp(class_log_density(state.prior, state.hyperparameters.coefficients)[0])
         total = float(expectation.counts.sum())
         observed = total * (np.diag(masses) - np.outer(masses, masses)) - expectation.missing_information
-        return laplace_evidence(state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, expectation.log_likelihood, observed)
+        return laplace_evidence(state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, self.log_likelihood(expectation), observed)
 
-    def smoothing_range(self, state: _State, expectation: _Expectation) -> tuple[float, float]:
+    def smoothing_range(self, state: _State, expectation: LevelPosterior) -> tuple[float, float]:
         """The log weights double precision resolves (``scale_mixture_ep._smoothing_bounds``): below
         lambda s = sqrt(eps) ||D|| the weakest penalized direction is lost in D's rounding, and above
         lambda s = ||D|| / sqrt(eps) every penalized coefficient is frozen to half of double precision."""
@@ -1109,13 +1095,13 @@ class _Model:
         smallest = float(np.min(penalty_eigenvalues[penalty_eigenvalues > _EPSILON * block.matrix.shape[0] * float(penalty_eigenvalues[-1])]))
         return float(np.log(_HALF_PRECISION * data_norm / smallest)), float(np.log(data_norm / (_HALF_PRECISION * smallest)))
 
-    def fit(self, start: _State) -> tuple[_State, _Expectation, float]:
+    def fit(self, start: _State) -> tuple[_State, LevelPosterior, float]:
         """The penalty weight maximizing the evidence (``bracketed_maximum`` over its resolvable range, each EM
         warm-started from the nearest weight fitted), moved to 0 or infinity exactly when the ascent reaches an
         end of that range (the engine's edge rule, ``scale_mixture_ep._maximize_evidence``)."""
         if len(start.prior.smoothing_blocks) != 1:
             raise ValueError("the occasion noise density has one class and one roughness penalty")
-        fits: dict[float, tuple[_State, _Expectation, float]] = {}
+        fits: dict[float, tuple[_State, LevelPosterior, float]] = {}
         unevaluated: set[float] = set()
 
         def at(log_weight: float) -> float:
@@ -1211,7 +1197,7 @@ def bracketed_maximum(function: Callable[[float], float], start: float, lower: f
     return best
 
 
-def _result(model: _Model, state: _State, expectation: _Expectation, evidence: float) -> OccasionModelFit:
+def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence: float) -> OccasionModelFit:
     return OccasionModelFit(
         exponent=model.exponent,
         fixed_effects=state.fixed_effects,
@@ -1220,7 +1206,7 @@ def _result(model: _Model, state: _State, expectation: _Expectation, evidence: f
         hyperparameters=state.hyperparameters,
         level_mean=expectation.level_mean,
         level_posterior_variance=expectation.level_second_moment - np.square(expectation.level_mean),
-        log_likelihood=expectation.log_likelihood,
+        log_likelihood=model.log_likelihood(expectation),
         log_evidence=evidence,
         split_information=expectation.split_information,
         split_magnitude=expectation.split_magnitude,
@@ -1243,7 +1229,7 @@ def _carried(start: _State, model: _Model, previous: _Model) -> _State:
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:
     """The fit at the Box-Cox exponent maximizing the profile evidence (``bracketed_maximum`` from the identity,
     one unit to the log), each exponent's EM starting from the nearest one already fitted."""
-    fits: dict[float, tuple[_Model, tuple[_State, _Expectation, float]]] = {}
+    fits: dict[float, tuple[_Model, tuple[_State, LevelPosterior, float]]] = {}
 
     def evidence(exponent: float) -> float:
         if exponent not in fits:
