@@ -1,6 +1,7 @@
 """The mean-field sweep's kernels (sv_pgs/mean_field.py): a sweep is the sequential tilted-moment update of the engine's
 own components, no sweep lowers the ELBO, and a Gibbs sweep moves each effect to a draw from the same law. Synthetic data only."""
 
+import numba
 import numpy as np
 import pytest
 
@@ -77,10 +78,17 @@ def test_the_gibbs_sweeps_move_each_effect_to_the_draw_its_two_numbers_pick():
     log_node_variance = scales[:, None] + grid[None, :]
     rng = np.random.default_rng(8)
     uniform, normal = rng.random((chains, sweeps, count)), rng.standard_normal((chains, sweeps, count))
-    effect, field, law_sum = np.zeros((chains, count)), np.tile(target @ columns, (chains, 1)), np.zeros((chains, count))
-    gibbs_sweeps(
-        columns.T @ columns, squares, class_index, log_density, np.exp(log_node_variance), log_node_variance, noise, effect, field, law_sum, uniform, normal,
-    )
+    results = []
+    for threads in (1, numba.get_num_threads()):
+        effect, field, law_sum = np.zeros((chains, count)), np.tile(target @ columns, (chains, 1)), np.zeros((chains, count))
+        with_threads = numba.get_num_threads()
+        numba.set_num_threads(threads)
+        gibbs_sweeps(
+            columns.T @ columns, squares, class_index, log_density, np.exp(log_node_variance), log_node_variance, noise, effect, field, law_sum, uniform, normal,
+        )
+        numba.set_num_threads(with_threads)
+        results.append(np.concatenate([effect, field, law_sum]))
+    np.testing.assert_array_equal(*results)
     for chain in range(chains):
         expected, means = np.zeros(count), np.zeros(count)
         for index in range(sweeps):
