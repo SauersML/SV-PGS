@@ -301,12 +301,16 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
 
 @dataclass(frozen=True)
 class Stage:
-    """One stage of the empirical Bayes: the prior without annotations, then with them, then on a moved lattice."""
+    """One stage of the empirical Bayes (the prior without annotations, then with them, then on a moved lattice), per model.
+    Plain values: the engine's own record of a fit keeps its memory-mapped files, and a network disk then refuses to
+    remove their folder, which ends a finished fit with an error."""
 
     seconds: float
-    fits: list[OuterFit]
+    outcomes: list[str]
+    """``certified``, or why not."""
+    unresolved: list[int]
     untried: list[list[str]]
-    """Per model, the penalty weights no plan of this stage or an earlier one was free to move."""
+    """The penalty weights no plan of this stage or an earlier one was free to move."""
 
 
 @contextlib.contextmanager
@@ -329,7 +333,8 @@ def learning_watched() -> Iterator[list[Stage]]:
         started = time.time()
         fits = learn(prior, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
-        stages.append(Stage(time.time() - started, fits, untried))
+        outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried))
         return fits
 
     def begun(**arguments):
@@ -397,11 +402,11 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
             "meta": {
                 "arm": arm, "band": band, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
                 # The certificate speaks for the last stage of the empirical Bayes alone.
-                "converged": bool(certificate.outer_criterion_met[index]) and all(stage.fits[index].certified for stage in stages),
-                "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.fits[index].refusal or "certified" for stage in stages],
+                "converged": bool(certificate.outer_criterion_met[index]) and all(stage.outcomes[index] == "certified" for stage in stages),
+                "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.outcomes[index] for stage in stages],
                 "untried": stages[-1].untried[index] if stages and arm not in ("one_gaussian", "oracle") else None,
                 # A release whose trial had no fixed point counts as tried although nothing judged it: it is among these.
-                "unresolved": sum(stage.fits[index].unresolved for stage in stages),
+                "unresolved": sum(stage.unresolved[index] for stage in stages),
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },

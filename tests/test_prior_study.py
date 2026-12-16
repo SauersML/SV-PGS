@@ -144,16 +144,24 @@ def test_a_replacement_nobody_calls_is_an_error():
 
 
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
+    import weakref
     from types import SimpleNamespace
 
     from benchmarks.prior_study import arms
+
+    class Fit:
+        certified, refusal, unresolved = False, "", 1
+
+    made = []
 
     def learn(_prior, plans):
         def plan(model, held):
             arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
         for model, held in plans:
             plan(model, held)
-        return ["fit 0", "fit 1"]
+        fits = [Fit(), Fit()]
+        made.extend(map(weakref.ref, fits))
+        return fits
 
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
@@ -168,6 +176,8 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         arms.stage2_wiring.fit_full_data()
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])])
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
+    assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
+    assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
 def test_the_sparse_start_has_the_mean_variance_asked_for():
