@@ -204,8 +204,8 @@ def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray |
 
 
 def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
-    """Every measure is of the score beyond the covariates. An r2 is negative for a score that points the wrong way, so that
-    chance alone gives 0 on average and not more."""
+    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. An r2 is
+    negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
     result = {}
     residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
     constant = not predicted.any()
