@@ -102,6 +102,20 @@ def test_a_folder_s_own_tables_stand_beside_the_summary_or_instead_of_it(tmp_pat
         assert all(made[folder / name] == text for name, text in own.items()) and folder / "summary.tsv" in made
 
 
+def test_a_named_folder_is_made_without_the_others_modules(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    results = tmp_path / "benchmarks" / "results"
+    for name in ("gain", "speed"):
+        _write(results / name, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+        (results / name / "README.md").write_text(f"# {name}?\n")
+    page = tmp_path / "benchmarks" / "README.md"
+    page.write_text("<!-- results -->\n<!-- /results -->\n")
+    monkeypatch.setitem(summarize.OWN_TABLES, "speed", "no_such_module")
+    made = summarize.made_files(tmp_path, "gain")
+    assert set(made) == {results / "gain" / "summary.tsv", page} and "speed?" in made[page]
+    with pytest.raises(ValueError, match="spede"):
+        summarize.made_files(tmp_path, "spede")
+
+
 def test_a_repeated_fit_is_compared_with_the_first(tmp_path: Path) -> None:
     _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5), _fit(1, "with", 0.6)])
     _write(tmp_path, "repeated.tsv", summarize.FITS, [_fit(1, "with", 0.601)])
