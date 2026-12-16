@@ -32,7 +32,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.gibbs import sample
-from benchmarks.prior_study.arms import Cohort, accuracy
+from benchmarks.prior_study.arms import ALL, Cohort, accuracy
 from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, processor, read_trait
 from benchmarks.prior_study.ceiling_tables import SETTLED, read, text
 from benchmarks.prior_study.sv_gain import Trait, held_out_groups, pooled_ratio
@@ -154,16 +154,16 @@ def exact(args: argparse.Namespace) -> None:
 def measured(args: argparse.Namespace) -> tuple[list[dict], list[dict]]:
     """The rows of ``fits.tsv`` and ``svs.tsv``, from every fit under ``--fits`` and ``--beside``."""
     cohort, tagging = Cohort.open(args.cohort, "truth", args.people), np.load(args.tagging)
-    everyone, predicted, fits, svs = np.ones(cohort.test.size, dtype=bool), tagging["predicted"], [], []
+    predicted, fits, svs = tagging["predicted"], [], []
     found = [(path.parent, json.loads(path.read_text()), None, args.commit) for path in sorted(args.fits.glob(f"*_truth_all_n{args.people}/*/result.json"))]
     found += [(path.parent, json.loads(path.read_text()), method, commit) for method, place, commit in args.beside for path in sorted(Path(place).glob("*/result.json"))]
     for name in sorted({folder.name for folder, *_rest in found}, key=lambda name: (name.rsplit("_s", 1)[0], int(name.rsplit("_s", 1)[1]))):
         whole, seed = name.rsplit("_s", 1)
         scenario, heritability = whole.rsplit("_h", 1)
         same = {"scenario": scenario, "heritability": heritability, "seed": int(seed), "trained": "all", "people": args.people}
-        trait = Trait(cohort, tagging["row"], predicted, predicted, everyone, whole, int(seed))
+        trait = Trait(cohort, tagging["row"], predicted, predicted, ALL, name)
         rows = [{**same, "record": row, "people_x_h2": strength, "r2_from_snps": known, "weight": strength * (1.0 - known)}
-                for _scenario, _seed, scored, row, _kind, _frequency, strength, _share, known, _known_all in trait.in_groups if scored == "all"]
+                for scored, row, _kind, _frequency, strength, _share, known, _known_all in trait.svs if scored == ALL]
         for folder, record, method, commit in found:
             if folder.name != name:
                 continue

@@ -29,7 +29,7 @@ traits of each kind, each at heritability 0.05 and again with a weaker signal, 0
 - `fits.tsv` and `summary.tsv`: r2 with the true genetic value in the held-out people, in all and in each ancestry group. `sv_share` is the part of the
   trait's genetic variance that its causal SVs explain. An exact score counts as converged where its two chains differ by less than .005 in r2.
 - `svs.tsv`: a row for each causal SV of each trait. `people_x_h2` is its strength, `r2_from_snps` how well the other records predict it. `recovered` is
-  how much the best score holds of the part that they don't predict, `one_density` and `density_per_class` how much the fits hold; 1 is all of it.
+  how much the best score holds of the part that they don't predict, `one_density` and `full` how much the fits hold; 1 is all of it.
 - `fitted.tsv`: the SVs that have both, by strength and by `r2_from_snps`: 159 SVs of nine traits. The errors are over the traits.
 - `recovered.tsv`: all SVs with an exact score, grouped the same way and by near copies.
 
@@ -57,17 +57,16 @@ now counts by the variance of that part (`weight`).
 
 ## Run it again
 
-The people, the traits and the package's fits come from `benchmarks/prior_study`: the cohort `wide`, `traits.py` with 32 seeds of `sv_10_often` and
-`sv_10`, and `arms.py`. With `$C` for the cohort's folder, `$F` for the fits' and `$T` and `$G` for new ones:
+The people and the traits come from `benchmarks/prior_study`: the cohort `wide`, and `traits.py` with 32 seeds of `sv_10_often`, `sv_10` and `sv_30`. The
+package's fits of them are those in `../sv_gain`. With `$C` for the cohort's folder and `$T` for a new one:
 
     for s in $(seq 0 31); do TRAITS="$TRAITS $C/study/sv_10_often_h0.05_s$s"; done
     uv run python -m benchmarks.prior_study.tagging --cohort $C --out $T --workers 16
     uv run python -m benchmarks.prior_study.ceiling --cohort $C --tagging $T/tagging.npz --traits $TRAITS --heritabilities 0.05 0.005 0.0008 \
         --workers 16 --out often.jsonl
-    uv run python -m benchmarks.prior_study.sv_gain --cohort $C --results $F --tagging $T/tagging.npz --out $G
     uv run python -m benchmarks.prior_study.ceiling_tables --cohort $C --ceilings often.jsonl --commit da5fcc69 \
-        --fits $F --fits-svs $G/svs.tsv --fits-commit 13864218 --out benchmarks/results/ceilings
+        --fits benchmarks/results/sv_gain --out benchmarks/results/ceilings
     uv run python -m benchmarks.summarize
 
-The same for `sv_10`. On 16 cores the tagging takes about 2 minutes and the 96 scores of 32 traits at one heritability at most 16; 5 GB of memory are
+The same for `sv_10` and `sv_30`, all outputs together behind `--ceilings`. On 16 cores the tagging takes about 2 minutes and the 96 scores of 32 traits at one heritability at most 16; 5 GB of memory are
 enough.

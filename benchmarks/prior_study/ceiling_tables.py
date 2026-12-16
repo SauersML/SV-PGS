@@ -1,7 +1,7 @@
-"""The tables of benchmarks/results/ceilings: from the output of ``ceiling`` and, beside it, from fits of the same traits by ``arms``.
+"""The tables of benchmarks/results/ceilings: from the output of ``ceiling`` and, beside it, the package's fits in ``sv_gain``'s folder.
 
     python -m benchmarks.prior_study.ceiling_tables --cohort <cohort/chr22> --ceilings <ceilings.jsonl>... --commit <their commit> \
-        --fits <arms' --out> --fits-svs <sv_gain's svs.tsv> --fits-commit <their commit> --out benchmarks/results/ceilings
+        --fits benchmarks/results/sv_gain --out benchmarks/results/ceilings
 
 - ``fits.tsv`` and ``compare.tsv`` in the form of benchmarks/results/README.md. ``exact`` is the best score, with all
   records, without the SVs or with the SVs guessed; it counts as converged where its two chains' r2 differ by less than
@@ -28,14 +28,12 @@ from benchmarks.prior_study.tagging import SV
 
 SETTLED = 0.005
 FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-        "processor", "note", "chains_differ_by", "sv_share", "sv_share_beyond_snps", "fitted_together")
+        "processor", "note", "chains_differ_by", "sv_share", "sv_share_beyond_snps")
 EXACT = {"with": "all", "without": "without SVs", "guessed": "guessed SVs"}
-METHODS = {("one_density", "truth"): ("one_density", "all"), ("one_density", "without_svs"): ("one_density", "without SVs"),
-           ("full", "truth"): ("full", "all"), ("full", "without_svs"): ("full", "without SVs")}
-"""``arms``' arm and measurement: the method's name, and which variants it was given."""
 SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered",
-       "effect_held", "one_density", "density_per_class", "strength_alone", "one_causal_record", "averaged_neighbours")
-FORMS, PACKAGE = SVS[-3:], {"one_density": "recovered_B", "density_per_class": "recovered_C"}
+       "effect_held", "one_density", "full", "strength_alone", "one_causal_record", "averaged_neighbours")
+FORMS, PACKAGE = SVS[-3:], SVS[-5:-3]
+EDGES = {"people_x_h2": GROUPS["strength"], "r2_from_snps": GROUPS["r2_from_snps"]}
 SETTING = "scenario", "heritability", "trained", "people"
 POOLED = "all", "all"
 """The scenario and heritability of a row over all of them."""
@@ -91,38 +89,18 @@ def ceilings(paths: list[Path], root: Path, commit: str, by_group: bool) -> tupl
     return fits, svs
 
 
-def package(results: Path, commit: str, wanted: dict[tuple, dict], groups: list[str]) -> list[dict]:
-    """The package's own fits of the traits that have a ceiling, each with what ``wanted`` says of its trait."""
-    rows = []
-    for path in sorted(results.glob("*/*/result.json")):
-        record = json.loads(path.read_text())
-        scenario, seed = record["scenario"].rsplit("_s", 1)
-        scenario, heritability = scenario.rsplit("_h", 1)
-        kind = record["arm"], record["measurement"]
-        key = scenario, int(seed), float(heritability), record["train_group"], record["train_count"]
-        if key not in wanted or kind not in METHODS:
-            continue
-        same = {**dict(zip(("scenario", "seed", "heritability", "trained", "people"), key)), "records": record["records"], **dict(zip(("method", "variants"), METHODS[kind])), "commit": commit,
-                "seconds": record.get("fit_seconds"), "peak_gb": record.get("peak_rss_gb"), "cores": record["cores"], "fitted_together": record.get("fitted_together"), **wanted[key]}
-        if record.get("failed"):
-            rows += [{**same, "scored": name, "note": "ended without a score"} for name in ("all", *groups)]
-            continue
-        same["converged"] = "yes" if record["converged"] else "no"
-        rows.append({**same, "scored": "all", "r2": float(record["r2"]), "slope": record.get("slope")})
-        rows += [{**same, "scored": name, "r2": float(part["r2"]), "slope": float(part["slope"])} for name, part in record.get("ancestry", {}).items()]
-    return rows
+def trait_of(row: dict) -> tuple[str, float, int, str, int]:
+    return row["scenario"], float(row["heritability"]), int(row["seed"]), row["trained"], int(row["people"])
 
 
-def package_svs(path: Path, svs: list[dict]) -> None:
-    """Add to the SVs what the package's fits recover of them, from ``sv_gain``'s table."""
-    found = {}
-    for row in read(path):
-        if row["scored"] == "all":
-            scenario, heritability = row["trait"].rsplit("_h", 1)
-            found[scenario, float(heritability), row["trained"], int(row["people"]), int(row["seed"]), int(row["record"])] = row
+def package(folder: Path, fits: list[dict], svs: list[dict]) -> None:
+    """Add the package's fits of the same traits, and to each SV what they recover of it, from ``sv_gain``'s folder."""
+    traits = {trait_of(fit) for fit in fits}
+    fits += [{name: row.get(name) for name in FITS} for row in read(folder / "fits.tsv") if row["method"] in PACKAGE and trait_of(row) in traits]
+    found = {(trait_of(row), int(row["record"])): row for row in read(folder / "svs.tsv") if row["scored"] == "all"}
     for sv in svs:
-        row = found.get((*(sv[name] for name in SETTING), sv["seed"], sv["record"]), {})
-        sv |= {name: float(row[column]) for name, column in PACKAGE.items() if row.get(column, "nan") != "nan"}
+        row = found.get((trait_of(sv), sv["record"]), {})
+        sv |= {fit: float(row[f"recovered {fit}, all"]) for fit in PACKAGE if row.get(f"recovered {fit}, all")}
 
 
 def fitted(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
@@ -136,14 +114,14 @@ def fitted(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
                 continue
             strength, tagged, seed, weight, exact, own = (numbers(chosen, name) for name in ("people_x_h2", "r2_from_snps", "seed", "weight", "recovered", fit))
             counts = (weight > 0) & np.isfinite(exact) & np.isfinite(own)
-            by_strength, by_tagging = (np.searchsorted(GROUPS[name], value, side="right") for name, value in (("people_x_h2", strength), ("r2_from_snps", tagged)))
-            for at in (None, *range(len(GROUPS["people_x_h2"]) + 1)):
-                for near in (None, *range(len(GROUPS["r2_from_snps"]) + 1)):
+            by_strength, by_tagging = (np.searchsorted(EDGES[name], value, side="right") for name, value in (("people_x_h2", strength), ("r2_from_snps", tagged)))
+            for at in (None, *range(len(EDGES["people_x_h2"]) + 1)):
+                for near in (None, *range(len(EDGES["r2_from_snps"]) + 1)):
                     members = counts & (True if at is None else by_strength == at) & (True if near is None else by_tagging == near)
                     if not members.any():
                         continue
                     pairs = [pooled_ratio((weight * value)[members], weight[members], seed[members]) for value in (exact, own, own - exact)]
-                    rows.append(dict(zip(columns, (*setting, fit, "all" if at is None else label(GROUPS["people_x_h2"], at), "all" if near is None else label(GROUPS["r2_from_snps"], near),
+                    rows.append(dict(zip(columns, (*setting, fit, "all" if at is None else label(EDGES["people_x_h2"], at), "all" if near is None else label(EDGES["r2_from_snps"], near),
                                                    int(members.sum()), np.unique(seed[members]).size, *(number for pair in pairs for number in pair)))))
     return columns, rows
 
@@ -161,8 +139,8 @@ def recovered(svs: list[dict[str, str]]) -> tuple[tuple[str, ...], list[dict]]:
         split = np.where(strength < SPLIT[0], "", np.where(~close, "none", np.where(left < SPLIT[1], "some, can't be told apart", "some, can be told apart")))
         groups = [("all", "", np.ones(len(chosen), dtype=bool))]
         for name in ("people_x_h2", "r2_from_snps"):
-            place = np.searchsorted(GROUPS[name], value[name], side="right")
-            groups += [(name, label(GROUPS[name], at), place == at) for at in range(len(GROUPS[name]) + 1)]
+            place = np.searchsorted(EDGES[name], value[name], side="right")
+            groups += [(name, label(EDGES[name], at), place == at) for at in range(len(EDGES[name]) + 1)]
         groups += [("near copies of a strong SV", name, (split == name) & (value["others_causal"] == 0)) for name in ("none", "some, can be told apart", "some, can't be told apart")]
         for group, named, members in groups:
             members = members & (value["weight"] > 0) & np.isfinite(value["recovered"])  # an SV may be absent from the held-out people
@@ -200,21 +178,16 @@ def label(edges: tuple[float, ...], at: int) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for name in ("cohort", "fits", "fits-svs"):
-        parser.add_argument(f"--{name}", type=Path)
+    parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--ceilings", type=Path, nargs="+", required=True)
-    for name in ("commit", "fits-commit"):
-        parser.add_argument(f"--{name}")
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--fits", type=Path, help="sv_gain's folder")
     parser.add_argument("--all-only", action="store_true", help="no rows for the ancestry groups")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     fits, svs = ceilings(args.ceilings, args.cohort, args.commit, not args.all_only)
     if args.fits:
-        traits = {tuple(row[name] for name in ("scenario", "seed", "heritability", "trained", "people")): {name: row[name] for name in ("sv_share", "sv_share_beyond_snps")} for row in fits}
-        fits += package(args.fits, args.fits_commit, traits,
-                        [str(name) for name in np.load(args.cohort / "samples.npz")["group_names"]])
-    if args.fits_svs:
-        package_svs(args.fits_svs, svs)
+        package(args.fits, fits, svs)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "fits.tsv").write_text(text(FITS, fits))
     (args.out / "compare.tsv").write_text(text(("first", "second", "measure", "per"), compared(fits)))
