@@ -20,7 +20,7 @@ SWAP_CORRELATION = 0.3
 
 
 @numba.njit(cache=True, nogil=True, fastmath={"reassoc", "contract"})
-def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_variance, class_index, partners, starts, beta, node, count, seed, totals, by_class):
+def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_variance, class_index, partners, bounds, beta, node, count, seed, totals, by_class):
     """``count`` sweeps in place. ``log_weight`` = log pi - log(1 + v P) / 2 and ``conditional`` = v / (1 + v P) at
     P = G_jj / noise; ``log_prior`` = log pi - log(v) / 2. Adds to ``totals`` (records x 3) each record's conditional
     mean, second moment and d log Z / d log v, and to ``by_class`` the classes' node responsibilities."""
@@ -66,9 +66,9 @@ def _sweeps(gram, field, noise, log_weight, conditional, log_prior, inverse_vari
             node[j] = chosen
         for _proposal in range(records):
             j = np.random.randint(records)
-            if starts[j + 1] == starts[j]:
+            if bounds[j + 1] == bounds[j]:
                 continue
-            i = partners[starts[j] + np.random.randint(starts[j + 1] - starts[j])]
+            i = partners[bounds[j] + np.random.randint(bounds[j + 1] - bounds[j])]
             sign = 1.0 if gram[i, j] > 0.0 else -1.0
             step_j, step_i = sign * beta[i] - beta[j], sign * beta[j] - beta[i]
             change = (step_j * field[j] + step_i * field[i] - 0.5 * (step_j**2 * gram[j, j] + step_i**2 * gram[i, i]) - step_i * step_j * gram[i, j]) / noise
