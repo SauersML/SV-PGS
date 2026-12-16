@@ -2020,6 +2020,18 @@ class LinearResponseError(RuntimeError):
     as "no certified maximum here" and steps on; without B the fit cannot be certified at all."""
 
 
+@dataclass(frozen=True)
+class EvidenceTerm:
+    """What a fixed point's evidence has beyond sum_j log Z_j at fixed cavities (the correction C of a mean-field ELBO, docs/model.md).
+    The log Z_j at ``cavity`` follow that evidence as the prior moves. ``slope()`` is C's gradient in the prior's (density, scale)
+    values, ``curvature(moves, dh, dP)`` what C adds to the second derivative along coefficient moves with the responses of the
+    fixed point's own cavities, the noise following."""
+
+    cavity: Cavity
+    slope: Callable[[], F64Array]
+    curvature: Callable[[F64Array, F64Array, F64Array], F64Array]
+
+
 class CurvatureCorrection:
     """C = B - A at an EP fixed point: the total curvature's EP-response part, in the full prior's x coordinates.
 
@@ -2044,8 +2056,13 @@ class CurvatureCorrection:
         columns: Callable[[F64Array], F64Array] | None = None,
         fixed_curvature: F64Array | None = None,
         resolutions: list[float] | None = None,
+        slope: Callable[[], F64Array] | None = None,
+        extra: Callable[[F64Array], F64Array] | None = None,
     ) -> None:
         self.coefficient_map = coefficient_map
+        # The evidence's gradient beyond the followed log Z_j, and C's second derivative on all directions solved so far (``EvidenceTerm``).
+        self._slope, self._extra = slope, extra
+        self._bend: F64Array | None = None
         # The relative residuals B's response columns were solved to (``columns`` appends them); none for a given C.
         self._resolutions = [] if resolutions is None else resolutions
         self.matrix = matrix
@@ -2060,6 +2077,10 @@ class CurvatureCorrection:
     def resolution(self) -> float:
         """The largest relative residual B's response has been solved to so far (0 for a correction given whole)."""
         return max(self._resolutions, default=0.0)
+
+    def gradient(self, coefficient_map: F64Array) -> F64Array:
+        """The evidence's gradient beyond the fixed-cavity one, in the view's coordinates (``EvidenceTerm``)."""
+        return np.zeros(coefficient_map.shape[1]) if self._slope is None else coefficient_map.T @ self._slope()
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
@@ -2091,8 +2112,13 @@ class CurvatureCorrection:
             total = columns(mapping @ added)
             self._basis = added if self._basis is None else np.column_stack([self._basis, added])
             self._total = total if self._total is None else np.column_stack([self._total, total])
+            if self._extra is not None:
+                self._bend = self._extra(self._basis)
         assert self._basis is not None and self._total is not None
-        total = coefficient_map.T @ (self._total @ (self._basis.T @ view))
+        inside = self._basis.T @ view
+        total = coefficient_map.T @ (self._total @ inside)
+        if self._bend is not None:
+            total = total - inside.T @ self._bend @ inside
         return 0.5 * (total + total.T) - coefficient_map.T @ fixed @ coefficient_map
 
 
@@ -2128,12 +2154,12 @@ class _Anchor:
     @property
     def linear(self) -> F64Array:
         size = self._coefficient_map.shape[1]
-        return self._solved()[:size, size]
+        return self._solved()[:size, size] + self.correction.gradient(self._coefficient_map)
 
     @property
     def constant(self) -> float:
         size = self._coefficient_map.shape[1]
-        return float(self._solved()[size, size])
+        return float(self._solved()[size, size] + 2.0 * self.correction.gradient(self.center[:, None])[0])
 
 
 def _anchored(prior: ScaleMixturePrior, correction: CurvatureCorrection, center: F64Array) -> ScaleMixturePrior:
@@ -2152,7 +2178,8 @@ def _anchor_value(prior: ScaleMixturePrior, coefficients: F64Array) -> tuple[flo
 
 
 def curvature_correction(
-    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, posterior: GaussianPosterior, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, posterior: GaussianPosterior, working_bytes: int, tolerance: float,
+    term: EvidenceTerm | None = None,
 ) -> CurvatureCorrection:
     """C = B - A at the EP fixed point with q's responses ``posterior``, solved lazily for the directions asked
     (``CurvatureCorrection``): one linear-response solve per outer step on the free coefficients, and one more per
@@ -2161,10 +2188,13 @@ def curvature_correction(
     B to the tolerance over the dimension (a relative error e in B moves log|B + S| by at most D e for well-scaled
     B + S), never past what double precision resolves."""
     relative_tolerance = max(tolerance / coefficients.shape[0], _EPSILON)
-    fixed = -_data_objective(prior, coefficients, cavity, working_bytes).hessian
+    own = _data_objective(prior, coefficients, cavity, working_bytes)
+    followed = own if term is None else _data_objective(prior, coefficients, term.cavity, working_bytes)
     achieved: list[float] = []
-    # The variants' derivatives at this fixed point serve every direction the correction is asked for.
+    # The variants' derivatives at this fixed point serve every direction the correction is asked for, the cavities' responses to
+    # them the evidence term's curvature.
     formed: dict[str, _VariantDerivatives] = {}
+    responses: list[tuple[F64Array, F64Array]] = []
 
     def columns(directions: F64Array) -> F64Array:
         started = time.perf_counter()
@@ -2175,7 +2205,7 @@ def curvature_correction(
         try:
             total = _total_curvature_columns(
                 prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
-                derivatives=formed["derivatives"], fixed_cavity=fixed,
+                derivatives=formed["derivatives"], fixed_cavity=-own.hessian, responses=responses,
             )
         finally:
             solve_key.reset(token)
@@ -2185,7 +2215,14 @@ def curvature_correction(
         )
         return total
 
-    return CurvatureCorrection(mapping=prior.coefficient_map, columns=columns, fixed_curvature=0.5 * (fixed + fixed.T), resolutions=achieved)
+    def extra(basis: F64Array) -> F64Array:
+        assert term is not None
+        return term.curvature(basis, *(np.hstack(parts) for parts in zip(*responses)))
+
+    return CurvatureCorrection(
+        mapping=prior.coefficient_map, columns=columns, fixed_curvature=-0.5 * (followed.hessian + followed.hessian.T), resolutions=achieved,
+        slope=None if term is None else lambda: term.slope() + own.gradient - followed.gradient, extra=None if term is None else extra,
+    )
 
 
 @dataclass(frozen=True)
@@ -2489,6 +2526,7 @@ def _total_curvature_columns(
     achieved: list[float] | None = None,
     derivatives: _VariantDerivatives | None = None,
     fixed_cavity: F64Array | None = None,
+    responses: list[tuple[F64Array, F64Array]] | None = None,
 ) -> F64Array:
     """B_z E for the given z-space directions E (columns): B = -d2 log Z_EP / dz2 with EP re-solved, without
     re-solving EP; B in x on a view is (M K)' B_z (M K). ``derivatives`` and
@@ -2519,6 +2557,8 @@ def _total_curvature_columns(
         shift_step, precision_step = posterior.cavity_response(mean_by_z, variance_by_z, relative_tolerance)
         if achieved is not None:
             achieved.append(_charged_resolution(posterior, relative_tolerance))
+        if responses is not None:
+            responses.append((shift_step, precision_step))
         return _total_from_response(prior, fixed_cavity, derivatives, directions, shift_step, precision_step)
     solve, variance_jvp = posterior.solve, posterior.variance_jvp
     assert solve is not None and variance_jvp is not None
@@ -4780,6 +4820,14 @@ class FixedPoint:
     # (``settle_release``; V alone moved by 48 nats between two fixed points 2.4 nats of ELBO apart on
     # ENSG00000274602.5 [real]). NaN where the oracle gives none (EP's fixed points): the path integral then.
     evidence_offset: float = np.nan
+    evidence_term: EvidenceTerm | None = None
+    # Whether that evidence is a function of the hyperparameters alone here (``evidence.EvidenceCorrection.one_solution``).
+    one_solution: bool = True
+
+    @property
+    def followed(self) -> Cavity:
+        """The cavity of the search's local model (``EvidenceTerm``)."""
+        return self.cavity if self.evidence_term is None else self.evidence_term.cavity
 
 
 FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint | None"]]
@@ -4863,8 +4911,9 @@ def _newton_b(
     view, allowed = _restricted_prior(prior, infinite)
     weights = log_smoothing[np.isfinite(log_smoothing)]
     origin = allowed.T @ coefficients
-    objective = _data_objective(view, origin, point.cavity, working_bytes)
+    objective = _data_objective(view, origin, point.followed, working_bytes)
     _value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
+    gradient = gradient + correction.gradient(view.coefficient_map)
     # At the fixed point the correction makes A + S exactly B + S.
     total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
@@ -4962,7 +5011,7 @@ def _penalized_evidence(newton: _NewtonB, coefficients: F64Array, point: FixedPo
     if not np.isfinite(point.evidence_offset):
         return np.nan
     weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
-    value = _data_value(newton.view, coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
+    value = _data_value(newton.view, coefficients, point.followed, working_bytes) + float(point.evidence_offset)
     return value - _penalty_value(newton.view, weights, coefficients)[0]
 
 
@@ -5032,7 +5081,7 @@ def _outer_state(
 ) -> _State | None:
     """``_State`` at ``hyperparameters`` = (x_j, rho_j) and its fixed point, where ``correction`` was solved; None where
     B_j + S has no certified determinant at x_j (x_j is not inside a basin of V's integrand)."""
-    data = _data_objective(prior, hyperparameters.coefficients, point.cavity, working_bytes)
+    data = _data_objective(prior, hyperparameters.coefficients, point.followed, working_bytes)
     # As in ``hyper_step``: a -inf weight means its range's lower end.
     lowest = np.array([bound[0] for bound in _smoothing_bounds(prior, data)])
     log_smoothing = np.where(hyperparameters.log_smoothing == -np.inf, lowest, hyperparameters.log_smoothing)
@@ -5044,14 +5093,14 @@ def _outer_state(
     view, allowed = _restricted_prior(prior, infinite)
     view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
     weights = log_smoothing[np.isfinite(log_smoothing)]
-    evidence = _evidence(view, weights, allowed.T @ hyperparameters.coefficients, point.cavity, correction, working_bytes, tolerance, maximize=False)
-    corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
+    evidence = _evidence(view, weights, allowed.T @ hyperparameters.coefficients, point.followed, correction, working_bytes, tolerance, maximize=False)
+    corrected = None if evidence is None else _corrected(view, weights, evidence, point.followed, correction, working_bytes, tolerance)
     if corrected is None:
         return None
     mapping = prior.coefficient_map
     fixed = -(mapping.T @ data.hessian @ mapping)
     return _State(
-        value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient, fixed_curvature=0.5 * (fixed + fixed.T),
+        value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient + correction.gradient(mapping), fixed_curvature=0.5 * (fixed + fixed.T),
         correction=correction, error=corrected.error, decrement=evidence.inner_decrement, offset=float(point.evidence_offset),
     )
 
@@ -5206,7 +5255,7 @@ def fit_hyperparameters(
         raise FloatingPointError("a starting point has no certified EP fixed point")
 
     def solve_state(trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
-        correction = curvature_correction(prior, trial.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
+        correction = curvature_correction(prior, trial.coefficients, point.cavity, point.posterior, working_bytes, tolerance, point.evidence_term)
         state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None
@@ -5491,7 +5540,7 @@ def fit_hyperparameters(
             held = held | frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
         try:
             step = hyper_step(
-                prior, hyperparameters[model], points[model].cavity, corrections[model], working_bytes, planned, held_edges=held,
+                prior, hyperparameters[model], points[model].followed, corrections[model], working_bytes, planned, held_edges=held,
                 held_finite=frozenset(refused_edges[model]), release_provisional=True,
             )
         except np.linalg.LinAlgError as error:
@@ -5936,6 +5985,8 @@ def fit_hyperparameters(
                 gradient = _penalized_gradient(
                     newton.view, newton.log_smoothing[np.isfinite(newton.log_smoothing)], newton.origin + proposal, trial_point.cavity, working_bytes,
                 )
+                if trial_point.evidence_term is not None:
+                    gradient = gradient + newton.view.coefficient_map.T @ trial_point.evidence_term.slope()
                 if not np.all(np.isfinite(gradient)):
                     end_walk(model, entry.step, newton.decrement, "the inner trial's gradient is not finite")
                     continue

@@ -57,16 +57,33 @@ $h_j=\mu_j/\Sigma_{jj}-\nu_j$; the sites match $m_j$ and $v_j$. $\tau_j$ may be 
 **Noise.** $\sigma^2=(\lVert r\rVert^2+\mathrm{tr})/(n-k)$, where $\mathrm{tr}$ is $\sum_js_jv_j$ (mean field) or
 $\sigma^2(p-\sum_j\tau_j\Sigma_{jj})$ (EP). A mixture's noise is $\sum_cw_c\sigma_c^2$.
 
-**Linear response.** Around the mean-field point the means respond through $R^{-1}$, $R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$.
-For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
-$\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
+**What the bound misses.** With $O=X_P'X_P/\sigma^2-\mathrm{diag}\,P$ (its diagonal is 0), exactly
+$\log p(y)=\mathrm{ELBO}+\log E_q\exp[-\tfrac12(\beta-m)'O(\beta-m)]$. The variance of $q_j$ has a part within its nodes,
+$w_j=E\,c_{jk}=m_j/h_j$, and a part between their means, $b_j=v_j-w_j$. The first answers other effects as a Gaussian does,
+the second keeps its size:
+
+$$C=\min_{\ell>0}\tfrac12\Big[\sum_j(\ell_j-1-\log\ell_j)-\log|I+TO|\Big],\qquad T=\mathrm{diag}(w_j+b_j/\ell_j).$$
+
+$\mathrm{ELBO}+C$ is exact for a Gaussian prior and to second order in $O$ for every prior, and $C$ is finite at every state, since
+$w_j<1/P_j$. Where $I+\mathrm{diag}(v)\,O$ is not positive definite, $q$ lies between two solutions and the sum is no evidence, though
+a search may pass through. The ELBO alone is too low by an amount that grows with the prior's variance under LD, so a prior learned on it is
+too small or too sparse. `evidence` computes $C$ and its slope from the LD blocks' Grams, the chance LD between all blocks
+included. The means respond to a change through $R^{-1}$,
+$R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$, which for a Gaussian prior is the exact posterior covariance.
+
+A quantitative trait's prior and noise are learned on $\mathrm{ELBO}+C$. The noise's divisor is then
+$n-k-2\,\partial C/\partial\log\sigma^2$ in place of $n-k$. In the prior, $C$ acts as a change of the cavities:
+$v_j+2v_j^2\,\partial C/\partial v_j$ is the marginal variance that the sum stands for, $(R^{-1})_{jj}$ for a Gaussian prior, and the
+cavity $(P_j,h_j)$ below is the one $q_j$'s site leaves of a Gaussian that wide and moved by $\partial C/\partial m_j$. A line in $x$ in its
+place would carry $C$ on where $q_j$'s moments no longer move.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above.
+$w_c\propto e^{\mathrm{ELBO}_c}$, without $C$.
 
 ## Empirical Bayes
 
-With $q$ or the cavities re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope). The
+With $q$ re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope); with $C$, at the
+cavities above, and what they leave of $C$'s slope is added. The
 curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\rho$ maximizes $F-\tfrac12x'S_\rho x$, and $\rho$ maximizes
 
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$

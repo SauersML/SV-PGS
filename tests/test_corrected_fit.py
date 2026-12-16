@@ -1,0 +1,53 @@
+"""The mean-field oracle on ELBO + C (``evidence``): its value's slope and curvature in the prior's coefficients, the noise solved again."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction
+from tests.test_full_data_fit import _two_trait_oracle
+
+
+def test_the_oracle_reports_the_slope_and_the_curvature_of_the_corrected_elbo(tmp_path: Path) -> None:
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    oracle, start, mapping = oracle_of([0]), starts[0], prior.coefficient_map
+    # C is not stationary in q as the ELBO is, so its error is of first order in what the sweeps leave: they go to rounding,
+    # and the steps are wide against what is left then.
+    oracle.draw_count = 2**40
+
+    def at(coefficients):
+        (point,) = oracle([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
+        assert point is not None and point.evidence_term is not None, oracle.refusals
+        own = _data_objective(prior, coefficients, point.cavity, 1 << 22)
+        return point, own, float(oracle.elbo[0]), mapping.T @ (own.gradient + point.evidence_term.slope())
+
+    point, own, _value, slope = at(start.coefficients)
+    assert oracle.corrections[0] is not None and oracle.corrections[0].value > 0.1
+    # The noise is ELBO + C's own: its divisor is not n'.
+    assert abs(oracle.noise_dimension[0] - oracle.residual_dimension[0]) > 1.0
+    objective = _data_objective(prior, start.coefficients, point.followed, 1 << 22)
+    hessian = mapping.T @ objective.hessian @ mapping
+    whole, bare = (
+        curvature_correction(prior, start.coefficients, point.cavity, point.posterior, 1 << 22, 1e-6, term).on(mapping) - mapping.T @ data.hessian @ mapping
+        for term, data in ((point.evidence_term, objective), (None, own))
+    )
+    directions = np.random.default_rng(0).standard_normal((prior.coefficient_size, 4))
+    directions /= np.linalg.norm(directions, axis=0)
+    # Asked for a part of the directions first, the curvature is the same.
+    partly = curvature_correction(prior, start.coefficients, point.cavity, point.posterior, 1 << 22, 1e-6, point.evidence_term)
+    np.testing.assert_allclose(partly.on(mapping[:, :2] if mapping.shape[1] > 2 else mapping), (whole + hessian)[:2, :2], rtol=1e-3, atol=1e-6)
+    np.testing.assert_allclose(partly.on(mapping), whole + hessian, rtol=1e-3, atol=1e-6)
+    # The local model has the evidence's slope, and its followed cavity carries most of C's.
+    beyond = partly.gradient(mapping)
+    np.testing.assert_allclose(mapping.T @ objective.gradient + beyond, slope, atol=1e-10 * np.max(np.abs(slope)))
+    assert np.linalg.norm(beyond) < 0.5 * np.linalg.norm(slope - mapping.T @ own.gradient)
+    for direction in directions.T:
+        ends = {step: at(start.coefficients + step * direction)[2:4] for step in (-0.2, -0.1, 0.1, 0.2)}
+        difference, bend = (
+            (4.0 * (ends[0.1][part] - ends[-0.1][part]) / 0.2 - (ends[0.2][part] - ends[-0.2][part]) / 0.4) / 3.0 for part in (0, 1)
+        )
+        print(f"\nslope {slope @ direction:+.6f} against {difference:+.6f}, without C {(mapping.T @ own.gradient) @ direction:+.6f}")
+        print(f"curvature {np.round(directions.T @ whole @ direction, 5)} against {np.round(-directions.T @ bend, 5)}, without C {np.round(directions.T @ bare @ direction, 5)}")
+        np.testing.assert_allclose(slope @ direction, difference, rtol=2e-3, atol=2e-4)
+        np.testing.assert_allclose(directions.T @ whole @ direction, -directions.T @ bend, rtol=1e-2, atol=1e-3)
