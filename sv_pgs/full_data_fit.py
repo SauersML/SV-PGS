@@ -2156,6 +2156,11 @@ class _FullDataMeanField:
         """||Xp d||^2 for a member vector d."""
         return float(np.sum(np.square(self._image(np.asarray(values, dtype=np.float64)[:, None], model))))
 
+    def _move_square(self, move: F64Array, residual_move: F64Array, model: int) -> float:
+        """||Xp d||^2 for a move d of the model's means whose residual moved by ``residual_move`` = -Xp d: no read of the
+        store. Two states of a binary model carry their residuals in two metrics, so its move is read, in this oracle's."""
+        return float(residual_move @ residual_move) if self.sites[model] is None else self._fitted_square(move, model)
+
     def _response_products(self, residual: F64Array, columns: F64Array, model: int, metric: tuple | None = None) -> tuple[F64Array, F64Array]:
         """(Xp'Xp c over the members, r'Xp c) for member columns c, from one image X c (one genotype pass fewer than
         the two separately). Its line with the response solve's (``_relative_solve``) splits a curvature's response
@@ -2951,6 +2956,10 @@ class _GramMeanField(_FullDataMeanField):
     def _residual_products(self, residual: F64Array, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         return np.asarray(residual, dtype=np.float64) @ self._grouped(columns)
 
+    def _move_square(self, move: F64Array, residual_move: F64Array, model: int) -> float:
+        # The fields c = Xp'r moved by -G d, so ||Xp d||^2 = d'G d is less their product with the move's group sums.
+        return -float(self._grouped(move) @ residual_move)
+
     def _response_products(self, residual: F64Array, columns: F64Array, model: int, metric: tuple | None = None) -> tuple[F64Array, F64Array]:
         # The residual is carried as its fields c = Xp'r, so r'Xp c is c'(the columns' group sums).
         return self._gram_product(columns, model, metric), self._residual_products(residual, columns, model, metric)
@@ -3580,26 +3589,27 @@ def _mode_mixture(
     settled (``mixture_settled``: a fit seeded from this one searches again) and a note among the refusals says so.
 
     The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
-    nothing here reads a factor, neither a component's state nor the repeat and settling tests (sample-space images),
-    nor a binary component (its reads of the store)."""
+    nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
+    each component carries its residual, and a move's fitted values are the residuals' difference (``_move_square``)."""
     count = main.model_count
     chosen = np.ones(count, dtype=bool)
     if models is not None:
         chosen[:] = False
         chosen[list(models)] = True
-    # Per model, per component: its mean, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative model),
-    # mean move, noise gain and noise variance.
+    # Per model, per component: its mean, residual, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative
+    # model), mean move, noise gain and noise variance.
     means: list[list[F64Array]] = [[] for _model in range(count)]
+    residuals: list[list[F64Array]] = [[] for _model in range(count)]
     parts: list[list[tuple[F64Array, F64Array]]] = [[] for _model in range(count)]
     elbos: list[list[F64Array]] = [[] for _model in range(count)]
     binaries: list[list] = [[] for _model in range(count)]
     moves: list[list[float]] = [[] for _model in range(count)]
     gains: list[list[float]] = [[] for _model in range(count)]
     noises: list[list[float]] = [[] for _model in range(count)]
-    columns = (means, parts, elbos, binaries, moves, gains, noises)
+    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
     def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
         return (
-            oracle.mean[:, model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
+            oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
             np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
             float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
         )
@@ -3611,11 +3621,16 @@ def _mode_mixture(
     for model in range(count):
         held(main, model)
 
-    def weighted(model: int) -> tuple[F64Array, F64Array]:
-        values = np.array(elbos[model])
-        weights = np.exp(values - values.max(axis=0))
-        weights /= weights.sum(axis=0)
-        return np.einsum("cm,cjm->jm", weights, np.array(means[model])[:, :, None])[:, 0], weights[:, 0]
+    def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
+        """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
+        values = np.array(elbos[model])[:, 0]
+        weights = np.exp(values - values.max())
+        weights /= weights.sum()
+        return weights @ np.array(means[model]), weights @ np.array(residuals[model]), weights
+
+    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, residual: F64Array) -> float:
+        """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
 
     def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
@@ -3623,8 +3638,8 @@ def _mode_mixture(
         source (per model where a dict), which a new mode keeps."""
         oracle._panel_grams.clear()
         for model in models:
-            for index, kept in enumerate(means[model]):
-                if main._fitted_square(oracle.mean[:, model] - kept, model) / float(main.noise[model]) <= 1.0 / draw_count:
+            for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
+                if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
                     if float(oracle.elbo[model]) > float(elbos[model][index][0]):
                         for values, piece in zip(columns, pieces(oracle, model)):
                             values[model][index] = piece
@@ -3672,16 +3687,16 @@ def _mode_mixture(
                     found[solving] = False
                 continue
             for model in solving:
-                resolution = float(main.noise[model]) / draw_count
+                travelled = moved(oracle, model, start_means[:, model], oracle._cold_residual[model])
                 solved_count[model] += 1
                 log(
                     f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
                     f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
-                    f"{main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) / resolution:.3g} resolutions from its start"
+                    f"{travelled * draw_count:.3g} resolutions from its start"
                 )
                 # Only until the main fixed point has come back: where the other components end is not read.
-                if not main_found[model] and main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) <= resolution:
-                    main_found[model] = main._fitted_square(oracle.mean[:, model] - main.mean[:, model], model) <= resolution
+                if not main_found[model] and travelled <= 1.0 / draw_count:
+                    main_found[model] = moved(oracle, model, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
             admit(oracle, solving)
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
@@ -3695,7 +3710,7 @@ def _mode_mixture(
                     else "searching from the ridge start and the orders as without them"
                 )
             )
-    average = [weighted(model)[0] for model in range(count)]
+    average = [weighted(model) for model in range(count)]
     searching = [model for model in range(count) if chosen[model] and not settled[model]]
     if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
@@ -3714,7 +3729,7 @@ def _mode_mixture(
         main._solver_version[:] = -1
         if ridge._solved(list(hyperparameters), searching) is not None:
             admit(ridge, searching)
-            average = [weighted(model)[0] for model in range(count)]
+            average = [weighted(model) for model in range(count)]
         del ridge
     for component in range(1, (draw_count if orders is None else orders) + 1):
         if not searching:
@@ -3728,8 +3743,8 @@ def _mode_mixture(
         if solved is not None:
             admit(oracle, searching)
             for model in searching:
-                updated = weighted(model)[0]
-                last_move[model] = main._fitted_square(updated - average[model], model) / float(main.noise[model])
+                updated = weighted(model)
+                last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
                 average[model] = updated
         del oracle, solved
     if seeded:
@@ -3751,14 +3766,15 @@ def _mode_mixture(
     counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
     for model in range(count):
-        average[model], weights[: counts[model], model] = weighted(model)
+        average[model] = weighted(model)
+        weights[: counts[model], model] = average[model][2]
 
     def padded(model: int, index: int) -> int:
         """A component of ``model``'s, or its first where it has fewer than ``index + 1``, at weight zero there."""
         return min(index, int(counts[model]) - 1)
 
     return _Mixture(
-        mean=np.column_stack(average),
+        mean=np.column_stack([mean for mean, _residual, _weights in average]),
         components=tuple(
             tuple(np.column_stack([parts[model][padded(model, index)][part] for model in range(count)]) for part in range(2))
             for index in range(int(counts.max()))
