@@ -228,9 +228,8 @@ def fit(train: Any) -> BenchSimModel:
             code_rows=lambda rows: np.ascontiguousarray(train.codes(kept[rows])),
             sample_count=train.n_samples,
         )
-        # The store is closed before its directory is removed: on a network filesystem (the task's TMPDIR on
-        # /scratch.global) a file still open or mapped is silly-renamed to a .nfs* file on unlink, and the directory
-        # holding it cannot be removed ("Directory not empty").
+        # The store is closed before its directory is removed: a network filesystem renames a file that is still open or
+        # mapped instead of removing it, and the directory is then not empty.
         with store:
             (Path(scratch) / "work").mkdir()
             trait_type = TraitType(train.trait_type)
