@@ -385,9 +385,9 @@ def test_identical_nonconstant_scores_have_no_evidence_of_improvement(metric):
 
 
 def _no_quarantine(step: str) -> dict:
-    """The score step's summary as the report step reads it: no trait quarantined."""
+    """The score step's summary as the report step reads it: no trait quarantined, every fit certified."""
     assert step == "score"
-    return {"quarantined": {}}
+    return {"quarantined": {}, "uncertified": {}}
 
 
 def _report_run(tmp_path, fold_count: int) -> SimpleNamespace:
