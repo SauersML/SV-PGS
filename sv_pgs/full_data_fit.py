@@ -28,6 +28,7 @@ import contextlib
 import gc
 import hashlib
 import weakref
+from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Callable, Generator, Iterator, Sequence
 
@@ -59,6 +60,7 @@ from sv_pgs.mean_field import sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
+    Course,
     _data_value,
     class_log_density,
     device_scope,
@@ -255,8 +257,8 @@ class FitCertificate:
     outer_history: tuple[tuple[float, ...], ...]
     refreshes: int
     passes: int
-    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``): its remaining gain is within the
-    # tolerance and its certifying step's prediction move within its own.
+    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``) in the last stage of the fit: its
+    # remaining gain is within the tolerance and its certifying step's prediction move within its own.
     #
     # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
@@ -282,6 +284,16 @@ class FitCertificate:
     mixture_components: I64Array | None = None
     mixture_settled: BoolArray | None = None
     state_digest: np.ndarray | None = None
+    # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
+    # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
+    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
+    # that nothing says what they would gain; how many stand there after their release was taken back; and how far, in
+    # nats, a stage ended below an earlier place of its own, 0 where none did.
+    open_stages: I64Array | None = None
+    penalty_weights: I64Array | None = None
+    never_tried: I64Array | None = None
+    refused_releases: I64Array | None = None
+    fell: F64Array | None = None
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
     far_field: F64Array | None = None
@@ -327,9 +339,10 @@ class FullDataFit:
 @dataclass(frozen=True)
 class EmpiricalBayesFit:
     """Each model's fitted hyperparameters and the fixed point they were certified at, before its modes are searched:
-    the noise variances, the members' means and cavities (precision and shift; members x models), and whether its outer
-    criterion is met. ``search`` makes the fit: the mode mixture of the models it is given, every other model at this
-    fixed point alone."""
+    the noise variances, the members' means and cavities (precision and shift; members x models), and whether its last
+    stage's outer criterion is met. ``courses`` say what each model has been through, in the fits this one continues too: a
+    later stage starts where an earlier one gave up, and its own certificate cannot tell. ``search`` makes the fit: the mode
+    mixture of the models it is given, every other model at this fixed point alone."""
 
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise: F64Array
@@ -337,11 +350,12 @@ class EmpiricalBayesFit:
     cavity_precision: F64Array
     cavity_shift: F64Array
     certified: BoolArray
+    courses: tuple[Course, ...]
     search: Callable[[Sequence[int]], FullDataFit]
 
     def continuation(self) -> dict[str, Any]:
         """``fit_empirical_bayes``'s keywords for a fit that goes on from this fixed point."""
-        return {"starts": self.hyperparameters, "start_noise": self.noise, "start_mean": self.mean}
+        return {"starts": self.hyperparameters, "start_noise": self.noise, "start_mean": self.mean, "courses": self.courses}
 
 
 @dataclass(frozen=True)
@@ -2149,28 +2163,28 @@ def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
 
 
 def _timed_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float,
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
     """``fit_hyperparameters`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
     each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's. The oracle's
     curvature warm starts are released when the loop ends (``_SolveStarts``)."""
     timed = TimedOracle(oracle)
     try:
-        return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance)
+        return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance, courses)
     finally:
         timed.close()
         if isinstance(getattr(oracle, "_solve_starts", None), _SolveStarts):
             oracle._solve_starts.close()
 
 
-def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit]:
+def _ended_fits(oracle: "_FullDataMeanField", tolerance: float, reason: str = "") -> list[OuterFit]:
     """Each model's empirical Bayes where the outer loop raised after an allowance ended it (``EB_PASSES``), or raised
     ``NoCertifiedProgress`` in a fit from the prior: a model can be left at a state where the loop has no certified
     step and raises (``scale_mixture_ep.NoCertifiedProgress``: B + S indefinite after a walk outside every basin), which
     would lose the fit. Instead every model returns uncertified at its highest-ELBO refreshed state's hyperparameters
     (the fit then restores that state, ``restore_best``), its remaining gain, decrement and prediction move unmeasured
     (infinite) and its step's stationarity unchecked; the loop's counts of steps and halvings went with it (zero here),
-    its unresolved trials are the oracle's. The caller has put the oracle back at those states."""
+    its unresolved trials are the oracle's, and ``reason`` is why. The caller has put the oracle back at those states."""
     fits: list[OuterFit] = []
     for model, hyperparameters in enumerate(oracle.best_hyperparameters):
         step = HyperStep(
@@ -2180,6 +2194,7 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit
         fits.append(OuterFit(
             hyperparameters=hyperparameters, step=step, newton_decrement=np.inf, remaining_gain=np.inf, prediction_move=np.inf,
             prediction_tolerance=2.0 * tolerance, iterations=0, halvings=0, unresolved=int(oracle.unresolved[model]), history=(), certified=False,
+            refusal=reason,
         ))
     return fits
 
@@ -2198,6 +2213,7 @@ def fit_empirical_bayes(
     band: GramBand | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
+    courses: Sequence[Course] = (),
 ) -> EmpiricalBayesFit:
     """Stage 2 from the prior (see the module docstring); ``seed`` draws the orders of the mode search.
     ``starts`` (with ``start_noise`` and ``start_mean``, the members' means per model) continue an earlier fit of this
@@ -2251,6 +2267,17 @@ def fit_empirical_bayes(
     # them.
     allowance = np.full(gaussian.model_count, EB_PASSES, dtype=np.int64)
     allowance_spent = np.zeros(gaussian.model_count, dtype=bool)
+    # Each model's course, the continued fit's first; that fit may be the one kept, so its own stays as it is.
+    courses = deepcopy(list(courses)) or [Course() for _model in range(gaussian.model_count)]
+
+    def stage(model_prior: ScaleMixturePrior) -> str:
+        return f"the stage {'with' if model_prior.annotation_groups else 'without'} annotations on {model_prior.grid_size} nodes"
+
+    def ended(model_prior: ScaleMixturePrior, fits: list[OuterFit]) -> list[OuterFit]:
+        for model, fit in enumerate(fits):
+            if not fit.certified:
+                courses[model].open.append(f"{stage(model_prior)} ended uncertified" + (f": {fit.refusal.removeprefix(f'model {model}: ')}" if fit.refusal else ""))
+        return fits
 
     def solve(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
@@ -2262,7 +2289,7 @@ def fit_empirical_bayes(
         oracle.pass_allowance = allowance.copy()
         try:
             with device_scope(device):
-                return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
+                return oracle, ended(model_prior, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count, courses))
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             spent = bool(oracle.allowance_spent.any())
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
@@ -2274,14 +2301,14 @@ def fit_empirical_bayes(
                     f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): every model returns its "
                     "best-ELBO state, uncertified"
                 )
-                oracle.refusals.append(
+                reason = (
                     f"the outer loop raised after an empirical Bayes allowance ended it: {error}" if spent
                     else f"the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: {error}"
                 )
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, state in enumerate(oracle.best_state):
                     oracle._restore_state(state, model)
-                return oracle, _ended_fits(oracle, 0.5 / draw_count)
+                return oracle, ended(model_prior, _ended_fits(oracle, 0.5 / draw_count, reason))
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
         finally:
@@ -2300,6 +2327,8 @@ def fit_empirical_bayes(
         # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
         base = without_annotations(prior)
         base_points, base_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        for course, fit in zip(courses, base_fits):
+            course.fell = max(course.fell, fit.fell)
         starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in base_fits]
         fixed_points, fits = solve(
             prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites,
@@ -2308,8 +2337,6 @@ def fit_empirical_bayes(
         fixed_points, fits = solve(prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
     hyperparameters = tuple(fit.hyperparameters for fit in fits)
     refusals = list(fixed_points.refusals)
-    # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).
-    refusals.extend(fit.refusal for fit in fits if fit.refusal)
     for model in np.flatnonzero(allowance_spent):
         refusals.append(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
@@ -2323,6 +2350,10 @@ def fit_empirical_bayes(
         )
     # The search's oracles sweep in other orders, over other panels.
     fixed_points._panel_grams.clear()
+    for model, (course, fit) in enumerate(zip(courses, fits)):
+        # A model put back at its best state is not where its last stage ended.
+        course.fell = max(course.fell, 0.0 if restored[model] else fit.fell)
+        refusals.extend(f"model {model}: {note}" for note in course.open)
     unresolved = allowance_spent.astype(np.int64)
     certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
 
@@ -2332,21 +2363,24 @@ def fit_empirical_bayes(
             orders=mode_orders, models=models,
         )
         return _searched_fit(
-            gaussian, fixed_points, fits, hyperparameters, restored, unresolved, tuple(refusals), mixture, draw_count, working_bytes, gram_route,
+            gaussian, fixed_points, fits, hyperparameters, restored, courses, unresolved, tuple(refusals),
+            mixture, draw_count, working_bytes, gram_route,
         )
 
     return EmpiricalBayesFit(
         hyperparameters=hyperparameters, noise=np.asarray(fixed_points.noise, dtype=np.float64).copy(), mean=fixed_points.mean.copy(),
         cavity_precision=fixed_points.member_squares / fixed_points.noise[None, :], cavity_shift=fixed_points.shift.copy(),
-        certified=certified, search=search,
+        certified=certified, courses=tuple(courses), search=search,
     )
 
 
 def _searched_fit(
     gaussian: DualGaussian, fixed_points: Any, fits: Sequence[OuterFit], hyperparameters: tuple[MixtureHyperparameters, ...], restored: BoolArray,
-    unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int, gram_route: bool,
+    courses: Sequence[Course], unresolved: I64Array, refusals: tuple[str, ...], mixture: "_Mixture", draw_count: int, working_bytes: int, gram_route: bool,
 ) -> FullDataFit:
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
+    blocks = fixed_points.prior.smoothing_blocks
+    infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
@@ -2411,6 +2445,11 @@ def _searched_fit(
             mixture_components=mixture.counts,
             mixture_settled=np.asarray(mixture.settled, dtype=bool),
             state_digest=digests,
+            open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
+            penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
+            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
+            refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
+            fell=np.array([course.fell for course in courses], dtype=np.float64),
             far_field=far_field,
             far_field_scale=far_field_scale,
             far_field_scale_error=far_field_scale_error,
