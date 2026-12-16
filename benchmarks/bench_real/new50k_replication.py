@@ -76,6 +76,7 @@ def load_run(name):
             destination.symlink_to(step)
     config = remap(raw)
     config['run_directory'] = str(view)
+    config.pop('accept_steps_from', None)
     config['marker_directory'] = str(WORK / 'markers' / name)
     path = WORK / 'views' / (name + '.json')
     path.write_text(json.dumps(config))

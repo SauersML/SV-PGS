@@ -155,6 +155,7 @@ def load_run(name: str):
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     config["run_directory"], config["marker_directory"] = f"{OPS}/{name}/run", f"/tmp/extra_test_markers_{name}"
+    config.pop("accept_steps_from", None)
     path = f"/tmp/extra_test_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
     return _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})

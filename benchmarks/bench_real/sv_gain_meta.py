@@ -541,7 +541,7 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _fit_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
-    run_directory, source = Path(f"{OPS}/{name}/run"), config.get("accept_steps_from")
+    run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)
     cohort_directory = run_directory / "cohort"
     base = base_run_of(name)
     if not (cohort_directory / "cohort.npz").exists() and base:

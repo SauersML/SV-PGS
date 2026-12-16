@@ -3,12 +3,12 @@
 One driver, restartable step by step. A step writes into
 ``<run>/<step>.partial`` and is complete once that directory, holding ``_COMPLETE.json`` with the
 step's key, is renamed to ``<run>/<step>``. The key is a digest of the configuration the step
-reads, the keys of the steps it depends on, and the source of the code it runs. A rerun:
+reads, the keys of the steps it depends on, and the step's version (``STEP_VERSIONS``). A rerun:
 
 - skips every step whose key is unchanged;
 - resumes a partial step from its sub-checkpoints (the store's decoded batches and finished
   chromosomes);
-- moves a step whose key changed aside as ``<step>.superseded-<key>``.
+- moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops at a finished store whose key changed.
 
 Nothing is deleted except the store step's own decoded batch files and the direct_sv step's blocks
 of rows, once their chromosome is written.
@@ -69,7 +69,6 @@ import glob
 import gzip
 import hashlib
 import importlib
-import inspect
 import itertools
 import json
 import logging
@@ -78,11 +77,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-import subprocess
-import sys
-import tempfile
 import time
-from types import ModuleType
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from cyvcf2 import VCF
@@ -180,12 +175,64 @@ from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, seque
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
 from sv_pgs.restart_store import RestartStore
-from sv_pgs.step_code import BEFORE_FIT, SOURCE_TREE, STEP_ROOTS, code_digests, left_out
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
+STEP_VERSIONS = {
+    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
+    "fit": 2, "score": 2, "report": 2, "effects": 2, "export": 2,
+}
+"""The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
+and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
+no other: without that, a run goes on from what the old code wrote; with it, the step and all that read it are made
+again. The phenotypes step has a version for each of the config's lists, so a change to how diseases are prepared makes no
+trait's run again; what a definition or its query changes is in the step's inputs (``phenotype_fingerprint``)."""
+FIRST_VERSIONS = {
+    "samples": (
+        "db0b8fffe3ed721365b1620ef0354a789907a1f7b1237007860b1c673ebef4c3",
+        "dc4d513953a2c30c90848854b502c846b33703eee408f54b904e068bbf3f87bc",
+        "5faca24835812d153f7d6dcef3463143bb31c156dc83e61e6e638b1aaa8c93df",
+    ),
+    "store": (
+        "d01908eb899e3904ecd814bc432387166ca903abdedea1e28d91a97a9631a995",
+        "c6a1085f52e67ad25aed6b430d2e6f8f83cd78ab329e6fc16c1a64c12d9002b6",
+    ),
+    "phenotypes of diseases": ("d5aa40f017b00ec3d7bc836a43417064efe0699675c03aa25117cd222c9aa89e",),
+    "phenotypes of traits": (
+        "ec87850d042ac65c701f27c33e1d4a48956a90658504f4817f5bf8d920accd1d",
+        "f00edf13ea8186fdb8e0af9ed29221c6d291cbb1006b2c56775b1b59a54a3e87",
+        "14eac2048de16d10ddffd3f7bc5009516a319535ea2cd2cb432eedd2d458670e",
+        "dcd4c96258ab2983b1c032d66a0220b06b8c93cd23f8b3051979267bc95842b6",
+        "d4444e91f4e14d80e15cf38a3a2f957e16676ced297444cb716d5fc736b83007",
+        "03f1d18417433bee281b70734b78707dc4a2472c8506a4f5452e5b71886d204c",
+    ),
+    "phenotypes of diseases and phenotypes of traits": (
+        "fe759f982ff4a7a403d3bcedab41d7b51e16fdf967143c48ac2f983157342911",
+        "77f2627c378880ad8be866f98b729d4a945555dd88afc274cf16118ce6713db5",
+    ),
+    "cohort": (
+        "fc386b451add278c262e9bde9cbfcdfc3da3334e4b6716473886f152ced01ff6",
+        "8cc8d00451e4591e6075b87738da28933b86b4dcb92a2840281becdb15d2ec48",
+    ),
+    "measurement": (
+        "3e55d943cd08a557847711c57f1e6fdafb904f1406f61ba16da531c205d50a24",
+        "3a23cb36baa757ea2ad4bfc4fc1f95a55a06c6f18b0e9c50907693b5eecf5cb0",
+        "1df3826578f1a9b2604476f50a83c231b2bacd6b33197d1b48ac887290bc5bb6",
+        "fd2c0395e6a5f4c6e5f939f30223f255b39653ff67cd39b859f5e5fa71b66f39",
+    ),
+    "direct_sv": (
+        "0f0a351c341b1b814b162187c37d6ee9738378d49b9fd57a6018991bc196df48",
+        "097ba5586603a08005ce92bd147f0e367ddda66204aec91acd7969d70ae58077",
+        "81af132ee2ae8a2942b378dc3e6cfb0fef4c67d9d85cad15e6f74175c0cac4c7",
+        "52c5d6f0bc4410246008ade88b96dee4100f36aa39ca40e406a894de78829a7b",
+        "170daa240257b1ebaf4167e072e3e790946ed5e1ac1556e8d5b07de3d39b9c72",
+    ),
+}
+"""What stands for version 1 in a step's key: the digests of its source that keyed it before steps had versions. A step
+is keyed by the first, and a finished step whose record is keyed by any of them is kept: each is of source that writes
+the same (every state of the repository's history was compared). A step's lines go when its version is raised."""
 ARMS = ("snv_indel", "with_sv")
 """The study's two arms, fitted on the same people, folds and seeds so that their held-out predictions are paired.
 ``snv_indel`` fits every record shorter than a structural variant (``COMMUNITY_SV_MINIMUM_LENGTH``: SNVs, short indels
@@ -201,8 +248,8 @@ STRUCTURAL_PART = "structural"
 genetic score the score step writes beside the model's own for the effects step's variance decomposition."""
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
-"""The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: an edit that sets
-the fit step aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
+"""The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: a fit step
+set aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
@@ -480,11 +527,6 @@ class WorkspaceConfig:
     search is then its start components (its seed's and ``mode_seed_models``'), the ridge start and this many orders,
     alike in both arms, in place of the whole-budget search of DRAW_COUNT orders; None keeps that search. In the fit
     step's key."""
-    accept_steps_from: str | None = None
-    """A source tree (a staged one, such as /mnt/disks/ops/svpgs/<run>/source on a job's ops mount) whose completed
-    steps before the fit this run may keep although their records hold keys of the earlier key formula, which listed
-    whole modules (``_accepted``). Such a step is kept where that tree made it from this run's inputs and runs the same
-    code by today's formula (``step_code``). It is in no key."""
 
     @classmethod
     def read(cls, path: str | Path) -> WorkspaceConfig:
@@ -496,7 +538,7 @@ class WorkspaceConfig:
         unknown = sorted(set(raw) - set(CONFIG_KEYS) - {
             "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "length_by_class", "panel", "cross_fit",
             "fit_variant_sites", "fit_region", "fit_regions", "test_fold", "locus_panel", "baseline_directory", "warm_start_models",
-            "mode_seed_models", "mode_orders", "accept_steps_from", *_FIT_FILTER_KEYS,
+            "mode_seed_models", "mode_orders", *_FIT_FILTER_KEYS,
         })
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -538,8 +580,6 @@ class WorkspaceConfig:
             raise ValueError(f"mode_orders must be a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search")
         if mode_patterns and mode_orders is None:
             raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
-        if raw.get("accept_steps_from") is not None and (not isinstance(raw["accept_steps_from"], str) or not raw["accept_steps_from"]):
-            raise ValueError("accept_steps_from must be a source tree's path or null")
         for key, minimum in (("fold_count", 2), ("seed", 0)):
             value = raw[key]
             if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
@@ -636,7 +676,6 @@ class WorkspaceConfig:
             warm_start_models=tuple(raw.get("warm_start_models", [])),
             mode_seed_models=tuple(raw.get("mode_seed_models", [])),
             mode_orders=raw.get("mode_orders"),
-            accept_steps_from=raw.get("accept_steps_from"),
         )
 
     def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
@@ -872,14 +911,9 @@ class _Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
     """The arms this run's fit step fits, or None for every one (``run_pipeline``'s ``fit_arms``)."""
-    inputs: dict[str, Any] = dataclasses.field(default_factory=dict)
-    """Each step's inputs as this run keyed it (``_Step.inputs``), by name."""
-    kept: set[str] = dataclasses.field(default_factory=set)
-    """The steps this run kept as it found them (skipped or accepted), not made again."""
-    codes: dict[str, str] | None = None
-    """This source tree's code digest of each step (``step_code.code_digests``), once read."""
-    earlier: dict[str, Any] | None = None
-    """What ``_accepted`` reads of ``accept_steps_from``'s tree, once read (``_earlier``)."""
+    recorded: dict[str, str] = dataclasses.field(default_factory=dict)
+    """The key in each finished step's record: its key in ``keys``, or the one it was finished under before steps had
+    versions (``FIRST_VERSIONS``), which keys the steps finished after it then."""
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
@@ -910,122 +944,41 @@ class _Step:
     inputs: Callable[[WorkspaceConfig], Any]
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
-    """Whether the step reads the run's trait definitions, which key it in the tables' place (``_definition_entries``)."""
+    """Whether the step reads the run's trait definitions, which its key then holds (``_definition_entries``)."""
 
 
-def _definition_entries(definitions: ModuleType, diseases: Sequence[str], traits: Sequence[str]) -> list[str]:
-    """The trait definitions a run's phenotypes step reads from ``definitions`` (``all_of_us``'s tables, which no key
-    holds whole, ``step_code.UNKEYED_TABLES``): each disease's, the lab measurements its criteria name, and each
-    trait's, as their reprs. The same function reads an earlier tree's (``_earlier``)."""
-    resolved = [definitions.resolve_disease_definition(name) for name in diseases]
-    named = [definitions.resolve_lab_criterion_measurement(criterion) for definition in resolved for criterion in definition.lab_criteria]
-    return [repr(definition) for definition in [*resolved, *named, *(definitions.resolve_measurement_definition(name) for name in traits)]]
+def _definition_entries(config: WorkspaceConfig) -> list[str]:
+    """The trait definitions the phenotypes step reads: each disease's, the lab measurements its criteria name, and each
+    trait's. A definition added for one study moves no other run's key."""
+    diseases = [resolve_disease_definition(name) for name in config.diseases]
+    named = [all_of_us.resolve_lab_criterion_measurement(criterion) for definition in diseases for criterion in definition.lab_criteria]
+    return [repr(definition) for definition in [*diseases, *named, *map(resolve_measurement_definition, config.traits)]]
 
 
-def _step_code(run: _Run, step: _Step) -> str:
-    """The code part of ``step``'s key: the digest of what its roots reach in this source tree (``step_code``), with the
-    trait definitions it reads."""
-    if run.codes is None:
-        run.codes = code_digests(SOURCE_TREE, STEP_ROOTS, left_out(_list_config(run.config)))
-    return _digest([run.codes[step.name], _definition_entries(all_of_us, run.config.diseases, run.config.traits) if step.definitions else None])
+def step_versions(step: _Step, config: WorkspaceConfig) -> dict[str, int]:
+    """The versions (``STEP_VERSIONS``) of what ``step`` writes for ``config``."""
+    names = [f"{step.name} of {name}" for name in ("diseases", "traits") if getattr(config, name)] if step.definitions else [step.name]
+    return {name: STEP_VERSIONS[name] for name in names}
 
 
-def _list_config(config: WorkspaceConfig) -> dict[str, list[str]]:
-    """The config's lists ``step_code.left_out`` reads, as a run config spells them."""
-    return {"diseases": list(config.diseases), "traits": list(config.traits)}
+def step_codes(step: _Step, config: WorkspaceConfig) -> list[str]:
+    """What stands for ``step``'s code in its key, its versions with the trait definitions it reads, and then what may
+    stand for it in the key of a step finished before steps had versions (``FIRST_VERSIONS``): each digest with those
+    definitions, and alone, as the first drivers keyed it."""
+    versions = step_versions(step, config)
+    if set(versions.values()) == {1}:
+        version, *earlier = FIRST_VERSIONS[" and ".join(versions)]
+    else:
+        version, *earlier = [", ".join(f"{name}: version {number}" for name, number in versions.items())]
+    if not step.definitions:
+        return [version, *earlier]
+    entries = _definition_entries(config)
+    return [*(_digest([code, entries]) for code in (version, *earlier)), *earlier]
 
 
-_EARLIER = """
-from __future__ import annotations
-import json
-import sys
-from sv_pgs import all_of_us, workspace_pipeline as pipeline
-{entries}
-steps = {{}}
-for step in pipeline._STEPS:
-    try:
-        code = pipeline._source_digest(step.code)
-    except (AttributeError, TypeError, OSError):
-        code = None
-    steps[step.name] = {{"upstream": list(step.upstream), "code": code}}
-lists = json.loads(sys.argv[1])
-try:
-    entries = _definition_entries(all_of_us, lists["diseases"], lists["traits"])
-except ValueError:
-    entries = None
-print(json.dumps({{"file": pipeline.__file__, "steps": steps, "entries": entries}}))
-"""
-
-
-def _earlier(run: _Run) -> dict[str, Any]:
-    """What ``_accepted`` reads of the tree ``accept_steps_from`` names: each of its steps' upstream names and code
-    digest under the formula it keys by (``_source_digest`` of its listed code; None where that is not its formula),
-    the trait definitions it holds for this run (``_definition_entries``; None where it lacks one, a trait defined
-    since) and its code digest of each step before the fit by today's formula (``step_code``). The first three come from a Python process that imports that tree's
-    sv_pgs, writing no bytecode and keeping numba's cache in a directory removed afterwards. A tree that cannot be read
-    stops the run before any step is set aside: a run told to keep an earlier tree's steps never makes them again
-    unasked."""
-    if run.earlier is None:
-        tree = Path(run.config.accept_steps_from or "")
-        script = _EARLIER.format(entries=inspect.getsource(_definition_entries))
-        try:
-            with tempfile.TemporaryDirectory() as scratch:
-                environment = {**os.environ, "PYTHONPATH": str(tree), "PYTHONDONTWRITEBYTECODE": "1", "NUMBA_CACHE_DIR": scratch}
-                shown = subprocess.run(
-                    [sys.executable, "-c", script, json.dumps(_list_config(run.config))], cwd=scratch, env=environment, capture_output=True,
-                    check=True, text=True,
-                )
-            read = json.loads(shown.stdout.strip().splitlines()[-1])
-            if not Path(read["file"]).resolve().is_relative_to(tree.resolve()):
-                raise ValueError(f"its import found another sv_pgs, {read['file']}")
-            read["codes"] = code_digests(tree, {name: STEP_ROOTS[name] for name in BEFORE_FIT}, left_out(_list_config(run.config)))
-        except (OSError, ValueError, KeyError, IndexError, LookupError, SyntaxError, subprocess.CalledProcessError) as error:
-            detail = getattr(error, "stderr", None) or ""
-            raise RuntimeError(f"accept_steps_from names {tree}, which this driver cannot read: {error} {detail[-2000:]}".strip()) from error
-        run.earlier = read
-    return run.earlier
-
-
-def _earlier_key(run: _Run, name: str, earlier: dict[str, Any]) -> str | None:
-    """The key the earlier tree gave ``name``'s step from this run's inputs, by its own formula and its own steps'
-    upstream; None where it cannot be told (a step it lacks or does not key by its listed code, or one this run did not
-    key)."""
-    step = earlier["steps"].get(name)
-    if step is None or step["code"] is None or name not in run.inputs:
-        return None
-    upstream = {}
-    for before in step["upstream"]:
-        upstream[before] = _earlier_key(run, before, earlier)
-        if upstream[before] is None:
-            return None
-    return _digest({"step": name, "inputs": run.inputs[name], "upstream": upstream, "code": step["code"]})
-
-
-def _accepted(run: _Run, step: _Step, record: dict[str, Any]) -> bool:
-    """Whether a completed step whose record holds another key is kept as this run's. Only a step before the fit
-    qualifies, with ``accept_steps_from`` set and every step it follows kept by this run, where:
-    - the earlier tree made it from this run's inputs: its key there (``_earlier_key``) is the record's;
-    - its code there is this tree's by today's formula (``step_code``, the trait definitions it reads included), so a
-      step that reads a trait definition the earlier tree lacks is made again.
-    The earlier formula keyed a step by whole modules, so the live whole-genome runs' phenotypes, cohort, measurement
-    and direct_sv steps took other keys for an edit to another trait's definition or to ``progress``, which none of
-    them runs. The record is left as it is, as the base run's mirror holds it (``run_mirror``'s BASE_RUN), so each job
-    of the run decides again, from the same tree, the same way."""
-    if run.config.accept_steps_from is None or step.name not in BEFORE_FIT or not set(step.upstream) <= run.kept:
-        return False
-    earlier = _earlier(run)
-    if _earlier_key(run, step.name, earlier) != record["key"]:
-        LOGGER.info("workspace pipeline: %s was not made by %s from this run's inputs", step.name, run.config.accept_steps_from)
-        return False
-    if step.definitions and earlier["entries"] is None:
-        LOGGER.info("workspace pipeline: %s reads a trait definition %s does not hold", step.name, run.config.accept_steps_from)
-        return False
-    code = _digest([earlier["codes"][step.name], earlier["entries"] if step.definitions else None])
-    if code != _step_code(run, step):
-        LOGGER.info("workspace pipeline: %s runs other code in %s than here", step.name, run.config.accept_steps_from)
-        return False
-    LOGGER.info("workspace pipeline: %s, made by %s from these inputs and this code, is kept", step.name, run.config.accept_steps_from)
-    return True
+def step_key(step: _Step, inputs: Any, upstream: Mapping[str, str], code: str) -> str:
+    """The key of ``step``: the digest of its ``inputs``, the keys of the steps it reads and its ``code``."""
+    return _digest({"step": step.name, "inputs": inputs, "upstream": {name: upstream[name] for name in step.upstream}, "code": code})
 
 
 def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
@@ -1039,7 +992,7 @@ def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
 
 def _finished_fit(directory: Path, key: str) -> RuntimeError:
     return RuntimeError(
-        f"{directory} holds fitted models under another key, {key[:16]}: their input files, their config or the code of the fit are not this run's. A fit "
+        f"{directory} holds fitted models under another key, {key[:16]}: their input files, their config or the fit's version (STEP_VERSIONS) are not this run's. A fit "
         "takes hours on a GPU, so none is repeated unasked: give --refit (launcher/workspace/submit.sh: REFIT=1) to set these aside and fit again."
     )
 
@@ -1054,33 +1007,29 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``_each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
-    run.inputs[step.name] = step.inputs(run.config)
-    key = _digest(
-        {
-            "step": step.name,
-            "inputs": run.inputs[step.name],
-            "upstream": {name: run.keys[name] for name in step.upstream},
-            "code": _step_code(run, step),
-        }
-    )
+    inputs, codes = step.inputs(run.config), step_codes(step, run.config)
+    key = step_key(step, inputs, run.keys, codes[0])
     timing(f"{step.name}_key", time.perf_counter() - started)
     root = run.config.run_directory
     final = root / step.name
     if (final / COMPLETE_FILE).is_file():
         record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        kept = "skipped" if record["key"] == key else "accepted" if _accepted(run, step, record) else None
-        if kept is not None:
+        if record["key"] in {step_key(step, inputs, upstream, code) for upstream in (run.keys, run.recorded) for code in codes}:
             # A completed fit was checked when its partial was finalized (below); checking it again here would load
             # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name] = key
-            run.kept.add(step.name)
-            _mark(run.config, step.name, kept)
+            run.keys[step.name], run.recorded[step.name] = key, record["key"]
+            _mark(run.config, step.name, "skipped")
             timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
             return dict(record["summary"])
         if run.finish and STEP_NAMES.index(step.name) < STEP_NAMES.index("fit"):
             raise ValueError(f"{step.name} is complete here under another key, and a finishing run makes no step before the fit.")
         if step.name == "fit" and not run.refit:
             raise _finished_fit(final, record["key"])
+        if step.name == "store":
+            raise RuntimeError(
+                f"{final} is complete under another key, {record['key'][:16]}: its input files, its config or its version (STEP_VERSIONS) are "
+                "not what it was made from. A store takes days to convert, so none is made over a finished one: move it away first if that is meant."
+            )
         _set_aside(final, record["key"])
     elif final.exists():
         raise RuntimeError(f"{final} exists without {COMPLETE_FILE}, so this driver did not write it; move it away first.")
@@ -1123,7 +1072,7 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
                 _check_fit_records(run, partial, key)
     except StepPart:
         # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = key
+        run.keys[step.name] = run.recorded[step.name] = key
         run.parts.add(step.name)
         _mark(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -1132,9 +1081,9 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
         _mark(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
-    _write_json(partial / COMPLETE_FILE, {"key": key, "summary": summary, "finished": _utc()})
+    _write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": _utc()})
     os.rename(partial, final)
-    run.keys[step.name] = key
+    run.keys[step.name] = run.recorded[step.name] = key
     _mark(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -1564,7 +1513,7 @@ def _fit_cohort(run: _Run) -> _Cohort:
 def _read_cohort(run: _Run) -> _Cohort:
     """The cohort step's cohort with its own masks, the final split's, which the steps before the fit read: measurement
     and direct SV read only its fit rows' genotypes, never a label, so a validation split (``WorkspaceConfig.test_fold``)
-    reuses them. Its code is the one the earlier whole-genome runs' steps ran, which keeps them (``_accepted``)."""
+    reuses them."""
     directory = run.output("cohort")
     arrays = np.load(directory / "cohort.npz")
     record = json.loads((directory / "cohort.json").read_text(encoding="utf-8"))
@@ -3514,8 +3463,8 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     resubmission cannot spend hours replacing a model that merely has not arrived. A directory saved just before a
     preemption, without its record yet, is left for the fit step to record without fitting it again.
 
-    This validation belongs to the driver boundary, outside _fit_step's source digest: a post-fit validation fix
-    does not change a fitted coefficient. The fit's existing key still checks every engine and input dependency.
+    This validation is the driver's, not the fit's: it changes no fitted coefficient, so no fix to it raises the fit's
+    version.
 
     Each arm's expected record offsets are read from the store once, by the run that fitted the arm, and written into
     each record it checks in a partial (``offset_digests``, both arms'), so a run finishing the step from two arms' runs
@@ -3763,8 +3712,8 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
     step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
-    them), and a completed model's checkpoint, keyed by the engine's own source and its inputs (``fit_model.fit_identity``),
-    survives an edit that sets this step aside without changing the engine. Once an arm's models are saved, its units
+    them), and a completed model's checkpoint, keyed by its inputs and the package's source (``fit_model.fit_identity``),
+    survives where this step is set aside for another reason. Once an arm's models are saved, its units
     but the completed checkpoints are released.
 
     The arms run in ARMS order, each whole before the next, so a run its budget stops (``launcher/workspace``: each
@@ -6103,16 +6052,15 @@ _STEPS = (
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
     _Step("store", (), _store_inputs, _store_step),
-    # The targets come from the occasion model (``phenotype_measurement``, on ``scale_mixture_ep``'s lattice), which the
-    # step's roots reach; the trait definitions it reads key it in the tables' place.
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
-        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()), _cohort_step,
+        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()),
+        _cohort_step,
     ),
     _Step("measurement", ("samples", "cohort", "store"), lambda config: None, _measurement_step),
     _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, _direct_sv_step),
-    # A validation split (test_fold) names its fold in the fit's key; the final split's key is as it was.
+    # What a config leaves unset adds nothing to the fit's key, so a new option moves no finished fit's.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
@@ -6122,12 +6070,14 @@ _STEPS = (
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
     ), _fit_step),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
-    # The live round held its held-out comparison behind the per-record effects tables [real]. The report reads
-    # cohort and score alone; export still follows both report and effects.
+    # The report reads no effects, so the held-out comparison is there before the per-record tables are written.
     _Step("report", ("cohort", "score"), _report_inputs, _report_step),
     _Step(
-        "effects", ("cohort", "fit", "score"),
-        lambda config: None if config.locus_panel is None else _file_digest(Path(config.locus_panel)), _effects_step,
+        "effects", ("cohort", "fit", "score"), lambda config: {
+            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
+            "locus_panel": None if config.locus_panel is None else _file_digest(Path(config.locus_panel)),
+        },
+        _effects_step,
     ),
     _Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
@@ -6230,7 +6180,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, refit=shared.refit)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, refit=shared.refit)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

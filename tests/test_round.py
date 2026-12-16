@@ -140,24 +140,19 @@ python3 -c 'import json, os, sys; print(json.dumps({name: os.environ.get(name, "
   MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME UV_EXTRAS MAX_RUN_HOURS PROJECT_ID >> "$FAKE_GCS/submitted.jsonl"
 echo "$1" >> "$FAKE_GCS/commands.log"
 """
-STEP_CODES = """import sys
-assert sys.argv[1] == "--before-fit"
-for step in ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv"):
-    print(f"{step}\\t{'differs' if step == 'cohort' else 'same'}\\t0\\t1")
-"""
+VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes of traits": 4, "cohort": 3, "measurement": 1, "direct_sv": 1, "fit": 1}
+"""The versions of what each step writes by the commit's source."""
 
 
-def _repository(root: Path, step_codes: bool = False) -> tuple[Path, str]:
+def _repository(root: Path) -> tuple[Path, str]:
     """A git repository standing in for the study's: the files round.py reads of a commit."""
     files = {
         "sv_pgs/artifact.py": 'MODEL_FORMAT = "svpgs-model v3"\n',
-        "sv_pgs/store.py": "STORE = 1\n",
+        "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
         "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
         "pyproject.toml": "[project]\nname = 'sv-pgs'\n",
     }
-    if step_codes:
-        files["launcher/workspace/step_codes.py"] = STEP_CODES
     for name, text in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text(text)
@@ -188,9 +183,10 @@ def _ledger(fake: Path, jobs=(), cap_usd: float = 3000) -> None:
         name: {"most_usd": usd, "reserved_at": time.time() - ago} for name, usd, ago in jobs}}))
 
 
-def _bucket(tmp_path: Path, repository: Path, codes: str, changed: str = "") -> Path:
-    """The ops bucket's base runs, one per trait code: each run's config, its staged source (the repository's tree, with
-    ``changed`` appended to its sv_pgs/store.py) and env.tar, and every step before the fit completed in its mirror."""
+def _bucket(tmp_path: Path, repository: Path, codes: str, **versions) -> Path:
+    """The ops bucket's base runs, one per trait code: each run's config, its staged source (the repository's tree) and
+    env.tar, and every step before the fit completed in its mirror, its record naming the commit's versions but for
+    ``versions`` (None: finished before steps had versions)."""
     runs = tmp_path / "fake/gcs" / BUCKET / "svpgs"
     _ledger(tmp_path / "fake")
     for code in codes:
@@ -205,12 +201,13 @@ def _bucket(tmp_path: Path, repository: Path, codes: str, changed: str = "") -> 
         with tarfile.open(run / "source.tar") as archive:
             archive.extractall(run / "source")
         (run / "source.tar").unlink()
-        (run / "source/sv_pgs/store.py").write_text("STORE = 1\n" + changed)
         (run / "env.tar").write_bytes(b"environment" * 100)
         for step in planner.PREPARED:
             (run / "run" / step / "part").mkdir(parents=True)
             (run / "run" / step / "part/data.bin").write_bytes(step.encode() * 10)
-            (run / "run" / step / planner.COMPLETE).write_text(json.dumps({"key": f"{step}-key"}))
+            (run / "run" / step / planner.COMPLETE).write_text(json.dumps({
+                "key": f"{step}-key", **({} if versions.get(step, 0) is None else {"versions": {"phenotypes of diseases" if step == "phenotypes" else step: versions.get(step, VERSIONS.get(step, 1))}}),
+            }))
     return tmp_path / "fake"
 
 
@@ -246,7 +243,7 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     upstream = {step.name: step.upstream for step in workspace_pipeline._STEPS}
     assert {step: tuple(upstream[step]) for step in planner.PREPARED} == planner.UPSTREAM
     assert planner.PREPARED == workspace_pipeline.STEP_NAMES[:workspace_pipeline.STEP_NAMES.index("fit")]
-    assert {*planner.CONFIG_OVERRIDES, "accept_steps_from"} <= {field.name for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)}
+    assert set(planner.CONFIG_OVERRIDES) <= {field.name for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)}
     assert {"BASE_RUN", "STAGED_SOURCE", "SHARED_RUNTIME", "RUN_DISK_TYPE", "FIT_ARMS", "PARTNER_RUN"} <= {
         word for line in (LAUNCHER / "submit.sh").read_text().splitlines() for word in line.split() if word.isupper()
     }
@@ -440,15 +437,13 @@ def test_a_dry_run_takes_every_step_from_the_base_and_changes_nothing(tmp_path, 
     shown = capsys.readouterr().out
     assert "[FAIL]" not in shown and "--execute stages, writes and submits" in shown
     assert shown.count("kept: samples store phenotypes cohort measurement direct_sv; remade: -") == 4 and "BASE_RUN=aou-wl5" in shown
-    assert shown.count("a record of the earlier key formula kept where /mnt/disks/ops/svpgs/aou-wl5/source made it") == 2
     calls = _calls(fake)
-    # Reads only: no copy into the bucket (the base's source comes down to the work directory), nothing submitted.
-    assert [call for call in calls if call.startswith("storage cp -r gs://")]
-    assert not [call for call in calls if call.startswith("batch jobs submit") or (call.startswith("storage cp") and call.split()[-1].startswith("gs://"))]
+    # Reads only: nothing copied, nothing submitted.
+    assert calls and not [call for call in calls if call.startswith(("batch jobs submit", "storage cp"))]
     assert not (fake / "submitted.jsonl").exists()
     plan = planner.build(planner.read_spec(_spec(commit, count=2)), planner.Gcloud(BUCKET, False), repository)
     config = plan.runs[0]["config"]
-    assert config["marker_directory"] == "/mnt/disks/ops/svpgs/aou-r7-l1/markers" and config["accept_steps_from"] == "/mnt/disks/ops/svpgs/aou-wl5/source"
+    assert config["marker_directory"] == "/mnt/disks/ops/svpgs/aou-r7-l1/markers"
     assert config["diseases"] == ["ldl_cholesterol"] and config["seed"] == 7
     # The base runs hold no saved model: every arm starts cold, and the plan says so.
     assert config["warm_start_models"] == ["/mnt/disks/ops/svpgs/aou-wl5/run/fit*/models/{arm}/{trait}"]
@@ -548,27 +543,29 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     assert "start unchecked (the bucket was not read): warm_start_models " + " ".join(patterns) in planner.render(plan)
 
 
-def test_a_step_whose_code_differs_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:
-    """A base staged from other sv_pgs: the commit's step_codes.py says which steps' code differs (here the cohort's)."""
-    repository, commit = _repository(tmp_path / "repo", step_codes=True)
-    _bucket(tmp_path, repository, "l", changed="CHANGED = 1\n")
-    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
-    run = plan.runs[0]
-    assert run["reuse"] == ["samples", "store", "phenotypes"]
-    assert run["made"] == {"cohort": "its code differs from the base's", "measurement": "reads cohort, made again", "direct_sv": "reads cohort, measurement, made again"}
-    assert not [text for state, text in plan.checks if state == "FAIL"]
-    # A comparison that fails stops the round: nothing is taken, or made again, on a guess.
-    bare, commit = _repository(tmp_path / "bare")
-    _bucket(tmp_path / "other", bare, "l", changed="CHANGED = 1\n")
-    monkeypatch.setenv("FAKE_GCS", str(tmp_path / "other/fake"))
-    with pytest.raises(planner.RoundError, match="did not compare every step"):
-        planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), bare)
+def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_make(tmp_path, cloud, monkeypatch) -> None:
+    """A base whose cohort is of another version; and one whose steps were finished before versions, taken as version 1,
+    which this commit's store and cohort are not: the plan says so, and fails on the store."""
+    repository, commit = _repository(tmp_path / "repo")
+    assert planner.step_versions(Path(planner.__file__).parents[2]) == workspace_pipeline.STEP_VERSIONS
+
+    def planned(where: str, **versions):
+        _bucket(tmp_path / where, repository, "l", **versions)
+        monkeypatch.setenv("FAKE_GCS", str(tmp_path / where / "fake"))
+        plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
+        return plan.runs[0], {state: [text for found, text in plan.checks if found == state] for state in ("FAIL", "warn")}
+
+    run, checks = planned("raised", cohort=2)
+    assert run["reuse"] == ["samples", "store", "phenotypes"] and not checks["FAIL"]
+    assert run["made"] == {"cohort": "its version differs from the base's", "measurement": "reads cohort, made again", "direct_sv": "reads cohort, measurement, made again"}
+    run, checks = planned("older", **dict.fromkeys(planner.PREPARED))
+    assert run["reuse"] == ["samples", "phenotypes"] and any("before steps had versions" in text for text in checks["warn"])
+    assert any("would convert the store again (its version differs from the base's)" in text for text in checks["FAIL"])
 
 
 def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path, cloud) -> None:
     """A base made by a round (its source the round's staging, named by its STAGED_SOURCE object) that holds only its
-    samples and carries the rest through its own base (.bases): every step is found where a job's restore finds it,
-    and accept_steps_from names the source of the run holding the store."""
+    samples and carries the rest through its own base (.bases): every step is found where a job's restore finds it."""
     repository, commit = _repository(tmp_path / "repo")
     fake = _bucket(tmp_path, repository, "l")
     runs = fake / "gcs" / BUCKET / "svpgs"
@@ -591,8 +588,6 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]
     assert run["reuse"] == list(planner.PREPARED)
-    assert run["config"]["accept_steps_from"] == "/mnt/disks/ops/svpgs/aou-wl4/source"
-    assert any(state == "warn" and "but samples are held by a run staged from _rounds/r6/source" in text for state, text in plan.checks)
     assert plan.jobs[0]["environment"]["BASE_RUN"] == "aou-wl5"
 
 
@@ -615,7 +610,7 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     assert {entry["BASE_RUN"] for entry in submitted[:2]} == {"aou-wl5"} and submitted[1]["FIT_ARMS"] == "with_sv"
     assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-train-1" for entry in submitted]
     # A second round of the same name is another tree: refused before anything is written.
-    (tmp_path / "repo/sv_pgs/store.py").write_text("STORE = 2\n")
+    (tmp_path / "repo/sv_pgs/artifact.py").write_text('MODEL_FORMAT = "svpgs-model v3"\nNEXT = 1\n')
     subprocess.run(["git", "-C", str(tmp_path / "repo"), "-c", "user.name=f", "-c", "user.email=f@e.t", "commit", "-qam", "next"], check=True)
     other = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     with pytest.raises(planner.RoundError, match="another tree"):
