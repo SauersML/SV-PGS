@@ -1162,45 +1162,54 @@ def bracketed_maximum(function: Callable[[float], float], start: float, lower: f
 
     From ``start`` (clipped into the range) the ascent steps outward, one unit first and growing by the golden
     ratio (the steps set only the search's cost), until the function falls, which brackets the maximum, or the
-    range ends while it still rises, which returns that end. The bracket then narrows by golden-section search
-    until its certified values span less than EVIDENCE_TOLERANCE or it is half of double precision wide. Values
-    of -inf (uncertified maxima) count as the lowest.
+    range ends while it still rises, which returns that end. The bracket then narrows until its ends' and its best
+    point's certified values span less than EVIDENCE_TOLERANCE or it is half of double precision wide. Each step
+    takes the vertex of the parabola through the three points, or, with the best point there already, the point
+    beside it where the parabola has fallen half the tolerance, which closes that side; where no parabola bends
+    down inside the bracket it is a golden-section step into the wider side. Values of -inf (uncertified maxima)
+    count as the lowest.
     """
+    known: dict[float, float] = {}
+
+    def value(point: float) -> float:
+        if point not in known:
+            known[point] = function(point)
+        return known[point]
+
     growth = 1.0 / _GOLDEN - 1.0
-    origin = float(np.clip(start, lower, upper))
-    right, left = min(origin + 1.0, upper), max(origin - 1.0, lower)
-    if right > origin and function(right) > function(origin):
-        previous, current = origin, right
-    elif left < origin and function(left) > function(origin):
-        previous, current = origin, left
-    else:
-        previous = current = origin
-    if current != origin:
+    best = float(np.clip(start, lower, upper))
+    value(best)  # first: a fit elsewhere starts from the nearest one known
+    low, high = max(best - 1.0, lower), min(best + 1.0, upper)
+    if value(high) > value(best) or value(low) > value(best):
+        previous, best = best, high if value(high) > value(best) else low
         while True:
-            beyond = float(np.clip(current + growth * (current - previous), lower, upper))
-            if beyond == current:
-                return current
-            if function(beyond) <= function(current):
+            beyond = float(np.clip(best + growth * (best - previous), lower, upper))
+            if beyond == best:
+                return best
+            if value(beyond) <= value(best):
                 break
-            previous, current = current, beyond
+            previous, best = best, beyond
         low, high = min(previous, beyond), max(previous, beyond)
-    else:
-        low, high = left, right
-    # Golden-section search on [low, high], keeping two interior points.
-    inner_low, inner_high = high - (1.0 - _GOLDEN) * (high - low), low + (1.0 - _GOLDEN) * (high - low)
     while high - low > _HALF_PRECISION * (1.0 + abs(high) + abs(low)):
-        values = [function(point) for point in (low, inner_low, inner_high, high)]
-        certified = [value for value in values if np.isfinite(value)]
+        certified = [value(point) for point in (low, best, high) if np.isfinite(value(point))]
         if len(certified) > 1 and max(certified) - min(certified) < EVIDENCE_TOLERANCE:
             break
-        if values[1] >= values[2]:
-            high, inner_high = inner_high, inner_low
-            inner_low = high - (1.0 - _GOLDEN) * (high - low)
+        point = best + _GOLDEN * (high - best) if high - best > best - low else best - _GOLDEN * (best - low)
+        if low < best < high and min(value(low), value(high)) > -np.inf:
+            rise, fall = (value(best) - value(low)) / (best - low), (value(best) - value(high)) / (high - best)
+            curvature = 2.0 * (rise + fall) / (high - low)
+            if curvature > 0.0:
+                vertex, width = 0.5 * (low + best) + rise / curvature, float(np.sqrt(EVIDENCE_TOLERANCE / curvature))
+                beside = best + width if high - best >= best - low else best - width
+                step = vertex if abs(vertex - best) > width else beside
+                point = step if low < step < high else point
+        if value(point) > value(best):
+            low, best, high = (best, point, high) if point > best else (low, point, best)
+        elif point > best:
+            high = point
         else:
-            low, inner_low = inner_low, inner_high
-            inner_high = low + (1.0 - _GOLDEN) * (high - low)
-    candidates = (low, inner_low, inner_high, high)
-    return max(candidates, key=function)
+            low = point
+    return best
 
 
 def _result(model: _Model, state: _State, expectation: _Expectation, evidence: float) -> OccasionModelFit:

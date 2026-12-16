@@ -15,6 +15,7 @@ from scipy.special import logsumexp
 from scipy.stats import multivariate_normal, norm
 
 from sv_pgs.phenotype_measurement import (
+    EVIDENCE_TOLERANCE,
     LatticeTooLarge,
     LevelGrid,
     PieceTooLarge,
@@ -24,6 +25,7 @@ from sv_pgs.phenotype_measurement import (
     _density_prior,
     _log_modulus_bound,
     box_cox,
+    bracketed_maximum,
     level_posterior,
     person_tolerance,
 )
@@ -394,6 +396,18 @@ def test_the_start_scales_the_deviations_of_the_repeated_occasions_only():
         warnings.simplefilter("error")
         state = model.start()
     assert np.all(np.isfinite(state.hyperparameters.coefficients))
+
+
+@pytest.mark.parametrize("scale", [1e2, 1e4, 1e7])
+def test_the_bracketed_search_ends_within_its_tolerance_of_the_maximum(scale):
+    # A curve that is no parabola, as sharp as a trait's evidence with that many occasions, and uncertified past 4.
+    def curve(point: float) -> float:
+        return -scale * (np.cosh(point - 0.37) - 1.0) * np.exp(0.3 * np.tanh(point)) if point < 4.0 else -np.inf
+
+    for start in (-3.0, 1.0, 3.5):
+        assert -EVIDENCE_TOLERANCE < curve(bracketed_maximum(curve, start, -np.inf, np.inf)) <= 0.0
+    # Rising to an end of the range, the search returns that end.
+    assert bracketed_maximum(curve, -2.0, -3.0, -1.0) == -1.0 and bracketed_maximum(curve, 1.0, 0.5, 2.0) == 0.5
 
 
 def test_the_fit_recovers_gaussian_data_within_sampling_error():
