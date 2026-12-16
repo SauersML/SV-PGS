@@ -13,6 +13,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.bench_sim import harness, truth
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 FREQUENCY_EDGES = (0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5)
 SNV_SAMPLE = 6000
@@ -27,7 +28,7 @@ def record_r2(cohort: Path, records: np.ndarray, arm: str) -> tuple[np.ndarray, 
     for start in range(0, records.size, BLOCK):
         block = records[start : start + BLOCK]
         genotypes = np.asarray(true_genotypes[block], dtype=np.float64)
-        dosages = np.asarray(observed[block], dtype=np.float64) / harness.CODES_PER_DOSAGE
+        dosages = np.asarray(observed[block], dtype=np.float64) / CODES_PER_DOSAGE
         allele = genotypes.mean(axis=1) / 2.0
         frequency.append(np.minimum(allele, 1.0 - allele))
         genotypes -= genotypes.mean(axis=1, keepdims=True)
