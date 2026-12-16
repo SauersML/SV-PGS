@@ -5,10 +5,12 @@
   5,000 iterations, the last 2,000 of each averaged, on records pruned at r^2 0.8 within 1 Mb.
 - ``bayesr``: the same sampler with one group.
 - ``gvamp``: approximate message passing with a mixture of 23 Gaussians on the individuals (Depope et al. 2026, Cell
-  Genomics), with the settings of its README, on the same pruned records.
+  Genomics), with the settings of its README, on the same pruned records. Its estimate is that of the iteration that
+  explains the most in training, as in the paper.
 - ``elastic``: LDAK's elastic net on the individuals (Hof and Speed 2025), at its defaults, on every record.
 - ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
-  authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler.
+  authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler. Of records correlated
+  above r^2 0.98 it keeps one, as it asks for on dense data.
 - ``prscs``: PRS-CS-auto (Ge et al. 2019, Nature Communications) at its defaults, on blocks of 4 cM.
 
 gmrm, gVAMP and LDAK read hard calls, so they get each dosage rounded. The summary statistics are those of
@@ -17,7 +19,7 @@ programs; put FOLDER/bin on the PATH after the Python that runs this.
 
     uv run --with h5py python -m benchmarks.rivals
 
-checks each of them on a small case with a known answer.
+checks each of them on two small cases with a known answer.
 """
 from __future__ import annotations
 
@@ -178,10 +180,11 @@ def gvamp(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome
         finish(run(folder, "mpirun", "--oversubscribe", "--bind-to", "none", "-np", cores, "gvamp", "--bed-file", folder / "fit.bed", "--phen-files", folder / "outcome.phen", "--N", outcome.size, "--Mt", rows.size,
                    "--out-dir", f"{folder}/", "--out-name", "fit", "--iterations", 35, "--num-mix-comp", GVAMP_WEIGHTS.size, "--CG-max-iter", 100, "--probs", ",".join(f"{weight:.12e}" for weight in GVAMP_WEIGHTS),
                    "--vars", GVAMP_VARIANCES, "--model", "linear", "--run-mode", "infere", "--store-pvals", 0, "--learn-vars", 1, "--rho", 0.1))
-        last = max(int(path.stem.rsplit("_", 1)[1]) for path in folder.glob("fit_it_*.bin") if path.stem.count("_") == 2)
-        print(f"stopped after {last} iterations", flush=True)
+        explained = np.loadtxt(folder / "fit_R2trains.csv")[::2]  # of the estimates kept below; every second one is of the other step's
+        best = int(explained.argmax()) + 1
+        print(f"iteration {best} of {explained.size} explains the most in training, {explained.max():.4f}", flush=True)
         effects = np.zeros(count)
-        effects[rows] = np.fromfile(folder / f"fit_it_{last}.bin", dtype="<f8") * scale
+        effects[rows] = np.fromfile(folder / f"fit_it_{best}.bin", dtype="<f8") * scale
         return mean_dosages(codes, count), effects
 
 
@@ -218,7 +221,7 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
                 part = np.arange(start, min(start + CHUNK, count))
                 means[part], effects, errors, _ = marginal(part)
                 gwas.writelines(f"v{row} A C {outcome.size} {effect:.10g} {error:.10g} {mean / 2:.8f}\n" for row, effect, error, mean in zip(part, effects, errors, means[part]))
-        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-threads", cores))
+        finish(run(folder, "ldak", "--calc-cors", "cors", "--bfile", "all", "--covar", "covariates.txt", "--window-kb", 3000, "--max-cor", 0.98, "--max-threads", cores))
         prior: list[object] = []
         if annotated:
             table = annotation_table(records)
@@ -280,40 +283,42 @@ RIVALS = {
 
 
 def main() -> None:
-    """Every record has an effect, all from one Gaussian, so the best possible score is known: the ridge regression with
-    the true variances. A method that reads its inputs right and has its effects read back right comes close to it, on
-    the right scale."""
+    """Two cases where the best possible score is known: every record has an effect, or one in fifty has. It is the ridge
+    regression on the records with an effect with the true variances. A method that reads its inputs right and has its
+    effects read back right comes close to it, on the right scale, in the case that suits its prior."""
     rng = np.random.default_rng(1)
     people, new, count, heritability, cores = 4_000, 4_000, 2_000, 0.3, len(os.sched_getaffinity(0))
-    frequency = np.repeat(rng.uniform(0.05, 0.5, count // 2), 2)[:, None]
-    haplotypes = rng.random((count, 2 * (people + new))) < frequency
-    haplotypes[1::2] = np.where(rng.random(haplotypes[1::2].shape) < 0.8, haplotypes[::2], haplotypes[1::2])  # neighbours correlate
-    genotypes = (haplotypes[:, ::2] + haplotypes[:, 1::2].astype(np.uint8)).astype(np.uint8)
-    deviations = genotypes[:, :people].std(axis=1)
-    genetic = (rng.normal(size=count) * np.sqrt(heritability / count) / deviations) @ genotypes
+    frequency, haplotypes = np.empty(count), np.empty((count, 2 * (people + new)), dtype=bool)
+    ends = np.cumsum(rng.integers(1, 20, count))  # blocks of 1 to 19 records, each block with its own strength of LD
+    for start, end in zip([0, *ends], [*ends[ends < count], count]):
+        frequency[start:end], linked = rng.uniform(0.05, 0.5), rng.uniform(0.5, 0.98)
+        haplotypes[start:end] = rng.random((end - start, haplotypes.shape[1])) < frequency[start]
+        for row in range(start + 1, end):
+            haplotypes[row] = np.where(rng.random(haplotypes.shape[1]) < linked, haplotypes[row - 1], haplotypes[row])
+    genotypes = haplotypes[:, ::2].astype(np.uint8) + haplotypes[:, 1::2]
     covariates = rng.normal(size=(people, 2))
-    outcome = 3 + covariates @ [0.5, -0.5] + genetic[:people] + rng.normal(size=people) * np.sqrt(1 - heritability)
+    deviations = genotypes[:, :people].std(axis=1)
+    projected = np.column_stack([residual(covariates, dosage) for dosage in genotypes[:, :people]]) / deviations
     records = {"chromosome": np.repeat([1, 2], count // 2), "position": 1 + 50_000 * np.tile(np.arange(count // 2), 2), "centimorgans": 0.05 * np.tile(np.arange(count // 2), 2),
                "kind": np.arange(count) % 3, "class_names": np.array(["snv", "str_vntr_repeat", "sv_deletion"]), "sv_length": 1 + np.arange(count) % 97,
                "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
-    projected = np.column_stack([residual(covariates, dosage) for dosage in genotypes[:, :people]]) / deviations
-    best = np.linalg.solve(projected.T @ projected + np.eye(count) * count * (1 - heritability) / heritability, projected.T @ outcome) / deviations
-
-    def held_out(values: np.ndarray) -> tuple[float, float]:
-        score, truth = values @ genotypes[:, people:], genetic[people:]
-        return float(np.corrcoef(score, truth)[0, 1] ** 2), float(np.cov(score, truth)[0, 1] / score.var(ddof=1))
-
-    reachable, slope = held_out(best)
-    print(f"the best possible: r2 with the genetic value {reachable:.4f}, slope {slope:.4f}")
-    wrong = []
-    for name in sys.argv[1:] or RIVALS:
-        _, found = RIVALS[name][0](lambda rows: 127 * genotypes[rows, :people], records, covariates, outcome, cores)
-        r2, slope = held_out(found)
-        print(f"{name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
-        if r2 < 0.9 * reachable or abs(slope - 1) > 0.1:
-            wrong.append(name)
+    reached: dict[str, list[float]] = {}
+    for case, causal in (("all", np.arange(count)), ("few", np.sort(rng.choice(count, count // 50, replace=False)))):
+        genetic = (rng.normal(size=causal.size) * np.sqrt(heritability / causal.size) / deviations[causal]) @ genotypes[causal]
+        outcome = 3 + covariates @ [0.5, -0.5] + genetic[:people] + rng.normal(size=people) * np.sqrt(1 - heritability)
+        inputs, best = projected[:, causal], np.zeros(count)
+        best[causal] = np.linalg.solve(inputs.T @ inputs + np.eye(causal.size) * causal.size * (1 - heritability) / heritability, inputs.T @ outcome) / deviations[causal]
+        fits = {"the best possible": lambda *data, best=best: (None, best), **{name: RIVALS[name][0] for name in sys.argv[1:] or RIVALS}}
+        for name, method in fits.items():
+            _, found = method(lambda rows: 127 * genotypes[rows, :people], records, covariates, outcome, cores)
+            score, truth = found @ genotypes[:, people:], genetic[people:]
+            r2, slope = np.corrcoef(score, truth)[0, 1] ** 2, np.cov(score, truth)[0, 1] / score.var(ddof=1)
+            print(f"{case} causal, {name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
+            reached.setdefault(name, []).append(r2 if abs(slope - 1) < 0.1 else 0.0)
+    best_scores = np.array(reached.pop("the best possible"))
+    wrong = [name for name, scores in reached.items() if np.max(scores / best_scores) < 0.9]
     if wrong:
-        raise SystemExit(f"wrong on the known case: {', '.join(wrong)}")
+        raise SystemExit(f"wrong on the known cases: {', '.join(wrong)}")
 
 
 if __name__ == "__main__":
