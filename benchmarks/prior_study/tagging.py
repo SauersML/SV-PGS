@@ -11,7 +11,7 @@ Two measures, each the share of the SV's variance beyond ancestry, always in peo
 
     python -m benchmarks.prior_study.tagging --cohort <cohort/chr22> --vcf <phased panel> --ped <pedigree> --out <tagging>
 
-Writes ``tagging.npz``: ``rows`` (the SVs' records), ``others``, ``weights`` and ``weights_european`` [SVs, others] per
+Writes ``tagging.tsv``, a line per SV, and ``tagging.npz``: ``row`` (the SVs' records), ``others``, ``weights`` and ``weights_european`` [SVs, others] per
 ALT allele, ``predicted`` and ``predicted_european`` [SVs, held-out people] as dosages, and the table's columns.
 """
 from __future__ import annotations
@@ -79,7 +79,7 @@ def cohort_columns(cohort: Cohort) -> dict[str, np.ndarray]:
     samples = np.load(cohort.root / "samples.npz")
     group, names = samples["group"], [str(name) for name in samples["group_names"]]
     tags, targets = (cohort.dosages(np.arange(len(cohort.codes)), np.arange(group.size))[part] for part in (others, rows))
-    out: dict[str, np.ndarray] = {"rows": rows, "others": others, "frequency": targets.mean(axis=1) / 2.0}
+    out: dict[str, np.ndarray] = {"row": rows, "others": others, "frequency": targets.mean(axis=1) / 2.0}
     held = cohort.test
     for suffix, training in (("", cohort.training), ("_european", cohort.training[group[cohort.training] == names.index("EUR")])):
         covariates = cohort.covariates[training]
@@ -159,17 +159,16 @@ def main() -> None:
     people = int((~np.load(args.cohort / "samples.npz")["is_test"]).sum())
     cohort = Cohort.open(args.cohort, "truth", people)
     columns = cohort_columns(cohort)
-    columns |= {name: cohort.variants[name][columns["rows"]] for name in ("pos", "len_change", "svtype")}
+    columns |= {name: cohort.variants[name][columns["row"]] for name in ("pos", "len_change", "svtype")}
     args.out.mkdir(parents=True, exist_ok=True)
     np.savez(args.out / "tagging.npz", **columns)
     print("cohort done", flush=True)
     if args.vcf:
         columns |= panel_columns(cohort, args.vcf, args.ped, args.workers)
         np.savez(args.out / "tagging.npz", **columns)
-    shown = [name for name, values in columns.items() if np.ndim(values) == 1 and len(values) == len(columns["rows"]) and name != "others"]
-    print("TABLE " + "\t".join(shown))
-    for row in zip(*(columns[name] for name in shown)):
-        print("TABLE " + "\t".join(f"{value:.3f}" if isinstance(value, np.floating) else str(value) for value in row))
+    shown = [name for name, values in columns.items() if np.ndim(values) == 1 and len(values) == len(columns["row"]) and name != "others"]
+    lines = ["\t".join(shown)] + ["\t".join(f"{value:.4f}" if isinstance(value, np.floating) else str(value) for value in row) for row in zip(*(columns[name] for name in shown))]
+    (args.out / "tagging.tsv").write_text("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

@@ -168,7 +168,7 @@ def main() -> None:
     everyone = int((~samples["is_test"]).sum())
     cohort = Cohort.open(args.cohort, "truth", everyone)
     names = [str(name) for name in samples["group_names"]]
-    rows, others, suffix = tagging["rows"], tagging["others"], "_european" if args.european else ""
+    rows, others, suffix = tagging["row"], tagging["others"], "_european" if args.european else ""
     structural = cohort.variants["cls"] == SV
     genotypes = cohort.dosages(slice(None), np.arange(samples["is_test"].size))
     frequency, spread = cohort.table["frequency"], genotypes[:, cohort.training].var(axis=1)
