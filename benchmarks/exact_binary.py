@@ -293,7 +293,8 @@ def one(people: int, count: int, draws: int, arms, setting) -> dict:
 
 
 def table(rows: list[dict]) -> str:
-    """Per setting and arm the mean over traits and its standard error, and how often nothing is learned."""
+    """Per setting and arm the mean over traits and its standard error, and how often nothing is learned. Those traits are left
+    out of the slope: their predicted logits have almost no width, and one of them would be the whole mean."""
     lines, keys = [], ("learned", "auc", "r2", "slope", "top", "top_true", "bottom", "bottom_true")
     for setting in dict.fromkeys(tuple(row["setting"][:4]) for row in rows):
         traits = [row for row in rows if tuple(row["setting"][:4]) == setting]
@@ -301,10 +302,13 @@ def table(rows: list[dict]) -> str:
                      f"predicted for the bound with one size and without LD {np.mean([row['bound_predicted'] for row in traits]):.3f}")
         for name in [name for name in ("truth", *ARMS) if name in traits[0]]:
             values = np.array([[row[name][key] for key in keys] for row in traits])
-            error = values.std(axis=0, ddof=1) / np.sqrt(len(traits)) if len(traits) > 1 else np.full(len(keys), np.nan)
-            shown = [f"{mean:.4g} ({spread:.2g})" for mean, spread in zip(values.mean(axis=0), error)]
-            lines.append(f"  {name}: learned {shown[0]}, AUC {shown[1]}, r2 {shown[2]}, slope {shown[3]}; highest tenth predicted {shown[4]} true {shown[5]}; lowest tenth predicted {shown[6]} true {shown[7]}"
-                         + f"; less than {GRID[0]:g} learned in {np.sum(values[:, 0] < GRID[0])}")
+            something = values[:, 0] >= GRID[0]
+            shown = []
+            for key, column in zip(keys, values.T):
+                column = column[something] if key == "slope" else column
+                shown.append("none" if not column.size else f"{column.mean():.4g} ({column.std(ddof=1) / np.sqrt(column.size) if column.size > 1 else np.nan:.2g})")
+            lines.append(f"  {name}: learned {shown[0]}, AUC {shown[1]}, r2 {shown[2]}, slope {shown[3]} of {something.sum()} traits; highest tenth predicted {shown[4]} true {shown[5]}; lowest tenth predicted {shown[6]} true {shown[7]}"
+                         + f"; less than {GRID[0]:g} learned in {np.sum(~something)}")
     return "\n".join(lines)
 
 
