@@ -27,7 +27,8 @@ records with 176 SVs (the set `wide` of `benchmarks/prior_study`).
 | `exact_by_class` | the same, learned for SVs and others apart | exact |
 | `exact`, the best | the true one | exact |
 
-`one_density` stands for the package's default prior, `full`, too: on these traits both came out the same to five decimals in r2.
+At the commit of these fits `one_density` stands for the package's default prior, `full`, too: on these traits both came out the same to five decimals
+in r2. The default prior has a density for each class of variant, but there it can end before it has tried them (`../prior_untried`).
 
 ## How it will be read
 

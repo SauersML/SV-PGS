@@ -3,7 +3,8 @@
 **Answer.** Given the genotypes of the structural variants (SVs), the best possible score reaches an r2 of .64 instead of .42 where 10% of the SVs have an
 effect, and .60 instead of .55 where 1% do. The package's fit loses SVs of medium strength: where people x (share of the trait's variance that the SV
 explains) is 3 to 10, it holds .18 (standard error .10) of an SV and the best score .53 (.08); at 10 to 30 it holds .52 (.18) against .74 (.12). From 30 on
-both hold all of it, and below 3 there is little to hold.
+both hold all of it, and below 3 there is little to hold. With a signal about as weak as a real trait's (heritability .0008 here), the best score's r2 is
+.062 instead of .013 where 10% of the SVs have an effect; where 1% do, the gain of .027 (.018) isn't clear of chance.
 
 *The 64 fresh traits further down have been run and are being read by the rule given there. A first table of theirs was seen before that, after the rule
 was fixed; it used the measure that the rule had already dropped.*
@@ -23,7 +24,7 @@ variant.
 120,000 simulated people of five ancestry groups, mosaics of the public 1000 Genomes haplotypes; 10,000 of them train and 20,001 are held out.
 10,000 records in 5 Mb of chromosome 22, among them all 176 SVs, but only one in seven of the others. A causal SV's effect has 10 times the
 variance of another causal record's. 1% of the records are causal (`sv_10`), or 10% of the SVs and 1% of the others (`sv_10_often`). There are 32
-traits of each kind, each at heritability 0.05 and again with a weaker signal, 0.005 and 0.0008. (`sv_10_often` at 0.0008 isn't finished.)
+traits of each kind, each at heritability 0.05 and again with a weaker signal, 0.005 and 0.0008.
 
 ## The tables
 
