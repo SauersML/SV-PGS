@@ -1,0 +1,50 @@
+# Results
+
+Each folder is one experiment. Everything in it can be made again from a clean checkout with the command in its README, on
+simulated or public data. Fits that failed and predictions that were wrong are in the tables too.
+
+| File | What it holds |
+|---|---|
+| `README.md` | The question as its title. A paragraph that begins with `**Answer:**`, one to three sentences with the uncertainty. Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
+| `fits.tsv` | One row for each fit and group of people it was scored in. Nothing is averaged. |
+| `compare.tsv` | Which methods are compared: `first` less `second`, in `measure`, a column of `fits.tsv`. If `per` names another one, the difference is also given per unit of it. |
+| `summary.tsv` | Made from the files above. Never edit it. |
+| `predicted.tsv` | Only if there was a prediction before the fits: `scenario`, `heritability`, `trained`, `people`, `scored`, `measure` and `what` as in `summary.tsv`, the value `predicted`, and the `commit` that wrote it down. |
+| `repeated.tsv` | Fits made again by somebody else from this repository alone, with the columns of `fits.tsv`. |
+
+After a change to any of them, run
+
+    uv run python -m benchmarks.summarize
+
+It writes every `summary.tsv` and the overview in `benchmarks/README.md`. A test checks that they are up to date.
+
+## The columns of `fits.tsv`
+
+The file is tab-separated. An unknown value stays empty. An experiment can add columns of its own.
+
+| Column | Meaning |
+|---|---|
+| `scenario`, `heritability`, `seed` | The simulated trait. Fits with the same seed are compared as pairs. |
+| `trained`, `people` | Who the score was trained on (`all` or an ancestry group), and how many they were. |
+| `records`, `variants` | How many variants the method was given, and which: `all`, `without SVs`, `with errors`. |
+| `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
+| `scored` | The held-out people it was scored in: `all` or an ancestry group. |
+| `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
+| `slope` | The slope of that value on the score; 1 is right. |
+| `converged` | `yes` or `no`; empty if the method doesn't say. |
+| `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |
+| `commit` | The commit of SV-PGS that made the fit. |
+| `tool` | The version of another method's program. |
+| `python`, `processor` | What it ran on. |
+| `note` | Why a fit has no number, for example `out of memory`. |
+
+## How `summary.tsv` is made
+
+- `what` is a method, or a comparison `first - second`. A comparison uses only the seeds that both have.
+- `mean` is over the seeds and `se` is its standard error. Per unit of a column, `mean` is the sum of the differences over the sum
+  of that column, with a jackknife error.
+- `left_out` counts the fits or pairs without a number, and `why` gives the reasons.
+- If a fit did not converge, the row stands there twice: over `all` fits with a number, and over the `converged` ones.
+
+An experiment whose question needs another table has a function `tables(folder)` in its own module, named in `OWN_TABLES` of
+`benchmarks/summarize.py`. It returns each table's file name and text, made from the files in the folder alone.

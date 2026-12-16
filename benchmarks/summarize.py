@@ -1,0 +1,171 @@
+"""Makes every ``summary.tsv`` in ``benchmarks/results`` and the overview in ``benchmarks/README.md`` from the fits' rows.
+
+    python -m benchmarks.summarize
+
+It prints the files it changed. ``benchmarks/results/README.md`` says what an experiment's folder holds.
+"""
+from __future__ import annotations
+
+import csv
+import math
+from collections import Counter
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from importlib import import_module
+from pathlib import Path
+from statistics import fmean, stdev
+
+REPOSITORY = Path(__file__).resolve().parents[1]
+CELL = ("scenario", "heritability", "trained", "people", "scored")
+"""What two fits must share to be compared; a pair of them shares the seed as well."""
+MEASURES = ("r2", "slope", "seconds", "peak_gb")
+FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged",
+        "seconds", "peak_gb", "cores", "commit", "tool", "python", "processor", "note")
+COMPARE = ("first", "second", "measure", "per")
+PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
+SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "left_out", "why", "commits")
+REPEATED = ", repeated"
+OWN_TABLES: dict[str, str] = {}
+"""Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
+``summary.tsv``, that one stands instead of ``summary_rows``."""
+OVERVIEW = "<!-- results: made by benchmarks/summarize.py -->\n", "<!-- end of results -->\n"
+
+Row = dict[str, str]
+
+
+def read_table(path: Path, columns: Sequence[str]) -> list[Row]:
+    """The rows of a tab-separated file that has at least ``columns``; no rows where there is no file."""
+    if not path.exists():
+        return []
+    with path.open(encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
+        rows = list(reader)
+    if missing := set(columns) - set(reader.fieldnames or ()):
+        raise ValueError(f"{path} lacks the columns {', '.join(sorted(missing))}")
+    if broken := [number for number, row in enumerate(rows, 2) if None in row or None in row.values()]:
+        raise ValueError(f"{path}: line {broken[0]} has another number of fields than the header")
+    return rows
+
+
+def table_text(columns: Sequence[str], rows: Iterable[Mapping[str, object]]) -> str:
+    """The rows as a tab-separated file, numbers with five digits, and empty where a value is unknown."""
+    def cell(value: object) -> str:
+        if value is None or isinstance(value, float) and math.isnan(value):
+            return ""
+        return f"{value:.5g}" if isinstance(value, float) else str(value)
+
+    return "".join("\t".join(values) + "\n" for values in (columns, *([cell(row.get(name)) for name in columns] for row in rows)))
+
+
+def mean_error(values: Sequence[float]) -> tuple[float, float]:
+    """The mean and its standard error; not a number where there are too few values."""
+    return fmean(values) if values else math.nan, stdev(values) / math.sqrt(len(values)) if len(values) > 1 else math.nan
+
+
+def pooled_ratio(above: Sequence[float], below: Sequence[float]) -> tuple[float, float]:
+    """Sum over sum with its jackknife error; not a number where ``below`` adds up to 0."""
+    def ratio(left_out: int | None = None) -> float:
+        kept = [index for index in range(len(above)) if index != left_out]
+        total = math.fsum(below[index] for index in kept)
+        return math.fsum(above[index] for index in kept) / total if total else math.nan
+
+    others = [ratio(index) for index in range(len(above))]
+    error = math.sqrt((len(others) - 1) * fmean((other - fmean(others)) ** 2 for other in others)) if len(others) > 1 else math.nan
+    return ratio(), error
+
+
+def value_of(row: Row | None, measure: str, converged: bool) -> float | str:
+    """A fit's number, or why it has none."""
+    if row is None:
+        return "not run"
+    if not row[measure]:
+        return row["note"] or "not measured"
+    return "not converged" if converged and row["converged"] == "no" else float(row[measure])
+
+
+def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, ...], dict[str, dict[str, Row]]]:
+    """Cell -> method -> seed -> the fit's row. The same method on other variants, or repeated, is a method of its own."""
+    found: dict[tuple[str, ...], dict[str, dict[str, Row]]] = {}
+    for name, suffix in (("fits.tsv", ""), ("repeated.tsv", REPEATED)):
+        for row in read_table(folder / name, (*FITS, *own_columns)):
+            method = row["method"] + (f", {row['variants']}" if row["variants"] not in ("all", "") else "") + suffix
+            seeds = found.setdefault(tuple(row[column] for column in CELL), {}).setdefault(method, {})
+            if row["seed"] in seeds or row["converged"] not in ("yes", "no", ""):
+                raise ValueError(f"{folder.name}/{name}: a fit stands there twice, or its `converged` isn't yes, no or empty: {row}")
+            seeds[row["seed"]] = row
+    return found
+
+
+def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
+    """Every method's means and every comparison's paired differences, over all fits with a number, and over the converged
+    ones where some did not converge. A prediction that nothing measures yet has a row without a mean."""
+    compare = read_table(folder / "compare.tsv", COMPARE)
+    fits = read_fits(folder, {row[name] for row in compare for name in ("measure", "per")} - {""})
+    predicted = {tuple(row[name] for name in (*CELL, "measure", "what")): row["predicted"] for row in read_table(folder / "predicted.tsv", PREDICTED)}
+    every_row = [row for methods in fits.values() for seeds in methods.values() for row in seeds.values()]
+    measures = [name for name in dict.fromkeys((*MEASURES, *(row["measure"] for row in compare))) if any(row[name] for row in every_row)]
+    for cell, methods in fits.items():
+        repeats = [(name, name.removesuffix(REPEATED), measure, "") for name in methods if name.endswith(REPEATED) for measure in ("r2", "seconds") if measure in measures]
+        questions = [(name, "", measure, "") for name in methods for measure in measures]
+        questions += [question for question in (*(tuple(row[name] for name in COMPARE) for row in compare), *repeats) if {question[0], question[1]} <= set(methods)]
+        for converged in (False, True):
+            for first, second, measure, per in questions:
+                sides = [methods[name] for name in (first, second) if name]
+                if converged and not any(row["converged"] == "no" for side in sides for row in side.values()):
+                    continue
+                numbers, weights, reasons, commits = [], [], Counter(), {}
+                tried = sides[:1] if first == second + REPEATED else sides
+                for seed in dict.fromkeys(seed for side in tried for seed in side):
+                    values = [value_of(side.get(seed), measure, converged) for side in sides]
+                    if lost := [f"{name}: {value}" if second else value for name, value in zip((first, second), values) if isinstance(value, str)]:
+                        reasons[" and ".join(lost)] += 1
+                        continue
+                    numbers.append(values[0] - values[1] if second else values[0])
+                    commits |= dict.fromkeys(side[seed]["commit"][:8] for side in sides)
+                    weights.append(float(sides[0][seed][per]) if per else 1.0)
+                what = f"{first} - {second}" if second else first
+                line = {
+                    **dict(zip(CELL, cell)), "fits": "converged" if converged else "all", "what": what, "seeds": len(numbers),
+                    "left_out": reasons.total(), "why": "; ".join(f"{count} {reason}" for reason, count in reasons.items()), "commits": " ".join(filter(None, commits)),
+                }
+                for label, (mean, error) in ((measure, mean_error(numbers)), *([(f"{measure} per {per}", pooled_ratio(numbers, weights))] if per else [])):
+                    known = None if converged else predicted.pop((*cell, label, what), None)
+                    yield line | {"measure": label, "mean": mean, "se": error, "predicted": known}
+    for (*cell, measure, what), value in predicted.items():
+        yield dict(zip(CELL, cell)) | {"fits": "all", "measure": measure, "what": what, "seeds": 0, "predicted": value, "why": "not measured"}
+
+
+def overview(folders: Sequence[Path]) -> str:
+    """A row for each experiment: its README's title, the paragraph that begins with **Answer:**, and its folder."""
+    lines = ["| Question | Answer | Folder |", "|---|---|---|"]
+    for folder in folders:
+        title, *paragraphs = (folder / "README.md").read_text(encoding="utf-8").split("\n\n")
+        answers = [paragraph.removeprefix("**Answer:**") for paragraph in paragraphs if paragraph.startswith("**Answer:**")]
+        if not title.startswith("# ") or len(answers) != 1:
+            raise ValueError(f"{folder.name}/README.md needs its question as the title and one paragraph that begins with **Answer:**")
+        lines.append(f"| {title[2:].strip()} | {' '.join(answers[0].split())} | [`{folder.name}`](results/{folder.name}) |")
+    return "\n".join(lines) + "\n"
+
+
+def made_files(repository: Path) -> dict[Path, str]:
+    """Every file this script makes, with its text."""
+    folders = sorted(path for path in (repository / "benchmarks" / "results").iterdir() if path.is_dir())
+    made = {}
+    for folder in folders:
+        own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}
+        if "summary.tsv" not in own:
+            own["summary.tsv"] = table_text(SUMMARY, summary_rows(folder))
+        made |= {folder / name: text for name, text in own.items()}
+    page = repository / "benchmarks" / "README.md"
+    before, rest = page.read_text(encoding="utf-8").split(OVERVIEW[0])
+    return {**made, page: before + OVERVIEW[0] + overview(folders) + OVERVIEW[1] + rest.split(OVERVIEW[1])[1]}
+
+
+def main() -> None:
+    for path, text in made_files(REPOSITORY).items():
+        if not path.exists() or path.read_text(encoding="utf-8") != text:
+            path.write_text(text, encoding="utf-8")
+            print(path.relative_to(REPOSITORY))
+
+
+if __name__ == "__main__":
+    main()

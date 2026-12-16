@@ -1,0 +1,129 @@
+"""The tables in benchmarks/results and the overview are what the fits' rows give."""
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from benchmarks import summarize
+
+LARGEST_FOLDER = 1_000_000
+"""Bytes: the results are small text, and genotypes, models and logs stay out."""
+
+
+def _fit(seed: int, method: str, r2: float | str, **others: object) -> dict[str, object]:
+    return {"scenario": "sv_10", "heritability": 0.05, "seed": seed, "trained": "all", "people": 1000, "records": 50, "variants": "all", "method": method,
+            "scored": "all", "r2": r2, "converged": "yes", "commit": "0123456789ab", "share": 0.5, **others}
+
+
+def _write(folder: Path, name: str, columns: tuple[str, ...], rows: list[dict[str, object]]) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / name).write_text(summarize.table_text(columns, rows))
+
+
+def _rows(folder: Path) -> dict[tuple[object, ...], dict[str, object]]:
+    return {(row["fits"], row["measure"], row["what"]): row for row in summarize.summary_rows(folder)}
+
+
+def test_every_table_in_the_repository_is_what_the_fits_give() -> None:
+    made = summarize.made_files(summarize.REPOSITORY)
+    for path, text in made.items():
+        assert path.read_text(encoding="utf-8") == text, f"{path.name} in {path.parent.name}: run python -m benchmarks.summarize"
+        if path.name == "summary.tsv":
+            assert sum(file.stat().st_size for file in path.parent.iterdir()) <= LARGEST_FOLDER
+
+
+def test_a_comparison_pairs_by_seed_and_names_what_it_leaves_out(tmp_path: Path) -> None:
+    fits = [_fit(0, "with", 0.5), _fit(0, "without", 0.4), _fit(1, "with", 0.7, share=1.0), _fit(1, "without", 0.4),
+            _fit(2, "with", 0.9, converged="no", share=1.0), _fit(2, "without", 0.4), _fit(3, "with", "", note="out of memory"), _fit(3, "without", 0.4),
+            _fit(4, "with", 0.8)]
+    _write(tmp_path, "fits.tsv", (*summarize.FITS, "share"), fits)
+    _write(tmp_path, "compare.tsv", summarize.COMPARE, [{"first": "with", "second": "without", "measure": "r2", "per": "share"}])
+    rows = _rows(tmp_path)
+    assert rows["all", "r2", "with"]["mean"] == pytest.approx(0.725) and rows["all", "r2", "with"]["why"] == "1 out of memory"
+    gain = rows["all", "r2", "with - without"]
+    # The differences are .1, .3 and .5: mean .3, standard deviation .2.
+    assert (gain["seeds"], gain["mean"], gain["se"]) == (3, pytest.approx(0.3), pytest.approx(0.2 / math.sqrt(3)))
+    assert gain["left_out"] == 2 and gain["why"] == "1 with: out of memory; 1 without: not run" and gain["commits"] == "01234567"
+    # Per unit of the share: .9 / 2.5; without one seed each .8 / 2, .6 / 1.5 and .4 / 1.5.
+    ratio, others = rows["all", "r2 per share", "with - without"], (0.4, 0.4, 0.4 / 1.5)
+    centre = sum(others) / 3
+    assert ratio["mean"] == pytest.approx(0.36) and ratio["se"] == pytest.approx(math.sqrt(2 / 3 * sum((other - centre) ** 2 for other in others)))
+    settled = rows["converged", "r2", "with - without"]
+    assert settled["seeds"] == 2 and settled["mean"] == pytest.approx(0.2) and "1 with: not converged" in settled["why"]
+    assert ("converged", "r2", "without") not in rows and ("all", "seconds", "with") not in rows
+
+
+def test_a_prediction_stands_beside_its_result_or_alone(tmp_path: Path) -> None:
+    where = {"scenario": "sv_10", "heritability": 0.05, "trained": "all", "people": 1000, "scored": "all", "measure": "r2", "commit": "0123456789ab"}
+    predictions = [{**where, "what": "with", "predicted": "0.6"}, {**where, "what": "with - without", "predicted": "0.2"}]
+    _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+    _write(tmp_path, "predicted.tsv", summarize.PREDICTED, predictions)
+    rows = _rows(tmp_path)
+    assert rows["all", "r2", "with"]["predicted"] == "0.6" and rows["all", "r2", "with"]["seeds"] == 1
+    assert rows["all", "r2", "with - without"]["predicted"] == "0.2" and rows["all", "r2", "with - without"]["seeds"] == 0
+
+
+def test_the_same_method_on_other_variants_is_a_method_of_its_own(tmp_path: Path) -> None:
+    _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "ridge", 0.5), _fit(0, "ridge", 0.4, variants="without SVs")])
+    _write(tmp_path, "compare.tsv", summarize.COMPARE, [{"first": "ridge", "second": "ridge, without SVs", "measure": "r2"}])
+    assert _rows(tmp_path)["all", "r2", "ridge - ridge, without SVs"]["mean"] == pytest.approx(0.1)
+
+
+def test_a_folder_s_own_tables_stand_beside_the_summary_or_instead_of_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "benchmarks" / "results" / "speed"
+    _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+    (folder / "README.md").write_text("# How fast?\n\n**Answer:** Fast.\n")
+    (tmp_path / "benchmarks" / "README.md").write_text("".join(summarize.OVERVIEW))
+    monkeypatch.setitem(summarize.OWN_TABLES, "speed", "speed")
+    for own in ({"parts.tsv": "part\n"}, {"summary.tsv": "own\n"}):
+        monkeypatch.setattr(summarize, "import_module", lambda name, own=own: SimpleNamespace(tables=lambda _folder: dict(own)))
+        made = summarize.made_files(tmp_path)
+        assert all(made[folder / name] == text for name, text in own.items()) and folder / "summary.tsv" in made
+
+
+def test_a_repeated_fit_is_compared_with_the_first(tmp_path: Path) -> None:
+    _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5), _fit(1, "with", 0.6)])
+    _write(tmp_path, "repeated.tsv", summarize.FITS, [_fit(1, "with", 0.601)])
+    repeat = _rows(tmp_path)["all", "r2", "with, repeated - with"]
+    assert (repeat["seeds"], repeat["left_out"], repeat["mean"]) == (1, 0, pytest.approx(0.001))
+
+
+@pytest.mark.parametrize(("fits", "message"), [
+    ([_fit(0, "with", 0.5), _fit(0, "with", 0.6)], "twice"),
+    ([_fit(0, "with", 0.5, converged="maybe")], "yes, no or empty"),
+])
+def test_a_row_that_cannot_be_right_is_refused(tmp_path: Path, fits: list[dict[str, object]], message: str) -> None:
+    _write(tmp_path, "fits.tsv", summarize.FITS, fits)
+    with pytest.raises(ValueError, match=message):
+        list(summarize.summary_rows(tmp_path))
+
+
+def test_a_missing_column_or_field_is_named(tmp_path: Path) -> None:
+    _write(tmp_path, "compare.tsv", summarize.COMPARE, [{"first": "with", "second": "without", "measure": "r2", "per": "share"}])
+    _write(tmp_path, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+    with pytest.raises(ValueError, match="lacks the columns share"):
+        list(summarize.summary_rows(tmp_path))
+    (tmp_path / "fits.tsv").write_text("scenario\tseed\nsv_10\t0\n")
+    with pytest.raises(ValueError, match="lacks the columns commit"):
+        summarize.read_table(tmp_path / "fits.tsv", ("scenario", "commit"))
+    (tmp_path / "fits.tsv").write_text("scenario\tseed\nsv_10\n")
+    with pytest.raises(ValueError, match="line 2"):
+        summarize.read_table(tmp_path / "fits.tsv", ("scenario",))
+
+
+def test_the_overview_takes_each_question_and_answer_from_its_readme(tmp_path: Path) -> None:
+    page = tmp_path / "benchmarks" / "README.md"
+    folder = tmp_path / "benchmarks" / "results" / "gain"
+    _write(folder, "fits.tsv", summarize.FITS, [_fit(0, "with", 0.5)])
+    (folder / "README.md").write_text("# Do SVs help?\n\n**Answer:** Yes, by\n.1.\n\nMore.\n")
+    page.write_text("Before.\n" + "old\n".join(summarize.OVERVIEW) + "After.\n")
+    made = summarize.made_files(tmp_path)
+    assert "| Do SVs help? | Yes, by .1. | [`gain`](results/gain) |" in made[page]
+    assert made[page].startswith("Before.\n") and made[page].endswith("After.\n") and "old" not in made[page]
+    assert made[folder / "summary.tsv"].splitlines()[1].startswith("sv_10\t0.05\tall\t1000\tall\tall\tr2\twith\t1\t0.5\t")
+    (folder / "README.md").write_text("# Do SVs help?\n\nYes.\n")
+    with pytest.raises(ValueError, match="gain/README.md"):
+        summarize.made_files(tmp_path)
