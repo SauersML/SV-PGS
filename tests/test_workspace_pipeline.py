@@ -817,6 +817,10 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     for table in ("accuracy.tsv", "comparison.tsv"):
         traits = {line.split("\t")[0] for line in (run / "report" / table).read_text().splitlines()[1:]}
         assert flagged in traits and cohort["trait_names"][1] in traits
+    accuracy = pd.read_csv(run / "report" / "accuracy.tsv", sep="\t", dtype=str)
+    assert set(zip(accuracy["trait"], accuracy["arm"], accuracy["certified"])) == {
+        (trait, arm, "false" if (trait, arm) == (flagged, ARMS[0]) else "true") for trait in cohort["trait_names"] for arm in ARMS
+    }
     named = [line.split("\t") for line in (run / "report" / "uncertified.tsv").read_text().splitlines()]
     assert named[0] == list(workspace_pipeline.UNCERTIFIED_COLUMNS) and [line[0] for line in named[1:]] == [flagged]
     assert (run / "report" / "quarantined.tsv").read_text().splitlines() == ["\t".join(workspace_pipeline.QUARANTINE_COLUMNS)]

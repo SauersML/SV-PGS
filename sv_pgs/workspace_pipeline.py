@@ -5035,7 +5035,8 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     }
 
 
-ACCURACY_COLUMNS = ("trait", "arm", "cell", "level", "n", "cases", "metric", "value")
+ACCURACY_COLUMNS = ("trait", "arm", "cell", "level", "n", "cases", "metric", "value", "certified")
+"""``accuracy.tsv``; ``certified`` is false where uncertified.tsv names the arm's fit of the trait."""
 COMPARISON_COLUMNS = ("trait", "cell", "level", "n", "cases", "metric", "estimate", "standard_error", "z", "p_value", "inference")
 PARTICIPANT_COUNT_COLUMNS = ("n", "cases")
 """The report columns that count participants, which the All of Us rule never lets show 1 to 20."""
@@ -5823,13 +5824,14 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                 used, used_cases = _evaluated_counts(selected, targets, binary)
                 return (selected if _shown(used, used_cases) else []), (reportable_count(used), _cases_text(used, used_cases))
             for arm_index, arm in enumerate(ARMS):
+                certified = not any(named.startswith(f"{arm} (") for named in uncertified.get(name, ()))
                 for metric in metric_names:
                     selected, metric_counts = evaluated(metric)
                     values = [
                         (rows.shape[0], _held_out_metric(metric, targets[rows], linear[arm_index, rows], genetic[arm_index, rows], frozen[arm_index, rows], covariates[rows]))
                         for rows in selected
                     ]
-                    accuracy.append((name, arm, cell, level, *metric_counts, metric, _number(_fold_weighted(values))))
+                    accuracy.append((name, arm, cell, level, *metric_counts, metric, _number(_fold_weighted(values)), str(certified).lower()))
             # The paired comparison per cell of all held-out rows and per ancestry group (a fold is one term of
             # every cell's sum, and the halves are a measurement split rather than a population).
             if cell not in ("all", "ancestry"):
