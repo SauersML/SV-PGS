@@ -441,14 +441,18 @@ def _target_view(statistics: GenotypeSufficientStatistics, targets: Sequence[int
     )
 
 
-def _quarantine_codes(fit: _ModelFit) -> list[str]:
-    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit: empty where it would be accepted."""
+SEARCH_TERMS = frozenset({"outer_criterion_met", "remaining_gain", "prediction_move"})
+"""The fatal issues (``model_acceptance``) of a search for the prior that stays open. Every route runs the same search."""
+
+
+def _route_faults(fit: _ModelFit) -> list[str]:
+    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit that another route may be free of."""
     certificate = fit.certificate
     terms = {
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal" and issue["code"] not in SEARCH_TERMS]
 
 
 def stage2_source(
@@ -572,9 +576,9 @@ def _fit_group(
 
     On the band route (``gram_space``, where a pass over the band measures cheaper) no model's fit is lost to the route: a
     group whose joint fit has no certified start is fitted model by model on the same Stage 0, and a model whose band-route
-    fit has no certified start, or would be quarantined (``model_acceptance``: its outer criterion unmet, a returned state
-    unresolved, a quadrature check left open, ...), is fitted again alone on the sample route, the reference route both
-    compute; each such model's refusals say why.
+    fit has no certified start or a fault of that route (``_route_faults``: a returned state unresolved, a quadrature
+    check left open, ...) is fitted again alone on the sample route, the reference route both compute; each such model's
+    refusals say why. A fit whose search for the prior stays open is kept, and its certificate says so.
 
     A binary model (0/1 targets) is a group of its own, fitted on its quadratic sites (``binary_likelihood``): after the
     separation check, Stage 0 runs on the sites at the training prevalence p (``BernoulliSites.start``: every weight
@@ -978,11 +982,11 @@ def _fit_group(
                     except FloatingPointError as single:
                         log(f"stage2 wiring: model {int(models[genetic[column]])}: the band route's fit alone has no certified start ({single}); fitted again on the sample route")
                         fitted([column], False, (note, f"alone on the band route it had no certified start either, so it was fitted on the sample route: {single}"))
-        # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
-        # fitted again alone on the sample route, the reference route both compute.
+        # The band route answers for a fit only where it left no fault of its own: a model with one is fitted again alone
+        # on the sample route, the reference route both compute.
         band.release()
         for column in sorted(banded):
-            codes = _quarantine_codes(results[genetic[column]])
+            codes = _route_faults(results[genetic[column]])
             if codes:
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
