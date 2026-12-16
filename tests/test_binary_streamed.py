@@ -15,7 +15,7 @@ from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, moment_starts, stage0_lattice
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
@@ -51,8 +51,7 @@ def _problem(tmp_path: Path, seed: int):
     store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], offsets=np.zeros((_SAMPLES, 1)),
-        covariates=store_covariates, grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask[:, None].astype(float), targets=sites.response[:, None], covariates=store_covariates,
         sample_weights=sites.weights[:, None],
     )
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
@@ -76,21 +75,16 @@ def test_the_weighted_dual_solve_matches_dense_algebra(tmp_path: Path) -> None:
     )
     member_count = standardized.shape[1]
     precision = generator.random(member_count) + 0.5
-    shift = generator.normal(size=member_count)
-    certificate = gaussian.iterate(
-        site_precision=precision[:, None], site_shift=shift[:, None], noise_variance=np.ones(1), error_bound=np.full(1, 1e-9), probe_residual_ratio=1e-8,
-    )
-    assert float(certificate.error_bound[0]) <= 1e-9
-    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau], shift
-    # [C'W z; X'W z + nu], W z = b.
+    right = generator.normal(size=(member_count, 1))
+    gaussian.set_sites(site_precision=precision[:, None], noise_variance=np.ones(1))
+    solved, certificate = gaussian.posterior_solve(right, 0, 1e-9)
+    assert float(certificate[0]) <= 1e-9
+    # The joint Gaussian over (alpha, beta), alpha flat: precision [C'WC, C'WX; X'WC, X'WX + diag tau].
     features = np.hstack([covariates[rows], standardized[rows]])
     joint = features.T @ (weights[rows][:, None] * features)
     joint[covariates.shape[1]:, covariates.shape[1]:] += np.diag(precision)
-    right = features.T @ moved.pull[rows]
-    right[covariates.shape[1]:] += shift
-    expected = np.linalg.solve(joint, right)
-    assert np.allclose(np.asarray(gaussian.mean)[:, 0], expected[covariates.shape[1]:], rtol=1e-6, atol=1e-7)
-    assert np.allclose(np.asarray(gaussian.alpha)[:, 0], expected[: covariates.shape[1]], rtol=1e-6, atol=1e-7)
+    expected = np.linalg.solve(joint, np.concatenate([np.zeros((covariates.shape[1], 1)), right]))[covariates.shape[1]:]
+    assert np.allclose(np.asarray(solved), expected, rtol=1e-6, atol=1e-7)
 
 
 def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_ones(tmp_path: Path) -> None:

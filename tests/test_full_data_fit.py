@@ -17,7 +17,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -91,8 +91,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
@@ -160,8 +159,7 @@ def _mean_field_fit(tmp_path: Path):
 
     def fit(**continuation):
         gaussian = DualGaussian(
-            source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-            grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+            source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
         )
         return fit_full_data(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
@@ -416,8 +414,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
@@ -432,37 +429,6 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / _DRAWS
-
-
-def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    from sv_pgs.full_data_fit import block_grams
-    from sv_pgs.marginal_variances import window_working_bytes
-
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
-    training = np.arange(_TRAINING)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    shared = block_grams(statistics)
-    model = replace(shared, scale=1.0 / 0.7)
-    # The same arrays, not copies, and Stage 0's float32 storage.
-    assert all(first is second for first, second in zip(shared.within, model.within))
-    assert all(first is second for first, second in zip(shared.next_cross, model.next_cross))
-    assert all(np.asarray(values).dtype == np.float32 for values in shared.within)
-    ld = statistics.ld
-    for block_index in range(ld.block_count):
-        # The model's metric enters as its scale, 1 / sigma^2, multiplying the promoted float32 values.
-        expected = np.asarray(ld.block(block_index).projected_gram, dtype=np.float64) * (1.0 / 0.7)
-        assert np.array_equal(model.within_block(block_index), expected)
-    assert window_working_bytes(model) > 0
 
 
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
@@ -491,8 +457,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
@@ -546,8 +511,7 @@ def _two_trait_oracle(tmp_path: Path):
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=source, training=mask[:, columns], targets=traits[:, columns], offsets=np.zeros((_SAMPLES, len(columns))),
-            covariates=store_covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11,
+            source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
         return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
 
