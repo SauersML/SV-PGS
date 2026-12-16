@@ -31,7 +31,7 @@ from all_of_us.sites import (
     strata_complexity_legend,
 )
 from all_of_us.store import chromosome_facts, clear_chromosome, finish_store, record_chromosome
-from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs._typing import BoolArray, I64Array, NDArray, U8Array
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
