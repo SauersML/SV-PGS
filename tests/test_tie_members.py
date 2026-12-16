@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from sv_pgs.data import TieMap
-from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, tied_groups
+from sv_pgs.tie_members import TieGroups, group_sites, member_moments, tied_groups
 
 
 def test_tied_members_preserve_group_and_member_order_with_gaps_and_mutation():
@@ -62,27 +62,6 @@ def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior():
     np.testing.assert_allclose(both[0][:, 1], dense_mean, rtol=1e-10, atol=1e-12)
 
 
-def test_member_draws_sum_to_their_groups_and_have_the_member_covariance():
-    reduced, members, group, sign, precision, shift, target = _problem(5)
-    ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
-    dense_mean, dense_covariance = _posterior(members, precision, shift, target)
-    group_precision, group_shift = group_sites(ties, precision, shift)
-    reduced_mean, reduced_covariance = _posterior(reduced, group_precision, group_shift, target)
-    generator = np.random.default_rng(7)
-    count = 40000
-    group_draws = reduced_mean[:, None] + np.linalg.cholesky(reduced_covariance) @ generator.standard_normal((reduced.shape[1], count))
-    draws = member_draws(ties, precision, shift, group_draws, generator)
-    # Exactly: every group's signed member sum is its draw.
-    sums = np.zeros_like(group_draws)
-    np.add.at(sums, group, sign[:, None] * draws)
-    np.testing.assert_allclose(sums, group_draws, rtol=1e-12, atol=1e-12)
-    # In distribution: the dense member posterior, to Monte Carlo error (5 standard errors).
-    empirical = np.cov(draws)
-    scale = np.sqrt(np.outer(np.diag(dense_covariance), np.diag(dense_covariance)))
-    assert np.max(np.abs(empirical - dense_covariance) / scale) <= 5.0 * np.sqrt(2.0 / count)
-    assert np.max(np.abs(draws.mean(axis=1) - dense_mean) / np.sqrt(np.diag(dense_covariance))) <= 5.0 / np.sqrt(count)
-
-
 def test_from_tie_map_reads_groups_and_signs():
     tie_map = TieMap(
         kept_indices=np.array([0, 1, 3], dtype=np.int32),
@@ -95,25 +74,19 @@ def test_from_tie_map_reads_groups_and_signs():
     assert ties.group_count == 3
 
 
-def test_the_drivers_member_posterior_is_the_dense_member_posterior():
-    # full_data_fit's responses over the members (Sigma R and -(Sigma o Sigma) W, for the total curvature) from the
-    # solver's over the groups.
-    from sv_pgs.full_data_fit import _member_posterior
-    from sv_pgs.scale_mixture_ep import GaussianPosterior
+def test_the_drivers_member_solve_is_the_dense_members_covariance():
+    # full_data_fit's Sigma R over the members, for the total curvature, from the solver's over the groups.
+    from sv_pgs.full_data_fit import _member_solve
 
     reduced, members, group, sign, precision, shift, _target = _problem(9)
     ties = TieGroups(group=group, sign=sign, group_count=reduced.shape[1])
     group_precision, _group_shift = group_sites(ties, precision, shift)
     reduced_covariance = np.linalg.inv(reduced.T @ reduced + np.diag(group_precision))
     member_covariance = np.linalg.inv(members.T @ members + np.diag(precision))
-    posterior = _member_posterior(
-        GaussianPosterior(solve=lambda right, _e: reduced_covariance @ right, variance_jvp=lambda weights: -(np.square(reduced_covariance) @ weights)),
-        ties, precision, np.diag(reduced_covariance),
-    )
+    solve = _member_solve(lambda right, _tolerance: reduced_covariance @ right, ties, precision)
     generator = np.random.default_rng(11)
     right = generator.standard_normal((group.shape[0], 3))
-    np.testing.assert_allclose(posterior.solve(right, 1e-12), member_covariance @ right, rtol=1e-9, atol=1e-12)
-    np.testing.assert_allclose(posterior.variance_jvp(right), -(np.square(member_covariance) @ right), rtol=1e-9, atol=1e-12)
+    np.testing.assert_allclose(solve(right, 1e-12), member_covariance @ right, rtol=1e-9, atol=1e-12)
 
 
 def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():

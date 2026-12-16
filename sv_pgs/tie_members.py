@@ -1,5 +1,5 @@
 """Tied columns keep their own effects: members of a tie group (columns exactly equal, or negated, on the training
-samples) each carry their own effect, EP site and class prior, and only the solver sees their signed sum (lead ruling
+samples) each carry their own effect, site and class prior, and only the solver sees their signed sum (lead ruling
 on review-mathbugs T1: a merged column took its lowest-index member's class prior, so an SV tied to an SNV was fitted
 under the SNV's prior and the effect split b / M).
 
@@ -75,7 +75,7 @@ def tied_weights(precision: F64Array, algebraic: bool = False) -> tuple[F64Array
     neither overflows nor cancels; with the group's variance's sign. The members' law restricted to the hyperplane
     s'beta = beta_g is proper exactly when every D_j > 0, or when one D_j < 0 and D_g < 0 (Haynsworth's inertia of
     diag(t) on s-perp): any other sites raise LinAlgError, as a precision that is not positive definite
-    does, so EP halves its negative sites.
+    does.
 
     ``algebraic`` (the mean-field route's, set by the route itself): the weights as the block elimination of
     R = diag(t) + B'KB needs them, exact whenever every t_j and D_g are nonzero whatever their signs. Mean-field sites
@@ -145,29 +145,3 @@ def member_moments(
     if not (np.all(np.isfinite(member_mean)) and np.all(np.isfinite(member_variance))):
         raise np.linalg.LinAlgError("a tie group's member moments are not finite at these sites")
     return member_mean.reshape(shape), member_variance.reshape(shape)
-
-
-def member_draws(
-    ties: TieGroups, precision: F64Array, shift: F64Array, group_draws: F64Array, generator: np.random.Generator
-) -> F64Array:
-    """Exact posterior draws of every member (p_members, K) from draws of the groups' effects (p_groups, K): each
-    group's members given its sum are the sites' Gaussian on the hyperplane sum_j s_j beta_j = beta_g, independent of
-    the data, sampled by its Cholesky factor on the hyperplane (a singleton is its group's draw, signed)."""
-    draws = np.asarray(group_draws, dtype=np.float64)
-    member = draws[ties.group] * ties.sign[:, None]
-    member_precision = np.asarray(precision, dtype=np.float64)
-    member_shift = np.asarray(shift, dtype=np.float64)
-    for members in tied_groups(ties):
-        group = int(ties.group[members[0]])
-        signs = ties.sign[members]
-        weights, _precision_g, _total = tied_weights(member_precision[members])
-        site_means = member_shift[members] / member_precision[members]
-        # A basis of the hyperplane s'beta = 0 and the sites' precision restricted to it.
-        basis = np.linalg.svd(signs[None, :])[2][1:].T
-        restricted = basis.T @ (member_precision[members][:, None] * basis)
-        factor = np.linalg.cholesky(0.5 * (restricted + restricted.T))
-        # The conditional mean given the sum: the sites' mean moved along D s to meet it.
-        base = site_means[:, None] + (signs * weights)[:, None] * (draws[group][None, :] - float(signs @ site_means))
-        noise = np.linalg.solve(factor.T, generator.standard_normal((basis.shape[1], draws.shape[1])))
-        member[members] = base + basis @ noise
-    return member
