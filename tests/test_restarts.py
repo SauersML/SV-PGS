@@ -9,7 +9,6 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
-from sv_pgs.config import TraitType
 from sv_pgs.genotype_statistics import STATISTICS, compute_genotype_statistics, load_statistics, save_statistics
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget, pin_route
@@ -94,21 +93,14 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     The request goes through ``fit_model.fit``, so whatever a fit keeps between runs is in play here."""
     from all_of_us.mirror import push, restore
     from tests.directory_remote import DirectoryRemote
-    from tests.stores import trait_store
+    from tests.stores import trait_request, trait_store
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 8)
-    samples = store.n_samples
-    training = (np.arange(samples) < samples * 4 // 5)[:, None]
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     pin_route(monkeypatch, "gram")
 
     def fit(run: Path, work: str):
-        (run / work).mkdir(parents=True)
-        return fit_model.fit(fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=targets[:, None], training=training, model_names=("trait",),
-            trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{row}" for row in range(samples)), log_variance_offset=None,
-            budget=cpu_budget(), work_dir=run / work, restart_dir=run / "restart" / "with_sv", seed=5,
-        ))
+        return fit_model.fit(trait_request(store, covariate, targets, training, run / work, restart_dir=run / "restart" / "with_sv", seed=5))
 
     def there(run: Path) -> list[str]:
         restart = run / "restart" / "with_sv"

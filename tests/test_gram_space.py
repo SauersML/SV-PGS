@@ -16,7 +16,7 @@ from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
 from sv_pgs.memory_broker import HOST, memory_scope
 from tests.budgets import cpu_budget, pin_route
-from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, training_statistics, trait_problem, trait_store, write_store
+from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, made_up_trait, training_statistics, trait_problem, trait_request, trait_store, write_store
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -206,24 +206,16 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     # the band route's start with no fixed point and its model to the sample route's refit; the round is now redone
     # under its proximal minorizer (``full_data_fit._GramMeanField._solve_model``), and the band route's own fit stands.
     from sv_pgs import fit_model
-    from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.model_acceptance import acceptance
     from tests.stage0_support import mosaic_codes
-    from tests.stores import write_store
 
     generator = np.random.default_rng(7)
     codes = mosaic_codes(generator, SAMPLES, 240)
     write_store(tmp_path / "store", [{"chr22": np.rint(codes.astype(np.float64) / 127.0 * 1000.0).astype(np.int64)}])
     store = DosageStore.open(tmp_path / "store")
     dosage = store.read_codes(0, store.n_variants).astype(np.float64).T / 127.0
-    causal = generator.choice(dosage.shape[1], size=15, replace=False)
-    effects = np.zeros(dosage.shape[1])
-    effects[causal] = generator.standard_normal(15)
-    genetic = (dosage - dosage.mean(axis=0)) @ effects
-    genetic *= np.sqrt(0.5) / np.std(genetic)
-    covariate = generator.standard_normal(SAMPLES)
-    targets = 0.3 * covariate + genetic + np.sqrt(0.5) * generator.standard_normal(SAMPLES)
+    covariate, targets, genetic = made_up_trait(generator, dosage)
     training = np.arange(SAMPLES) < TRAINING
     sweep = GramBand.sweep
     proximal_weights: list[float] = []
@@ -236,13 +228,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
     models = {}
     for route in ("samples", "gram"):
         pin_route(monkeypatch, route)
-        (tmp_path / route).mkdir()
-        models[route] = fit_model.fit(fit_model.FitRequest(
-            store=store, store_columns=np.arange(SAMPLES, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, targets, np.nan)[:, None], training=training[:, None],
-            model_names=("trait",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(SAMPLES)),
-            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / route, seed=3,
-        ))
+        models[route] = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / route))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["gram"].refusals) and max(proximal_weights) > 0.0

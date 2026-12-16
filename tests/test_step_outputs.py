@@ -25,13 +25,12 @@ from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS
 from sv_pgs import stage2_wiring
-from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CodeArray, open_column
-from sv_pgs.fit_model import FitRequest, fit
+from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget, pin_route
-from tests.stores import trait_store
+from tests.stores import trait_request, trait_store
 from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
 
@@ -101,13 +100,9 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
 def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
     store, covariate, targets, _genetic = trait_store(directory / "store", 7)
     training = np.arange(targets.shape[0]) < targets.shape[0] * 4 // 5
-    request = FitRequest(
-        store=store, store_columns=np.arange(targets.shape[0]), covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), dtype=bool),
-        targets=np.where(training, targets, np.nan)[:, None], training=training[:, None], model_names=("trait",), trait_types=(TraitType.QUANTITATIVE,),
-        research_ids=tuple(f"person{index}" for index in range(targets.shape[0])), log_variance_offset=None, budget=cpu_budget(8 * 10**9),
-        work_dir=directory / "work", restart_dir=directory / "restart", seed=3,
+    request = trait_request(
+        store, covariate, targets, training, directory / "work", model_names=("trait",), budget=cpu_budget(8 * 10**9), restart_dir=directory / "restart",
     )
-    request.work_dir.mkdir()
     with store, pytest.MonkeyPatch.context() as patch:
         pin_route(patch, "gram")
         patch.setattr(stage2_wiring, "fit_empirical_bayes", lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))

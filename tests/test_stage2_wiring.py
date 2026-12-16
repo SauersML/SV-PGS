@@ -37,7 +37,7 @@ from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_s
 from sv_pgs.model_acceptance import acceptance
 from sv_pgs.units import discard
 from tests.budgets import cpu_budget, pin_route
-from tests.stores import trait_store, write_store
+from tests.stores import trait_request, trait_store, write_store
 
 
 def _fit(store: DosageStore, covariate: np.ndarray | None, targets: np.ndarray, training: np.ndarray, work_dir: Path, seed: int, **changes):
@@ -95,24 +95,7 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     path_gain, engine_log = scale_mixture_ep._path_gain, scale_mixture_ep.log
     monkeypatch.setattr(scale_mixture_ep, "_path_gain", lambda prior, start, end, move: (events.append(start), path_gain(prior, start, end, move))[1])
     monkeypatch.setattr(scale_mixture_ep, "log", lambda message: (events.append(message), engine_log(message))[1])
-    model = fit_model.fit(
-        fit_model.FitRequest(
-            store=store,
-            store_columns=np.arange(samples, dtype=np.int64),
-            covariates=covariate[:, None],
-            covariate_names=("covariate",),
-            covariate_columns=np.ones((1, 1), dtype=bool),
-            targets=np.where(training, targets, np.nan)[:, None],
-            training=training[:, None],
-            model_names=("trait/fold0",),
-            trait_types=(TraitType.QUANTITATIVE,),
-            research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None,
-            budget=cpu_budget(),
-            work_dir=tmp_path,
-            seed=3,
-        )
-    )
+    model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path))
     assert model.certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     # A plan that does not certify from a state whose x is not polished takes its joint trial only where the model
     # predicts more than the state's error; otherwise x polishes first (``fit_hyperparameters``' plan). Here the

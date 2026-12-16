@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -22,7 +21,7 @@ from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget, pin_route
 from tests.test_dosage_store import _two_half_dosage
-from tests.stores import BLOCK_CAP, TRAINING, trait_store, write_store
+from tests.stores import BLOCK_CAP, TRAINING, trait_request, trait_store, write_store
 from tests.test_store_block_source import BLOCK_ROWS, FLOAT64_ROUNDING, WORKSPACE_BYTES, _bits, _budget
 
 cupy = _try_import_cupy()
@@ -261,8 +260,7 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
     pin_route(monkeypatch, route)
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
-    samples = store.n_samples
-    held_out = np.arange(samples) >= samples * 4 // 5
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     # The phase of the group's fit each store read was made in.
     phase = ["stage0"]
     reads: list[str] = []
@@ -307,18 +305,11 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
 
     def fitted(name: str, codes: Callable[..., TrainingCodes]):
         monkeypatch.setattr(stage2_wiring, "TrainingCodes", codes)
-        work_dir = tmp_path / name
-        work_dir.mkdir()
         trajectory.clear()
         reads.clear()
-        model = fit_model.fit(fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("c",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(~held_out, targets, np.nan)[:, None], training=~held_out[:, None],
-            model_names=("trait/fold4",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=cpu_budget(), work_dir=work_dir, seed=5,
-        ))
+        model = fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / name, seed=5))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _models(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
+        return list(trajectory), _models(tmp_path / name), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
     plain = fitted("plain", no_room)
     assert plain[3]

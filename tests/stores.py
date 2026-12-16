@@ -3,10 +3,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import numpy as np
 
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     VARIANT_CLASS_LEGEND,
@@ -23,6 +24,7 @@ from sv_pgs.dosage_store import (
     write_variant_ids,
 )
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.fit_model import FitRequest
 from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, GenotypeSufficientStatistics, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import ScaleMixturePrior, scale_mixture_prior
@@ -90,9 +92,20 @@ def write_store(root: Path, milli_by_half: list[dict[str, np.ndarray]], codec: s
             )
 
 
+def made_up_trait(generator: np.random.Generator, dosage: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """A trait with 15 causal variants of ``dosage`` [samples, variants] (h2 = 0.5): its covariate, the trait and its genetic part."""
+    causal = generator.choice(dosage.shape[1], size=15, replace=False)
+    effects = np.zeros(dosage.shape[1])
+    effects[causal] = generator.standard_normal(15)
+    genetic = (dosage - dosage.mean(axis=0)) @ effects
+    genetic *= np.sqrt(0.5) / np.std(genetic)
+    covariate = generator.standard_normal(dosage.shape[0])
+    return covariate, 0.3 * covariate + genetic + np.sqrt(0.5) * generator.standard_normal(dosage.shape[0]), genetic
+
+
 def trait_store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):
-    """Two chromosomes of mosaic dosages in one store half, and a trait with 15 causal variants (h2 = 0.5): the store,
-    the covariate, the trait and its genetic part. With ``tied``, every tenth record repeats its predecessor and every
+    """Two chromosomes of mosaic dosages in one store half, and ``made_up_trait`` on them: the store, the covariate, the trait
+    and its genetic part. With ``tied``, every tenth record repeats its predecessor and every
     tenth one after it is its predecessor's negation (dosage 2 - d): exact training ties of both signs, as a
     hard-genotype store has by the tens of thousands."""
     generator = np.random.default_rng(seed)
@@ -105,14 +118,20 @@ def trait_store(root: Path, seed: int, tied: bool = False, counts: tuple[int, in
     write_store(root, [milli])
     store = DosageStore.open(root)
     dosage = np.concatenate([store.read_codes(0, store.n_variants).astype(np.float64)]).T / 127.0
-    causal = generator.choice(dosage.shape[1], size=15, replace=False)
-    effects = np.zeros(dosage.shape[1])
-    effects[causal] = generator.standard_normal(15)
-    genetic = (dosage - dosage.mean(axis=0)) @ effects
-    genetic *= np.sqrt(0.5) / np.std(genetic)
-    covariate = generator.standard_normal(SAMPLES)
-    targets = 0.3 * covariate + genetic + np.sqrt(0.5) * generator.standard_normal(SAMPLES)
-    return store, covariate, targets, genetic
+    return store, *made_up_trait(generator, dosage)
+
+
+def trait_request(store: DosageStore, covariate: np.ndarray, target: np.ndarray, training: np.ndarray, work_dir: Path, **changes: Any) -> FitRequest:
+    """``fit_model.fit``'s request for one quantitative trait on the samples ``training``, adjusted for one covariate, in the folder
+    ``work_dir``, which is made; the other samples' values are left out of it. ``changes`` replace its fields."""
+    work_dir.mkdir(parents=True, exist_ok=True)
+    fields: dict[str, Any] = dict(
+        store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
+        covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, target, np.nan)[:, None], training=training[:, None],
+        model_names=("trait/fold0",), trait_types=(TraitType.QUANTITATIVE,), research_ids=tuple(f"person{index}" for index in range(store.n_samples)),
+        log_variance_offset=None, budget=cpu_budget(), work_dir=work_dir, seed=3,
+    )
+    return FitRequest(**{**fields, **changes})
 
 
 def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray, directory: Path, block_cap: int = BLOCK_CAP) -> GenotypeSufficientStatistics:

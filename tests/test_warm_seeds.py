@@ -18,7 +18,7 @@ import pytest
 from all_of_us.fit import _mode_seeds, _request_people
 from sv_pgs import content_identity, fit_model, full_data_fit, warm_seeds
 from sv_pgs.artifact import load_model, save_model
-from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
@@ -35,7 +35,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
 from tests.budgets import cpu_budget, pin_route
-from tests.stores import trait_store
+from tests.stores import trait_request, trait_store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
 _WORKING_BYTES = 1 << 26
@@ -324,17 +324,6 @@ def test_the_seeded_search_starts_from_each_seed_s_main_fixed_point_and_its_comp
     with pytest.raises(ValueError, match="weights"):
         _seed(prior, hyperparameters, _ROWS, scales, states[0].copy(), components=states, component_noises=np.ones(4), weights=np.ones(3))
 
-def _request_arguments(store, covariate, targets, offsets, work_dir: Path) -> dict:
-    samples = store.n_samples
-    training = np.arange(samples) < samples * 4 // 5
-    return {
-        "store": store, "store_columns": np.arange(samples, dtype=np.int64), "covariates": covariate[:, None], "covariate_names": ("covariate",),
-        "covariate_columns": np.ones((1, 1), dtype=bool), "targets": np.where(training, targets, np.nan)[:, None], "training": training[:, None],
-        "model_names": ("trait/fold0",), "trait_types": (TraitType.QUANTITATIVE,), "research_ids": tuple(f"person{index}" for index in range(samples)),
-        "log_variance_offset": offsets, "budget": cpu_budget(), "work_dir": work_dir, "seed": 3,
-    }
-
-
 def _sample_route_oracles(monkeypatch: pytest.MonkeyPatch) -> list:
     """Every fit from here on takes the sample route (the reference route, pinned: timing alone chooses it), and the
     list holds every oracle it makes, so its sweeps over the data are counted across its solves (the nested search's
@@ -382,22 +371,26 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
+    training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     fits, counts = {}, {}
     with pytest.MonkeyPatch.context() as monkeypatch:
         for arm, offset in offsets.items():
-            fits[arm], counts[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
+            fits[arm], counts[arm] = _fit(trait_request(store, covariate, targets, training, root / "work" / arm, log_variance_offset=offset), monkeypatch)
             save_model(root / "models" / arm / "trait", fits[arm])
-    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, counts=counts)
+    return SimpleNamespace(
+        root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, training=training, offsets=offsets, fits=fits, counts=counts,
+    )
 
 
 def _request(arms: SimpleNamespace, arm: str, work: str, **changes) -> fit_model.FitRequest:
     """``arm``'s fit of the arms' trait, in its own folder ``work``."""
-    return fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets[arm], arms.root / "work" / work), **changes)
+    return trait_request(
+        arms.store, arms.covariate, arms.targets, arms.training, arms.root / "work" / work, log_variance_offset=arms.offsets[arm], **changes,
+    )
 
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
-    held_out = np.arange(arms.store.n_samples) >= arms.store.n_samples * 4 // 5
-    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), cpu_budget()).means[held_out, 0]
+    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), cpu_budget()).means[~arms.training, 0]
 
 
 def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) -> None:

@@ -20,7 +20,7 @@ from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.scale_mixture_ep import initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, training_statistics, trait_request, trait_store
 
 
 def _labels(genetic: np.ndarray, covariate: np.ndarray, seed: int) -> np.ndarray:
@@ -172,16 +172,12 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     samples = store.n_samples
     training = np.arange(samples) < TRAINING
 
-    def request(prevalence):
-        return fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, labels, np.nan)[:, None], training=training[:, None],
-            model_names=("disease/fold0",), trait_types=(TraitType.BINARY,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path / f"work{prevalence}", seed=3, population_prevalence=(prevalence,),
-        )
+    def fit(prevalence):
+        return fit_model.fit(trait_request(
+            store, covariate, labels, training, tmp_path / f"work{prevalence}", trait_types=(TraitType.BINARY,), population_prevalence=(prevalence,),
+        ))
 
-    (tmp_path / "workNone").mkdir()
-    model = fit_model.fit(request(None))
+    model = fit(None)
     assert model.scoring[0].trait_type == TraitType.BINARY
     assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
@@ -192,8 +188,7 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
     # A deployment prevalence moves only the intercept shift, by logit(K) - logit(p) (the fit is otherwise the same).
-    (tmp_path / "work0.05").mkdir()
-    deployed = fit_model.fit(request(0.05))
+    deployed = fit(0.05)
     offset = logit(0.05) - logit(float(labels[training].mean()))
     assert deployed.scoring[0].predictive_intercept_shift == pytest.approx(model.scoring[0].predictive_intercept_shift + offset, rel=1e-9, abs=1e-9)
     np.testing.assert_allclose(deployed.scoring[0].coefficients, model.scoring[0].coefficients, rtol=1e-9, atol=1e-12)
