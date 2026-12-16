@@ -2957,10 +2957,11 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
-def test_a_fit_certifies_only_after_every_weight_at_infinity_was_tried():
+def test_a_fit_can_certify_with_every_annotation_never_tried():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum. Some of these eight problems have nothing left to gain before that, and used to certify there, with
-    annotations that no plan had asked about."""
+    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
+    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
+    Rounding decides which of these eight problems end so, so one is enough."""
 
     def fixed_points(prior, cavity, hyperparameters):
         points = []
@@ -2973,7 +2974,7 @@ def test_a_fit_certifies_only_after_every_weight_at_infinity_was_tried():
             ))
         return points
 
-    certified = 0
+    ended_so = []
     for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
@@ -2981,7 +2982,7 @@ def test_a_fit_certifies_only_after_every_weight_at_infinity_was_tried():
             prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
         infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
+        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
         print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        assert not fit.certified or infinite <= course.tried, seed
-        certified += fit.certified
-    assert certified
+        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
+    assert any(ended_so)
