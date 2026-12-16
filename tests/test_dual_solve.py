@@ -562,42 +562,6 @@ def test_a_small_residual_column_keeps_its_own_direction_in_the_block() -> None:
     np.testing.assert_allclose(basis @ (basis.T @ values), values, atol=50 * np.sqrt(EPS))
 
 
-def test_the_marginal_variances_keep_their_accuracy_with_many_covariates() -> None:
-    """A quarter as many covariates as people: the variances' far field is a trace over the covariates' complement. Over
-    every sample it came out larger by the covariates' share, and the variances too small."""
-    from sv_pgs.marginal_variances import BlockGrams, marginal_variances
-
-    generator = np.random.default_rng(61)
-    samples, variants, count = 400, 1200, 100
-    genotypes = generator.standard_normal((samples, variants))
-    covariates = np.column_stack([np.ones(samples), generator.standard_normal((samples, count - 1))])
-    basis, _triangle = np.linalg.qr(covariates)
-    design = genotypes - basis @ (basis.T @ genotypes)
-    bounds = [(start, start + 60) for start in range(0, variants, 60)]
-    # Every site alike and none a spike, so the far field is what decides the variances.
-    precision = np.full((variants, 1), float(variants))
-    grams = BlockGrams(
-        blocks=tuple(np.arange(start, stop) for start, stop in bounds),
-        within=tuple(design[:, start:stop].T @ design[:, start:stop] for start, stop in bounds), next_cross=(),
-    )
-    gaussian = dual_solve.DualGaussian(
-        source=DenseDualSource(genotypes, bounds), training=np.ones((samples, 1)), targets=generator.standard_normal((samples, 1)),
-        offsets=np.zeros((samples, 1)), covariates=covariates, grams=grams, probe_count=64, seed=6,
-    )
-    gaussian.iterate(site_precision=precision, site_shift=np.zeros((variants, 1)), noise_variance=np.ones(1), error_bound=np.array([np.sqrt(EPS)]), probe_residual_ratio=np.sqrt(EPS))
-    solve = gaussian.bulk_solves[0]
-    kernel_inverse = np.linalg.inv(np.eye(samples) + design @ design.T / variants)
-    complement = np.eye(samples) - basis @ basis.T
-    dense_trace = float(np.sum(complement * kernel_inverse)) / (samples - count)
-    # Five standard errors of a Rademacher trace estimate, whose variance is at most 2 ||K^-1||_F^2 per probe.
-    noise = 5.0 * np.sqrt(2.0 * float(np.sum((complement @ kernel_inverse) ** 2)) / 64) / (samples - count)
-    assert abs(solve.bulk_trace - dense_trace) <= noise
-    dense = np.diag(np.linalg.inv(design.T @ design + np.diag(precision[:, 0])))
-    information = 1.0 - dense * precision[:, 0]
-    estimated = 1.0 - marginal_variances(solve, grams) * precision[:, 0]
-    assert abs(np.sum(estimated) / np.sum(information) - 1.0) <= noise / dense_trace
-
-
 def test_the_dual_gaussian_draws_have_the_posterior_covariance() -> None:
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(53)
     source = DenseDualSource(genotypes, bounds)

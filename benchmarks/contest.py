@@ -7,7 +7,7 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` gives, over all scenarios of one heritability, each method's paired difference
+that fails is recorded as such. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
@@ -33,7 +33,7 @@ import numpy as np
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods
-from benchmarks.prior_study.traits import CONTEST, FINAL_SEEDS
+from benchmarks.prior_study.traits import CONTEST, OPEN_SEEDS
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
@@ -86,12 +86,21 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
                  covariates[people], ["sex", "age", "batch", *[f"pc{k + 1}" for k in range(components.shape[1])]], training, traits)
 
 
+def measures(cohort: Path, result: Path) -> dict[str, float]:
+    """How accurate a finished fit's scores are. These numbers are not stored."""
+    with np.load(result.with_suffix(".npz")) as scores:
+        found = compare_commits.evaluate(cohort, result.parent.name, dict(scores))
+    if result.stem in methods.WITHOUT_SCALE:
+        found.pop("calibration_slope", None)
+    return found
+
+
 def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
     target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores, "limit": limit}
+    result, found = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores, "limit": limit}, {}
     with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
         try:
             measured, scores = methods.svpgs(commit, trait, cohort, Path(scratch), limit) if commit else methods.run_method(name, trait, cohort, Path(scratch), cores, limit)
@@ -99,11 +108,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
             result["failed"] = str(error)
         else:
             np.savez(target.with_suffix(".npz"), **scores)
-            result |= {**measured, **compare_commits.evaluate(cohort, trait, scores)}
-            if name in methods.WITHOUT_SCALE:
-                result.pop("calibration_slope", None)
+            result, found = result | measured, measures(cohort, target)
     target.write_text(json.dumps(result, indent=1))
-    print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
+    print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
 
 def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path, final: bool = False) -> None:
@@ -118,7 +125,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
                     kinds.add(compare_commits.kind_of(traits[name]))
     if not chosen:
         raise SystemExit(f"no trait matches {' '.join(patterns)}")
-    if not final and (kept := {name for _, name in chosen if name.rpartition("_h")[0] in CONTEST and int(name.rpartition("_s")[2]) in FINAL_SEEDS}):
+    if not final and (kept := {name for _, name in chosen if name.rpartition("_h")[0] in CONTEST and int(name.rpartition("_s")[2]) not in OPEN_SEEDS}):
         raise SystemExit(f"{len(kept)} of these traits belong to the final comparison (CONTEST.md) and need --final")
     places: SimpleQueue[set[int]] = SimpleQueue()
     for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
@@ -156,13 +163,14 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     The scenarios of one heritability are independent draws. The same scenario at another heritability is not: it has the
     same effects up to a factor and the same noise. A seed's difference is the mean over the cohorts in which both methods
     have a result, each cohort paired with itself. The differences are in ``genetic_r2`` where the genetic value is known."""
-    runs: dict[tuple[str, str, str], dict[tuple[str, str], dict]] = {}
-    fits: dict[tuple[str, str], set[tuple[str, str]]] = {}
-    folders = sorted({next(cohort.name.removesuffix(ending) for ending in (*filter(None, RECORDS), "") if cohort.name.endswith(ending)) for cohort in cohorts})
+    runs: dict[tuple[str, str, str], dict[tuple[str, Path], dict]] = {}
+    fits: dict[tuple[str, str], set[tuple[str, Path]]] = {}
+    folders = sorted({next(cohort.with_name(cohort.name.removesuffix(ending)) for ending in (*filter(None, RECORDS), "") if cohort.name.endswith(ending)) for cohort in cohorts})
     for cohort, (ending, (kind, _)) in product(folders, RECORDS.items()):
-        for path in sorted(path for path in (out / f"{cohort}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
+        for path in sorted(path for path in (out / f"{cohort.name}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
-            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = json.loads(path.read_text())
+            run = json.loads(path.read_text())
+            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = run if "failed" in run else run | measures(cohort.with_name(f"{cohort.name}{ending}"), path)
             fits.setdefault((kind, scenario), set()).add((seed, cohort))
     commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
     if len(commits) > 1:

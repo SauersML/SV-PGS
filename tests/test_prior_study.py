@@ -14,7 +14,7 @@ def _table(count: int, rng: np.random.Generator) -> dict:
     index = rng.choice(3, size=count, p=[0.1, 0.85, 0.05])
     return {
         "class_labels": labels, "class_index": index, "sv_length": np.where(index == 1, 1, rng.integers(1, 5_000, count)),
-        "frequency": rng.uniform(0.01, 0.5, count), "in_exon": (rng.random(count) < 0.05).astype(float),
+        "is_sv": (index == 0) & (rng.random(count) < 0.5), "frequency": rng.uniform(0.01, 0.5, count), "in_exon": (rng.random(count) < 0.05).astype(float),
         "log_tss_distance": np.log1p(rng.uniform(0, 1e5, count)),
     }
 
@@ -24,11 +24,28 @@ def test_expected_genetic_variance_is_the_heritability(scenario):
     table = _table(400_000, np.random.default_rng(1))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
     truth = traits.draw_effects(scenario, 0, table, variance, 0.05)
-    each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[table["class_index"]]
+    each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[truth["class_index"]]
     assert np.isclose(each.sum(), 0.05)
     if scenario != "wrong":  # its fourth moment is infinite, so one draw says little
         drawn = variance * np.square(truth["effects"])
         assert abs(drawn.sum() - 0.05) < 5.0 * np.sqrt(np.sum(np.square(drawn)))
+
+
+def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
+    table = _table(50_000, np.random.default_rng(8))
+    variance, svs = 2.0 * table["frequency"] * (1.0 - table["frequency"]), table["is_sv"]
+    effects = {name: traits.draw_effects(name, 3, table, variance, 0.05)["effects"] for name in traits.SV_SCENARIOS}
+    one, ten = effects["sv_1"], effects["sv_10"]
+    assert not np.any(effects["sv_0"][svs]) and np.any(one[svs])
+    for name in ("sv_3", "sv_10", "sv_30"):
+        assert np.array_equal(effects[name] != 0.0, one != 0.0)
+    # One level for all other records, and the SVs' variance ten times theirs.
+    causal = one != 0.0
+    ratio = np.square(ten[causal] / one[causal])
+    np.testing.assert_allclose(ratio[svs[causal]], 10.0 * ratio[~svs[causal]][0])
+    np.testing.assert_allclose(ratio[~svs[causal]], ratio[~svs[causal]][0])
+    often = effects["sv_10_often"] != 0.0
+    assert np.array_equal(often[~svs], causal[~svs]) and np.all(often[causal]) and 0.08 < often[svs].mean() < 0.12
 
 
 def test_tail_nodes_give_a_t_distribution():
@@ -44,9 +61,9 @@ def test_the_oracle_holds_the_true_density():
     from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
 
     table = _table(500, np.random.default_rng(2))
-    nodes, weights, scale = traits.architecture("classes", table)
+    nodes, weights, scale, classes = traits.architecture("classes", table)
     prior = scale_mixture_prior(
-        class_index=table["class_index"], log_variance_offset=scale, annotation_design=np.zeros((500, 0)), annotation_groups=(),
+        class_index=classes, log_variance_offset=scale, annotation_design=np.zeros((500, 0)), annotation_groups=(),
         nodes=nodes, floor=nodes[0], top=nodes[-1],
     )
     density = np.exp(class_log_density(prior, density_hyperparameters(prior, weights).coefficients))
@@ -158,7 +175,7 @@ def small_cohort(tmp_path_factory):
     change = np.where(np.arange(records) % 4 < 2, -length, length)
     position = 10_000 * np.arange(1, records + 1)
     np.savez(
-        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + np.maximum(-change, 0), alt_len=1 + np.maximum(change, 0), cls=np.where(length > 0, 1, 0),
+        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + np.maximum(-change, 0), alt_len=1 + np.maximum(change, 0), cls=np.where(length > 0, 3, 0),
         len_change=change, svtype=np.full(records, "."), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5,
         log_tss_distance=np.log1p(rng.uniform(0, 1e5, records)),
     )
@@ -167,8 +184,7 @@ def small_cohort(tmp_path_factory):
         group=rng.integers(0, 2, people), group_names=np.array(["first", "second"]), realized_proportions=rng.dirichlet(np.ones(5), people),
     )
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(traits, "HERITABILITIES", (0.5,))
-        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal"])
+        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal", "sv_30", "--heritabilities", "0.5"])
         traits.main()
     return root
 
@@ -187,7 +203,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     options = ["--train", "600", "--scenarios", "infinitesimal", "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
-    record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
+    record = json.loads((tmp_path / f"{arm}_truth_all_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm == "exact_gaussian" or (names and record["stages"])
@@ -203,6 +219,21 @@ def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
     oracle.elbo = [-1.0]
     (fit,) = arms.best_gaussian(None, [start], oracle, 1 << 20, 0.01, [])
     assert fit.hyperparameters is start and fit.certified
+
+
+@pytest.mark.parametrize("arm", ["one_gaussian", "oracle"])
+def test_a_fit_without_the_svs_sees_none_of_them_and_is_judged_on_all(arm, small_cohort, tmp_path, monkeypatch):
+    before, records = (small_cohort / "observed_truth.npy").read_bytes(), {}
+    for measurement in ("truth", "without_svs"):
+        options = ["--measurement", measurement, "--train", "250", "--train-group", "first", "--scenarios", "sv_30", "--heritabilities", "0.5", "--seeds", "0"]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+        arms.main()
+        records[measurement] = json.loads((tmp_path / f"{arm}_{measurement}_first_n250" / "sv_30_h0.5_s0" / "result.json").read_text())
+    svs = int(np.sum(np.load(small_cohort / "variants.npz")["cls"] == 3))
+    seen = {name: sum(part["records"] for part in record["class"].values()) for name, record in records.items()}
+    assert seen["truth"] - seen["without_svs"] == svs > 0
+    assert not any(record.get("failed") for record in records.values())
+    assert (small_cohort / "observed_truth.npy").read_bytes() == before
 
 
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
@@ -257,7 +288,7 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [
-    (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "14", "--seeds", "1"], True), (["--first", "15"], False),
+    (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "20", "--seeds", "10"], False), (["--first", "30", "--seeds", "1"], True),
     (["--seeds", "32", "--scenarios", "null"], False), (["--seeds", "32", "--scenarios", "null", "sparse"], True),
 ])
 def test_the_final_seeds_are_not_drawn_by_accident(tmp_path, monkeypatch, chosen, refused):
