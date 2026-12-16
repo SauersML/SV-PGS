@@ -167,6 +167,33 @@ def assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, momen
         np.testing.assert_allclose(moments.variance[variant], integrals[2] / integrals[0] - mean * mean, rtol=1e-8)
 
 
+@pytest.mark.parametrize("mean_square", [0.97, 1.02, 1.3, 4.0, 40.0])
+def test_a_search_uphill_finds_the_best_variance_of_normal_means(mean_square):
+    """2,000 values with that mean square, each N(0, 1 + e^t): their log evidence in t is largest at e^t = mean square - 1, in closed form,
+    and without signal at the range's lower end. From starts all over a range as wide as a fit's, also far below where it is flat, the
+    best place asked for is within the tolerance of it."""
+    lowest, highest, tolerance = -31.0, 14.0, _EVIDENCE_TOLERANCE
+
+    def evidence(place):
+        ratio = float(np.exp(place))
+        value = 1000.0 * (mean_square * ratio / (1.0 + ratio) - np.log1p(ratio))
+        return value, 1000.0 * ratio * (mean_square / (1.0 + ratio) - 1.0) / (1.0 + ratio)
+
+    best = evidence(np.log(mean_square - 1.0) if mean_square > 1.0 else lowest)[0]
+    for start in np.linspace(lowest, highest, 181):
+        search = engine._uphill(float(start), lowest, highest, 1.0, tolerance)
+        place, values = next(search), []
+        while place is not None:
+            assert lowest <= place <= highest
+            values.append(evidence(place))
+            try:
+                place = search.send(values[-1])
+            except StopIteration:
+                place = None
+        assert max(values)[0] >= best - tolerance, f"from {start}: {best - max(values)[0]:.3g} short of the best"
+        assert len(values) < 20, f"from {start}: {len(values)} places"
+
+
 def test_tilted_moments_match_quadrature_of_the_mixture_times_the_cavity():
     prior, cavity = _problem(variant_count=12, seed=1, node_count=9)
     hyperparameters = _hyperparameters(prior, 2)
