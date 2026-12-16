@@ -1,25 +1,14 @@
-"""The prior's annotation design from a variant table's annotation columns.
+"""The prior's annotation design: each annotation of the variant table becomes one group of columns of the log prior variance.
 
-Each annotation becomes one named ``AnnotationGroup`` of the scale-mixture prior (``scale_mixture_ep.scale_mixture_prior``):
-columns of the class-centred design d_j that enter the raw-unit log prior variance a_j = d_j' theta (added to the
-unit offset, ``imputation_reliability``), and a penalty whose weight the empirical Bayes learns with
-the rest of the hyperparameters. Nothing here is chosen by hand:
+Record j's raw-unit log prior variance has the term d_j' theta, d_j its row of the class-centred design (the class densities carry
+the level). A group's penalty has a weight that empirical Bayes learns with the rest.
 
-- A continuous annotation f(x) is a cubic spline over its observed range, with knots at the quartiles of its distinct
-  values, penalized by its roughness, the integral of f''(x)^2 (the O'Sullivan penalty; Wand and Ormerod, "On
-  semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space is the linear
-  functions: the constant belongs to the class densities (class centring removes it), and the linear term is its own
-  column, unpenalized here (the prior gives a group's penalty null space a ridge of its own learned weight). The rest
-  is the B-spline basis rotated onto the penalty's eigenvectors, where the penalty is diagonal.
-- A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per distinct
-  value, exchangeable about their mean: the level indicators times the orthonormal sum-to-zero (Helmert) basis,
-  penalty identity, so the prior does not depend on which level comes first.
-- A missing value is its own state: a continuous annotation's numeric columns are 0 there and it gets a missing-state
-  column, and a factor gets a missing level.
+- A continuous annotation is a cubic spline f with knots at the quartiles of its distinct values, penalized by the integral of
+  f''(x)^2 (Wand and Ormerod 2008): one linear column, which the penalty leaves free, and one per direction it acts on.
+- A factor (coded by a legend, or with no other values than 0 and 1) has one exchangeable level per distinct value.
+- A missing value is a state of its own: one more column, or one more level.
 
-The design is class-centred and rank-screened in the order its columns are built, at the bound the prior itself tests
-(``scale_mixture_prior``): a column enters where it adds something resolvable to the ones before it, and a dropped
-column of a penalized group restricts that group's quadratic form.
+A column is left out where it adds nothing resolvable to those before it.
 """
 
 from __future__ import annotations
@@ -40,18 +29,15 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _SPLINE_DEGREE = 3
 
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
-"""Annotations that enter the prior on their log scale: a record's length spans 1 bp to megabases, and on raw base
-pairs a smooth is one cubic over [1, the longest SV], effectively linear across every SV a cohort has."""
+"""Annotations that enter on their log scale: lengths reach from 1 bp to megabases, and a smooth of the raw length would be
+nearly linear over all structural variants."""
 FREQUENCY = "log_genotype_variance"
-"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j)
-(``imputation_reliability.standardized_terms``)."""
+"""The annotation of the frequency function: log Var(G_j), G_j the record's true genotype."""
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """{FREQUENCY: log Var(G_j)}: the frequency function, a learned smooth of the raw-unit log prior variance. Its linear
-    coefficient c spans the alpha models of frequency-dependent architecture, Var(b_j) proportional to Var(G_j)^c: c = 0
-    is one prior variance per raw unit (per allele), c = -1 one per standardized true genotype. Any constant unit
-    cancels in the class centring."""
+    """The frequency function as an annotation. Its linear coefficient c spans the alpha models, Var(b_j) proportional to
+    Var(G_j)^c: c = 0 is one prior variance per allele, c = -1 one per standardized true genotype."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -80,10 +66,8 @@ def _is_indicator(values: np.ndarray) -> bool:
 
 
 def _factor_candidate(name: str, level_of_row: I64Array, labels: Sequence[str]) -> _Candidate:
-    """Level contrasts of a factor: row j's level indicator times the orthonormal sum-to-zero basis, gathered by level.
-
-    With levels l ~ N(0, (I - 11'/L) / lambda) (exchangeable about their mean, which the class densities carry), the
-    coordinates c = H' l of the Helmert basis H are N(0, I / lambda) and row j's contribution is H[level_j] c."""
+    """A factor's columns: row j is H[level_j], H the orthonormal sum-to-zero (Helmert) basis. Levels exchangeable about
+    their mean, l ~ N(0, (I - 11'/L) / lambda), have coordinates H'l ~ N(0, I / lambda), whichever level comes first."""
     present, level = np.unique(level_of_row, return_inverse=True)
     # One level alone has no contrast: no column.
     names = [f"{name}:contrast({labels[int(code)]})" for code in present[1:]]
@@ -91,10 +75,9 @@ def _factor_candidate(name: str, level_of_row: I64Array, labels: Sequence[str]) 
 
 
 def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-    """(knots, B, S) of a cubic B-spline on ``standardized``'s range with interior knots at the quartiles of its
-    distinct values: the basis at those points (n x K, local support: at most 4 nonzero per row) and the exact roughness
-    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K). The knots follow the distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
-    minimum and left the spline with no interior knot at all."""
+    """(knots, B, S) of a cubic B-spline on the range of ``standardized``: B [n, K] at those points, and the exact
+    roughness penalty S_ik = integral of B_i''(x) B_k''(x) dx. The interior knots are quartiles of the distinct values:
+    of the rows' lengths nearly all are 1, and so would be their quartiles."""
     distinct = np.unique(standardized)
     interior = np.quantile(distinct, [0.25, 0.5, 0.75])
     knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
@@ -109,9 +92,8 @@ def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
 
 
 def _continuous_candidate(name: str, values: F64Array) -> _Candidate:
-    """A continuous annotation's linear term, its penalized spline directions (the basis on the penalty's range
-    space, penalty diagonal there) and, where it has missing values, a missing-state column; every numeric column
-    is 0 on a missing row, and the missing state is built whatever the observed values are."""
+    """The linear column, the spline basis on the eigenvectors that the penalty acts on (where it is diagonal), and, where
+    values are missing, an indicator of the missing rows, on which the other columns are 0."""
     observed = np.isfinite(values)
     finite = values[observed]
     numeric = np.zeros((finite.shape[0], 0))
@@ -176,9 +158,8 @@ def annotation_design(
     class_index: I64Array,
     exclude: Sequence[str] = (),
 ) -> AnnotationDesign:
-    """The prior's annotation design over the rows of ``annotations`` (already restricted to the prior's members),
-    one named group per annotation in name order, rank-screened after class centring; ``exclude`` names the columns
-    that are not annotations (a reliability column is the unit contract's)."""
+    """The design over the rows of ``annotations`` (the prior's members), one named group per annotation in name order;
+    ``exclude`` names the columns that are not annotations."""
     classes = np.asarray(class_index, dtype=np.int64)
     variant_count = classes.shape[0]
     candidates = [
@@ -203,10 +184,9 @@ def smooth_shift_record(
     scale_design: F64Array, groups: Sequence[AnnotationGroup], theta: F64Array, name: str, class_index: I64Array, lengths: F64Array,
     class_labels: Sequence[str],
 ) -> str:
-    """For a fit's log, the learned shift of each class's log prior variance by an annotation's smooth (the group ``name``),
-    averaged over the class's members in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach
-    two decades. A class's shift has mean zero over its members, since its density carries the level. Empty where the
-    group is not in the prior."""
+    """For the fit's log: how the smooth of group ``name`` shifts each class's log prior variance, averaged over its members
+    in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach two decades. Empty where the prior has
+    no such group. A class's shifts average to zero, since its density carries the level."""
     columns = next((group.columns for group in groups if group.name == name), None)
     if columns is None:
         return ""
@@ -227,10 +207,8 @@ def smooth_shift_record(
 
 
 def _screened(centred: F64Array) -> I64Array:
-    """The columns of the class-centred design kept, in order: a column enters when the Gram of the kept columns with it
-    has its least eigenvalue above the prior's bound, eps p max(largest, 1) (``scale_mixture_prior``), the largest taken
-    over the whole candidate Gram, which is at least every subset's. So a column is dropped only for what it adds to the
-    ones before it."""
+    """The columns kept, in order: one enters when the Gram of the kept columns with it has its least eigenvalue above
+    eps p max(largest, 1), the bound ``scale_mixture_prior`` tests, ``largest`` of the whole design's Gram."""
     count, size = centred.shape
     gram = centred.T @ centred
     largest = float(np.linalg.eigvalsh(gram)[-1]) if size else 0.0

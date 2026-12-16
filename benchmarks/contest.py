@@ -214,7 +214,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         if one[1] != reference and any(unfinished(scenario, one) for scenario in members):
             verdict += f"Only on the fits that {one[1]} finished. "
         lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {verdict}{interval([by_seed(pairs) for pairs in found])} |")
-    lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
+    lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | median {measure} | {measure} less {reference}'s | by seed |", "|" + "---|" * (len(MEASURES) + 7)]
     for scenario, kind, name in product(scenarios, (everything, *fewer), names):
         found = runs.get((kind, scenario, name), {})
         good = [run for run in found.values() if "failed" not in run]
@@ -226,7 +226,10 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         if constant := sum(run[measure] == 0 for run in good if measure in run):
             notes += f" ({constant} without a score)"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
-        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{notes} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
+        known = [run[measure] for run in good if measure in run]
+        cells.append(f"{np.median(known):.4f}" if known else "-")
+        single = ", ".join(f"{seed}: {np.mean(values):+.4f}" for seed, values in sorted(pairs.items(), key=lambda pair: int(pair[0])))
+        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{notes} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(cells)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} | {single or '-'} |")
     lines += [f"\nNot run: every method {kind}." for kind in others if kind not in fewer]
     return "\n".join(lines)
 

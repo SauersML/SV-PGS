@@ -438,8 +438,8 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
 
 def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) -> None:
-    # ``_ridge_mean``: the dual solver at uniform Gaussian sites against the dense posterior mean
-    # D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the covariate-projected training rows.
+    # ``_ridge_mean`` against the dense posterior mean D Xp' (Xp D Xp' + sigma^2 I)^-1 yp, D = diag(v e^o), on the
+    # covariate-projected training rows, with variants of large prior variance: the mean needs no factor of the dual solver's.
     store, covariate, targets, _genetic = _store(tmp_path / "store", 5)
     training = np.arange(_TRAINING)
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
@@ -452,6 +452,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     mask = np.zeros((_SAMPLES, 1))
     mask[training, 0] = 1.0
     offsets = np.random.default_rng(3).normal(scale=0.5, size=member_count)
+    offsets[::20] += 6.0
     start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
     prior = scale_mixture_prior(
@@ -465,6 +466,7 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
+    assert gaussian.resolved_count == 0 and gaussian._duals is None
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
     projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
