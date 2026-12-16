@@ -1065,6 +1065,7 @@ def test_an_indefinite_resolved_core_is_solved_exactly_on_the_linear_response_ro
     np.testing.assert_allclose(dual_solve._core_solve(np, block, right), np.linalg.solve(block.core, right), rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(block.factor @ np.diag(block.signs) @ block.factor.T, block.core, rtol=1e-12, atol=1e-12)
     lowest, _residual_norm, delta = dual_solve.core_bounds(np, block)
+    assert dual_solve.core_bounds(np, block) is block.bounds  # once per block
     assert lowest == pytest.approx(float(np.min(np.abs(np.linalg.eigvalsh(block.core)))), rel=1e-12)
     assert delta == 0.0
     # A PD core keeps its Cholesky factor and no signs.

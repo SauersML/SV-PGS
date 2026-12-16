@@ -697,7 +697,7 @@ def split_draw_duals(
             continue
         offset = array_module.linalg.solve(factor.T, array_module.asarray(resolved_noise[model]))
         resolved_draws[model] = resolved_mean[model][:, None] + offset
-        draw_duals[:, columns] -= resolved_duals[model] @ offset
+        _add_product(array_module, resolved_duals[model], -offset, draw_duals, columns)
     return draw_duals, resolved_draws
 
 
@@ -719,6 +719,8 @@ class ResolvedBlock:
     core: Any
     factor: Any
     signs: Any = None
+    bounds: tuple[float, float, float] | None = None
+    """``core_bounds``, once they are formed: R_L is final when the first certificate asks for them."""
 
     @property
     def indefinite(self) -> bool:
@@ -752,7 +754,7 @@ def resolved_block(array_module: Any, design: Any, precision: Any, duals: Any, r
     precision, which the mean-field route solves with and never draws from) a nonsingular symmetric core is factored
     by its eigendecomposition instead; LinAlgError when it is singular to float64 (min |lambda| at or below
     eps |L| max |lambda|)."""
-    core = array_module.diag(precision) + design.T @ duals
+    core = array_module.diag(precision) + _cross(array_module, design, duals)
     core = 0.5 * (core + core.T)
     factor = positive_cholesky(array_module, core)
     if factor is not None:
@@ -780,19 +782,23 @@ def core_bounds(array_module: Any, block: ResolvedBlock) -> tuple[float, float, 
     With E = Z_L - Z_hat = S_S^-1 R_L, core - core_hat = sym(Z_hat'R_L) + R_L'S_S^-1 R_L, so
     delta = ||L^-1 sym(Z_hat'R_L) L^-T|| + ||R_L||^2 / lambda_min(core_hat) (S_S >= I); all norms spectral.
     """
+    if block.bounds is not None:
+        return block.bounds
     # lambda_min(core_hat), or min |lambda| for an indefinite core (ResolvedBlock).
     eigenvalues = array_module.linalg.eigvalsh(block.core)
     lowest = float(array_module.min(array_module.abs(eigenvalues))) if block.signs is not None else float(eigenvalues[0])
-    residual_gram = block.residual.T @ block.residual
+    residual_gram = _cross(array_module, block.residual, block.residual)
     residual_norm = float(np.sqrt(max(float(array_module.linalg.eigvalsh(0.5 * (residual_gram + residual_gram.T))[-1]), 0.0)))
     if not lowest > 0.0:
         # A core whose lowest eigenvalue is not positive (or not a number) bounds nothing: delta is infinite, which every
         # caller reads as an infinite certificate, never as a converged one.
-        return lowest, residual_norm, np.inf
-    coupling = block.duals.T @ block.residual
+        block.bounds = lowest, residual_norm, np.inf
+        return block.bounds
+    coupling = _cross(array_module, block.duals, block.residual)
     whitened = array_module.linalg.solve(block.factor, array_module.linalg.solve(block.factor, 0.5 * (coupling + coupling.T)).T)
     delta = float(array_module.max(array_module.abs(array_module.linalg.eigvalsh(0.5 * (whitened + whitened.T))))) + residual_norm**2 / lowest
-    return lowest, residual_norm, delta
+    block.bounds = lowest, residual_norm, delta
+    return block.bounds
 
 
 def split_columns(array_module: Any, block: ResolvedBlock, shift: Any, duals: Any, residual: Any) -> tuple[Any, Any, Any]:
@@ -810,17 +816,18 @@ def split_columns(array_module: Any, block: ResolvedBlock, shift: Any, duals: An
     - Z_L'r_S is off from Z_hat'r_S by R_L'S_S^-1 r_S, at most ||R_L|| ||r_S|| (S_S >= I).
     All norms are spectral. The certificate is infinite when delta is not below 1.
     """
-    resolved_mean = _core_solve(array_module, block, shift + block.design.T @ duals)
-    mean_duals = duals - block.duals @ resolved_mean
-    bulk_residual = residual - block.residual @ resolved_mean
-    stationarity = shift + block.design.T @ mean_duals - block.precision[:, None] * resolved_mean
+    resolved_mean = _core_solve(array_module, block, shift + _cross(array_module, block.design, duals))
+    mean_duals, bulk_residual = duals.copy(), residual.copy()
+    _add_product(array_module, block.duals, -resolved_mean, mean_duals, slice(None))
+    _add_product(array_module, block.residual, -resolved_mean, bulk_residual, slice(None))
+    stationarity = shift + _cross(array_module, block.design, mean_duals) - block.precision[:, None] * resolved_mean
     lowest, residual_norm, core_error = core_bounds(array_module, block)
     bulk_norms = _column_norms(array_module, bulk_residual)
     if core_error >= 1.0:
         return resolved_mean, mean_duals, array_module.full(bulk_norms.shape, np.inf)
     # ||L^-1||_2^2 = 1 / lambda_min(core_hat).
     inverse_factor_norm = float(np.sqrt(1.0 / lowest))
-    projected = array_module.linalg.solve(block.factor, stationarity + block.duals.T @ bulk_residual)
+    projected = array_module.linalg.solve(block.factor, stationarity + _cross(array_module, block.duals, bulk_residual))
     quadratic = (_column_norms(array_module, projected) + inverse_factor_norm * residual_norm * bulk_norms) ** 2 / (1.0 - core_error)
     return resolved_mean, mean_duals, array_module.sqrt(bulk_norms * bulk_norms + quadratic)
 
@@ -831,7 +838,7 @@ def exact_resolved_certificate(array_module: Any, block: ResolvedBlock, residual
     With R_L = 0 the core is exact, so mu_L solves its own row and the stationarity residual vanishes. What the computed
     one holds above rounding is Z_L's error, as is all that split_columns adds, and only a better Z_L lowers it.
     """
-    projected = array_module.linalg.solve(block.factor, block.duals.T @ residual)
+    projected = array_module.linalg.solve(block.factor, _cross(array_module, block.duals, residual))
     return array_module.sqrt(array_module.sum(residual * residual, axis=0) + array_module.sum(projected * projected, axis=0))
 
 
@@ -1364,8 +1371,8 @@ class DualGaussian:
             formed = block = state["blocks"].get(model)
             duals = duals.copy()
             if block is not None:
-                resolved_values = _core_solve(array_module, block, values[resolved] + block.design.T @ duals[:, width:])
-                duals[:, width:] -= block.duals @ resolved_values
+                resolved_values = _core_solve(array_module, block, values[resolved] + _cross(array_module, block.design, duals[:, width:]))
+                _add_product(array_module, block.duals, -resolved_values, duals, slice(width, None))
             duals_models = array_module.full(width + columns, model)
             left = models.sample_to_design(duals, duals_models)
             solution = array_module.empty(values.shape)
@@ -1388,7 +1395,8 @@ class DualGaussian:
                 block.residual = residual[:, :width]
             if block is not None:
                 solution[resolved] = resolved_values
-                residual[:, width:] -= (block.design - block.residual) @ resolved_values
+                _add_product(array_module, block.design, -resolved_values, residual, slice(width, None))
+                _add_product(array_module, block.residual, resolved_values, residual, slice(width, None))
             return residual
 
         def certify(result: SolveResult) -> tuple[Any, Any, Any]:
@@ -1472,7 +1480,9 @@ class DualGaussian:
                     certificate[device_columns] = np.inf
                     continue
                 offset = answer[1][model] - state["resolved_mean"][model][:, None]
-                bulk = _column_norms(array_module, block.residual @ offset - result.residual[:, device_columns])
+                bulk_residual = array_module.take(result.residual, device_columns, axis=1)
+                _add_product(array_module, block.residual, -offset, bulk_residual, slice(None))
+                bulk = _column_norms(array_module, bulk_residual)
                 # 1 - sqrt(1 - delta), written without the cancellation
                 spread = delta / (1.0 + np.sqrt(1.0 - delta)) * _column_norms(array_module, array_module.asarray(resolved_noise[model]))
                 certificate[device_columns] = array_module.sqrt(bulk * bulk + spread * spread)
