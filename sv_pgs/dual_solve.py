@@ -49,10 +49,10 @@ from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
 _DUAL_LIVE_COLUMN_ARRAYS = (
-    "right-hand sides", "start", "previous duals", "solution", "residual", "direction blocks", "stacked directions", "image",
+    "resolved designs", "right-hand sides", "start", "previous duals", "solution", "residual", "direction blocks", "stacked directions", "image",
     "candidate", "next directions",
 )
-"""The n x columns arrays ``DualGaussian.iterate`` holds at once: its stacked right-hand sides, the start, the duals kept
+"""The n x columns arrays ``DualGaussian.iterate`` holds at once: the resolved designs and the stacked right-hand sides, the start, the duals kept
 from the last call, and ``certified_block_cg``'s solution, residual, per-model direction blocks, their concatenation, the
 operator's image, the conjugation candidate and the next orthonormal directions."""
 _DUAL_SAMPLE_ARRAYS = ("training", "targets", "offsets", "sample weights", "genetic image")
@@ -368,6 +368,17 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
     return squares
 
 
+def solve_bytes(source: DualTileSource) -> tuple[int, int]:
+    """What a block CG solve takes beside what its source holds: a pass's bytes whatever its width (two blocks of codes, one read
+    while the other computes, and one column's ``_COMPLEMENT_ARRAYS``), and each column's (``_DUAL_LIVE_COLUMN_ARRAYS``, and
+    X_b'V and D_b X_b'V of the widest block)."""
+    number, widest = np.dtype(np.float64).itemsize, max(stop - start for start, stop in source.block_bounds)
+    return (
+        source.sample_count * (2 * widest + number * len(_COMPLEMENT_ARRAYS)),
+        number * (source.sample_count * len(_DUAL_LIVE_COLUMN_ARRAYS) + 2 * widest),
+    )
+
+
 def resolved_spikes(spikes: Any, columns: int, room: int, sample_count: int, array_module: Any) -> np.ndarray:
     """The variants to eliminate: the k of largest spike s = D ||xt||^2 whose elimination makes the solves cheapest.
 
@@ -460,7 +471,8 @@ def certified_block_cg(
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
     lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
     residual did not fall across a restart stops at that residual. That progress bounds the restarts, and a cycle ends after
-    n iterations, which exact arithmetic never exceeds: past them only rounding keeps its residual up. A residual that is
+    n iterations in a row without a new lowest residual: exact arithmetic needs n in all, and float64 several times n on a
+    widely spread spectrum, but with progress all the way. A residual that is
     not finite raises: NaN is below no bound and above none, so it would pass as certified.
 
     ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
@@ -526,8 +538,8 @@ def certified_block_cg(
             block = _orthonormal_block(array_module, residual[:, columns])
             if block.shape[1]:
                 directions[model] = (columns, block)
-        cycle_iterations = 0
-        while directions and cycle_iterations < source.sample_count:
+        cycle_iterations, lowest, lowest_at = 0, cycle_start_worst, 0
+        while directions and cycle_iterations - lowest_at < source.sample_count:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
             stacked = array_module.concatenate([directions[model][1] for model in order], axis=1)
@@ -578,6 +590,8 @@ def certified_block_cg(
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
             worst = float(array_module.max(array_module.linalg.norm(residual[:, open_columns], axis=0) / bound[open_columns]))
+            if worst < lowest:
+                lowest, lowest_at = worst, cycle_iterations
             if 0.0 < worst < cycle_start_worst:
                 # The measured average contraction replaces the worst-case one once the cycle has made progress.
                 # A cycle that solved every open column exactly (an identity bulk operator) has none to measure.
@@ -1069,16 +1083,16 @@ class DualGaussian:
         variances = array_module.where(positive, 1.0 / array_module.where(positive, precision, 1.0), 0.0)
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
         nonpositive = [_host(array_module.flatnonzero(~positive[:, model])) for model in range(self.model_count)]
-        # The columns the ledger can still grant (``_DUAL_LIVE_COLUMN_ARRAYS``) beside those the solve has in any case.
+        # The columns the ledger can still grant beside those the solve has in any case.
         broker = current_broker()
-        column_bytes = len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * source.sample_count
+        pass_bytes, column_bytes = solve_bytes(source)
         pool = HOST if array_module is np else device_pool(int(array_module.cuda.runtime.getDevice()))
         room = source.variant_count * self.model_count
         if broker is not None and pool in broker.capacities:
-            room = broker.reclaimable(pool) // column_bytes - solved_columns - sum(sites.size for sites in nonpositive)
-            if room < 0 and not solved_columns:
-                raise MemoryError(f"{sum(sites.size for sites in nonpositive)} sites must be eliminated, {-room} more than {pool} can hold columns for")
-            room = max(room, 0)
+            needed = sum(sites.size for sites in nonpositive)
+            if not solved_columns and needed * column_bytes > broker.reclaimable(pool):
+                raise MemoryError(f"{needed} sites must be eliminated, and {pool} cannot hold {column_bytes} bytes for each")
+            room = max((broker.reclaimable(pool) - pass_bytes) // column_bytes - solved_columns - needed, 0)
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
@@ -1112,10 +1126,9 @@ class DualGaussian:
             [np.arange(self.model_count)] + [np.full(int(designs[model].shape[1]), model) for model in order] + [self.probe_models]
         )
         if broker is not None and array_module is np:
-            # The solve's sample-side arrays on the host (``_DUAL_LIVE_COLUMN_ARRAYS``, n x columns float64 each), charged
-            # to the shared ledger before they are formed and released when ``iterate`` returns (on a device the ledger's
-            # allocator meters them).
-            self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's sample-side arrays")
+            # The solve's columns on the host (``solve_bytes``), charged to the shared ledger before they are formed and
+            # released when ``iterate`` returns (on a device the ledger's allocator meters them).
+            self._iterate_lease = broker.reserve(HOST, column_bytes * int(column_models.shape[0]), "the dual solve's columns")
         stacked = array_module.concatenate(blocks, axis=1)
         widths = [self.model_count] + [int(designs[model].shape[1]) for model in order] + [int(self.probes.shape[1])]
         offsets = np.concatenate([[0], np.cumsum(widths)])
@@ -1429,8 +1442,7 @@ class DualGaussian:
             relative = float(array_module.min(asked)) / width**0.5
             stacked = array_module.concatenate([design, rhs], axis=1)
             bound = array_module.concatenate([relative * array_module.linalg.norm(design, axis=0), target])
-            held = len(_DUAL_LIVE_COLUMN_ARRAYS) * np.dtype(np.float64).itemsize * design.size
-            with contextlib.nullcontext() if broker is None or array_module is not np else broker.reserve(HOST, held, "the resolved sites' sample-side arrays"):
+            with contextlib.nullcontext() if broker is None or array_module is not np else broker.reserve(HOST, width * solve_bytes(source)[1], "the resolved sites' columns"):
                 first = certified_block_cg(
                     source, models, stacked, array_module.zeros_like(stacked), array_module.full(width + columns, model), bound, self.count, relaxed=True,
                     label="posterior", exact_residual=exact_residual,

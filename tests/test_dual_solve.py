@@ -6,6 +6,7 @@ kappa in float64 carries relative error <= dimension * kappa * eps.
 
 from __future__ import annotations
 
+import contextlib
 import sys
 
 import numpy as np
@@ -305,14 +306,37 @@ def test_a_bound_below_float64_resolution_is_met_at_its_floor() -> None:
 
 def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
     # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual does not meet
-    # it, and a cycle without an end went on for thousands of iterations.
+    # it, and a cycle without an end went on for good.
+    class LimitedReads(dual_solve.PassCount):
+        def note(self, columns: int, relative_error: float, label: str) -> None:
+            super().note(columns, relative_error, label)
+            assert self.passes < 100 * source.sample_count
+
     genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
     models.variances[7] *= 1e13
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     bound = _solve_bound(right)
-    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, dual_solve.PassCount(), relaxed=True)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, LimitedReads())
     assert np.all(result.residual_norm <= result.residual_bound) and np.all(result.residual_bound >= bound)
-    assert result.iterations <= result.restarts * source.sample_count
+
+
+def test_a_cycle_goes_on_past_n_iterations_while_it_makes_progress() -> None:
+    # Site variances over eight decades, none eliminated: float64 needs several times the n iterations of exact arithmetic,
+    # and a cycle cut at n leaves a residual above the one it began with, which would read as float64's floor.
+    rng = np.random.default_rng(3)
+    sample_count, variant_count = 120, 240
+    genotypes = rng.standard_normal((sample_count, variant_count))
+    variances = 10.0 ** rng.uniform(0.0, 8.0, (variant_count, 1)) / sample_count
+    source = DenseDualSource(genotypes, [(0, variant_count)])
+    models = dual_solve.DualModels(np.ones((sample_count, 1)), variances, np.zeros((sample_count, 1)))
+    right = rng.standard_normal((sample_count, 1))
+    bound = 1e-5 * np.linalg.norm(right, axis=0)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.zeros(1, dtype=np.int64), bound, dual_solve.PassCount())
+    assert result.iterations > sample_count
+    np.testing.assert_array_equal(result.residual_bound, bound)
+    exact = right - result.solution - genotypes @ (variances * (genotypes.T @ result.solution))
+    rounding = 2 * EPS * (sample_count + variant_count) * np.linalg.norm(genotypes * np.sqrt(variances.T)) ** 2 * np.linalg.norm(result.solution)
+    assert np.linalg.norm(exact) <= bound[0] + rounding
 
 
 def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() -> None:
@@ -927,15 +951,23 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
     genotypes = (raw - raw.mean(0)) / raw.std(0)
     precision = np.full((variant_count, 1), float(sample_count))
     precision[:40, 0] /= np.concatenate([np.geomspace(1e3, 1e4, 37), [1e8, 2e8, 3e8]])
+    ledger: list[MemoryBroker] = []
+
+    class ReservingSource(DenseDualSource):
+        def blocks(self):
+            with ledger[-1].reserve(HOST, 2 * 50 * sample_count, "a pass's codes") if ledger else contextlib.nullcontext():
+                yield from super().blocks()
+
+    source = ReservingSource(genotypes, [(0, 50), (50, variant_count)])
     gaussian = dual_solve.DualGaussian(
-        source=DenseDualSource(genotypes, [(0, 50), (50, variant_count)]), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        source=source, training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
         offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
     )
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
     assert gaussian.resolved_count > 3
-    column_bytes = len(dual_solve._DUAL_LIVE_COLUMN_ARRAYS) * sample_count * 8
-    broker = MemoryBroker({HOST: 3 * column_bytes})
-    monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
+    pass_bytes, column_bytes = dual_solve.solve_bytes(source)
+    ledger.append(MemoryBroker({HOST: pass_bytes + 3 * column_bytes}))
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
     np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
     with pytest.raises(MemoryError):  # every site must go, and there is room for three
