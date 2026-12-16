@@ -298,6 +298,23 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
     return DosageStore.open(root)
 
 
+@contextlib.contextmanager
+def learning_watched() -> Iterator[list[tuple[float, list[OuterFit]]]]:
+    """The seconds and the outcome of every stage of the empirical Bayes (the prior without annotations, then with
+    them, then on a moved lattice), as it ends."""
+    stages: list[tuple[float, list[OuterFit]]] = []
+    learn = full_data_fit._timed_hyperparameters
+
+    def watched(*arguments) -> list[OuterFit]:
+        started = time.time()
+        fits = learn(*arguments)
+        stages.append((time.time() - started, fits))
+        return fits
+
+    with replaced(full_data_fit, required=False, _timed_hyperparameters=watched):
+        yield stages
+
+
 def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
@@ -327,7 +344,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
         store = write_store(work / "store", cohort, classes, annotations)
         (work / "fit").mkdir()
         started = time.time()
-        with store, arm_prior(arm, truth, cohort.table, cohort.quality, len(folders)), replaced(stage2_wiring, required=False, scoring_models=capture):
+        with store, arm_prior(arm, truth, cohort.table, cohort.quality, len(folders)), learning_watched() as stages, replaced(stage2_wiring, required=False, scoring_models=capture):
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
@@ -347,7 +364,10 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "scores": None if prior is None else engine_scores(scoring, cohort),
             "meta": {
                 "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
-                "converged": bool(certificate.outer_criterion_met[index]), "outer_iterations": int(certificate.outer_iterations[index]),
+                # The certificate speaks for the last stage of the empirical Bayes alone.
+                "converged": bool(certificate.outer_criterion_met[index]) and all(fits[index].certified for _seconds, fits in stages),
+                "certified": bool(certificate.outer_criterion_met[index]), "stages": [fits[index].refusal or "certified" for _seconds, fits in stages],
+                "learning_seconds": sum(seconds for seconds, _fits in stages), "outer_iterations": int(certificate.outer_iterations[index]),
                 "remaining_gain": float(certificate.remaining_gain[index]), "effective_effects": float(certificate.effective_effects[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
@@ -547,10 +567,13 @@ def main() -> None:
     if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
     cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_seed)
-    # The oracle's prior is one scenario's at one heritability; a binary trait is a group of its own in any arm.
-    together = [(args.scenarios, args.heritabilities)] if args.arm != "oracle" else [([name], [value]) for name in args.scenarios for value in args.heritabilities]
-    for scenarios, heritabilities in together:
-        folders = scenario_folders(args.cohort, scenarios, heritabilities, args.seeds)
+    # The oracle's prior is one scenario's at one heritability. The engine fits every binary trait alone.
+    binary = [name for name in args.scenarios if name.startswith("binary")]
+    linear = [name for name in args.scenarios if name not in binary]
+    together = [([name], [value]) for name in linear for value in args.heritabilities] if args.arm == "oracle" else [(linear, args.heritabilities)] if linear else []
+    each = [scenario_folders(args.cohort, *pair, args.seeds) for pair in together]
+    each += [[folder] for folder in scenario_folders(args.cohort, binary, args.heritabilities, args.seeds)]
+    for folders in each:
         for result in fit_exact(cohort, folders) if args.arm == "exact_gaussian" else fit_arm(cohort, folders, args.arm):
             record = {**assess(cohort, result), "measurement": args.measurement}
             out = args.out / f"{args.arm}_{args.measurement}_n{args.train}" / result["folder"].name
@@ -558,7 +581,7 @@ def main() -> None:
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])
             (out / "result.json").write_text(json.dumps(record, indent=1))
-            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "score_sd", "fit_seconds", "peak_rss_gb") if name in record}), flush=True)
+            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
 
 
 if __name__ == "__main__":
