@@ -48,4 +48,4 @@ def test_the_page_shows_the_counts_of_the_results():
     svs, page = pd.read_csv(root / "benchmarks/results/expression/svs.tsv", sep="\t"), (root / "docs/when_svs_help.md").read_text().splitlines()
     counts = np.histogram2d(svs["r2"], svs["frequency"], [expression_tagging.R2S, expression_tagging.FREQUENCIES])[0].astype(int)
     for label, row in zip(("below 0.2", "0.2 to 0.5", "0.5 to 0.8", "above 0.8"), counts, strict=True):
-        assert any(line.startswith(f"| {label} |") and line.endswith(f"| {' / '.join(map(str, row))} |") for line in page), (label, row)
+        assert f"| {label} | {' | '.join(map(str, row))} |" in page, (label, row)
