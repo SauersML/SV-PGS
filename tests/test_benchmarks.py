@@ -192,6 +192,11 @@ def test_the_table_shows_what_structural_variants_add_to_a_method(tmp_path):
     assert "| 0.05 | svpgs, all | svpgs, without SVs and repeats | 1 of 1 | 3 of 3 | +0.0500 (+0.0500 to +0.0500) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
 
 
+def test_the_table_counts_scores_that_are_the_same_for_everyone(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1, ("c", "sparse_h0.05_s1", "svpgs"): 0.0})
+    assert "| sparse_h0.05 | all | svpgs | 2 (1 without a score) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
+
+
 def test_the_table_refuses_two_commits_of_svpgs(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1})
     _results(tmp_path, {("c", "sparse_h0.05_s1", "svpgs"): 0.1}, commit="b")

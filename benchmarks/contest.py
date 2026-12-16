@@ -105,10 +105,13 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
 
 def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path) -> None:
     """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores."""
-    chosen = []
+    chosen, kinds = [], set()
     for cohort in cohorts:
         with np.load(cohort / "traits.npz") as traits:
-            chosen += [(cohort, name) for name in traits.files if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns)]
+            for name in traits.files:
+                if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns):
+                    chosen.append((cohort, name))
+                    kinds.add("binary" if np.isin(traits[name], (0, 1)).all() else "quantitative")
     if not chosen:
         raise SystemExit(f"no trait matches {' '.join(patterns)}")
     places: SimpleQueue[set[int]] = SimpleQueue()
@@ -119,7 +122,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
         if "svpgs" in names:  # its first fits compile the kernels; their time is printed and not counted
             ours = compare_commits.Commit(commit, Path(scratch))
             simulate(SIZES["tiny"], 0, Path(scratch) / "tiny")
-            for trait in ("quantitative", "binary"):
+            for trait in sorted(kinds):
                 seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
                 print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
         with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
@@ -191,6 +194,8 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
             values = [run[column] for run in good if column in run]
             cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} fits)" if len(values) < len(good) else ""))
         failed = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
+        if constant := sum(run[measure] == 0 for run in good if measure in run):
+            failed += f" ({constant} without a score)"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
         lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
     return "\n".join(lines)

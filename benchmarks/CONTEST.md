@@ -52,7 +52,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
   - `megaprs`, whether it estimates an inflation of the statistics: **yes, its default, 0.495**; no (`--no-scale`), 0.491.
   - `megaprs_annotated`, the same: yes, 0.462; **no, 0.492**.
   - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**.
-  - `sbayesrc_plain`, the same: its default, 0.383; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either shares.
+  - `sbayesrc_plain`, the same: its default, 0.383; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares.
   - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
@@ -64,7 +64,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
 ## Measures
 
-- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0, and one that points the wrong way a negative value.
+- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0 and is counted in the table as "without a score". One that points the wrong way has a negative value.
 - **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. Each heritability has its own, because a seed has the same effects and the same noise at both. A method is called better or worse only when that interval excludes zero.
 - **By scenario:** the same difference within one scenario. There are hundreds of these intervals, and one in twenty misses its true value, so a single one is a lead and not a verdict.
 - **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope (not for MegaPRS, whose program returns a score without a scale), wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
