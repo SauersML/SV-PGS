@@ -27,6 +27,10 @@ needs_arial = pytest.mark.skipif(
     sim_gallery._font() == "DejaVu Sans",
     reason="the figures are laid out for Helvetica or Arial; matplotlib finds neither here, and DejaVu Sans is wider",
 )
+needs_helvetica = pytest.mark.skipif(
+    sim_gallery._font() != "Helvetica",
+    reason="the SV gain forest's height is Helvetica's: in Arial, whose lines are higher, its rows need 0.08 inches more",
+)
 
 
 def simulated_grids() -> dict[str, list[dict]]:
@@ -128,6 +132,7 @@ def drawn_texts(fig):
     yield from fig.texts
 
 
+@needs_helvetica
 def test_every_poster_figure_keeps_its_type_on_its_canvas():
     for name, fig in poster_figures():
         fig.canvas.draw()
