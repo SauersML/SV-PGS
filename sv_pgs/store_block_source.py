@@ -30,7 +30,8 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.restart_store import CodeCache, facts, unit_key, unit_version
+from sv_pgs.restart_store import CodeCache, facts, unit_key
+from sv_pgs.step_code import unit_digests
 from sv_pgs.store_rows import StoreRowReader, finish
 
 
@@ -385,8 +386,8 @@ class StoreGenotypeBlockSource:
 
     def _iter_prepared(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
         """The blocks from ``first_block`` on from their prepared codes where every one of them is a whole restart unit
-        (``restart_store``: ``codes``, one per block, keyed by the store, the block's rows, the samples and the version of
-        the codes this class prepares), else as ``_iter_read`` reads them (Stage 0's
+        (``restart_store``: ``codes``, one per block, keyed by the store, the block's rows, the samples and the source of
+        this class with every definition it reaches, never the engine's), else as ``_iter_read`` reads them (Stage 0's
         kept codes, else the store), each block missing its unit then saved as one. A restarted fit's resident set then
         fills from the compact signed codes (``resident_codes_bytes``, 8-15 GB a device on All of Us whole-genome arms)
         on the local disk, not from a read of the whole store (547 GB, about 20 minutes). A unit holds no device
@@ -394,10 +395,11 @@ class StoreGenotypeBlockSource:
         Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
         cache = self._code_cache
         if self._code_keys is None:
+            source = unit_digests()["codes"]
             samples = self._sample_indices if self._sample_indices is not None else np.arange(self._samples, dtype=np.int64)
             self._code_keys = []
             for rows in self._block_rows:
-                named = facts({"store": cache.store_key, "rows": rows, "samples": samples, "padded_samples": self._padded_samples, "source": unit_version("codes")})
+                named = facts({"store": cache.store_key, "rows": rows, "samples": samples, "padded_samples": self._padded_samples, "source": source})
                 self._code_keys.append((unit_key(named), named))
         units = [cache.store.unit("codes", key) for key, _named in self._code_keys[first_block:]]
         if all(unit is not None for unit in units):

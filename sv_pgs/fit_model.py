@@ -39,11 +39,13 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
+from sv_pgs.step_code import unit_digests
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -99,10 +101,10 @@ class FitRequest:
     Cohort row i is the store sample ``store_columns[i]`` with id ``research_ids[i]``; ``covariates`` [n, k] holds the
     named covariates of every model without the intercept, as ``artifact.predict`` takes them, and
     ``covariate_columns`` [models, k] the ones each model adjusts for besides the intercept; ``targets`` and
-    ``training`` are [n, models], and a model's non-training targets are never read by the fit. ``log_variance_offset``
-    [store records] is each record's log measurement reliability, log r^2 <= 0, the prior's variance offset (-inf: the
-    record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
-    its restart units (``restart_store``: Stage 0
+    ``training`` are [n, models], and a model's non-training targets are never read by the fit (``evaluation``'s are
+    the EB monitor's, which only logs). ``log_variance_offset`` [store records] is each record's log measurement
+    reliability, log r^2 <= 0, the prior's variance offset (-inf: the record carries no signal); None takes r^2 from
+    the store's ``quality`` column. The fit's scratch is ``work_dir``; its restart units (``restart_store``: Stage 0
     and its LD store, the band, the codes and the completed models' checkpoints) are kept in
     ``restart_dir``, by default ``work_dir`` itself, which a caller places outside any directory an edit can set aside
     (``workspace_pipeline``'s fit step: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
@@ -140,9 +142,16 @@ class FitRequest:
     # store's annotations as learned smooths, beside the class densities, the frequency function and each record's
     # reliability); False, the simpler prior of the class densities, the frequency function and the reliability alone.
     annotated_prior: bool = True
+    # Monitoring only (``eb_monitor``): each model's evaluation rows (its held-out fold), on which the fit logs each
+    # empirical-Bayes call's genetic score beside the call's ELBO and hyperparameter move. Nothing the fit computes,
+    # saves or checkpoints reads them, and the problem's digest leaves them out: a fit with them is the fit without.
+    evaluation: EvaluationRows | None = None
     # The hierarchical length-by-type prior: True gives each variant class its own learned deviation from the shared
     # length smooth (``annotation_design``'s ``by_class``); False, one length curve shared by every class.
     length_by_class: bool = False
+    # The LD function: True adds each record's Stage 0 LD score as a learned smooth of its prior variance
+    # (``annotation_design.ld_score_annotation``); False, the prior without it.
+    ld_score_prior: bool = False
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
     seeds: tuple[Seed | None, ...] | None = None
@@ -175,6 +184,8 @@ class FitRequest:
             raise InputError("annotated_prior must be True or False.")
         if not isinstance(self.length_by_class, bool):
             raise InputError("length_by_class must be True or False.")
+        if not isinstance(self.ld_score_prior, bool):
+            raise InputError("ld_score_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
             raise InputError("seed must be an integer.")
         if self.seed < 0:
@@ -239,6 +250,8 @@ class FitRequest:
                 if trait_type != TraitType.BINARY or not 0.0 < prevalence < 1.0:
                     raise InputError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
             set_field(self, "population_prevalence", prevalences)
+        if self.evaluation is not None:
+            set_field(self, "evaluation", self.evaluation.checked(self.store.n_samples, len(self.covariate_names), model_count))
         if self.seeds is not None:
             seeds = tuple(self.seeds)
             if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
@@ -265,9 +278,9 @@ class FitRequest:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the
-    package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again,
-    never taken from the older engine), the store's content (``store_key``), the records' offsets, the
+    """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the engine's
+    source (what ``fit`` reaches: an edit outside it, to the workspace's steps, the mirror or the launcher, keeps every
+    completed model), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
@@ -275,7 +288,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     it had). The deployment prevalences are applied to the returned models after the checkpoints and are not part of
     it."""
     identity = {
-        "source": code_digest(),
+        "source": unit_digests()["model"],
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
         "problem": problem_digest(
@@ -285,7 +298,10 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
             covariates=request.covariates, targets=request.targets, training=request.training,
             draw_count=DRAW_COUNT, seed=request.seed,
         ),
-        "prior_form": f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else ""),
+        "prior_form": (
+            f"annotated_prior={request.annotated_prior}" + (" length_by_class=True" if request.length_by_class else "")
+            + (" ld_score_prior=True" if request.ld_score_prior else "")
+        ),
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
         identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
@@ -322,7 +338,12 @@ def fit(request: FitRequest) -> FittedModel:
         draw_count=DRAW_COUNT,
         checkpoint_key=checkpoint_key,
         annotated_prior=request.annotated_prior,
+        evaluation=None if request.evaluation is None else dataclasses.replace(
+            request.evaluation, covariates=np.column_stack([np.ones(request.evaluation.store_columns.shape[0]), request.evaluation.covariates]),
+        ),
+        model_names=request.model_names,
         length_by_class=request.length_by_class,
+        ld_score_prior=request.ld_score_prior,
         restart=RestartStore(request.restart_dir if request.restart_dir is not None else request.work_dir),
         identity=identity,
         store_key=store_key,
@@ -400,27 +421,30 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
-    request = FitRequest(
-        store=store,
-        store_columns=arrays["store_columns"],
-        covariates=arrays["covariates"],
-        covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
-        covariate_columns=arrays["covariate_columns"],
-        targets=arrays["targets"],
-        training=arrays["training"],
-        model_names=tuple(str(name) for name in arrays["model_names"]),
-        trait_types=tuple(arrays["trait_types"].tolist()),
-        research_ids=research_ids,
-        log_variance_offset=None,
-        budget=budget,
-        work_dir=work_dir,
-        seed=cohort_seed(store_path, research_ids),
-    )
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        save_model(target, fit(request))
+        model = fit(
+            FitRequest(
+                store=store,
+                store_columns=arrays["store_columns"],
+                covariates=arrays["covariates"],
+                covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
+                covariate_columns=arrays["covariate_columns"],
+                targets=arrays["targets"],
+                training=arrays["training"],
+                model_names=tuple(str(name) for name in arrays["model_names"]),
+                trait_types=tuple(arrays["trait_types"].tolist()),
+                research_ids=research_ids,
+                log_variance_offset=None,
+                budget=budget,
+                work_dir=work_dir,
+                seed=cohort_seed(store_path, research_ids),
+            )
+        )
+        save_model(target, model)
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise

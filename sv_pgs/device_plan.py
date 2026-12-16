@@ -1,14 +1,25 @@
-"""How every visible CUDA device shares Stage 2's genotype work: each LD block lives on one device.
+"""How every visible CUDA device shares Stage 2's genotype work (SPEC: all visible devices, sharded by LD block).
 
-* :func:`plan_blocks` gives each block to one device, longest first onto the least loaded (Graham's rule: at most
-  ``4/3 - 1/(3D)`` times the best makespan for ``D`` devices). A block's load is its width times the sample count.
-* :class:`ShardedDualSource` is a ``dual_solve.DualTileSource`` over one tile source per device. ``blocks()`` moves operands
-  and results between the home device and a block's own; ``map_reduce`` and ``fill`` work on all devices at once.
+Stage 0 already runs one buffer per device, a chromosome at a time (``genotype_statistics``), and
+scoring spreads its blocks over the devices (``fast_scoring``). This module shards Stage 2's reads:
 
-A block's integer products are the same bits on any device. ``map_reduce`` sums the devices' images in device order, so its
-result is deterministic, and it differs from one device's sum by at most twice ``gamma_(B-1) * sum_b |image_b|`` over ``B``
-blocks (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed., eq. 4.4; ``reassociation_bound`` in
-tests/oracles.py).
+* :func:`plan_blocks` assigns each LD block to one device, longest block first onto the least
+  loaded device (Graham's LPT rule; its makespan is within ``4/3 - 1/(3D)`` of the best for ``D``
+  devices), with a block's load its width times the sample count, the int8 product work of a read.
+* :class:`ShardedDualSource` is a ``dual_solve.DualTileSource`` over one tile source per device.
+  Its ``blocks()`` keeps every existing read correct on several devices: each block's products run
+  on the block's device, with the home device's operands moved there and the results moved back.
+  Its ``map_reduce`` runs a read's blocks on all devices at once, each into its own sample-side
+  image, and sums the images in device order, so the result is deterministic. Its ``fill`` makes
+  the read that fills each device's resident codes on all devices at once.
+* :func:`log_device_plan` records the decision. An exposed device that CUDA cannot use is an error when the budget
+  is detected (``compute_budget.check_visible_devices``).
+
+Integer products are computed wholly on one device, so they are the same bits whichever device ran
+them. Any association of a fp64 sum over ``B`` block images is within ``gamma_(B-1) * sum_b |image_b|``
+of the exact sum elementwise (Higham, *Accuracy and Stability of Numerical Algorithms*, 2nd ed.,
+eq. 4.4), so the devices' sum and the single-device sum differ by at most twice that
+(``reassociation_bound`` in tests/oracles.py).
 """
 from __future__ import annotations
 
@@ -358,7 +369,9 @@ class ShardedDualSource:
         the device to use it; no device context spans a yield.
 
         A mean-field sweep (``device_sweep.sweep_models``) reads the held codes where they are and hands its residual
-        from one block's device to the next."""
+        from one block's device to the next: through ``blocks`` each panel's columns were decoded on the block's device
+        and copied home, 25 array operations and a peer copy of n x 32 float64 for every 32 columns, the All of Us
+        whole-genome sweeps' 35-70 s [real]."""
         iterators = [iter(shard.iter_tiles()) for shard in self._shards]
         for block, (start, stop) in enumerate(self.block_bounds):
             position = int(self.plan.block_devices[block])

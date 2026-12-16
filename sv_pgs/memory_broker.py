@@ -1,15 +1,32 @@
-"""One ledger of memory for a fit or a scorer: the host, page-locked host memory and each device. Every substantial allocation is
-charged before it is made, so consumers that each plan against the whole ``ComputeBudget`` cannot together exceed it.
+"""One ledger of memory for a fit or a scorer: the host, page-locked host memory and each device. Every substantial
+allocation is charged before it is made, and a cache is admitted only from what the rest leaves.
 
-``reserve`` is a mandatory lease: it evicts idle caches, newest first, or raises a MemoryError that names every live lease. ``admit`` is
-a cache's lease, from what is left, or None. A host pool holds the sum of its leases; only these two raise it, under the ledger's lock
-and never past the capacity. A pinned lease is charged to the host too. Per-block temporaries too small to charge are outside.
+``ComputeBudget`` measures the capacities. Two consumers that each plan against the whole number can together exceed it,
+so they share one ``MemoryBroker``:
 
-A device pool holds what CuPy's pool has reserved, free blocks included, plus what the device gave outside it (``_DeviceMeter``): live
-bytes alone would admit what the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation, so a device cache's
-lease only records what to drop, and ``reserve`` on a device makes room and holds nothing.
+- ``reserve``: a mandatory lease. It evicts idle caches, newest first, until it fits; otherwise ``MemoryError`` names
+  the pool, the request and every live lease, before anything is allocated.
+- ``admit``: a cache lease, from what is left, evicting nothing; None where it does not fit. Its ``evict`` callback drops
+  the cache when a mandatory lease needs the bytes, except inside ``Lease.in_use``.
 
-``memory_scope`` makes one broker current. Threads started inside see it only through ``contextvars.copy_context``."""
+Host pools hold H = the sum of their live leases. H rises only in ``reserve`` and ``admit``, each of which checks H + b <=
+capacity under the ledger's lock, so H never exceeds the capacity. That bounds the process's memory where each consumer
+charges its arrays before making them and releases them no earlier than it frees them; per-block temporaries too small to
+charge are outside it. A pinned lease is charged to ``pinned`` and to ``host``, since pinned pages are resident.
+
+Device pools are metered (``_DeviceMeter``): H is what CuPy's pool has reserved, its free blocks and fragments included,
+plus what the device gave the process outside the pool (library workspaces). Live bytes alone would admit allocations that
+the device then refuses. ``_LedgerAllocator`` makes room before every CuPy allocation: it returns the pool's free blocks,
+then evicts device caches. A device cache's arrays are already in the meter, so its lease only records what to drop, and
+``reserve`` on a device makes room and holds nothing.
+
+``memory_scope(budget)`` makes one broker current for the code inside it. Threads started inside see it only through
+``contextvars.copy_context``.
+
+Inside a scope glibc keeps freed blocks (``_retain_freed_host_memory``). By default it returns every block above 32 MB to
+the kernel, and a fit that forms and frees larger temporaries spends its time in page faults. The ledger bounds what is
+kept.
+"""
 
 from __future__ import annotations
 
@@ -398,8 +415,8 @@ def _glibc() -> Any | None:
 
 @contextmanager
 def _retain_freed_host_memory() -> Iterator[bool]:
-    """Keep the blocks a fit frees in the heap for its next allocations; yields whether it could (Linux with glibc). By default glibc
-    returns every block above 32 MB to the kernel, and a fit that frees larger temporaries spends its time in page faults."""
+    """Keep the blocks a fit frees in the heap for its next allocations (module docstring, Host allocator); yields
+    whether the allocator was set (Linux/glibc)."""
     libc = _glibc()
     if libc is None:
         yield False

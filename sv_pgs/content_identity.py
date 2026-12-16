@@ -142,27 +142,3 @@ def tree_digest(root: str | Path) -> str:
         digest.update(bytes.fromhex(content))
     timing("tree_digest", time.perf_counter() - started, files=len(paths), gb=sum(stamp[2] for stamp in stamps) / GB, root="/".join(root.parts[-2:]))
     return digest.hexdigest()
-
-
-_BGZF_END = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000000")
-"""The empty block that ends every BGZF file (SAM specification, 4.1.2)."""
-
-
-def require_whole_vcf(path: Path) -> None:
-    """Refuse a VCF or BCF without its end. Cut at a block's end, a BGZF file reads as a shorter file; cut inside its last value, a
-    text reads as another value. A text cut at a line's end looks whole."""
-    with path.open("rb") as handle:
-        handle.seek(max(path.stat().st_size - len(_BGZF_END), 0))
-        end = handle.read()
-        if end == _BGZF_END:
-            return
-        handle.seek(0)
-        head = handle.read(len(_BGZF_END))
-    if head.startswith(b"##fileformat=VCF") and not end.endswith(b"\n"):
-        raise ValueError(f"{path}: its last line has no end; the file was cut short.")
-    # A gzip member with an extra field named BC. Any other file has no end block to look for.
-    if head.startswith(b"\x1f\x8b\x08\x04") and b"BC" in head:
-        raise ValueError(
-            f"{path}: the BGZF end-of-file block is missing. The file was cut short, or its writer left the block out, and the two look the "
-            "same: compare it with its source, and write a whole one again with bgzip or bcftools, which add the block."
-        )

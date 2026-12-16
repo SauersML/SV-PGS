@@ -45,7 +45,9 @@ from typing import Any, Callable, Iterator, Sequence
 import numpy as np
 
 from sv_pgs.compute_budget import _cupy_device_context
+from sv_pgs.config import ModelConfig
 from sv_pgs.device_plan import moved
+from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.gpu_guard import is_cuda_error, traced
 from sv_pgs.memory_broker import device_pool
 from sv_pgs.phase_timer import launch_timer
@@ -400,7 +402,7 @@ def sweep_piece(
     ``residual`` r (n), which lies in the projected space, so Xp_P' r = X_P' M r (M r = r for a 0/1 mask);
     the per-member arrays are the piece's own slices, and ``pieces`` (width x 3) receives each member's KL term,
     ||x_j||^2 v_j and the terms' sizes. ``model``, ``metric`` (the weights' key: a binary model's Grams belong to one
-    set of site weights) and ``members`` (the piece's member indices, host, in sweep order) name each panel for
+    set of Polya-Gamma weights) and ``members`` (the piece's member indices, host, in sweep order) name each panel for
     the Gram cache. With ``panels`` (``CodePanels``) the panel products read the codes and ``decode`` runs only to
     build a Gram the cache does not hold."""
     kernel = _kernel(cupy)
@@ -1001,12 +1003,14 @@ class ArmTraits:
     live: np.ndarray
 
     @classmethod
-    def from_tiles(cls, xp: Any, tiles: Iterator[tuple[int, int, Any, int]], training: np.ndarray, chunk_rows: int) -> ArmTraits:
+    def from_tiles(cls, xp: Any, tiles: Iterator[tuple[int, int, Any, int]], training: np.ndarray, config: ModelConfig, chunk_rows: int) -> ArmTraits:
         """Over the arm's blocks ``tiles`` ((start, stop, tile, device), ``device_plan.native_blocks``) and each trait's
         training rows ``training`` (traits x n, bool): ``genotype_statistics._project_block``'s standardization on
         them, from the exact sums S = sum c and Q = sum c^2 over the rows (integers, so every order of the float64
         sums gives the same bits): the variance numerator n Q - S^2, the mean S / n and the scale sqrt(n Q - S^2) / n,
-        and a row is live where the numerator is positive. ``chunk_rows`` code rows are decoded at a time."""
+        and a row is live where the numerator is positive, its frequency's minor side at least
+        ``config.minimum_minor_allele_frequency`` and its scale at least ``config.minimum_scale`` code offsets.
+        ``chunk_rows`` code rows are decoded at a time."""
         weights = np.asarray(training, dtype=bool).astype(np.float64)
         counts = weights.sum(axis=1)
         sample_count = int(weights.shape[1])
@@ -1025,7 +1029,9 @@ class ArmTraits:
         means = total / counts[None, :]
         with np.errstate(invalid="ignore"):
             scales = np.sqrt(numerator) / counts[None, :]
-        live = numerator > 0
+        frequency = (means + SIGNED_CODE_OFFSET) / (2 * SIGNED_CODE_OFFSET)
+        live = (numerator > 0) & (np.minimum(frequency, 1.0 - frequency) >= config.minimum_minor_allele_frequency)
+        live &= np.where(numerator > 0, scales, 0.0) / SIGNED_CODE_OFFSET >= config.minimum_scale
         return cls(np.where(live, means, 0.0), np.where(live, scales, 1.0), live)
 
 
