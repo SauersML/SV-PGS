@@ -4901,9 +4901,20 @@ def _outer_state(
     view, allowed = _restricted_prior(prior, infinite)
     view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
     weights = log_smoothing[np.isfinite(log_smoothing)]
-    evidence = _evidence(view, weights, allowed.T @ hyperparameters.coefficients, point.cavity, correction, working_bytes, tolerance, maximize=False)
+    place = allowed.T @ hyperparameters.coefficients
+    evidence = _evidence(view, weights, place, point.cavity, correction, working_bytes, tolerance, maximize=False)
     corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
     if corrected is None:
+        # Which test failed: B + S is not finite, or has a direction that is not down, or neither and another term is not resolved.
+        total = -_penalized(view, _data_objective(view, place, point.cavity, working_bytes), weights, _penalty_matrix(view, weights), place)[2]
+        if np.all(np.isfinite(total)):
+            eigenvalues = np.linalg.eigvalsh(total)
+            reason = f"B + S has eigenvalues {eigenvalues[0]:.3g} to {eigenvalues[-1]:.3g}, " + (
+                "the determinant or the anchor's term is not certified" if evidence is None else "a line integral misses its tolerance"
+            )
+        else:
+            reason = "B + S is not finite"
+        log(f"eb state: no certified value at |x| {np.linalg.norm(place):.4g}: {reason}")
         return None
     mapping = prior.coefficient_map
     fixed = -(mapping.T @ data.hessian @ mapping)
