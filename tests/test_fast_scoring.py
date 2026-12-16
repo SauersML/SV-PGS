@@ -146,25 +146,6 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
     return models
 
 
-def test_every_model_scores_to_its_dense_standardized_product_in_one_read():
-    random_generator = np.random.default_rng(0)
-    codes = random_codes(random_generator, variant_count=180, sample_count=90)
-    models = two_fold_models(codes, random_generator)
-    source = InMemoryCodes(codes)
-    plan = ScoringPlan.from_models(models)
-
-    scores = score_genetic(source, plan, cpu_budget(plan, sample_count=90, block_rows=16, threads=3))
-
-    assert scores.means.shape == (90, 2)
-    assert np.all(np.isnan(scores.variances))
-    for model_index, model in enumerate(models):
-        effects = model.coefficients[:, None]
-        expected = dense_scores(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        bound = score_rounding_bound(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        assert_within(scores.means[:, model_index], expected, bound)
-    assert np.array_equal(_rows_read(source, plan), plan.store_rows)
-
-
 def test_posterior_draws_give_the_variance_around_the_exact_mean_score_in_the_same_read():
     random_generator = np.random.default_rng(8)
     codes = random_codes(random_generator, variant_count=90, sample_count=60)

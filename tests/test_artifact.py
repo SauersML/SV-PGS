@@ -39,6 +39,7 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
+from sv_pgs.model_acceptance import ENDING_TERMS
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 from tests.test_fit_model import _certificate
@@ -90,13 +91,14 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
         ),
         certificate={
             "remaining_gain": np.array([0.01, 0.02]),
-            "negative_sites": np.array([0, 3]),
+            "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
             "unresolved": np.zeros(2), "budget_unresolved": np.zeros(2), "restored_best": np.zeros(2), "far_field_scale": np.zeros(2),
+            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.array([2, 0]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
         },
         fit_counts={"refreshes": 3, "passes": 41},
-        refusals=("model 1: no damped EP pass keeps the full-data precision positive definite",),
+        refusals=("model 1: the test refuses it",),
         provenance=Provenance(
             code_digest=code_digest(),
             store_digest=store_digest(store_root),
@@ -168,8 +170,9 @@ def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: P
     assert CERTIFICATE_STATUS in {field.name for field in dataclasses.fields(FitCertificate)}
     with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
         replace(model, certificate={})
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        replace(model, certificate={name: values for name, values in model.certificate.items() if name != CERTIFICATE_STATUS})
+    for missing in (CERTIFICATE_STATUS, *ENDING_TERMS):
+        with pytest.raises(ValueError, match=missing):
+            replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing})
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
@@ -451,10 +454,18 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
         np.testing.assert_array_equal(scores["converged"], [True, False])
+        assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2, 0]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        for name in ("genetic_variance", "predictive_variance"):
+            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
+    # "Converged" never stands alone where the fit left something untried.
+    assert (
+        f"{model.model_names[0]} converged at the place it reached; stages of its fit that ended without meeting their criterion: 1; "
+        "2 of 3 penalty weights were never tried; 1 of 3 penalty weights were released and put back"
+    ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 

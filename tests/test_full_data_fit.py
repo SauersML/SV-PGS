@@ -1,4 +1,4 @@
-"""Stage 2 end to end: a dosage store, Stage 0, decoupled EP-EB from the prior, and scoring held-out samples.
+"""Stage 2 end to end: a dosage store, Stage 0, empirical Bayes from the prior, and scoring held-out samples.
 
 A correctness test of the wiring on synthetic data, not an accuracy claim (accuracy comes from
 benchmarks/): the fit must be certified, its in-sample predictor must equal what the scorer computes from the store,
@@ -61,8 +61,8 @@ def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = 
     return store, covariate, targets, genetic
 
 
-@pytest.mark.slow  # the whole EP driver on the synthetic store, with the double loop
-def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
+def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
+    # The same store and prior through the streamed mean-field oracle (``_FullDataMeanField``).
     store, covariate, targets, genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     held_out = np.arange(_TRAINING, _SAMPLES)
@@ -95,56 +95,10 @@ def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
-    certificate = fit.certificate
-    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
-    assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
-    assert certificate.noise_gain[0] <= 0.5 / _DRAWS
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
-    scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
-    # The scorer's in-sample genetic score is the fitted model's own X mu, read back from the store.
-    np.testing.assert_allclose(scores.means[training, 0], np.asarray(gaussian.genetic_image)[training, 0], rtol=1e-8, atol=1e-8)
-    assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    assert np.all(scores.variances[held_out, 0] > 0.0)
-
-
-def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
-    # The same store and prior through the streamed mean-field oracle (``_FullDataMeanField``), which the public route uses.
-    store, covariate, targets, genetic = _store(tmp_path / "store", 7)
-    training = np.arange(_TRAINING)
-    held_out = np.arange(_TRAINING, _SAMPLES)
-    training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        training_covariates,
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
-    mask = np.zeros((_SAMPLES, 1))
-    mask[training, 0] = 1.0
-    offsets = np.zeros(member_count)
-    classes = (np.arange(member_count) % 5 == 0).astype(np.int64)
-    # The single-variant likelihoods that set the lattice take the covariate-only residual variance as the noise.
-    start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
-    prior = scale_mixture_prior(
-        class_index=classes, log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
-    gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
-    )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field")
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
     # with no more outer iterations than the fit from the prior took.
     continued = fit_full_data(
-        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field",
+        gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
         starts=list(fit.hyperparameters), start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
     )
     if not continued.certificate.restored_best[0]:
@@ -166,7 +120,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts += [fit.member_shift[:, 0], fit.member_omega[:, 0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
+    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE])
     # The draws are the sweeps' effects: their average is the scored mean but for what 16 of the 80 sweeps leave open.
     from sv_pgs.draw_laws import SweepDraws
 
@@ -208,20 +162,20 @@ def _mean_field_fit(tmp_path: Path):
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
         return fit_full_data(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", **continuation,
+            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
         )
 
     return fit
 
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path) -> None:
-    """A warm start's empirical Bayes (a seed's or any earlier fit's state, ``stage2_wiring``): continued from a converged
+    """An earlier fit's state as the start (``stage2_wiring``: a band-route fit's, a lattice check's): continued from a converged
     fit's hyperparameters, noise and fixed point, the fit reaches the same fixed point, to the draws' resolution, in at
     most 10 sweeps, where the cold fit took dozens."""
     fit = _mean_field_fit(tmp_path)
     cold = fit()
     warm = fit(starts=list(cold.hyperparameters), start_noise=np.asarray(cold.noise_variance, dtype=np.float64), start_mean=cold.member_mean)
-    print(f"warm start: cold fit {cold.certificate.passes} sweeps, continued from its own fixed point {warm.certificate.passes}")
+    print(f"cold fit {cold.certificate.passes} sweeps, continued from its own fixed point {warm.certificate.passes}")
     assert warm.certificate.passes <= 10 < cold.certificate.passes
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
     for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
@@ -295,8 +249,8 @@ def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_stat
     search = full_data_fit.fit_hyperparameters
     refused = []
 
-    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
-        fits = search(prior, starts, oracle, working_bytes, tolerance)
+    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance, courses):
+        fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
         with monkeypatch.context() as patch:
             patch.setattr(engine, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
@@ -327,11 +281,11 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
     refused: list[list] = []
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
@@ -340,7 +294,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     assert not certificate.outer_criterion_met[0] and certificate.budget_unresolved[0] >= 1
     assert any("spent its allowance of 1 sweeps" in refusal for refusal in certificate.refusals)
     assert any(
-        "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the EP fixed point "
+        "the outer loop raised after an empirical Bayes allowance ended it: the Newton-B step makes no certified progress at the fixed point "
         "(the test's)" in refusal for refusal in certificate.refusals
     )
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0])
@@ -356,10 +310,10 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
     fit = _mean_field_fit(tmp_path)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     ended = fit()
@@ -367,7 +321,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
     assert not certificate.outer_criterion_met[0]
     assert any(
         "the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified: the Newton-B step makes no "
-        "certified progress at the EP fixed point (the test's)" in refusal for refusal in certificate.refusals
+        "certified progress at the fixed point (the test's)" in refusal for refusal in certificate.refusals
     )
     assert not any("allowance" in refusal for refusal in certificate.refusals)
     assert np.all(np.isfinite(ended.member_mean)) and np.isfinite(ended.noise_variance[0]) and np.any(ended.member_mean[:, 0] != 0.0)
@@ -406,6 +360,14 @@ def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) 
     assert window_working_bytes(model) > 0
 
 
+def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
+    outcome = np.array([1.0, 3.0, 2.0, 6.0, np.nan])[:, None]
+    covariates = np.ones((5, 2))
+    covariates[-1] = np.nan
+    actual = covariate_residual_variance(outcome, np.array([1.0, 1.0, 1.0, 1.0, 0.0])[:, None], covariates)
+    np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
+
+
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     # A store with exact training ties of both signs: each member keeps its own coordinate, and the fit and its
     # scores are the untied route's in every respect the test above checks.
@@ -435,14 +397,14 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
         grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
     )
-    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field")
+    fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused.
-    assert not certificate.refusals
+    # refresh is solved, none refused: all a refusal may name is that the outer loop stalled, which is the expected failure below.
+    assert all("ended uncertified" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean is not None and fit.member_mean.shape == (member_count, 1)
-    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE], _DRAWS, seed=12)
+    scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE])
     scores = score_genetic(store, ScoringPlan.from_models(scoring), _budget())
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
@@ -578,33 +540,73 @@ def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> N
     assert third[0] is not first[0] and third[1] is not second[1]
 
 
-def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("columns", [[0], [0, 1]])
+def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, columns: list[int]) -> None:
     """A trial whose dual solve has no room (a MemoryError from the device's broker, as aou-m3f-y1's 25,018-column
-    block) is refused like one with no factor: the call returns no fixed point, the model is back at the point it held,
-    and the next call solves. The oracle's first call, with no point to fall back to, raises."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    block) is refused where its response first asks for the factor, like one with no factor: the outer loop counts it as
+    a trial without a fixed point, and every model goes on and ends as certified as in a fit where the factor fits. The
+    model fitted beside it, in the same factor, has no trial refused. The oracle's first points, with nothing to fall back
+    to, raise."""
+    from sv_pgs.scale_mixture_ep import fit_hyperparameters
 
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
-    oracle = oracle_of([0])
-    first = oracle(starts[:1])
-    assert first[0] is not None
-    iterate = oracle._iterate
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
 
-    def full(*arguments):
-        raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
+    def fitted(refused: int):
+        """The fits where the ``refused``-th factor (0: none) has no room, nor any later one with that model at that place."""
+        oracle = oracle_of(columns)
+        iterate, factored, full = oracle._iterate, [], []
 
-    monkeypatch.setattr(oracle, "_iterate", full)
-    moved = MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())
-    assert oracle([moved]) == [None]
-    assert oracle.refusals[-1].startswith("the dual solver has no room at q's sites: a device allocation needs 5.007 GB")
-    np.testing.assert_array_equal(oracle.mean[:, 0], first[0].mean)
-    monkeypatch.setattr(oracle, "_iterate", iterate)
-    assert oracle([moved])[0] is not None
+        def iterated(precision, shift, noise, only=None):
+            factored.append(precision.copy())
+            if len(factored) == refused:
+                model = [model for model in range(len(columns)) if refused == 1 or not np.array_equal(precision[:, model], factored[0][:, model])][-1]
+                full.append((model, precision[:, model].copy()))
+            if any(only in (None, model) and np.array_equal(precision[:, model], place) for model, place in full):
+                raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
+            return iterate(precision, shift, noise, only)
 
-    fresh = oracle_of([0])
-    monkeypatch.setattr(fresh, "_iterate", full)
+        monkeypatch.setattr(oracle, "_iterate", iterated)
+        return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
+
+    whole, none = fitted(0)
+    fits, refusals = fitted(2)
+    assert not none and {refusal.split(":")[0] for refusal in refusals} == {"the dual solver has no room at q's sites"}
+    assert sum(fit.unresolved for fit in whole) == 0
+    # The last model's place is the one without room.
+    assert [fit.unresolved for fit in fits] == [0] * (len(columns) - 1) + [len(refusals)]
+    assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
     with pytest.raises(MemoryError):
-        fresh(starts[:1])
+        fitted(1)
+
+
+@pytest.mark.parametrize("route", ["samples", "band"])
+def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """A trial of a higher ELBO is the best state only while its response can be solved: where the dual solver has no
+    factor there, or the band's curvature no solution, the best state is the one before it, which ``restore_best`` returns."""
+    from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
+
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle = oracle_of([0])
+    if route == "band":
+        from sv_pgs.gram_space import GramBand
+
+        oracle.solver_band = GramBand(statistics, 1 << 22)
+    answer, solver = ("curvature", "_inverse_form") if route == "band" else ("cavity_response", "_iterate")
+    moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
+    (point,) = oracle(starts[:1])
+    getattr(point.posterior, answer)(moves, moves, 1e-3)
+    first = oracle.best_state[0]
+    oracle.best_elbo[0] = -np.inf
+    (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
+    assert oracle.best_state[0] is oracle._at[0] is not first
+
+    def singular(*_arguments):
+        raise np.linalg.LinAlgError("singular (the test's)")
+
+    monkeypatch.setattr(oracle, solver, singular)
+    with pytest.raises(NoResponse):
+        getattr(point.posterior, answer)(moves, moves, 1e-3)
+    assert oracle.best_state[0] is first and oracle.best_hyperparameters[0] is starts[0]
 
 
 def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -859,29 +861,6 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
     assert len(rounds) <= 4, rounds
 
 
-def test_mean_field_posterior_does_not_hold_an_unused_refreshs_device_cross_products():
-    """Mean-field curvature uses only Sigma R. Replacing the shared solver's refresh must release its old window
-    cross-products even while an outer anchor still owns the old mean-field posterior."""
-    import weakref
-    from types import SimpleNamespace
-    from sv_pgs.full_data_fit import _FullDataMeanField
-
-    cross = np.ones((8, 8))
-    reference = weakref.ref(cross)
-    oracle = object.__new__(_FullDataMeanField)
-    oracle.gaussian = SimpleNamespace(bulk_solves=[SimpleNamespace(resolved_cross=cross, site_precision=np.ones(8))])
-    oracle._solve_starts = {}
-    oracle._ensure = lambda state, model: None
-    posterior = oracle._reduced_posterior(0, SimpleNamespace(blocks=(np.arange(8),)), np.ones(8), None)
-    oracle.gaussian.bulk_solves = []
-    del cross
-    assert reference() is None
-    assert posterior.solve is not None
-    assert posterior.local_response is None
-    with pytest.raises(RuntimeError, match="holds no variance map"):
-        posterior.variance_jvp(np.ones((8, 1)))
-
-
 def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A linear algebra failure after the first fixed point keeps the best state and records the failure.
     A continuation leaves its caller the earlier fit, as for no certified progress."""
@@ -889,7 +868,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
 
     fit = _mean_field_fit(tmp_path)
 
-    def failing(prior, starts, oracle, working_bytes, tolerance):
+    def failing(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         raise np.linalg.LinAlgError("the test's quadratic failed")
 

@@ -3,8 +3,8 @@
 A fitted model carries K draws beta^(k) of its effects (``fast_scoring``: each is one more weight column of the score),
 and the scorer needs only one block's rows of every draw at a time:
 
-- ``DenseDraws``: a rows x K matrix (the full-data EP route's perturb-and-solve draws; the small-n routes').
-- ``SweepDraws``: the mean-field route's, its effects after evenly spaced Gibbs sweeps
+- ``DenseDraws``: a rows x K matrix (the small-n routes').
+- ``SweepDraws``: the full-data route's, its effects after evenly spaced Gibbs sweeps
   (``full_data_fit._FullDataMeanField.gibbs``), with the learned prior.
 
 Reproducibility. The sweeps' uniforms come from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011, "Parallel random

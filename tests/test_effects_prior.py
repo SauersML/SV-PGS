@@ -28,7 +28,7 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     scoring_models = stage2_wiring.scoring_models
 
     def recorded(fit, prior, statistics, trait_types, draw_count, seed):
-        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed)
+        models = scoring_models(fit, prior, statistics, trait_types)
         learned.extend((np.asarray(model.coefficients), prior_second_moment(prior, fit.hyperparameters[index])) for index, model in enumerate(models))
         return models
 

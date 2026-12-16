@@ -5,7 +5,6 @@ import dataclasses
 import itertools
 
 import numpy as np
-import pytest
 from scipy.special import expit, log_expit, logsumexp
 
 from benchmarks.gibbs import log_evidence, sample
@@ -13,7 +12,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataFixedPoints, _FullDataMeanField, block_grams
+from sv_pgs.full_data_fit import _FullDataMeanField, block_grams
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -87,7 +86,7 @@ def _problem(root, linked: bool):
     )
 
 
-def _solved(inference, problem):
+def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
@@ -95,23 +94,19 @@ def _solved(inference, problem):
         targets=problem.phenotype[:, None], offsets=np.zeros((320, 1)), covariates=problem.covariates, grams=block_grams(statistics, 1.0),
         probe_count=16, seed=11,
     )
-    common = (gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13)
-    noise = np.ones(1)
-    oracle = _FullDataMeanField(*common, noise) if inference == "mean_field" else _FullDataFixedPoints(*common, [problem.hyperparameters], noise)
+    oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
     (point,) = oracle([problem.hyperparameters])
     assert point is not None, oracle.refusals
     return oracle, np.asarray(point.mean), float(oracle.noise[0])
 
 
-@pytest.mark.parametrize("inference", ["mean_field", "ep"])
-def test_unlinked_variants_have_the_exact_posterior_and_the_noise_that_maximizes_the_exact_evidence(tmp_path, inference):
+def test_unlinked_variants_have_the_exact_posterior_and_the_noise_that_maximizes_the_exact_evidence(tmp_path):
     problem = _problem(tmp_path, linked=False)
-    oracle, solved, noise = _solved(inference, problem)
+    oracle, solved, noise = _solved(problem)
     evidence, mean, covariance = _exact(problem, noise)
     np.testing.assert_allclose(solved, mean, atol=1e-2 * np.sqrt(np.diag(covariance)).min())
-    if inference == "mean_field":
-        np.testing.assert_allclose(oracle.variance[:, 0], np.diag(covariance), rtol=1e-2)
-        np.testing.assert_allclose(oracle.elbo[0], evidence, atol=1e-3)
+    np.testing.assert_allclose(oracle.variance[:, 0], np.diag(covariance), rtol=1e-2)
+    np.testing.assert_allclose(oracle.elbo[0], evidence, atol=1e-3)
     step = 0.05
     below, above = (_exact(problem, noise * np.exp(move))[0] for move in (-step, step))
     curvature = (2.0 * evidence - below - above) / step**2
@@ -120,14 +115,10 @@ def test_unlinked_variants_have_the_exact_posterior_and_the_noise_that_maximizes
     assert abs(0.5 * (above - below) / step / curvature) < 0.05 / np.sqrt(curvature)
 
 
-def test_linked_variants_bound_the_evidence_and_ep_keeps_the_exact_mean(tmp_path):
+def test_linked_variants_bound_the_evidence(tmp_path):
     problem = _problem(tmp_path, linked=True)
-    field, _mean, noise = _solved("mean_field", problem)
+    field, _mean, noise = _solved(problem)
     assert field.elbo[0] < _exact(problem, noise)[0]
-    _oracle, solved, noise = _solved("ep", problem)
-    _evidence, mean, covariance = _exact(problem, noise)
-    move = solved - mean
-    assert float(move @ np.linalg.solve(covariance, move)) < 0.1**2
 
 
 @pytest.mark.parametrize("width", [3, 512])
