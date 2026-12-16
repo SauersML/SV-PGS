@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 MIN_DISEASE_OCCURRENCES = 2
 # Symmetric EHR-depth floor: cases and controls alike need at least
 # MIN_DISEASE_OCCURRENCES distinct condition dates of any kind, the record a
-# diagnosis takes, so no one is a control only for having no record. (pgsEngine
-# C06's floor, five condition dates on or before the first observation-period
-# start plus a year, selects on pre-outcome EHR use only, but it kept about one
+# diagnosis takes, so no one is a control only for having no record. (A floor
+# of five condition dates on or before the first observation-period
+# start plus a year selects on pre-outcome EHR use only, but it kept about one
 # All of Us EHR participant in seven; this one keeps more than half.) The
 # pre-landmark depth, a covariate of every disease fit, counts the distinct
 # condition dates on or before the first observation-period start plus
