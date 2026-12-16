@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator, Protocol
 
 import numpy as np
 
+from sv_pgs import host_kernels
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
@@ -215,6 +216,8 @@ class DualModels:
         Neighbouring columns of one model go together: with A = W^1/2 C its weighted covariates, (I - H) w = w - A F F' A' w is
         two thin products and one pass over the columns, formed in place, so beside the result only the correction is held."""
         xp = self.array_module
+        if xp is np:
+            return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
         models = np.asarray(_host(column_models))
         result = xp.empty_like(values, dtype=xp.float64)
         firsts = np.flatnonzero(np.diff(models, prepend=-1))
