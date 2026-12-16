@@ -248,7 +248,7 @@ def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_pa
     assert "certified" not in model.certificate and "certified" not in model.fit_counts
     np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
     save_model(tmp_path / "model", model)
-    assert "certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["certificate_terms"]
+    assert "certificate/certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["arrays"]
 
 
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:

@@ -43,22 +43,18 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import ENDING_TERMS, acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v4"
+MODEL_FORMAT = "svpgs-model v5"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
 _DRAW_LAW_PREFIX = "draw_law"
 """Each scoring model's draw law is saved as its parameters (``draw_laws.DrawLaw.arrays``) under this name, its kind in
 model.json: a product mixture's O(components x rows) parameters, never its rows x K draws."""
-CERTIFICATE_STATUS = "outer_criterion_met"
-"""The certificate term every fit records (``full_data_fit.FitCertificate``): per model, whether the outer loop's own
-stopping criterion was met. It is not certification (M04), and a model whose certificate lacks it says nothing at all
-about how its fit ended, so it is not a model this package wrote."""
 
 
 @dataclass(frozen=True)
@@ -205,9 +201,6 @@ class FittedModel:
                 raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
             if np.any(model.alpha[1:][~adjusted] != 0.0):
                 raise ValueError("a model's alpha must be 0 on the covariates it did not adjust for.")
-        for name in (CERTIFICATE_STATUS, *ENDING_TERMS):
-            if name not in self.certificate:
-                raise ValueError(f"the certificate must carry {name!r}; a model that says nothing about its fit is not one.")
         for name, values in self.certificate.items():
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
@@ -224,7 +217,7 @@ class FittedModel:
     def converged(self) -> BoolArray:
         """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
         model is the best state it reached."""
-        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+        return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
     def warn_endings(self) -> None:
         """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
@@ -317,14 +310,13 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
-        "acceptance": acceptance(model),
+        "acceptance": acceptance(model.certificate, model.refusals),
         "format": MODEL_FORMAT,
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
         "draw_laws": [scoring.posterior_draws.kind for scoring in model.scoring],
-        "certificate_terms": sorted(model.certificate),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -404,7 +396,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             )
             for index in range(len(scoring))
         ),
-        certificate={name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
+        certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
         fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),
         provenance=Provenance(**metadata["provenance"]),

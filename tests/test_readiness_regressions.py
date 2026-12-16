@@ -3,13 +3,13 @@ from types import SimpleNamespace
 import os
 
 import numpy as np
+import pytest
 
 from all_of_us.effects import variant_effects
 from all_of_us.run import genotype_file_fingerprint
 from sv_pgs.content_identity import file_digest
 from sv_pgs.draw_laws import DenseDraws
 
-ENDED = dict.fromkeys(("open_stages", "penalty_weights", "never_tried", "refused_releases", "fell"), np.zeros(1))
 
 
 def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restored(tmp_path):
@@ -47,29 +47,33 @@ def test_exact_feature_identity_disambiguates_equal_length_and_symbolic_alleles(
     assert chromosome_identity(**sv) != chromosome_identity(**(sv | dict(ends=[601])))
 
 
+def _certificate():
+    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+    return {name: np.array([0.]) for name in ('unresolved', 'budget_unresolved', 'restored_best', *FINITE_TERMS, *ENDING_TERMS)} | {'outer_criterion_met': np.array([True])}
+
+
 def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
-    from sv_pgs.model_acceptance import acceptance
-    model = SimpleNamespace(model_names=('null',), scoring=(), refusals=('no variable genetic columns',),
-                            certificate=dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([0]), restored_best=np.array([False]),
-                                             far_field=np.array([0.03]), **ENDED))  # The band's own size of what it corrects: a note, no fault.
-    assert acceptance(model)['accepted']
-    assert not acceptance(model)['deployment_validated']
-    for term, value in (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True)):
-        bad = SimpleNamespace(**(vars(model) | {'certificate': model.certificate | {term: np.array([value])}}))
-        assert not acceptance(bad)['accepted']
-    model.certificate['unresolved'] = np.array([3])
-    assert acceptance(model)['accepted']  # Failed trials do not invalidate a converged final state.
-    model.refusals = ('lattice check unresolved: refit failed',)
-    assert not acceptance(model)['accepted']
+    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, acceptance
+    good, notes = _certificate(), ('no variable genetic columns',)
+    assert acceptance(good, notes)['accepted']
+    bad = {'outer_criterion_met': False, 'budget_unresolved': 1, 'restored_best': True} | {name: np.nan for name in FINITE_TERMS}
+    for term, value in bad.items():
+        verdict = acceptance(good | {term: np.array([value])}, notes)
+        assert not verdict['accepted'] and [issue['code'] for issue in verdict['issues'] if issue['severity'] == 'fatal'] == [term]
+        with pytest.raises(KeyError, match=term):
+            acceptance({name: values for name, values in good.items() if name != term}, notes)
+    for term in ENDING_TERMS:
+        with pytest.raises(KeyError, match=term):
+            acceptance({name: values for name, values in good.items() if name != term}, notes)
+    assert acceptance(good | {'unresolved': np.array([3])}, notes)['accepted']  # Failed trials do not invalidate a converged final state.
+    assert not acceptance(good, ('lattice check unresolved: refit failed',))['accepted']
 
 
 def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
     from sv_pgs.model_acceptance import require_scorable
-    import pytest
-    model = SimpleNamespace(model_names=('trait',), scoring=(), refusals=('lattice check unresolved: refit failed',),
-                            certificate=dict(outer_criterion_met=np.array([False]), unresolved=np.array([0]),
-                                             budget_unresolved=np.array([1]), restored_best=np.array([True]), **ENDED))
+    model = SimpleNamespace(refusals=('lattice check unresolved: refit failed',),
+                            certificate=_certificate() | {name: np.array([value]) for name, value in
+                                                          (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True))})
     require_scorable(model)
     model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
     with pytest.raises(ValueError, match='fit_failed'):
@@ -78,7 +82,6 @@ def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
 
 def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allele(tmp_path):
     import json
-    import pytest
     from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
     from sv_pgs.artifact import predict
     from sv_pgs.dosage_store import DosageStore
