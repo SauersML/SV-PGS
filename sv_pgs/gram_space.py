@@ -50,6 +50,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.host_kernels import promoted_product
 from sv_pgs.mean_field import tilted_law
 from sv_pgs.memory_broker import HOST, current_broker, device_pool, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
@@ -307,13 +308,13 @@ class GramBand:
 
     # products
 
-    def _chunk_rows(self, columns: int, xp: Any = np, copies: int = 1) -> int:
-        """Rows of a stored block promoted at once: ``copies`` float64 copies of them (the rows, and with the
-        magnitudes their absolute values) within the fit's working set, and on a device within what the ledger can
-        grant there (``memory_broker``: its capacity less every byte the device holds, with the idle caches counted as
-        reclaimable, since the allocator evicts them before it refuses)."""
+    def _chunk_rows(self, columns: int, xp: Any, copies: int) -> int:
+        """Rows of a stored block promoted at once on a device: ``copies`` float64 copies of them (the rows, and with the
+        magnitudes their absolute values) within the fit's working set and within what the ledger can grant there
+        (``memory_broker``: its capacity less every byte the device holds, with the idle caches counted as reclaimable,
+        since the allocator evicts them before it refuses)."""
         available = self.working_bytes
-        if xp is not np and self._broker is not None:
+        if self._broker is not None:
             pool = device_pool(int(xp.cuda.runtime.getDevice()))
             if pool in self._broker.meters:
                 available = min(available, self._broker.reclaimable(pool))
@@ -322,6 +323,8 @@ class GramBand:
     def _times(self, matrix: Any, values: Any, xp: Any, transposed: bool = False, absolute: bool = False) -> Any:
         """matrix @ values (or matrix' @ values) in float64, the stored float32 promoted a row chunk at a time; with
         ``absolute``, also |matrix| @ |values|."""
+        if xp is np:
+            return promoted_product(matrix, values, transposed, absolute)
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None

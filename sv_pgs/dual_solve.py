@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator, Protocol
 
 import numpy as np
 
+from sv_pgs import host_kernels
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
@@ -214,6 +215,8 @@ class DualModels:
 
         Neighbouring columns of one model go together: with A = W^1/2 C its weighted covariates, (I - H) w = w - A F F' A' w is
         two thin products and one pass over the columns, formed in place, so beside the result only the correction is held."""
+        if self.array_module is np:
+            return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
         xp = self.array_module
         models = np.asarray(_host(column_models))
         result = xp.empty_like(values, dtype=xp.float64)
@@ -322,16 +325,34 @@ def mean_right_hand_side(models: DualModels, working_response: Any, prior_image:
     return models.complement(models.root_weights * (working_response - prior_image), model_columns)
 
 
+def _cross(array_module: Any, left: Any, right: Any) -> Any:
+    """left' right for two blocks of sample-side columns, on the host by the package's own threads."""
+    return host_kernels.cross(left, right) if array_module is np else left.T @ right
+
+
+def _add_product(array_module: Any, left: Any, right: Any, out: Any, columns: Any) -> None:
+    """out[:, columns] += left right for a block of sample-side columns, likewise."""
+    if array_module is np:
+        host_kernels.add_product(left, right, out, columns)
+    else:
+        out[:, columns] += left @ right
+
+
 def _orthonormal_block(array_module: Any, values: Any) -> Any:
     """An orthonormal basis of a model's columns (SVQB: Stathopoulos and Wu 2002), dropping directions below float64
     resolution. The columns are scaled to unit norm first: a block's columns are solved to different bounds, and one
     whose residual is the square root of that resolution below the largest is still a direction of its own."""
-    gram = values.T @ values
+    gram = _cross(array_module, values, values)
     norms = array_module.sqrt(array_module.diag(gram))
     scale = array_module.where(norms > 0.0, 1.0 / array_module.where(norms > 0.0, norms, 1.0), 0.0)
     eigenvalues, eigenvectors = array_module.linalg.eigh(0.5 * scale[:, None] * (gram + gram.T) * scale)
     resolvable = eigenvalues > eigenvalues[-1:] * values.shape[0] * np.finfo(np.float64).eps
-    return values @ (scale[:, None] * eigenvectors[:, resolvable] / array_module.sqrt(eigenvalues[resolvable]))
+    if not bool(array_module.any(resolvable)):
+        return values[:, :0]
+    whitener = scale[:, None] * eigenvectors[:, resolvable] / array_module.sqrt(eigenvalues[resolvable])
+    basis = array_module.zeros((values.shape[0], whitener.shape[1]))
+    _add_product(array_module, values, whitener, basis, slice(None))
+    return basis
 
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount) -> Any:
@@ -530,12 +551,12 @@ def certified_block_cg(
                 directions[model] = (columns, block)
         cycle_iterations, lowest, lowest_at = 0, cycle_start_worst, 0
         gathered = bound.copy()
+        residual_norms = array_module.linalg.norm(residual, axis=0)
         while directions:
             order = sorted(directions)
             columns_of, widths = [directions[model][0] for model in order], [int(directions[model][1].shape[1]) for model in order]
             block_models = array_module.asarray(np.repeat(order, widths))
             stacked = array_module.concatenate([directions.pop(model)[1] for model in order], axis=1)
-            residual_norms = array_module.linalg.norm(residual, axis=0)
             relative_error = 0.0
             if relaxed and scale_known:
                 live = array_module.asarray(np.concatenate(columns_of))
@@ -551,9 +572,10 @@ def certified_block_cg(
             next_directions: dict[int, tuple[np.ndarray, Any]] = {}
             offset = 0
             for model, columns, width in zip(order, columns_of, widths):
-                block, applied = stacked[:, offset : offset + width], image[:, offset : offset + width]
+                block, applied = (array_module.ascontiguousarray(held[:, offset : offset + width]) for held in (stacked, image))
                 offset += width
-                curvature = 0.5 * (block.T @ applied + applied.T @ block)
+                curvature = _cross(array_module, block, applied)
+                curvature = 0.5 * (curvature + curvature.T)
                 ritz = float(array_module.linalg.eigvalsh(curvature)[-1])
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
@@ -561,20 +583,22 @@ def certified_block_cg(
                 live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
                 if live.size == 0:
                     continue
-                step = array_module.linalg.solve(curvature, block.T @ residual[:, live])
-                solution[:, live] += block @ step
-                residual[:, live] -= applied @ step
+                step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
+                _add_product(array_module, block, step, solution, live)
+                _add_product(array_module, applied, -step, residual, live)
                 live_device = array_module.asarray(live)
-                still = live[_host(array_module.linalg.norm(residual[:, live], axis=0) + spent[live_device] > bound[live_device])]
+                remaining = array_module.take(residual, live, axis=1)
+                residual_norms[live_device] = array_module.sqrt(array_module.einsum("ij,ij->j", remaining, remaining))
+                still = live[_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
-                candidate = residual[:, still]
-                conjugation = -array_module.linalg.solve(curvature, applied.T @ candidate)
-                candidate += block @ conjugation
+                candidate = remaining if still.size == live.size else array_module.take(residual, still, axis=1)
+                conjugation = -array_module.linalg.solve(curvature, _cross(array_module, applied, candidate))
+                _add_product(array_module, block, conjugation, candidate, slice(None))
                 orthonormal = _orthonormal_block(array_module, candidate)
                 if orthonormal.shape[1]:
                     next_directions[model] = (still, orthonormal)
-                del candidate, orthonormal
+                del remaining, candidate, orthonormal
             if not scale_known:
                 scale_known = True
                 rate = _conjugate_gradient_rate(operator_scale)
@@ -582,7 +606,7 @@ def certified_block_cg(
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
             del stacked, block, image, applied  # the next read needs their memory
-            left_norms = array_module.linalg.norm(residual[:, open_columns], axis=0)
+            left_norms = residual_norms[open_columns]
             worst = float(array_module.max(left_norms / bound[open_columns]))
             if worst < lowest:
                 lowest, lowest_at = worst, cycle_iterations
