@@ -40,7 +40,7 @@ COLUMNS = (
 the commit can be had from main's history. ``seconds_after`` is what ran after the last finished round: a round the fit's limit ended, or what
 follows the searches where all three have finished. ``card`` is the graphics card's name where the fit used one."""
 SUMMARY = (
-    "people", "records", "method", "commit", "processor", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "peak_gb",
+    "people", "records", "method", "commit", "processor", "cores", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "peak_gb",
 )
 PEAK = re.compile(r"\| peak (\d+) MB \|")
 
