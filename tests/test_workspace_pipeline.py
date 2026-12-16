@@ -1321,24 +1321,16 @@ def test_scoring_holds_at_most_a_quarter_of_the_host_in_saved_models_per_store_r
         workspace_pipeline.score_batches([5], 1)
 
 
-def test_the_simpler_prior_reaches_every_fit_call(fitting):
-    synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'annotated_prior': False})
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
-    assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
-
-
-def test_the_length_curves_per_class_reach_every_fit_call(fitting):
+def test_the_simpler_prior_and_the_length_curves_per_class_reach_every_fit_call(fitting):
     synthetic, client = fitting
     default = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert not default.length_by_class
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True})
+    assert default.annotated_prior and not default.length_by_class
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "annotated_prior": False, "length_by_class": True})
     recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
-    assert recorder.fit_calls and all(call.length_by_class for call in recorder.fit_calls)
-    with pytest.raises(ValueError, match='length_by_class'):
-        WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': 1})
+    run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
+    assert recorder.fit_calls and all(call.length_by_class and not call.annotated_prior for call in recorder.fit_calls)
+    with pytest.raises(ValueError, match="length_by_class"):
+        WorkspaceConfig.from_mapping({**synthetic.raw, "length_by_class": 1})
 
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
@@ -1664,14 +1656,10 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv")
 
 
-def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
-    samples = 1000
-    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
-    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
-    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
-    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
-    units = np.array([127, 127, 84, 84, 1])
-    codes = np.stack([rare, common, rare + 2, common + 2, many]) * units[:, None]
+def _two_counts_and_three_copy_numbers(values: list[np.ndarray], units: np.ndarray) -> tuple[np.ndarray, VariantTable]:
+    """The codes of five records, their people's ``values`` at ``units`` codes each, and the table a store would hold of
+    them: two ALT counts, then three copy numbers stored as copies less their mode, 2."""
+    codes = np.stack(values) * units[:, None]
     classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
     count = len(classes)
     table = VariantTable(
@@ -1682,7 +1670,18 @@ def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
         sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
         id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
     )
-    reliability = np.zeros(count)
+    return codes, table
+
+
+def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
+    samples = 1000
+    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
+    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
+    units = np.array([127, 127, 84, 84, 1])
+    codes, table = _two_counts_and_three_copy_numbers([rare, common, rare + 2, common + 2, many], units)
+    reliability = np.zeros(5)
     # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
     assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
     # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
@@ -2565,18 +2564,8 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
     # Copy numbers with mode 2: a duplication 4 people carry, a homozygous deletion 50 carry, and one person at 254 copies.
     duplication, deletion, outlier = np.repeat([3, 2], [4, 996]), np.repeat([0, 2], [50, 950]), np.repeat([254, 2], [1, 999])
     units = np.array([127, 127, 84, 127, 1])
-    codes = np.stack([common, near_fixed, duplication, deletion, outlier]) * units[:, None]
-    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
-    count = len(classes)
-    table = VariantTable(
-        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
-        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
-        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
-        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
-        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
-        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
-    )
-    fewest = samples * workspace_pipeline.fewest_carriers(table, np.arange(count), samples)
+    codes, table = _two_counts_and_three_copy_numbers([common, near_fixed, duplication, deletion, outlier], units)
+    fewest = samples * workspace_pipeline.fewest_carriers(table, np.arange(5), samples)
     # Half the allele copies' carriers are the fewest for an ALT count; the duplication's 4 carriers stand 84 codes off
     # a mode of 168, the furthest its codes reach; the deletion's and the outlier's stand as far as theirs do.
     np.testing.assert_allclose(fewest, [15.0, 5.0, 4 * (84 / 168) ** 2, 50.0, 1.0], rtol=1e-12)
