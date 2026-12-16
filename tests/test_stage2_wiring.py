@@ -486,10 +486,9 @@ def _founder_segments(root: Path):
     return DosageStore.open(root), covariates, targets
 
 
-@pytest.mark.slow
 def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An earlier line search went round between two states here in some runs and ended in others; it did so with all of a
-    machine's threads. Fits that end needed up to 9 plans a model, that one was at 42 when it was stopped."""
+    """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
+    Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
 
@@ -500,7 +499,7 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
         engine_log(message)
         if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
             plans.append(int(found.group(1)))
-            assert plans[-1] <= 20, "the outer loop does not end"
+            assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
 
     monkeypatch.setattr(scale_mixture_ep, "log", counted)
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
@@ -600,8 +599,11 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     def refusing(**arguments):
         on_band = arguments["band"] is not None
         if "starts" in arguments:
-            # A lattice check's refit, continued from a fit that had its start.
+            # Continued from a fit that had its start: on the samples after the band, or after a lattice check. A band fit's
+            # curvature keeps the band's factor there.
+            assert (arguments["solver_band"] is not None) == (refused == "joint")
             return engine(**arguments)
+        assert arguments["solver_band"] is arguments["band"]
         calls.append((arguments["gaussian"].model_count, on_band))
         if on_band and (refused == "every" or arguments["gaussian"].model_count > 1):
             raise FloatingPointError("a starting point has no certified fixed point (stub)")

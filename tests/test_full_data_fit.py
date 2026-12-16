@@ -674,26 +674,31 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
         fitted(1)
 
 
-def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("route", ["samples", "band"])
+def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A trial of a higher ELBO is the best state only while its response can be solved: where the dual solver has no
-    factor there, the best state is the one before it, which ``restore_best`` returns."""
+    factor there, or the band's curvature no solution, the best state is the one before it, which ``restore_best`` returns."""
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
 
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
+    oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
-    oracle(starts[:1])
-    oracle._ensure(oracle._at[0], 0)
+    if route == "band":
+        oracle.solver_band = GramBand(statistics, 1 << 22)
+    answer, solver = ("curvature", "_inverse_form") if route == "band" else ("cavity_response", "_iterate")
+    moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
+    (point,) = oracle(starts[:1])
+    getattr(point.posterior, answer)(moves, moves, 1e-3)
     first = oracle.best_state[0]
     oracle.best_elbo[0] = -np.inf
-    oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
+    (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
     assert oracle.best_state[0] is oracle._at[0] is not first
 
     def singular(*_arguments):
         raise np.linalg.LinAlgError("singular (the test's)")
 
-    monkeypatch.setattr(oracle, "_iterate", singular)
+    monkeypatch.setattr(oracle, solver, singular)
     with pytest.raises(NoResponse):
-        oracle._ensure(oracle._at[0], 0)
+        getattr(point.posterior, answer)(moves, moves, 1e-3)
     assert oracle.best_state[0] is first and oracle.best_hyperparameters[0] is starts[0]
 
 
