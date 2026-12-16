@@ -683,6 +683,8 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
     if route == "band":
+        from sv_pgs.gram_space import GramBand
+
         oracle.solver_band = GramBand(statistics, 1 << 22)
     answer, solver = ("curvature", "_inverse_form") if route == "band" else ("cavity_response", "_iterate")
     moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
