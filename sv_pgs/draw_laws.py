@@ -204,18 +204,6 @@ class ProductMixtureDraws:
     def shape(self) -> tuple[int, int]:
         return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
 
-    def noise_ratios(self) -> F64Array:
-        """r_c = sigma_c^2 / sigma_0^2 of each component. omega_c is the members' squared projected columns over the
-        component's own noise, so r_c is omega_0 / omega_c at every member: the median over the members where both are
-        positive, one where none is."""
-        omega = np.asarray(self.omega, dtype=np.float64)
-        ratios = np.ones(omega.shape[0])
-        for component in range(1, omega.shape[0]):
-            usable = (omega[0] > 0.0) & (omega[component] > 0.0)
-            if usable.any():
-                ratios[component] = np.median(omega[0][usable] / omega[component][usable])
-        return ratios
-
     def components_of_draws(self) -> I64Array:
         """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""
         draws = np.arange(int(self.draw_count), dtype=np.uint64)
