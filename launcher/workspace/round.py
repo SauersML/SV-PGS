@@ -15,17 +15,13 @@ What a round uses:
 - One staged source, svpgs/_rounds/<round>/ in the ops bucket: the commit's tree (git archive), the digests of its
   files (source.sha256, which every job checks its own copy against before it runs anything, run_step.sh.template) and
   env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
-  run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it, for a later round
-  whose base the run is.
+  run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
   (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its code, its upstream steps' keys and its inputs, the
-  run config's (``workspace_pipeline._run_step``). A run's config is its base run's, but for its marker directory and
-  the keys only the fit and later steps read (CONFIG_OVERRIDES), so the inputs hold; the code is compared between the
-  base's staged source and the commit, by file where the trees' sv_pgs are the same and otherwise by the commit's
-  launcher/workspace/step_codes.py; a step whose code differs, or that reads such a step, is the job's to make. The
-  config names the base's source (accept_steps_from), so a record made before the key's formula changed is still taken
-  where that source made it from these inputs with this code.
+  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline.step_key``).
+  A run's config is its base run's, but for its marker directory and the keys only the fit and later steps read
+  (CONFIG_OVERRIDES), so the inputs hold; a step whose record names another version than the commit's (STEP_VERSIONS), or that
+  reads such a step, is the job's to make.
 - Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (by
   default its base run; warm_seeds): the config names run/fit*/models/{arm}/{trait} of each such run, the same patterns
   for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
@@ -54,6 +50,10 @@ follow/STOP object or TERM stops it, and every action goes to its log (--state's
 follow/follow.log). A planned job's record is written only over the one that was read, so two followers of a round
 never submit for the same failure. launcher/workspace/follow.sh runs it detached on the workspace app, and starts it
 again when the app restarts.
+
+What a stopped fit loses: the mirror holds its Stage 0 and each finished model, nothing of an empirical Bayes under way.
+The next attempt starts that again from the beginning (1 to 5 hours on a whole genome), so a model whose
+empirical Bayes needs longer than one attempt's cap (max_run_hours) cannot finish by resubmission and ends as stuck.
 
 ROUND.json:
   {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
@@ -417,15 +417,6 @@ class Gcloud:
                 found.setdefault((matched.group(2), matched.group(3)), []).append(matched.group(1))
         return found
 
-    def download(self, path: str, local: Path):
-        """A directory (code: a staged source tree) copied into ``local``, a read: the local tree where it came whole,
-        object by object at its size, else None."""
-        local.mkdir(parents=True)
-        done = self._run(["storage", "cp", "-r", self.url(path), f"{local}/"])
-        tree, held = local / Path(path).name, self.listing(path)
-        whole = done.returncode == 0 and bool(held) and all((tree / name).is_file() and (tree / name).stat().st_size == size for name, size in held.items())
-        return tree if whole else None
-
     def copy(self, source: str, target: str) -> None:
         """One object, server-side."""
         self._run(["storage", "cp", self.url(source), self.url(target)], change=True)
@@ -549,54 +540,22 @@ def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
     return held, elsewhere
 
 
-def source_of(cloud: Gcloud, run: str):
-    """The directory under svpgs/ of the source a run's jobs ran: its own staging, or the round's its STAGED_SOURCE
-    object names (written by ``execute``); None where neither is there."""
-    if cloud.read(f"{run}/source/pyproject.toml") is not None:
-        return f"{run}/source"
-    named = cloud.read(f"{run}/STAGED_SOURCE")
-    return f"{named.strip()}/source" if named else None
+def step_versions(tree: Path) -> dict:
+    """The version of what each step writes by a source tree (``workspace_pipeline.STEP_VERSIONS``), read from its text."""
+    return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", (tree / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8"), re.M | re.S)[1])
 
 
-def same_code(commit: Path, base: Path, lists=None) -> dict:
-    """Whether each step before the fit has the same code in the two trees: every step where their sv_pgs are the same
-    file for file; otherwise as the commit's launcher/workspace/step_codes.py --before-fit says (it reads the trees'
-    sources, imports nothing), given the run's lists of diseases and traits (``lists``) where they are known, so the
-    phenotype queries a run never runs do not count."""
-    if {name: entry for name, entry in tree_files(commit).items() if name.startswith("sv_pgs/")} == {
-        name: entry for name, entry in tree_files(base).items() if name.startswith("sv_pgs/")
-    }:
-        return {step: True for step in PREPARED}
-    tool = commit / "launcher/workspace/step_codes.py"
-    with tempfile.TemporaryDirectory() as temporary:
-        named = []
-        if lists is not None:
-            (Path(temporary) / "run_config.json").write_text(json.dumps(lists), encoding="utf-8")
-            named = ["--config", str(Path(temporary) / "run_config.json")]
-        shown = subprocess.run([sys.executable, "-B", str(tool), "--before-fit", *named, str(base), str(commit)], capture_output=True, text=True, check=False)
-    found = {}
-    for line in shown.stdout.splitlines():
-        matched = re.match(r"^(\w+)\s+(same|differs)\b", line)
-        if matched and matched.group(1) in PREPARED:
-            found[matched.group(1)] = matched.group(2) == "same"
-    if set(found) != set(PREPARED):
-        raise RoundError(f"the commit's step_codes.py did not compare every step before the fit: {shown.stderr.strip()[-300:]}")
-    return found
-
-
-def reusable(complete: set, code: dict) -> tuple:
+def reusable(complete: set, same: dict) -> tuple:
     """The steps before the fit a run takes from its base, and why each other one is its job's to make: a step's key
-    holds its code and its upstream steps' keys, so it is taken only where it is complete in the base, its code is the
-    same (``code``: step -> True or False; absent, unknown) and every step it reads is taken too."""
+    holds its version and its upstream steps' keys, so it is taken only where it is complete in the base, its version is
+    the commit's (``same``: step -> True or False) and every step it reads is taken too."""
     taken, made = [], {}
     for step in PREPARED:
         blocked = [up for up in UPSTREAM[step] if up not in taken]
         if step not in complete:
             made[step] = "not complete in the base"
-        elif code.get(step) is None:
-            made[step] = "its code unchecked"
-        elif not code[step]:
-            made[step] = "its code differs from the base's"
+        elif not same[step]:
+            made[step] = "its version differs from the base's"
         elif blocked:
             made[step] = f"reads {', '.join(blocked)}, made again"
         else:
@@ -604,13 +563,16 @@ def reusable(complete: set, code: dict) -> tuple:
     return taken, made
 
 
-def record_key(cloud: Gcloud, run, step: str = "store"):
-    """The key in ``run``'s mirror's record of ``step`` (its _COMPLETE.json), or None where there is none."""
-    text = cloud.read(f"{run}/run/{step}/{COMPLETE}") if run else None
-    try:
-        return json.loads(text)["key"] if text else None
-    except (ValueError, KeyError, TypeError):
-        return None
+def record_of(cloud: Gcloud, run, step: str = "store") -> dict:
+    """``run``'s mirror's record of ``step`` (its _COMPLETE.json), or {} where there is none."""
+    return json.loads((cloud.read(f"{run}/run/{step}/{COMPLETE}") if run else None) or "{}")
+
+
+def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool:
+    """Whether a finished step's ``record`` is of the versions a commit writes (``wanted``, its ``step_versions``). One
+    finished before steps had versions is taken as version 1 of what the run's ``config`` lists."""
+    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
+    return record.get("versions", dict.fromkeys(names, 1)) == {name: wanted[name] for name in names}
 
 
 class _Ranged(io.RawIOBase):
@@ -711,7 +673,7 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
             reasons.append(f"no saved model in {run}")
             continue
         if run not in keys:
-            keys[run] = record_key(cloud, holders(cloud, run, ["store"])[0].get("store"))
+            keys[run] = record_of(cloud, holders(cloud, run, ["store"])[0].get("store")).get("key")
         if store is None or keys[run] != store:
             reasons.append(f"{run}'s store is not the one this run keeps")
             continue
@@ -755,18 +717,16 @@ def warm_patterns(trait: dict) -> list:
     return [f"{OPS_MOUNT}/" + WARM_PATTERN.format(run=run) for run in trait["warm_from"]]
 
 
-def run_config(base: dict, run_id: str, trait: dict, spec: dict, accept_from) -> dict:
-    """A run's config: its base run's, with its own marker directory, the round's fit-only keys, accept_steps_from where
-    the base's source is known, and warm_start_models of its trait's warm_from runs (none where the spec's config names
-    them)."""
+def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
+    """A run's config: its base run's, with its own marker directory, the round's fit-only keys and warm_start_models of
+    its trait's warm_from runs (none where the spec's config names them)."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's accept_steps_from and starts, neither of them this run's.
+    # A base a round made carries that round's starts, not this run's; one made before steps had versions names the
+    # source that accepted its steps, which no driver reads any more.
     config.pop("accept_steps_from", None)
     for key in STARTS:
         config.pop(key, None)
     config.update(spec["config"])
-    if accept_from is not None:
-        config["accept_steps_from"] = accept_from
     if trait["warm_from"]:
         config["warm_start_models"] = warm_patterns(trait)
     return config
@@ -845,7 +805,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     def kept_store(holder):
         """The key of the store record ``holder``'s mirror holds (the store a run keeps), read once a holder."""
         if holder not in records:
-            records[holder] = record_key(cloud, holder)
+            records[holder] = record_of(cloud, holder).get("key")
         return records[holder]
 
     listed = runs_of(spec)
@@ -885,13 +845,12 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key not in STARTS]
             if shown:
                 plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
-    trees: dict = {}
-    downloaded: dict = {}
+    wanted = step_versions(commit)
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
-        config = None if base not in bases else run_config(bases[base], run_id, trait, spec, None)
-        held, accept_from, start = {}, None, None
+        config = None if base not in bases else run_config(bases[base], run_id, trait, spec)
+        held, start = {}, None
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []
         else:
@@ -899,36 +858,18 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 held, elsewhere = holders(cloud, base, PREPARED)
                 if elsewhere:
                     plan.notes.append(f"the base {base} names bases in other buckets, not followed: {', '.join(elsewhere)}")
-                found[base] = held, {holder: source_of(cloud, holder) for holder in sorted(set(held.values()))}
-            held, sources = found[base]
-            for holder, source in sources.items():
-                if source is None:
-                    plan.check(False, f"{run_id}: no staged source of {holder}, which holds {', '.join(step for step in PREPARED if held.get(step) == holder)}")
-                elif source not in downloaded:
-                    downloaded[source] = cloud.download(source, plan.work / "bases" / str(len(downloaded)))
-                    plan.check(downloaded[source] is not None, f"source: svpgs/{source}, {holder}'s, read whole")
-            # Which phenotype queries the run makes follows from which of its lists are empty (step_code.left_out).
-            lists = None if config is None else {key: config.get(key) or [] for key in ("diseases", "traits")}
-            listed_as = json.dumps(lists)
-            for source in set(sources.values()):
-                tree = downloaded.get(source)
-                if tree is not None and (source, listed_as) not in trees:
-                    trees[source, listed_as] = same_code(commit, tree, lists)
-            taken, made = reusable(set(held), {step: trees.get((sources[holder], listed_as), {}).get(step) for step, holder in held.items()})
-            if held.get("store") and sources[held["store"]]:
-                accept_from = f"{OPS_MOUNT}/{sources[held['store']]}"
-                other = [step for step in taken if sources[held[step]] != sources[held["store"]]]
-                if other:
-                    plan.check(False, f"{run_id}: accept_steps_from names the store's source, but {', '.join(other)} are held by a run staged "
-                               f"from {', '.join(sorted({str(sources[held[step]]) for step in other}))}: the job remakes any of them whose "
-                               "record holds a key of the earlier formula that the store's source does not give", failure="warn")
+                found[base] = held, {step: record_of(cloud, holder, step) for step, holder in held.items()}
+            held, finished = found[base]
+            older = [step for step, record in finished.items() if "versions" not in record]
+            if older:
+                plan.check(False, f"{run_id}: {', '.join(older)} of {base} were finished before steps had versions and are taken as version 1: the job "
+                           "makes again each that is not (workspace_pipeline.FIRST_VERSIONS), and stops before it converts a store", failure="warn")
+            taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
             if spec["warm_start"] and "warm_start_models" not in spec["config"]:
                 kept = kept_store(held["store"]) if "store" in taken else None
                 start = warm_start(cloud, trait, arm, kept, saved, keys, metadata, model_format, scales)
-        if config is not None and accept_from is not None:
-            config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
@@ -1003,8 +944,6 @@ def render(plan: Plan) -> str:
     for run in plan.runs:
         made = ", ".join(f"{step} ({why})" for step, why in run["made"].items()) or "-"
         lines.append(f"  {run['run_id']:<14} {run['arm']:<18} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
-        if (run["config"] or {}).get("accept_steps_from"):
-            lines.append(f"  {'':<14} a record of the earlier key formula kept where {run['config']['accept_steps_from']} made it from these inputs")
         if (run["config"] or {}).get("warm_start_models"):
             lines.append(f"  {'':<14} warm_start_models: {' '.join(run['config']['warm_start_models'])}")
         patterns = next(warm_patterns(trait) for trait in spec["traits"] if trait["name"] == run["trait"])

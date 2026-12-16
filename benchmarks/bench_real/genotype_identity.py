@@ -11,6 +11,8 @@ approximate nearest-neighbour search. A match requires >=99% concordance, >=95%
 called overlap, a >=5 percentage point runner-up gap and one-to-one assignment.
 Reference duplicate IDs and insufficient inputs fail closed. This is a genetic
 identity link between pseudonymous study identifiers, not an identity lookup.
+
+    python -m benchmarks.bench_real.genotype_identity QUERY.npz REFERENCE.npz --out FILE [--threads N]
 """
 from __future__ import annotations
 
@@ -22,9 +24,7 @@ from pathlib import Path
 
 import numpy as np
 
-
-def shown(n):
-    return str(int(n)) if n >= 40 else "<40"
+from benchmarks.bench_real.sv_gain_meta import shown
 
 
 def pack(genotypes):

@@ -30,7 +30,7 @@ def test_every_method_is_tested_on_both_traits_and_a_failed_arm_is_named(tmp_pat
     _write(tmp_path, "run-b", "gout", True, np.array([f"p{index}" for index in range(300, 900)]), generator, failed=True)
     assert fastpgs_meta.main(["run-a", "run-b", "--root", str(tmp_path), "--resamples", "60", "--permutations", "3", "--preliminary"]) == 0
     printed = capsys.readouterr().out
-    assert "union of held-out people 900" in printed
+    assert "union of held-out people ~900" in printed
     # Without the long-read panel's exclusion every reported line is marked preliminary.
     reported = printed[printed.index(fastpgs_meta.PRELIMINARY):].splitlines()
     assert all(line.startswith("PRELIMINARY") for line in reported)
@@ -94,7 +94,8 @@ def test_the_screen_tests_each_admitted_trait_one_sided_and_names_the_rest(tmp_p
     assert "below the power threshold: hdl" in printed
     lines = [line for line in printed.splitlines() if line.startswith("  ") and "one-sided p=" in line]
     assert sorted(line.split("\t")[0].strip() for line in lines) == ["gout", "ldl"]
-    assert "n=1198" in printed and "traits with a with_sv gain at BH q < 0.05" in printed
+    # 1,198 people are left of the run's 1,200: the exact count would give the 2 dropped.
+    assert "n=~1200" in printed and "1198" not in printed and "traits with a with_sv gain at BH q < 0.05" in printed
     pooled_line = next(line for line in printed.splitlines() if "pooled by GLS" in line)
     assert "the 2 traits' gains" in pooled_line and pooled_line.count("one-sided p (gain > 0) = ") == 2
 

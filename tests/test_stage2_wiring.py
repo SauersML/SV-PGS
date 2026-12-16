@@ -169,28 +169,20 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert prediction.predictive_mean.shape == (samples, 1)
 
 
-@pytest.mark.parametrize(("length_by_class", "ld_score_prior"), [(False, False), (True, False), (False, True)])
-def test_the_prior_switches_reach_the_prior_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length_by_class: bool, ld_score_prior: bool) -> None:
-    # ``length_by_class`` names the length smooth for class deviations, with the classes labelled by their store class;
-    # ``ld_score_prior`` adds each member's Stage 0 LD score, its reduced column's, as an annotation.
+@pytest.mark.parametrize("length_by_class", [False, True])
+def test_the_length_curves_per_class_reach_the_prior_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length_by_class: bool) -> None:
+    # ``length_by_class`` names the length smooth for class deviations, with the classes labelled by their store class.
     from sv_pgs import stage2_wiring
 
     class _Designed(Exception):
         pass
 
     designs = []
-    statistics = []
-    computed = stage2_wiring.compute_genotype_statistics
-
-    def kept(*arguments, **keywords):
-        statistics.append(computed(*arguments, **keywords))
-        return statistics[-1]
 
     def recorded(annotations, legends, **keywords):
-        designs.append((dict(annotations), keywords))
+        designs.append(keywords)
         raise _Designed
 
-    monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", kept)
     monkeypatch.setattr(stage2_wiring, "annotation_design", recorded)
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     with pytest.raises(_Designed):
@@ -198,19 +190,11 @@ def test_the_prior_switches_reach_the_prior_design(tmp_path: Path, monkeypatch: 
             store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
             covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
             trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-            length_by_class=length_by_class, ld_score_prior=ld_score_prior,
+            length_by_class=length_by_class,
         )
-    ((annotations, keywords),) = designs
+    (keywords,) = designs
     assert tuple(keywords["by_class"]) == (("sv_length",) if length_by_class else ())
     assert keywords["class_labels"] == ["snv"]
-    assert ("log_ld_score" in annotations) == ld_score_prior
-    if ld_score_prior:
-        (fitted,) = statistics
-        scores = np.asarray(fitted.ld.ld_scores())[np.asarray(fitted.tie_map.original_to_reduced, dtype=np.int64)]
-        assert annotations["log_ld_score"].shape == (np.asarray(fitted.active_rows).shape[0],)
-        np.testing.assert_allclose(annotations["log_ld_score"], np.log(scores))
-        assert np.all(scores >= np.asarray(fitted.ld.ld_diagonal())[np.asarray(fitted.tie_map.original_to_reduced, dtype=np.int64)] ** 2)
-
 
 
 def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -388,7 +372,6 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
 
 
 def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path) -> None:
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
     from sv_pgs.stage2_wiring import stage0_candidates
@@ -402,14 +385,13 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     store = DosageStore.open(tmp_path / "store")
     columns = np.arange(samples, dtype=np.int64)
     everything = np.arange(records, dtype=np.int64)
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig(minimum_minor_allele_frequency=0.0))
+    candidates = stage0_candidates(store, columns, np.zeros(records))
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
-    candidates = stage0_candidates(store, columns, np.zeros(records), ModelConfig())
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), ModelConfig(), _budget(), 256, tmp_path / "ld"
+        DosageStoreTileSource(store, everything), columns, np.ones((samples, 1)), generator.normal(size=(samples, 1)), _budget(), 256, tmp_path / "ld"
     )
-    assert set(np.asarray(statistics.active_rows).tolist()) <= set(candidates.tolist())
+    np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
 
@@ -496,7 +478,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
     the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
     from sv_pgs import stage2_wiring
-    from tests.test_full_data_fit import _StoreCodes
 
     from sv_pgs import scale_mixture_ep
 
@@ -528,7 +509,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
         rows = held_out[model % 2]
         scores = [
-            score_genetic(_StoreCodes(store), ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
+            score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
         ]
         assert np.corrcoef(*scores)[0, 1] > 0.99
         assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))

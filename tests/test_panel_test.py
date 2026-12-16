@@ -50,7 +50,7 @@ def test_the_influences_give_each_statistics_standard_error():
     assert auc.standard_error == pytest.approx(np.sqrt(totals @ totals * 200 / 199))
 
 
-def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1):
+def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None):
     rng = np.random.default_rng(7)
     n = 3000
     folds = np.arange(n) % 3
@@ -61,6 +61,10 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1):
         (liability[:, 1] + rng.normal(size=n) > 0.5).astype(float),
         liability[:, 2] + rng.normal(size=n),
     ])
+    if asthma_cases is not None:
+        targets[:, 0] = 0.0
+        for fold, count in enumerate(asthma_cases):
+            targets[np.flatnonzero(folds == fold)[:count], 0] = 1.0
     # The with_sv arm sees more of each liability than the snv_indel arm.
     snv = liability * 0.5 + rng.normal(size=(n, 3))
     sv = liability * 0.9 + rng.normal(size=(n, 3))
@@ -115,6 +119,27 @@ def test_a_zero_weight_trait_is_tested_but_does_not_move_the_panel(tmp_path, mon
     asthma = next(row for row in rows if row["trait"] == "asthma")
     assert summary["panel"]["panel_z"] == pytest.approx(float(asthma["z"]), rel=1e-5)
     assert all(row["z"] for row in rows if row["trait"] != "panel")
+
+
+@pytest.mark.parametrize("asthma_cases,shown", [
+    ((60, 25, 12), ("60", "suppressed", "suppressed")),
+    ((60, 60, 60), ("60", "60", "60")),
+])
+def test_the_panel_shows_a_primary_fold_only_where_the_accuracy_table_shows_it(tmp_path, monkeypatch, asthma_cases, shown):
+    # 97 cases in all and 60 in fold 0 are shown, so the 25 of the primary fold would give fold 2's 12.
+    summary, rows, _cohort, _scores = _panel_run(tmp_path, monkeypatch, {"asthma": 0.5, "gout": 0.5, "height": 0.0}, asthma_cases=asthma_cases)
+    with (tmp_path / "accuracy.tsv").open() as handle:
+        accuracy = [row for row in csv.DictReader(handle, delimiter="\t") if row["trait"] == "asthma"]
+    assert {(row["level"], row["cases"]) for row in accuracy if row["cell"] == "fold"} == set(zip("012", shown))
+    assert {row["cases"] for row in accuracy if row["cell"] == "all"} == {str(sum(asthma_cases))}
+    asthma, gout = rows[:2]
+    values = ("estimate", "standard_error", "z", "p_one_sided", "p_hommel")
+    assert (asthma["n"], asthma["cases"]) == ("1000", shown[1])
+    assert [bool(asthma[column]) for column in values] == [shown[1] != "suppressed"] * len(values)
+    # The other traits' tests and the panel's own are written either way, over every trait tested.
+    assert all(gout[column] for column in values) and rows[-1]["z"]
+    assert summary["panel"]["traits_in_panel"] == ["asthma", "gout", "height"]
+    pipeline.check_exportable(tmp_path / "panel.tsv")
 
 
 @pytest.mark.parametrize("panel,message", [

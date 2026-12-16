@@ -349,7 +349,6 @@ def main(arguments: list[str] | None = None) -> dict:
 
 def run(options: argparse.Namespace, root: Path) -> dict:
     from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
-    from sv_pgs.config import ModelConfig
     from sv_pgs.dual_solve import StreamedDualSource
     from sv_pgs.full_data_fit import moment_starts
     from sv_pgs.genotype_statistics import _LD_ARRAYS, _LD_INDEX, compute_genotype_statistics, plan_genotype_pass
@@ -446,7 +445,7 @@ def run(options: argparse.Namespace, root: Path) -> dict:
         for name, source in sources.items():
             evict(root / name.split(",")[0])
             statistics[name] = timed(f"stage0 {name}", lambda name=name, source=source: compute_genotype_statistics(
-                source(), training, covariates, targets, ModelConfig(), budget, options.cap, root / f"ld_{name.replace(', ', '_').replace(' ', '_')}",
+                source(), training, covariates, targets, budget, options.cap, root / f"ld_{name.replace(', ', '_').replace(' ', '_')}",
             ))
         ld = statistics["compact"].ld
         report["ld_store_gb"] = round(ld.stored_bytes / 1e9, 3)
