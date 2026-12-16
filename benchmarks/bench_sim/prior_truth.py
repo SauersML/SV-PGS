@@ -162,7 +162,12 @@ def write_measured(cohort: Path) -> None:
 
     Each allele is read correctly with probability q and otherwise drawn from the allele's frequency p. The code is the
     conditional mean q o + 2 (1 - q) p of the genotype given its reading o: calibrated, with r^2 = q^2. An absent
-    record has r^2 = 0 and one value in everybody. The traits stay those of the true genotypes."""
+    record has r^2 = 0 and one value in everybody. The traits stay those of the true genotypes.
+
+    The reading errors ignore the neighbours, so a tag SNV knows something of the genotype that the code does not, and a
+    correct fit moves effect onto it: a record read at r^2 = R with a perfect tag at correlation c keeps the share
+    (1 - c^2) / (1 - R c^2) of its effect. Total accuracy and calibration are fair here; what a class or a length
+    learned is not to be held against the truth, and the oracle's prior is no longer the best one."""
     genotypes, table = np.load(cohort / "truth_G.npy", mmap_mode="r"), dict(np.load(cohort / "study_table.npz"))
     frequency = table["frequency"]
     count, people = genotypes.shape
