@@ -1176,7 +1176,7 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     assert lazy._basis.shape[1] == np.linalg.matrix_rank(mapping)
 
 
-def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite():
+def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(capsys):
     # A correction C = B - A of the form every real one has, M'(B_z - A_z)M, here with B_z = -A_z - I: then
     # B + S = S - A - M'M, a saddle. The Newton-B model reports it as indefinite with an infinite decrement (so no
     # certificate can be issued there), and its step is the trust-region maximizer of the model inside the radius.
@@ -1201,6 +1201,15 @@ def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(
     assert np.linalg.norm(step) <= radius * (1.0 + 1e-12)
     # The model rises along the step: g's - s'(B + S)s / 2 > 0.
     assert float(newton.gradient @ step) - 0.5 * float(step @ newton.total @ step) > 0.0
+    # The state there has no certified value, and the log names the test it failed.
+    assert engine._outer_state(prior, hyperparameters, point, saddle, _WORKING_BYTES, _EVIDENCE_TOLERANCE) is None
+    (line,) = [line for line in capsys.readouterr().err.splitlines() if "eb state: no certified value" in line]
+    assert f"B + S has eigenvalues {np.linalg.eigvalsh(0.5 * (expected + expected.T))[0]:.3g} to " in line
+    # Where B + S is not finite there is no value either, and naming that must not raise what the search does not catch.
+    for bad in (np.nan, np.inf):
+        broken = CurvatureCorrection(coefficient_map=mapping, matrix=np.full_like(saddle.matrix, bad))
+        assert engine._outer_state(prior, hyperparameters, point, broken, _WORKING_BYTES, _EVIDENCE_TOLERANCE) is None
+        assert "B + S is not finite" in capsys.readouterr().err
 
 
 def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifies():
