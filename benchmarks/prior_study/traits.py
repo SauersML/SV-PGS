@@ -32,7 +32,6 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 
 import numpy as np
@@ -60,6 +59,7 @@ ZERO_NODE = -40.0
 """The log variance, relative to a causal record's, that stands for no effect."""
 TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
+PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2}
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
 RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
@@ -236,10 +236,9 @@ def main() -> None:
         if scenario == "structured":
             levels = ancestry @ rng.standard_normal(ancestry.shape[1])
             liability += np.sqrt(ANCESTRY_VARIANCE) * (levels - levels.mean()) / levels.std()
-        prevalence = {"binary_5": 0.05, "binary_20": 0.2}.get(scenario)
         phenotype = fixed + liability
-        if prevalence is not None:
-            phenotype = (phenotype > np.quantile(phenotype, 1.0 - prevalence)).astype(np.float64)
+        if scenario in PREVALENCE:
+            phenotype = (phenotype > np.quantile(phenotype, 1.0 - PREVALENCE[scenario])).astype(np.float64)
         out = args.cohort / "study" / f"{scenario}_h{heritability}_s{seed}"
         out.mkdir(parents=True, exist_ok=True)
         causal = np.flatnonzero(truth["effects"])
@@ -247,15 +246,6 @@ def main() -> None:
             out / "truth.npz", genetic_value=genetic[:, column], phenotype=phenotype, causal=causal, per_allele=truth["effects"][causal],
             genotype_means=mean[causal], nodes=truth["nodes"], weights=truth["weights"], log_scale=truth["log_scale"],
         )
-        by_class = np.bincount(table["class_index"], weights=variance * np.square(truth["effects"]), minlength=len(table["class_labels"]))
-        (out / "scenario.json").write_text(json.dumps({
-            "params": {"scenario": scenario, "h2": heritability, "seed": seed, "binary": prevalence is not None, "prevalence": prevalence},
-            "summary": {
-                "causal_count": int(causal.size), "genetic_variance": float(genetic[:, column].var()),
-                "variance_by_class": dict(zip(table["class_labels"], by_class.tolist())),
-                "structural_share": float(by_class[[label != "snv" for label in table["class_labels"]]].sum() / max(by_class.sum(), 1e-300)),
-            },
-        }, indent=1))
         print(scenario, heritability, seed, causal.size, round(float(genetic[:, column].var()), 5), flush=True)
 
 

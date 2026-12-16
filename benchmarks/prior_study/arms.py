@@ -248,10 +248,10 @@ class Cohort:
     test: np.ndarray
 
     @classmethod
-    def open(cls, root: Path, measurement: str, train_count: int, train_seed: int) -> Cohort:
-        """``train_count`` of the people not held out, drawn by ``train_seed``, train."""
+    def open(cls, root: Path, measurement: str, train_count: int) -> Cohort:
+        """``train_count`` of the people not held out train."""
         samples, table = dict(np.load(root / "samples.npz")), dict(np.load(root / "study_table.npz"))
-        training = np.random.default_rng(train_seed).choice(np.flatnonzero(~samples["is_test"]), size=train_count, replace=False)
+        training = np.random.default_rng(0).choice(np.flatnonzero(~samples["is_test"]), size=train_count, replace=False)
         age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
         return cls(
             root=root, codes=np.load(root / f"observed_{measurement}.npy", mmap_mode="r"), table=table, variants=dict(np.load(root / "variants.npz")),
@@ -354,9 +354,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned; ``band``
     pins the route over the summary band, which the engine otherwise takes where it times it the faster one."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
-    trait_types = [
-        TraitType.BINARY if json.loads((folder / "scenario.json").read_text())["params"]["binary"] else TraitType.QUANTITATIVE for folder in folders
-    ]
+    trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = dict(np.load(folders[0] / "truth.npz"))
     annotations = {"quality": cohort.quality}
     if arm in ("full", "full_sparse_start"):
@@ -410,8 +408,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
-                "learning_seconds": sum(stage.seconds for stage in stages), "outer_iterations": int(certificate.outer_iterations[index]),
-                "remaining_gain": float(certificate.remaining_gain[index]), "effective_effects": float(certificate.effective_effects[index]),
+                "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
             },
@@ -599,7 +596,6 @@ def main() -> None:
     fit.add_argument("--arm", choices=ARMS, required=True)
     fit.add_argument("--measurement", choices=("truth", "measured"), default="truth")
     fit.add_argument("--train", type=int, required=True)
-    fit.add_argument("--train-seed", type=int, default=0)
     fit.add_argument("--scenarios", nargs="+", choices=traits.SCENARIOS, required=True)
     fit.add_argument("--heritabilities", nargs="+", type=float, default=list(traits.HERITABILITIES))
     fit.add_argument("--seeds", nargs="+", type=int, default=list(range(5)))
@@ -612,7 +608,7 @@ def main() -> None:
         return
     if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
         parser.error("exact_gaussian is a linear model: it takes no binary scenario")
-    cohort = Cohort.open(args.cohort, args.measurement, args.train, args.train_seed)
+    cohort = Cohort.open(args.cohort, args.measurement, args.train)
     # The oracle's prior is one scenario's at one heritability. The engine fits every binary trait alone.
     binary = [name for name in args.scenarios if name.startswith("binary")]
     linear = [name for name in args.scenarios if name not in binary]
