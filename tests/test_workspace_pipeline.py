@@ -46,6 +46,7 @@ from all_of_us.effects import (
     locus_variance,
     prior_moments,
     read_locus_panel,
+    variant_effects,
 )
 from all_of_us.fit import RESTART_DIRECTORY, fit_budget, fit_filtered, region_records, structural_lengths, structural_records
 from all_of_us.held_out import (
@@ -72,7 +73,7 @@ from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
 from all_of_us.sites import StrataSites, path_counts, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
-from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables
+from sv_pgs import all_of_us, artifact, content_identity, fit_model, held_out_comparison, measurement_model, output_tables, stage2_wiring
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.compute_budget import ComputeBudget
@@ -368,7 +369,7 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
         disease.append({
             "sample_id": person, "person_id": person, "phenotype_occurrence_count": occurrences,
             "first_condition_date": "2020-01-01" if occurrences else None, "observation_start_date": "2015-01-01",
-            "observation_end_date": "2024-01-01", "primary_consent_date": "2018-06-01", "year_of_birth": 1975,
+            "observation_end_date": "2024-01-01", "year_of_birth": 1975,
             "age_at_first_condition": 40.0 + number % 30 if occurrences else None, "age_at_first_case_procedure": None,
             "age_at_observation_end": 45.0 + number % 30, "pre_landmark_condition_dates": 6 + number % 7, "condition_dates": 9 + number % 7,
             "has_control_exclusion_code": False, "has_ambiguous_code": False, "case_medication_dates": 0,
@@ -377,14 +378,17 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
         })
         if number % 8 == 1:
             continue
-        for day in range(int(rng.integers(2, 5))):
-            measurement.append({
-                "sample_id": person, "person_id": person, "measurement_date": datetime.date(2016, 1, 1) + datetime.timedelta(days=day),
-                "age_at_occasion": float(rng.uniform(30.0, 70.0)), "treated": False, "row_count": 1,
-                **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS}, "retained_row_count": 1,
-                "occasion_value": round(float(1.0 + 0.2 * rng.normal()), 1), "unrecognized_unit_labels": [],
-                "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
-            })
+        birthday = (datetime.date(1975, 7, 1) - datetime.date(1970, 1, 1)).days
+        occasions = sorted(
+            (birthday + round(float(rng.uniform(30.0, 70.0)) * 365.25), round(float(1.0 + 0.2 * rng.normal()), 1))
+            for _occasion in range(int(rng.integers(2, 5)))
+        )
+        measurement.append({
+            "person_id": int(person), "row_count": len(occasions), **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS},
+            "occasion_days": [day for day, _value in occasions], "occasion_values": [value for _day, value in occasions],
+            "unrecognized_unit_labels": None, "first_treatment_date": None, "year_of_birth": 1975,
+            "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
+        })
     return disease, measurement
 
 
@@ -2752,8 +2756,6 @@ def test_the_prior_moments_are_those_of_the_fitted_scale_mixture() -> None:
     draws = generator.normal(size=nodes.shape[0]) * np.sqrt(np.exp(log_scale[member] + grid[nodes]))
     assert moments.absolute_effect[member] == pytest.approx(np.abs(draws).mean() * unit[member], rel=0.01)
     assert moments.variance[member] == pytest.approx(np.mean(draws**2), rel=0.05)
-    # Dense draws hold no prior.
-    assert prior_moments(SimpleNamespace(posterior_draws=np.zeros((5, 4))), unit) is None
 
 
 @pytest.mark.parametrize("unknown", [30, 5])
@@ -2856,13 +2858,17 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert float(deletions["posterior_enrichment_ci_low"]) < estimate < float(deletions["posterior_enrichment_ci_high"])
     assert by_length["deletion", "50-499"]["variants"] == "suppressed" and by_length["deletion", "50-499"]["prior_variance"] == ""
 
-    # Every table passes the export check; without a prior there are no prior lines.
+    # Every table passes the export check, and the frequency tables' class rows are the enrichment table's.
     assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
-    without = effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, None, frequency)
-    assert without["prior_by_length.tsv"] == without["prior_enrichment.tsv"] == [] and without["effects_by_class.tsv"] == lines["effects_by_class.tsv"]
-    # The frequency tables' class rows are the enrichment table's, and without a prior their prior columns are blank.
     assert [line[2:4] for line in lines["frequency_alpha.tsv"]] == [line[2:4] for line in lines["prior_enrichment.tsv"]]
-    assert all(line[6] == "" for line in without["effect_by_frequency.tsv"]) and any(line[6] for line in lines["effect_by_frequency.tsv"])
+
+
+def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
+    fit = stage2_wiring._null_genetic_model(stage2_wiring._covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
+    effects = variant_effects(fit.scoring, np.zeros(0), 1 << 20)
+    prior, no_names, none = prior_moments(fit.scoring, effects.unit), np.zeros(0, dtype=object), np.zeros(0)
+    tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, prior, none)
+    assert len(tables) == 5 and not any(tables.values())
 
 
 def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_export_check(tmp_path: Path) -> None:

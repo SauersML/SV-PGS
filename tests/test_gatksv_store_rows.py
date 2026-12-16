@@ -1,4 +1,4 @@
-"""GATK-SV store rows: every called record a row, no-call fills, copy-number codes, fusion pairs, dropped records."""
+"""GATK-SV store rows: every called record a row, no-call fills, copy-number codes, pairs, dropped records."""
 from __future__ import annotations
 
 import dataclasses
@@ -22,14 +22,14 @@ from sv_pgs.gatksv_store_rows import (
     gatksv_sites,
     one_to_one,
 )
-from sv_pgs.sv_fusion import MINIMUM_PAIRING_Z, SvSites, candidate_pairs
+from sv_pgs.sv_pairs import MINIMUM_PAIRING_Z, SvSites, candidate_pairs
 
 _SAMPLE_COUNT = 20_000
 _ONE_GROUP = np.zeros(_SAMPLE_COUNT, dtype=np.int64)
 
 
 @dataclasses.dataclass(frozen=True, slots=True)
-class FusionPairs:
+class Pairs:
     """One-to-one pairs of an imputed record and a GATK-SV row (an index into ``GatksvRows``) of one event."""
 
     imputed_records: I64Array
@@ -37,7 +37,7 @@ class FusionPairs:
     pairing_z: F64Array
 
 
-def gatksv_store_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, groups: I64Array = _ONE_GROUP) -> tuple[GatksvRows, FusionPairs]:
+def gatksv_store_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, groups: I64Array = _ONE_GROUP) -> tuple[GatksvRows, Pairs]:
     """A whole chromosome as one block: its rows and its pairs resolved one to one, each pair's GATK-SV record as its
     row. The direct_sv step reads blocks and resolves their pairs together (``all_of_us.direct_sv``); this is the
     one-block reference its blocks are checked against."""
@@ -45,12 +45,12 @@ def gatksv_store_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, groups: I6
     row_of_record = np.full(gatksv.record_count, -1, dtype=np.int64)
     row_of_record[rows.gatksv_records] = np.arange(rows.gatksv_records.shape[0])
     chosen = one_to_one(evidence)
-    fusion = FusionPairs(
+    pairs = Pairs(
         imputed_records=evidence.imputed_records[chosen],
         gatksv_rows=row_of_record[evidence.gatksv_records[chosen]],
         pairing_z=evidence.pairing_z[chosen],
     )
-    return rows, fusion
+    return rows, pairs
 
 
 def _draw_and_calls(
@@ -153,11 +153,11 @@ def test_every_called_record_is_a_row_with_its_no_calls_filled() -> None:
     gatksv, imputed, truth = _scenario()
     observed = ~gatksv.no_call
 
-    rows, fusion = gatksv_store_rows(gatksv, imputed)
+    rows, pairs = gatksv_store_rows(gatksv, imputed)
 
     # The two DELs pair strongly with their imputed records; the unrelated INS does not.
-    assert fusion.imputed_records.tolist() == [0, 2] and fusion.gatksv_rows.tolist() == [0, 2]
-    assert np.all(fusion.pairing_z >= MINIMUM_PAIRING_Z)
+    assert pairs.imputed_records.tolist() == [0, 2] and pairs.gatksv_rows.tolist() == [0, 2]
+    assert np.all(pairs.pairing_z >= MINIMUM_PAIRING_Z)
     # Every called record stays a row, the all-no-call DUP is dropped.
     assert rows.gatksv_records.tolist() == [0, 1, 2, 3]
     assert rows.unobserved_records.tolist() == [4]
@@ -360,7 +360,7 @@ def _block(gatksv: GatksvBlock, records: slice) -> GatksvBlock:
 def test_blocks_of_records_give_the_rows_and_pairs_of_the_whole_chromosome() -> None:
     """Rows built block by block and the blocks' pairs resolved together are the chromosome's own."""
     gatksv, imputed, _ = _scenario()
-    whole_rows, whole_fusion = gatksv_store_rows(gatksv, imputed)
+    whole_rows, whole_pairs = gatksv_store_rows(gatksv, imputed)
     parts = [(0, gatksv_block_rows(_block(gatksv, slice(0, 2)), imputed, _ONE_GROUP)), (2, gatksv_block_rows(_block(gatksv, slice(2, 5)), imputed, _ONE_GROUP))]
     np.testing.assert_array_equal(np.vstack([rows.codes for _start, (rows, _evidence) in parts]), whole_rows.codes)
     np.testing.assert_array_equal(np.concatenate([start + rows.gatksv_records for start, (rows, _evidence) in parts]), whole_rows.gatksv_records)
@@ -369,8 +369,8 @@ def test_blocks_of_records_give_the_rows_and_pairs_of_the_whole_chromosome() -> 
         for name in (field.name for field in dataclasses.fields(PairEvidence))
     ))
     chosen = one_to_one(evidence)
-    assert evidence.imputed_records[chosen].tolist() == whole_fusion.imputed_records.tolist()
-    np.testing.assert_array_equal(evidence.pairing_z[chosen], whole_fusion.pairing_z)
+    assert evidence.imputed_records[chosen].tolist() == whole_pairs.imputed_records.tolist()
+    np.testing.assert_array_equal(evidence.pairing_z[chosen], whole_pairs.pairing_z)
 
 
 def test_one_imputed_record_pairs_once_across_blocks() -> None:
