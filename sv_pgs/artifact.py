@@ -48,7 +48,7 @@ from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v3"
+MODEL_FORMAT = "svpgs-model v4"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
@@ -420,8 +420,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             )
             for index in range(len(scoring))
         ),
-        # A model saved before its fit recorded how it ended is still one: those terms are NaN, not zero.
-        certificate=dict.fromkeys(ENDING_TERMS, np.full(len(scoring), np.nan)) | {name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
+        certificate={name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
         fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),
         provenance=Provenance(**metadata["provenance"]),

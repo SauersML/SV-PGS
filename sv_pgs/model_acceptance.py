@@ -36,8 +36,6 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     looks only at the penalty weights its plans were free to move, from the place it reached
     (``full_data_fit.FitCertificate``'s last terms)."""
     open_stages, weights, untried, refused, fell = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
-    if np.isnan(weights):
-        return ["its fit did not record which penalty weights it never tried"]
     return [note for said, note in (
         (open_stages, f"stages of its fit that ended without meeting their criterion: {open_stages}"),
         (untried, f"{untried} of {weights} penalty weights were never tried"),

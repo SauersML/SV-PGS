@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import dataclasses
-import hashlib
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -174,8 +173,9 @@ def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: P
     assert CERTIFICATE_STATUS in {field.name for field in dataclasses.fields(FitCertificate)}
     with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
         replace(model, certificate={})
-    with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
-        replace(model, certificate={name: values for name, values in model.certificate.items() if name != CERTIFICATE_STATUS})
+    for missing in (CERTIFICATE_STATUS, *ENDING_TERMS):
+        with pytest.raises(ValueError, match=missing):
+            replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing})
     with pytest.raises(ValueError, match="numeric or boolean"):
         replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
     # A padded per-model term keeps its NaN pads: only the kind is checked.
@@ -190,29 +190,6 @@ def test_an_artifact_is_never_written_from_a_certificate_term_the_fit_did_not_re
     assert certificate_parts(certificate, 2).terms[CERTIFICATE_STATUS].shape == (2,)
     with pytest.raises(ValueError, match=CERTIFICATE_STATUS):
         certificate_parts(replace(certificate, **{CERTIFICATE_STATUS: None}), 2)
-
-
-def test_a_model_saved_before_its_fit_recorded_how_it_ended_is_loaded_and_says_so(
-    tmp_path: Path, store_root: Path, caplog: pytest.LogCaptureFixture,
-) -> None:
-    model, directory = _model(np.random.default_rng(1), store_root), tmp_path / "model"
-    save_model(directory, model)
-    with np.load(directory / "arrays.npz") as archive:
-        arrays = {name: archive[name] for name in archive.files if name.removeprefix("certificate/") not in ENDING_TERMS}
-    np.savez(directory / "arrays.npz", **arrays)
-    metadata = json.loads((directory / "model.json").read_text())
-    metadata |= {
-        "arrays": sorted(arrays), "certificate_terms": [name for name in metadata["certificate_terms"] if name not in ENDING_TERMS],
-        "arrays_sha256": hashlib.sha256((directory / "arrays.npz").read_bytes()).hexdigest(),
-    }
-    (directory / "model.json").write_text(json.dumps(metadata))
-    loaded = load_model(directory)
-    np.testing.assert_array_equal(loaded.scoring[0].coefficients, model.scoring[0].coefficients)
-    assert all(np.isnan(loaded.certificate[name]).all() for name in ENDING_TERMS)
-    loaded.warn_endings()
-    assert caplog.messages == [
-        f"{name} converged at the place it reached; its fit did not record which penalty weights it never tried" for name in model.model_names
-    ]
 
 
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
