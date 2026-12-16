@@ -142,10 +142,11 @@ December 2026:
 
 - **Some annotated fits that were reported as converged are now reported as unresolved.** Such a fit runs in two stages,
   and solves that the first stage left unfinished were not counted. They now count, so `converged` is false for these
-  fits. The count changes no coefficient. A model saved earlier keeps its old report; fit it again to know. A fit that
-  was interrupted after its first stage and resumed does not count them yet.
+  fits. The count changes no coefficient. A model saved earlier keeps its old report; fit it again to know.
 - **`score`** refuses people files it used to misread: fractional or repeated `sample_indices`, a true/false mask, and
   covariates without names.
+- **A fit that was stopped while it learned its prior** learns it again from the start when the same command runs again.
+  It used to go on from its best state so far, which could end in a different model. Finished models are kept as before.
 
 ## Tests
 

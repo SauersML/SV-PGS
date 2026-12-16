@@ -578,14 +578,14 @@ def test_a_saved_mode_search_of_another_search_or_damaged_starts_again(tmp_path:
 # ---------------------------------------------------------------------------
 
 
-def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_restart_units(
+def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_its_mirrored_restart_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The band route's group of one model (``stage2_wiring.fit_models``) is preempted at its oracle's third call; its
-    restart store is pushed to a mirror and restored into a fresh run directory, where the fit resumes in a fresh work
-    directory: Stage 0, the far field and the band are read, not made, the outer loop starts at the saved state, and the
-    lattice check and the certificate run as on any fit. A third run finds the completed model checkpointed, and a fit
-    whose engine changed is made again with the change logged."""
+    restart store is pushed to a mirror and restored into a fresh run directory, where the same request runs again in a
+    fresh work directory: Stage 0, the far field and the band are read, not made, and the fit is the undisturbed one to
+    the last bit. A third run finds the completed model checkpointed, and a fit whose engine changed is made again with
+    the change logged."""
     from sv_pgs import stage2_wiring
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
@@ -603,7 +603,7 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.column_stack([np.ones(samples), covariate]),
             covariate_columns=np.ones((1, 2), dtype=bool), targets=np.where(training, targets[:, None], 0.0), training=training,
             trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=run / work, seed=5, draw_count=16,
-            checkpoint_key=unit_key(named), restart=RestartStore(run / "restart" / "snv"), identity=named, store_key="store", request_key="request",
+            checkpoint_key=unit_key(named), restart=RestartStore(run / "restart" / "snv"), identity=named, store_key="store",
         )
 
     reference = fit(tmp_path / "reference", "work")
@@ -622,7 +622,6 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
         fit(tmp_path / "first", "work")
     first = RestartStore(tmp_path / "first" / "restart" / "snv")
     assert [len(first.units(kind)) for kind in ("stage0", "farfield", "band")] == [1, 1, 1]
-    (saved,) = first.directory.glob("eb/*/model0.npz")
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
     restore(tmp_path / "second", remote)
@@ -631,38 +630,14 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", original_call)
     for builder in ("compute_genotype_statistics", "summary_band", "far_field_scale"):
         monkeypatch.setattr(stage2_wiring, builder, lambda *args, builder=builder, **kwargs: pytest.fail(f"made {builder} again"))
-    outer = full_data_fit.fit_hyperparameters
-    started: list[bool] = []
-
-    def resumed_outer(model_prior, starts, oracle, *arguments):
-        if not started:
-            solver = _solver(oracle)
-            hyperparameters, state = load_warm_start(saved, saved.parent.name, model_prior, solver.residual[0].shape[0], None)
-            _equal(hyperparameters, starts[0])
-            np.testing.assert_array_equal(solver.mean[:, 0], state.mean)
-            assert solver.noise[0] == state.noise
-            started.append(True)
-        return outer(model_prior, starts, oracle, *arguments)
-
-    monkeypatch.setattr(full_data_fit, "fit_hyperparameters", resumed_outer)
-    checked = []
-    lattice_check = stage2_wiring.lattice_check
-
-    def counted(*arguments):
-        checked.append(True)
-        return lattice_check(*arguments)
-
-    monkeypatch.setattr(stage2_wiring, "lattice_check", counted)
     resumed = fit(tmp_path / "second", "fresh-work")
     messages = capsys.readouterr().err
-    assert started and checked
-    for message in ("Stage 0 reused from its restart unit", "far field: reused its restart unit", "summary band reused from its restart unit", "eb warm start: loaded"):
+    for message in ("Stage 0 reused from its restart unit", "far field: reused its restart unit", "summary band reused from its restart unit"):
         assert message in messages
-    certificate = resumed.certificate
-    assert np.all(np.isfinite(certificate.remaining_gain) | ~np.asarray(certificate.outer_criterion_met))
-    assert np.all(certificate.noise_gain <= 0.5 / 16)
-    assert np.corrcoef(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)[0, 1] > 0.99
-    # The group is checkpointed: its Stage 0, far field, band and EB starts are released, its checkpoint kept.
+    np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
+    np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
+    assert resumed.certificate.refusals == reference.certificate.refusals
+    # The group is checkpointed: its Stage 0, far field and band are released, its checkpoint kept.
     second = RestartStore(tmp_path / "second" / "restart" / "snv")
     assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 0, 1]
 
