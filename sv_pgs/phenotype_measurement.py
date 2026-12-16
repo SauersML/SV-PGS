@@ -34,14 +34,14 @@ Inference is exact in T_i, which is one-dimensional: EM over the complete data
 - M-steps (ECME, Liu and Rubin 1994): gamma and tau^2 by PX-EM (the levels' prior mean expanded and absorbed
   into the intercept, Liu, Rubin and Wu 1998), then the density's coefficients by Newton on the exact penalized
   marginal likelihood, whose curvature is the observed information by Louis' identity. Where that curvature is
-  not negative definite (far from the maximum, or at lambda = 0, where components' masses vanish) EM's own
+  not negative definite (far from the maximum, or where components' masses vanish) EM's own
   updates are accelerated by SQUAREM (Varadhan and Roland 2008). Speculative points whose E-step does not exist
   are rejected, never approximated.
 - The penalty weight maximizes the Laplace evidence of the exact marginal likelihood (the engine's B + S
   form: the penalty's log pseudo-determinant, the null space profiled), whose curvature is the observed
-  information by Louis' identity. At the ends of its resolvable range it moves to 0 or infinity exactly
-  (the engine's edge rule). A maximum that is not certified (no positive definite -H, by Cholesky, or a
-  Newton decrement above FIT_TOLERANCE) counts as the lowest evidence.
+  information by Louis' identity. At the upper end of its resolvable range it moves to infinity exactly, which the
+  evidence tends to; towards 0 the evidence falls without end. A maximum that is not certified (no positive definite
+  -H, by Cholesky, or a Newton decrement above FIT_TOLERANCE) counts as the lowest evidence.
 
 Tolerances hold numerical error below statistical error. Every stop resolves EVIDENCE_TOLERANCE, 1/2 nat of
 total evidence (within one posterior standard deviation of the parameters it settles), and each person's
@@ -749,8 +749,8 @@ def laplace_evidence(
     """V = l(x) - 1/2 x' S x + 1/2 log|S|_+ - 1/2 log|-H| + 1/2 log|N'(-H)N| (the engine's B + S form).
 
     -H = M' I M + S in x, with I the observed information in the density's log values (Louis) and N the
-    profiled null space. At an infinite weight x lies in the null space; at an infinite or zero weight every
-    allowed direction is profiled, so V is the log-likelihood there.
+    profiled null space. At an infinite weight x lies in the null space, every direction of which is profiled, so V
+    is the log-likelihood there.
 
     The inner problem (the penalized marginal likelihood in x) is not concave in general: the observed
     information of a scale mixture can be indefinite. So a strict maximum is required, and the Laplace V is not
@@ -994,14 +994,14 @@ class _Model:
 
         Each iteration takes gamma and tau^2 by their EM step (``level_step``) together with the density's Newton
         step on the exact marginal likelihood (``newton_direction``), from one E-step. Where that curvature is not
-        negative definite (far from the maximum, or with components whose mass vanishes, as at lambda = 0) or the
+        negative definite (far from the maximum, or with components whose mass vanishes) or the
         step does not rise, it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near
         the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
         d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
         and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, with the lattice's
         quadrature bound met, or when an increment is not positive. It also says whether the maximum is certified:
         at a finite weight, where the Laplace evidence needs a strict maximum, only a Newton decrement below
-        FIT_TOLERANCE certifies it; at an edge weight, where the evidence is the log-likelihood, convergence does.
+        FIT_TOLERANCE certifies it; at the infinite one, where the evidence is the log-likelihood, convergence does.
         """
         allowed = _allowed(state.prior, log_smoothing)
         state = self._with_density(state, allowed @ (allowed.T @ state.hyperparameters.coefficients), log_smoothing)
@@ -1092,8 +1092,9 @@ class _Model:
 
     def fit(self, start: _State) -> tuple[_State, LevelPosterior, float]:
         """The penalty weight maximizing the evidence (``bracketed_maximum`` over its resolvable range, each EM
-        warm-started from the nearest weight fitted), moved to 0 or infinity exactly when the ascent reaches an
-        end of that range (the engine's edge rule, ``scale_mixture_ep._maximize_evidence``)."""
+        warm-started from the nearest weight fitted), moved to infinity exactly when the ascent reaches the upper end
+        of that range, where the penalized directions are gone and the evidence is at its limit. At weight 0 it has
+        none, so the lower end's fit stands with its own evidence, which the exponents' search compares."""
         if len(start.prior.smoothing_blocks) != 1:
             raise ValueError("the occasion noise density has one class and one roughness penalty")
         fits: dict[float, tuple[_State, LevelPosterior, float]] = {}
@@ -1126,15 +1127,9 @@ class _Model:
         best = max((weight for weight in fits if np.isfinite(weight)), key=lambda weight: fits[weight][2])
         if fits[best][2] == -np.inf:
             raise FloatingPointError("no penalty weight in the resolvable range reaches a certified maximum")
-        if best in (lower, upper):
-            # The ascent reached an end of the resolvable range: the weight moves to that edge exactly. The
-            # engine also compares V(infinity) with an interior maximum; that needs the global null-space fit (a
-            # grid over the log-normal's location and width, then a polish), which this model does not have.
-            edge = np.inf if best == upper else -np.inf
-            at(edge)
-            if edge in fits:
-                best = edge
-        return fits[best]
+        # The engine also compares V(infinity) with an interior maximum; that needs the global null-space fit (a grid
+        # over the log-normal's location and width, then a polish), which this model does not have.
+        return fits[np.inf if best == upper and at(np.inf) > -np.inf else best]
 
 
 def bracketed_maximum(function: Callable[[float], float], start: float, lower: float, upper: float, first_step: float = 1.0) -> float:

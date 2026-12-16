@@ -184,6 +184,17 @@ def test_a_speculative_point_with_no_level_variance_or_an_immense_one_is_rejecte
             assert model.trial(dataclasses.replace(start, level_variance=level_variance), grid) is None
 
 
+def test_the_lower_end_of_the_weights_range_keeps_its_own_evidence(monkeypatch):
+    # The Laplace evidence falls without end as the weight goes to 0, where only the log-likelihood would be left: a fit
+    # moved there beat every other exponent's by the terms it lacked. Here the evidence rises all the way down.
+    person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
+    model = _Model(_as_recorded(person_index, values, design), 1.0, WORKING_BYTES)
+    monkeypatch.setattr(_Model, "smoothing_range", lambda *_: (0.0, 5.0))
+    monkeypatch.setattr(_Model, "evidence", lambda _model, state, _expectation: -float(state.hyperparameters.log_smoothing[0]))
+    state, _expectation, evidence = model.fit(model.start())
+    assert state.hyperparameters.log_smoothing[0] == evidence == 0.0
+
+
 def test_the_sufficient_statistics_match_a_dense_grid_on_any_number_of_workers():
     # People with one to six occasions, some gross, against sums over every component on one fine grid in T.
     generator = np.random.default_rng(8)
