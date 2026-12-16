@@ -231,6 +231,9 @@ def main() -> None:
         places = {"with": linked(gram), "guessed": linked(guessed_gram)}
         print(f"{training.size} people: products done; SVs unseen on average {np.mean(unseen / np.maximum(seen, 1e-12)):.3f}", flush=True)
 
+        scale = np.sqrt(np.maximum(np.diag(gram), 1e-12))
+        squared = (gram[np.ix_(rows, others)] / scale[rows, None] / scale[None, others]) ** 2
+        best_tags = [np.round(np.sort(row)[-20:][::-1], 3).tolist() for row in squared]
         averaged = {}
         for heritability in args.heritabilities:
             for name in dict.fromkeys(name for name, _seed in keys):
@@ -257,8 +260,8 @@ def main() -> None:
                 score[rows] = transform @ score
             if arm == "without":
                 causal[rows] = 0.0
-            chains = np.array([posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain)[0]
-                               for chain in range(args.chains)])
+            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain) for chain in range(args.chains)]
+            chains, present = np.array([mean for mean, _present in found]), np.mean([present for _mean, present in found], axis=0)
             predicted = []
             for effects in (*chains, chains.mean(axis=0)):
                 shown = effects.astype(np.float32) @ held_values
@@ -274,7 +277,7 @@ def main() -> None:
             carriers = np.flatnonzero(effects[rows])
             around = others[effects[others] != 0]
             known = left_by_ridge(gram, rows[carriers], around, noise / variance[around]) if arm == "with" and carriers.size else (np.zeros(carriers.size),) * 2
-            row["svs"] = [{"sv": int(k), "record": int(rows[k]), "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
+            row["svs"] = [{"sv": int(k), "record": int(rows[k]), "present": float(present[rows[k]]), "best_tags": best_tags[k], "q1": averaged[name, heritability][0][k], "q2": averaged[name, heritability][1][k], "q1_known": known[0][at], "q2_known": known[1][at],
                            "explains": float(effects[rows[k]] ** 2 * seen[k]), "prior": float(variance[rows[k]] * seen[k]), "beyond": float(unseen[k] / seen[k]),
                            "recovered": 1.0 - float(unique[k] @ error / (effects[rows[k]] * (unique[k] @ unique[k])))} for at, k in enumerate(carriers)]
             return row
