@@ -45,7 +45,7 @@ import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs.marginal_variances import BlockGrams, BulkSolve, WindowCross
-from sv_pgs.memory_broker import HOST, current_broker, grantable, to_host
+from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
 
 _DUAL_LIVE_COLUMN_ARRAYS = (
@@ -166,6 +166,10 @@ class StreamedDualSource:
         return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
+def _host(values: Any) -> np.ndarray:
+    return np.asarray(values.get() if hasattr(values, "get") else values)
+
+
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
     """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k).
 
@@ -222,7 +226,7 @@ class DualModels:
         per-column gathers of the weights and the factors."""
         if self.array_module is np:
             return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
-        models = to_host(column_models)
+        models = np.asarray(_host(column_models))
         if models.size and bool(np.all(models == models[0])):
             model = int(models[0])
             root = self.root_weights[:, model : model + 1]
@@ -241,11 +245,23 @@ class DualModels:
         return root * projected if after else projected
 
     def column_block(self, rows: int, columns: int) -> int:
-        """Columns of a samples x columns operand the complement forms at once: as many as keep its temporaries
-        (``_COMPLEMENT_ARRAYS``, rows x block float64 each) within what the device can still grant (``grantable``), at
-        least one, and all of them on the host."""
-        per_column = len(_COMPLEMENT_ARRAYS) * rows * np.dtype(np.float64).itemsize
-        return max(1, grantable(self.array_module, columns * per_column) // max(per_column, 1))
+        """Columns of a samples x columns operand the complement forms at once: all of them on the host, and on a device
+        as many as leave its temporaries (``_COMPLEMENT_ARRAYS``, rows x block float64 each) within what the shared ledger
+        can grant there (``memory_broker``: the remainder with every idle cache counted, since the allocator evicts them
+        first), at least one. The whole operand was formed at once before: seven samples x columns temporaries of the
+        dual solver's block CG on a genome fit asked 1.87 GB of an A100-40GB with 40.26 GB already held (bench-sim chr22
+        s005 [sim])."""
+        xp = self.array_module
+        if xp is np or columns == 0:
+            return max(columns, 1)
+        broker = current_broker()
+        if broker is None:
+            return columns
+        pool = device_pool(int(xp.cuda.runtime.getDevice()))
+        if pool not in broker.capacities:
+            return columns
+        per_column = len(_COMPLEMENT_ARRAYS) * int(rows) * np.dtype(np.float64).itemsize
+        return max(1, min(columns, broker.reclaimable(pool) // max(per_column, 1)))
 
     def _blocked(self, values: Any, column_models: Any, before: bool, after: bool) -> Any:
         """``_complement_block`` over blocks of ``column_block`` columns, into one output."""
@@ -376,7 +392,7 @@ def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.nda
         level = float(array_module.sum(array_module.where(chosen, 0.0, spikes))) / sample_count
         updated = spikes > 1.0 + level
         if bool(array_module.all(updated == chosen)):
-            return to_host(array_module.flatnonzero(chosen))
+            return _host(array_module.flatnonzero(chosen))
         chosen = updated
 
 
@@ -470,27 +486,38 @@ def certified_block_cg(
     deflation: Deflation | None = None,
     label: str = "cg",
 ) -> SolveResult:
-    """Solve S_m z = b for every column; each model's columns share one block Krylov space. A column is done when its exact
-    residual meets ||b - S z|| <= residual_bound (the certificate).
+    """Solve S_m z = b for every column; each model's columns share one block Krylov space.
 
-    With ``deflation``, which solves each model's spikes exactly, the iterations run with relaxed operand error (van den Eshof
-    and Sleijpen 2004); with the spikes still in S, relaxed products would delay CG, so without it every product is exact.
-    Iteration k's product error F_k moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and
-    orthonormal directions give ||alpha_k|| <= ||r_k||), and ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k.
-    A restart cycle splits a column's bound B into s B for the recursive residual and (1 - s) B for this drift
-    (recursive_share), and an iteration takes eps_k = (budget left) / (2 lambda ||r_k|| N_left) of the N_left still expected, so
-    the drift stays within (1 - s) B whatever N_left turns out to be. lambda is the largest Ritz value seen, a lower bound on
-    lambda_max, so the drift is an estimate: the exact residual each restart begins with certifies, and a column that misses it
-    continues. With no scale known (operator_scale 1) the first iteration runs exact to find one. A restart from a zero start
-    needs no product, since then r = b.
+    A column is done when its exact residual meets ||b - S z|| <= residual_bound (the certificate).
+    Iterations run with relaxed operand error (van den Eshof and Sleijpen 2004): iteration k's
+    product error F_k moves the true residual away from the recursive one by at most
+    ||F_k|| ||r_k|| (S >= I and orthonormal directions give ||alpha_k|| <= ||r_k||), and
+    ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k. Each restart cycle splits a
+    column's bound B into s B for the recursive residual and (1 - s) B for the drift, with s from
+    recursive_share, and each iteration spends at most the drift budget still left over the
+    iterations still expected, eps_k = (budget left) / (2 lambda ||r_k|| N_left), so the spent drift
+    never exceeds (1 - s) B whatever N_left turns out to be. A column stops when its recursive
+    residual plus its spent drift is below B. lambda is the largest Ritz value seen, a lower bound on
+    lambda_max, so the drift bound is an estimate: the certificate is the exact residual each
+    restart begins with, and a column that misses it continues.
 
-    There is no iteration cap; the residual's own progress bounds the loop. float64 resolves no residual below the rounding of
-    b - S z, eps (||b|| + (n + p) lambda ||z||), so a bound below that is raised to it at each restart, and a column whose exact
-    residual did not fall across a restart stops there; the result's ``residual_bound`` is the bound each column met. A residual
-    that is not finite raises: NaN compares false against every bound, so it would pass as certified.
+    With no scale known (operator_scale 1) the first iteration runs exact to find one. The error is
+    relaxed only on a deflated operator: with its spikes still in S, relaxed products delayed CG by
+    3-22 iterations (finite-precision CG re-converges its outlying Ritz values), and on the deflated
+    operator they cost none (measured on the s1M_100k real-haplotype subset). A restart from a zero
+    start needs no product, since then r = b. `deflation` solves each model's spikes exactly and CG
+    the rest.
+
+    There is no iteration cap; the residual's own progress bounds the loop. float64 cannot resolve a
+    residual below the rounding of forming b - S z, eps (||b|| + (n + p) lambda ||z||) (lambda the
+    largest Ritz value seen), so a column's bound below that estimate is raised to it at each restart, and a
+    column whose exact residual did not fall across a restart has reached what float64 attains for it
+    and stops at that residual. ``residual_bound`` reports the bound each column met, the one asked for
+    or the one float64 set, so the caller sees which. A residual that is not finite fails loudly: NaN
+    compares false against every bound, so it would otherwise pass as certified.
     """
     array_module = source.array_module
-    host_models = to_host(column_models)
+    host_models = _host(column_models)
     solution = start.copy()
     requested = array_module.array(residual_bound, dtype=array_module.float64)
     bound = requested
@@ -512,11 +539,11 @@ def certified_block_cg(
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
         floor = np.finfo(np.float64).eps * (right_norms + (source.sample_count + source.variant_count) * operator_scale * array_module.linalg.norm(solution, axis=0))
         bound = array_module.maximum(requested, floor)
-        open_mask = to_host(norms > bound)
+        open_mask = _host(norms > bound)
         if restarts:
             # A column whose exact residual did not fall across a restart has reached the accuracy float64 attains
             # for it: that residual is the bound it meets, decided by the residual's own progress.
-            stalled = open_mask & to_host(norms >= previous_norms)
+            stalled = open_mask & _host(norms >= previous_norms)
             if stalled.any():
                 columns = array_module.asarray(np.flatnonzero(stalled))
                 requested[columns] = norms[columns]
@@ -578,7 +605,7 @@ def certified_block_cg(
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
-                live = columns[to_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
+                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
@@ -587,7 +614,7 @@ def certified_block_cg(
                 live_device = array_module.asarray(live)
                 remaining = array_module.take(residual, live, axis=1)
                 residual_norms[live_device] = array_module.sqrt(array_module.einsum("ij,ij->j", remaining, remaining))
-                still = live[to_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
+                still = live[_host(residual_norms[live_device] + spent[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
                 candidate = remaining if still.size == live.size else array_module.take(residual, still, axis=1)
@@ -713,7 +740,7 @@ class ResolvedBlock:
 
     @property
     def indefinite(self) -> bool:
-        return self.signs is not None and bool(np.any(to_host(self.signs) < 0.0))
+        return self.signs is not None and bool(np.any(_host(self.signs) < 0.0))
 
 
 def _unbounded_where_nan(array_module: Any, certificate: Any) -> Any:
@@ -899,7 +926,7 @@ class _WindowLayout:
                 pieces.append((rows[:, None] * total + columns[None, :]).ravel())
         if pieces:
             flat = np.concatenate(pieces)
-            gathered = to_host(products.ravel()[array_module.asarray(flat)])
+            gathered = _host(products.ravel()[array_module.asarray(flat)])
             cursor = 0
             for model, block, row_count, column_count in shapes:
                 size = row_count * column_count
@@ -990,7 +1017,7 @@ class DualGaussian:
         self.offsets = array_module.asarray(offsets, dtype=array_module.float64)
         self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
-        self.training_counts = to_host(self.training.sum(axis=0))
+        self.training_counts = _host(self.training.sum(axis=0))
         self.count = PassCount()
         # The likelihood's weights per unit noise: the training mask for a quantitative model, a binary model's
         # site weights on its training rows (``binary_likelihood``), set by ``reweight`` as its sites move.
@@ -1079,7 +1106,7 @@ class DualGaussian:
         spikes = variances * self.unit_squares / array_module.asarray(self.noise_variance)[None, :]
         resolved: dict[int, np.ndarray] = {}
         for model in range(self.model_count):
-            nonpositive = to_host(array_module.flatnonzero(~positive[:, model]))
+            nonpositive = _host(array_module.flatnonzero(~positive[:, model]))
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
             resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, int(self.training_counts[model]), array_module)).astype(np.int64)
         bulk_variances = variances.copy()
@@ -1154,13 +1181,13 @@ class DualGaussian:
                 resolved_means[model] = resolved_mean[:, 0]
             state: dict = {"designs": designs, "order": order, "offsets": offsets, "blocks": blocks_by_model, "resolved_mean": resolved_means}
             certificate = _unbounded_where_nan(array_module, certificate)
-            open_models = to_host(certificate > target)
+            open_models = _host(certificate > target)
             if not open_models.any():
                 break
             # A model whose certificate did not fall across a round is at the accuracy float64 allows it: it stops
             # tightening, and DualCertificate reports its certificate above the bound asked for.
             if previous_certificate is not None:
-                final_models |= previous_open & to_host(certificate >= previous_certificate)
+                final_models |= previous_open & _host(certificate >= previous_certificate)
             open_models &= ~final_models
             if not open_models.any():
                 break
@@ -1233,9 +1260,9 @@ class DualGaussian:
                 core = block.core
                 model_cross = WindowCross(positions=tuple(positions[model]), values=tuple(window_values[model]))
             self.bulk_solves.append(BulkSolve(
-                site_precision=to_host(precision[:, model]),
+                site_precision=_host(precision[:, model]),
                 resolved=resolved[model],
-                resolved_core=to_host(core),
+                resolved_core=_host(core),
                 resolved_cross=model_cross,
                 # No probes, no trace estimates.
                 bulk_trace=float(array_module.sum(probes * solved)) / (self.probe_count * count) if self.probe_count else np.nan,
@@ -1316,13 +1343,13 @@ class DualGaussian:
                 exact = exact_resolved_certificate(array_module, block, values[resolved], result.solution, result.residual)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                final |= open_mask & to_host(certificate >= previous)
-            open_mask = to_host(certificate > target) & ~final
+                final |= open_mask & _host(certificate >= previous)
+            open_mask = _host(certificate > target) & ~final
             if not open_mask.any():
                 break
             previous = certificate
-            finite = to_host(array_module.isfinite(certificate))
-            resolved_limited = open_mask & (to_host(exact <= target) | ~finite) if block is not None else np.zeros_like(open_mask)
+            finite = _host(array_module.isfinite(certificate))
+            resolved_limited = open_mask & (_host(exact <= target) | ~finite) if block is not None else np.zeros_like(open_mask)
             if resolved_limited.any():
                 limited = array_module.asarray(np.flatnonzero(resolved_limited & finite))
                 if limited.size:
@@ -1413,8 +1440,8 @@ class DualGaussian:
                 certificate[device_columns] = array_module.sqrt(bulk * bulk + spread * spread)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                final |= open_mask & to_host(certificate >= previous)
-            open_mask = to_host(certificate > target) & ~final
+                final |= open_mask & _host(certificate >= previous)
+            open_mask = _host(certificate > target) & ~final
             if not open_mask.any():
                 break
             previous = certificate
