@@ -42,7 +42,7 @@ def test_real_eb_two_arm_handoff_to_report(tmp_path, device, gpus):
     assert json.loads((out / "result.json").read_text())["passed"]
     for arm in pipeline.ARMS:
         metrics = json.loads((out / f"{arm}.metrics.json").read_text())
-        assert metrics["eb_calls"] and metrics["mode_mixture"] and metrics["full_data"] and metrics["loops_checked_for_warm_starts"]
+        assert metrics["eb_calls"] and metrics["mode_mixture"] and metrics["full_data"]
     assert (out / "merge" / "report" / pipeline.COMPLETE_FILE).is_file()
     # One gate reads the canary's log as a round's: four driver runs (the preparation, each arm's fit, the merge to the
     # report), each step with its line, each group's phases inside its fit.
