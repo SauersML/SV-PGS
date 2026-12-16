@@ -222,6 +222,24 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     metadata_path.write_text(json.dumps(metadata)[:-1])
     with pytest.raises(InputError, match="model.json is damaged"):
         load_model(tmp_path / "model")
+    # So is one that parses but does not hold a model: any key gone, or a value no fit writes.
+    save_model(tmp_path / "whole", _model(np.random.default_rng(3), store_root))
+    whole_path = tmp_path / "whole" / "model.json"
+    whole = json.loads(whole_path.read_text())
+    for name in sorted(set(whole) - {"acceptance"}):
+        whole_path.write_text(json.dumps({key: value for key, value in whole.items() if key != name}))
+        with pytest.raises(InputError, match="whole"):
+            load_model(tmp_path / "whole")
+    for name, value in (("trait_types", ["quantitative", "ordinal"]), ("trait_types", ["quantitative"]), ("draw_laws", ["dense", "gamma"]),
+                        ("model_names", ["one", "one"]), ("model_names", ["one"]), ("provenance", {}), ("arrays", 3)):
+        whole_path.write_text(json.dumps(whole | {name: value}))
+        with pytest.raises(InputError, match="model.json is damaged"):
+            load_model(tmp_path / "whole")
+    whole_path.write_text(json.dumps(whole))
+    assert load_model(tmp_path / "whole").model_names == tuple(whole["model_names"])
+    whole_path.write_text(json.dumps([whole]))
+    with pytest.raises(InputError, match="model.json is damaged"):
+        load_model(tmp_path / "whole")
     # The command says so in one line, and so it does when the model given is a file.
     for path in (tmp_path / "model", metadata_path):
         assert main(["score", str(path), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 1

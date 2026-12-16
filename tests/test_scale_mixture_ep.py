@@ -2193,11 +2193,14 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
 
 def test_the_device_kernels_set_their_error_flag_atomically():
     """Every thread that finds an improper cavity sets its launch's one error flag; plain stores of the same value from
-    many threads race in CUDA's memory model, so each is an atomic exchange. Read from the
-    kernels' source here: they run only on a device (``test_engine_kernels_cuda``)."""
-    source = engine.engine_kernels._SOURCE
-    assert "*improper = 1" not in source
-    assert source.count("atomicExch(improper, 1)") == 4
+    many threads race in CUDA's memory model, so each kernel's is an atomic exchange. ``node_terms`` marks its caller's
+    local variable, by a plain store: an atomic on a thread's own memory faults the device. Read from the kernels' source
+    here: they run only on a device (``test_engine_kernels_cuda``)."""
+    helpers, *kernels = engine.engine_kernels._SOURCE.split('extern "C" __global__ void ')
+    assert len(kernels) == 3 and "*improper = 1" in helpers and "atomicExch(" not in helpers
+    for kernel in kernels:
+        assert kernel.count("atomicExch(improper, 1)") == 1 and "*improper = 1" not in kernel
+        assert kernel.count("node_terms(") == kernel.count("&log_root, &bad)") > 0
 
 
 def test_derivative_chunk_floor_respects_small_classes_and_working_budgets(monkeypatch):
@@ -2434,6 +2437,27 @@ def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypat
     with pytest.raises(FloatingPointError, match="stationarity step is not finite"):
         engine._stationarity(None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert len(calls) == 1
+
+
+def test_an_ascent_above_the_datas_ceiling_ends_at_its_first_point_there(monkeypatch):
+    # The local model's quadratic has no upper bound where its curvature is indefinite, and log Z has one: a point whose
+    # objective is above it is refused, and so is every later one, so the ascent takes none beyond the first.
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start, mapping = initial_hyperparameters(prior), prior.coefficient_map
+    outward = CurvatureCorrection(coefficient_map=mapping, matrix=-10.0 * mapping.T @ mapping)
+    anchored = engine._anchored(prior, outward, np.zeros(mapping.shape[0]))
+    ceiling, penalized, above = engine._data_ceiling(cavity) + _EVIDENCE_TOLERANCE, engine._penalized, []
+
+    def recorded(*arguments):
+        result = penalized(*arguments)
+        if result[0] > ceiling:
+            above.append(arguments[-1])
+        return result
+
+    monkeypatch.setattr(engine, "_penalized", recorded)
+    weights = np.zeros(len(prior.smoothing_blocks))
+    assert engine._evidence_once(anchored, weights, start.coefficients, cavity, outward, _WORKING_BYTES, _EVIDENCE_TOLERANCE) is None
+    assert above and all(np.array_equal(point, above[0]) for point in above)
 
 
 @pytest.mark.parametrize("search", ["coefficients", "weights"])

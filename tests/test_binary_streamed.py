@@ -13,7 +13,7 @@ from scipy.special import expit, logit
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, block_grams, moment_starts, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -39,7 +39,7 @@ def _problem(tmp_path: Path, seed: int):
     training_covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
         DosageStoreTileSource(store, np.arange(store.n_variants)), training, training_covariates, sites.response[training, None],
-        ModelConfig(), _budget(), _BLOCK_CAP, tmp_path / "ld",
+        _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
     start_noise = 1.0 / sites.weights[0]

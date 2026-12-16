@@ -20,7 +20,7 @@ import os
 import shutil
 import tempfile
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, fields, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
@@ -367,68 +367,57 @@ def _arrays_sha256(path: Path) -> str:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _required(metadata: Mapping[str, Any], key: str, kind: type) -> Any:
-    if key not in metadata or not isinstance(metadata[key], kind):
-        raise InputError(f"model.json has no valid {key!r}.")
-    return metadata[key]
-
-
 def load_model(path: str | Path) -> FittedModel:
     """Read a model written by ``save_model``; anything else raises ``InputError``."""
     directory = Path(path)
+    source = directory / _METADATA
     try:
-        metadata = json.loads((directory / _METADATA).read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise InputError(f"{directory / _METADATA} is damaged: {error}") from error
-    if not isinstance(metadata, dict) or metadata.get("format") != MODEL_FORMAT:
-        found = metadata.get("format") if isinstance(metadata, dict) else None
-        raise InputError(f"{directory} is not a {MODEL_FORMAT!r} model (its format is {found!r}); fit it again with this version.")
-    model_names = tuple(_required(metadata, "model_names", list))
-    trait_types = tuple(TraitType(value) for value in _required(metadata, "trait_types", list))
-    covariate_names = tuple(_required(metadata, "covariate_names", list))
-    shifts = _required(metadata, "predictive_intercept_shifts", list)
-    draw_laws = _required(metadata, "draw_laws", list)
-    terms = _required(metadata, "certificate_terms", list)
-    fit_counts = {str(name): int(count) for name, count in _required(metadata, "fit_counts", dict).items()}
-    refusals = tuple(str(reason) for reason in _required(metadata, "refusals", list))
-    provenance = _required(metadata, "provenance", dict)
-    names = _required(metadata, "arrays", list)
-    if not len(model_names) == len(trait_types) == len(shifts) == len(draw_laws):
-        raise InputError("model.json lists models, trait types, intercept shifts and draw laws of different lengths.")
+        return _read_model(directory, json.loads(source.read_text(encoding="utf-8")))
+    except InputError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        # arrays.npz has passed its checksum before any of it is used, so what does not fit together is model.json's.
+        raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error
+
+
+def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
+    if metadata.get("format") != MODEL_FORMAT:
+        raise InputError(f"{directory} is not a {MODEL_FORMAT!r} model (its format is {metadata.get('format')!r}); fit it again with this version.")
     # Checked before the archive is opened, so arrays.npz of another save, or damaged, is this error and not a zipfile's.
-    if _required(metadata, "arrays_sha256", str) != _arrays_sha256(directory / _ARRAYS):
+    if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
         raise InputError(f"{directory / _ARRAYS} is damaged or of another model: its checksum is not the one in model.json.")
-    arrays = read_arrays(directory / _ARRAYS, names)
+    arrays = read_arrays(directory / _ARRAYS, metadata["arrays"])
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=law_from_arrays(str(draw_laws[index]), {
+            posterior_draws=law_from_arrays(law, {
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),
-            trait_type=trait_type,
+            trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
         )
-        for index, (trait_type, shift) in enumerate(zip(trait_types, shifts))
-    )
-    hyperparameters = tuple(
-        MixtureHyperparameters(
-            coefficients=arrays[f"hyperparameters/{index}/coefficients"],
-            log_smoothing=arrays[f"hyperparameters/{index}/log_smoothing"],
+        for index, (trait_type, shift, law) in enumerate(
+            zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_laws"], strict=True)
         )
-        for index in range(len(model_names))
     )
     return FittedModel(
-        model_names=model_names,
-        covariate_names=covariate_names,
+        model_names=tuple(metadata["model_names"]),
+        covariate_names=tuple(metadata["covariate_names"]),
         covariate_columns=arrays["covariate_columns"],
         scoring=scoring,
         noise_variance=arrays["noise_variance"],
-        hyperparameters=hyperparameters,
-        certificate={name: arrays[f"certificate/{name}"] for name in terms},
-        fit_counts=fit_counts,
-        refusals=refusals,
-        provenance=Provenance(**{field.name: _required(provenance, field.name, str) for field in fields(Provenance)}),
+        hyperparameters=tuple(
+            MixtureHyperparameters(
+                coefficients=arrays[f"hyperparameters/{index}/coefficients"],
+                log_smoothing=arrays[f"hyperparameters/{index}/log_smoothing"],
+            )
+            for index in range(len(scoring))
+        ),
+        certificate={name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
+        fit_counts=metadata["fit_counts"],
+        refusals=tuple(metadata["refusals"]),
+        provenance=Provenance(**metadata["provenance"]),
     )
 
 

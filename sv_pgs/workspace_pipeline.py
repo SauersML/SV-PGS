@@ -124,7 +124,6 @@ from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, require_scorable, unscorable_codes
 from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_delta_auc, paired_delta_r2, residualized
@@ -202,7 +201,7 @@ genetic score the score step writes beside the model's own for the effects step'
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
 """The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: an edit that sets
-the fit step aside keeps its Stage 0, band, codes, EB starts and completed models (``_fit_step``)."""
+the fit step aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
@@ -3439,9 +3438,7 @@ def fit_request(
 
     Every model adjusts for its own trait's covariates and the structure columns, never another trait's; the
     covariate names are the cohort's whole union, so every trait's fitted model scores with the same covariates
-    (``artifact.predict_models``). A row's target is read only where its model trains on it; each model's held-out
-    rows (its evaluation fold) go to the fit's EB monitor alone (``eb_monitor``), which logs each empirical-Bayes call's
-    held-out partial r^2 (and a disease's AUC) and nothing else, so a fit's signal shows before it ends.
+    (``artifact.predict_models``). A row's target is read only where its model trains on it.
 
     The configured disease likelihood is explicit; quantitative traits always use Gaussian regression. Both arms' requests
     hold the same models in the same order with the run's ``seed``, so each group's probes and draws are common random
@@ -3449,16 +3446,6 @@ def fit_request(
     """
     rows = cohort.fit_rows
     traits = np.asarray(cohort.model_traits)
-    # The EB monitor's rows: each model's held-out fold where its target and the covariates are finite (a monitor's
-    # input never refuses a fit).
-    held = np.asarray(cohort.held_out) & np.isfinite(cohort.targets[:, traits]) & np.all(np.isfinite(cohort.covariates), axis=1)[:, None]
-    evaluated = held.any(axis=1)
-    evaluation = EvaluationRows(
-        store_columns=cohort.store_columns[evaluated],
-        covariates=cohort.covariates[evaluated][:, 1:],
-        targets=np.where(held, cohort.targets[:, traits], np.nan)[evaluated],
-        disease=np.array([cohort.trait_types[trait] == TraitType.BINARY for trait in traits.tolist()], dtype=bool),
-    ) if evaluated.any() else None
     return FitRequest(
         store=store,
         store_columns=cohort.store_columns[rows],
@@ -3478,7 +3465,6 @@ def fit_request(
         work_dir=work_dir,
         seed=seed,
         annotated_prior=annotated_prior,
-        evaluation=evaluation,
         length_by_class=length_by_class,
     )
 
@@ -3773,7 +3759,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     on disk (the run mirror carries each run's models to it), so the arms can be fitted at once on their own machines.
 
     Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
-    step's directory: a preempted fit resumes from its Stage 0, band, codes and EB starts there (the run mirror carries
+    step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
     them), and a completed model's checkpoint, keyed by the engine's own source and its inputs (``fit_model.fit_identity``),
     survives an edit that sets this step aside without changing the engine. Once an arm's models are saved, its units
     but the completed checkpoints are released.
@@ -3805,7 +3791,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
             if unrecorded:
                 work = directory / "work" / arm
                 # A Spot restart resumes from the arm's restart store (restart/<arm>: the completed models' checkpoints,
-                # each verified against its key, and the interrupted group's Stage 0, band, codes and EB starts); this
+                # each verified against its key, and the interrupted group's Stage 0, band and codes); this
                 # directory is the interrupted group's scratch alone.
                 work.mkdir(parents=True, exist_ok=True)
                 unsaved = [trait for trait in unrecorded if not targets[trait].is_dir()]
@@ -4351,7 +4337,8 @@ records' share from the scores themselves."""
 GENETIC_VARIANCE_COLUMNS = ("trait", "n", "quantity", "value")
 """Per trait, the variance of its all-rows ``with_sv`` model's genetic score over the trait's observed cohort rows (n of
 them), split between the score's structural part and the rest (``genetic_variance_decomposition``), one quantity a
-row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows shows neither its count nor a value."""
+row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows, of the cohort or of one fold, shows
+neither its count nor a value (``genetic_variance_lines``)."""
 LENGTH_CORRELATION_COLUMNS = ("trait", "arm", "variant_class", "variants", "quantity", "spearman_rho", "interpretation")
 """Per (trait, arm, structural class, and every structural record together), Spearman's rho between log length and
 the absolute fitted mean and uncertainty separately. Descriptive only: LD and prior features invalidate an independent-record significance claim."""
@@ -4360,7 +4347,7 @@ PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
 PRIOR_BY_LENGTH_COLUMNS = (
     "trait", "arm", "variant_class", "length_bin", "variants", "prior_variance", "prior_variance_geometric", "prior_expected_absolute_effect",
     "prior_enrichment", "posterior_second_moment", "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low",
-    "posterior_enrichment_ci_high", "jackknife_blocks",
+    "posterior_enrichment_ci_high",
 )
 """``prior_by_length.tsv``: the learned prior by (trait, arm, class, length bin), read from the fitted model
 (``prior_moments``), as means over the bin's fitted records: the prior variance of a record's effect on its standardized
@@ -4375,7 +4362,7 @@ PRIOR_ENRICHMENT_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "prior_variance", "prior_enrichment", "prior_share", "posterior_second_moment",
     "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low", "posterior_enrichment_ci_high",
     "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment",
-    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high", "jackknife_blocks",
+    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high",
 )
 """``prior_enrichment.tsv``: per (trait, arm, class, and every structural record together), the mean prior variance of
 the standardized effect and its enrichment over SNVs, the class's share of the summed prior variance, the same three of
@@ -4412,8 +4399,7 @@ Commun 10:790, alpha about -0.38 across UK Biobank traits, negative selection ma
 FREQUENCY_ALPHA_COLUMNS = (
     "trait", "arm", "variant_class", "variants", "frequency_bins", "prior_alpha", "posterior_alpha",
     "posterior_alpha_standard_error", "posterior_alpha_ci_low", "posterior_alpha_ci_high", "alpha_minus_snv",
-    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "jackknife_blocks",
-    "interpretation",
+    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "interpretation",
 )
 """``frequency_alpha.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, and every structural record
 together) alpha, the slope of log mean per-allele effect variance on log mean 2p(1 - p) across the row's shown
@@ -4461,11 +4447,10 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     )
 
 
-def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float, int]:
+def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
     """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the rows
-    (fewer where there are fewer rows), and the block count. The error is NaN where deleting a block leaves either set
-    empty."""
+    relative to their sum), and its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the
+    rows (fewer where there are fewer rows). The error is NaN where deleting a block leaves either set empty."""
     count = values.shape[0]
     blocks = min(blocks, count)
     block = jackknife_blocks(count, blocks)
@@ -4483,8 +4468,8 @@ def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, b
             (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
         )
     if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float(estimate), float("nan"), blocks
-    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2))), blocks
+        return float(estimate), float("nan")
+    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
 
 def _hidden_records(count: int) -> str:
@@ -4529,9 +4514,9 @@ def effect_summaries(
     until the hidden ones hold 0 or more than 20 (``suppressed_levels``); a hidden structural part hides its bins. So no
     mean over 1 to 20 records follows from the shown means and counts. Where every structural record together, or every
     shorter one, is 1 to 20 records, nothing relative to every fitted record is shown (the heritability enrichment and the
-    variant share would give back their count), and where the SNVs' part is hidden nothing is shown relative to them. A
-    bin's positive and negative counts are parts of its records with the zero means beside them, suppressed the same
-    way."""
+    variant share would give back their count, and the other side's share of a variance theirs). Where the SNVs' part is
+    hidden nothing is shown relative to them. A bin's positive and negative counts are parts of its records with the zero
+    means beside them, suppressed the same way."""
     structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
     structural_classes = sorted(set(classes[structural].tolist()))
     short_counts = Counter(classes[~structural].tolist())
@@ -4602,11 +4587,11 @@ def effect_summaries(
             lines["prior_by_length.tsv"].append((trait, arm, name, level, _hidden_records(int(member.sum())), *length_blanks))
             continue
         variance = prior.variance[member]
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
         lines["prior_by_length.tsv"].append((
             trait, arm, name, level, int(member.sum()), _number(variance.mean()), _number(np.exp(np.mean(np.log(variance)))),
             _number(prior.absolute_effect[member].mean()), _number(variance.mean() / prior_reference), _number(second[member].mean()),
-            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error), blocks,
+            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error),
         ))
     class_blanks = ("",) * (len(PRIOR_ENRICHMENT_COLUMNS) - PRIOR_ENRICHMENT_COLUMNS.index("prior_variance"))
     for name, member, hidden in summary_class_rows(classes, lengths):
@@ -4614,14 +4599,14 @@ def effect_summaries(
         if hidden:
             lines["prior_enrichment.tsv"].append((trait, arm, name, _hidden_records(members), *class_blanks))
             continue
-        enrichment, standard_error, blocks = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan, 0)
-        share, share_error, _blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False)
-        heritability, heritability_error, blocks = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan, blocks)
+        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
+        share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
+        heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
         lines["prior_enrichment.tsv"].append((
             trait, arm, name, members, _number(prior.variance[member].mean()), _number(prior.variance[member].mean() / prior_reference),
-            _number(prior.variance[member].sum() / prior.variance.sum()), _number(second[member].mean()), _number(enrichment),
+            _number(prior.variance[member].sum() / prior.variance.sum()) if totals_shown else "", _number(second[member].mean()), _number(enrichment),
             _number(standard_error), *interval(enrichment, standard_error), _number(share), *interval(share, share_error),
-            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error), blocks,
+            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error),
         ))
     return lines
 
@@ -4737,7 +4722,7 @@ def frequency_dependence(
         lines["frequency_alpha.tsv"].append((
             trait, arm, name, members, len({level for level in bins[read].tolist()}), _number(learned), _number(whole), _number(error),
             _number(whole - quantile * error), _number(whole + quantile * error), _number(difference), _number(difference_error),
-            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), blocks, interpretation,
+            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), interpretation,
         ))
     return lines
 
@@ -4848,6 +4833,16 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
         "covariance_term": 2.0 * float(covariance[0, 1]),
         "structural_share": float(covariance[0, 0] + covariance[0, 1]) / total_variance if total_variance > 0.0 else float("nan"),
     }
+
+
+def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> list[tuple[Any, ...]]:
+    """One trait's ``genetic_variance.tsv`` lines, from its observed rows' ``folds`` and its ``decomposition``.
+    ``accuracy.tsv`` leaves out a fold it can read no metric on, so where a fold has 1 to 20 of the rows their count here
+    less the one there could be that fold's, and nothing is shown."""
+    count, per_fold = folds.shape[0], np.bincount(folds)
+    shown = _shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    text = str(count) if shown else _hidden_counts(count, False)[0]
+    return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
 
 
 @dataclass(frozen=True, slots=True)
@@ -5004,13 +4999,10 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     variance_lines: list[tuple[Any, ...]] = [GENETIC_VARIANCE_COLUMNS]
     for trait, trait_name in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
-        count = observed.shape[0]
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        variance_lines.extend(
-            (trait_name, reportable_count(count), quantity, f"{value:.6g}" if _shown(count, None) else "") for quantity, value in decomposition.items()
-        )
+        variance_lines.extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
     summaries: dict[str, list[tuple[Any, ...]]] = {
         "effects_by_class.tsv": [EFFECT_SUMMARY_COLUMNS], "effect_length_correlation.tsv": [LENGTH_CORRELATION_COLUMNS],
         "prior_by_length.tsv": [PRIOR_BY_LENGTH_COLUMNS], "prior_enrichment.tsv": [PRIOR_ENRICHMENT_COLUMNS],
@@ -5430,7 +5422,8 @@ def partial_r2_tables(
     ``seed``, so resample r weights the same families in every trait, and the meta-analysis reads the traits'
     covariance from them (traits observed on overlapping people, or genetically correlated, are not independent), as the
     test of a difference between ancestry groups reads the groups'. A cell's counts are those of the folds its partial
-    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, so the two tables never differ by a dropped fold."""
+    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, and none where those folds are too few people to show
+    a value: the whole cell's count less accuracy.tsv's would be the dropped folds', which can be 1 to 20."""
     # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
     # the families), each in its fold's stratum.
     span = int(families.max(initial=0)) + 1
@@ -5459,11 +5452,15 @@ def partial_r2_tables(
             if (cell, level) in hidden:
                 read.append((cell, level, _hidden_counts(held.count, trait.binary, hidden[(cell, level)]), []))
                 continue
-            selected = _scored_folds(held, trait.targets, trait.binary) if _shown(held.count, cases) else []
+            if not _shown(held.count, cases):
+                read.append((cell, level, (reportable_count(held.count), _cases_text(held.count, cases)), []))
+                continue
+            selected = _scored_folds(held, trait.targets, trait.binary)
             used, used_cases = _evaluated_counts(selected, trait.targets, trait.binary)
-            shown = bool(selected) and _shown(used, used_cases)
-            counts = (reportable_count(used), _cases_text(used, used_cases)) if shown else (reportable_count(held.count), _cases_text(held.count, cases))
-            read.append((cell, level, counts, selected if shown else []))
+            if _shown(used, used_cases):
+                read.append((cell, level, (str(used), _cases_text(used, used_cases)), selected))
+            else:
+                read.append((cell, level, _hidden_counts(held.count, trait.binary), []))
         methods = []
         for method, values in trait.scores.items():
             if all(np.all(np.isfinite(values[rows])) for _cell, _level, _counts, selected in read for rows in selected):

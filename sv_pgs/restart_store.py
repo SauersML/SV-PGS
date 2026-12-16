@@ -4,16 +4,16 @@ A whole-genome fit spends its first hours on products it can make again exactly:
 (43-50 minutes and 150-169 GB on All of Us whole-genome arms [real]), the far-field scale, the summary band (9-14
 minutes, 82-98 GB [real]) and the training samples' signed genotype codes the devices hold (a 20-minute read of the
 547 GB store [real]). Then empirical Bayes runs for hours. A Spot preemption took all of it, and a step key changed by
-any edit (the fit step is keyed by its code) took the completed models too. This store keeps each of them as a unit
-keyed by exactly what determines it, so a restarted fit makes only what it lacks:
+any edit (the fit step is keyed by its code) took the completed models too. This store keeps each of these products and
+each completed model as a unit keyed by exactly what determines it, so a restarted fit makes only what it lacks. A model
+stopped before it was complete starts again from its group's products:
 
 - **sealed units** (``build``): ``<kind>/<key>/`` with every file closed before ``MANIFEST`` is written and the
   directory renamed into place, the manifest naming each file's size. Stage 0 (``stage0``: its arrays,
   ``save_statistics``, beside its LD files), the far-field scale (``farfield``), the band (``band``) and each LD
   block's codes (``codes``). A unit is immutable: one made again under its key replaces nothing that is whole.
 - **mutable units** (``mutable``): ``<kind>/<key>/`` whose files each check themselves and are replaced atomically:
-  each model's best mean-field start (``eb``: ``save_warm_start``) and each completed model's engine checkpoint
-  (``checkpoints``: ``fit_checkpoint``).
+  each completed model's engine checkpoint (``checkpoints``: ``fit_checkpoint``).
 
 A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
 says which part changed (``explain``). The parts are the inputs and the source of the code that produces the bytes,
@@ -41,12 +41,10 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from zipfile import BadZipFile
 
 import numpy as np
 
 from sv_pgs.artifact import named_digest
-from sv_pgs.fit_checkpoint import save_archive
 from sv_pgs.progress import log
 
 FORMAT = "svpgs-restart-unit-v1"
@@ -54,10 +52,9 @@ MANIFEST = "UNIT.json"
 """A unit's manifest, written last: its format, kind, key, group, facts, values, build id and (sealed) file sizes."""
 REQUEST = "request"
 """The group of the request's completed models, which no group's release removes."""
-KINDS = ("stage0", "farfield", "band", "codes", "eb", "checkpoints")
+KINDS = ("stage0", "farfield", "band", "codes", "checkpoints")
 """The units' kinds, each a directory of the store (the module docstring); nothing else in it is the store's."""
 STATISTICS = "statistics.npz"
-WARM_FORMAT = "svpgs-eb-warm-start-v1"
 
 
 # ---------------------------------------------------------------------------
@@ -251,17 +248,6 @@ def discard(path: Path) -> None:
 
 
 @dataclass(frozen=True)
-class WarmStart:
-    """Where ``full_data_fit.fit_full_data`` keeps each model's best mean-field start: ``store``'s ``eb`` units of
-    ``group``, keyed by ``request`` (the fitting request without the engine's source: the store, the records' offsets,
-    the problem and the prior's form) and the actual problem and prior of each solve (``state_key``)."""
-
-    store: RestartStore
-    group: str
-    request: str
-
-
-@dataclass(frozen=True)
 class CodeCache:
     """Where ``store_block_source.StoreGenotypeBlockSource`` keeps each LD block's signed codes: ``store``'s ``codes``
     units of ``group``, keyed with ``store_key`` (the store's content digest, ``artifact.store_digest``)."""
@@ -314,181 +300,3 @@ def load_statistics(directory: Path) -> Any:
     boundary["block_cap"], boundary["forced_cuts"] = int(boundary["block_cap"]), int(boundary["forced_cuts"])
     arrays["sample_count"], arrays["covariate_rank"] = int(arrays["sample_count"]), int(arrays["covariate_rank"])
     return GenotypeSufficientStatistics(**arrays, tie_map=ties, boundaries=LdBlockBoundaries(**boundary), ld=LdGramStore(directory / "ld"))
-
-
-# ---------------------------------------------------------------------------
-# Empirical Bayes warm starts
-# ---------------------------------------------------------------------------
-
-
-def _encode(value: Any, arrays: dict[str, np.ndarray]) -> Any:
-    """A state or input schema as JSON with named arrays. Dataclasses are data, never executable pickle objects;
-    derived fields (a binary site's metric key) are made again by their class, not loaded."""
-    if isinstance(value, np.ndarray):
-        if value.dtype.hasobject:
-            raise ValueError("a warm start's arrays cannot hold Python objects")
-        name = f"array{len(arrays)}"
-        arrays[name] = value
-        return {"array": name}
-    if dataclasses.is_dataclass(value):
-        return {"class": type(value).__name__, "fields": {
-            field.name: _encode(getattr(value, field.name), arrays) for field in dataclasses.fields(value) if field.init
-        }}
-    if isinstance(value, (tuple, list)):
-        return [_encode(entry, arrays) for entry in value]
-    if isinstance(value, dict):
-        return {name: _encode(value[name], arrays) for name in sorted(value)}
-    if isinstance(value, np.generic):
-        return value.item()
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    raise TypeError(f"a warm start cannot hold a {type(value).__name__}")
-
-
-def state_key(**parts: Any) -> str:
-    """The digest of a warm start's actual inputs, arrays with their shapes and dtypes, and no source code or path: a
-    start is solved and certified again by whatever engine reads it, so an engine edit keeps it."""
-    arrays: dict[str, np.ndarray] = {}
-    metadata = _encode(parts, arrays)
-    return named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-
-
-def _save_checked(path: Path, form: str, key: str, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
-    """``metadata`` and ``arrays`` with the format ``form``, ``key`` and a checksum over all of them, replacing ``path``
-    atomically."""
-    metadata = {"format": form, "key": key, **metadata}
-    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-    save_archive(path, metadata, arrays)
-
-
-def _load_checked(path: Path, form: str, key: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    """What ``_save_checked`` wrote at ``path``; ValueError where it is another format, key or content."""
-    with np.load(path, allow_pickle=False) as archive:
-        metadata = json.loads(str(archive["metadata"]))
-        if metadata.get("format") != form or metadata.get("key") != key:
-            raise ValueError("another problem or format")
-        arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
-    digest = metadata.pop("digest")
-    if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
-        raise ValueError("its checksum differs")
-    return metadata, arrays
-
-
-def save_warm_start(path: Path, key: str, hyperparameters: Any, state: Any) -> None:
-    """One model's best refreshed q and its hyperparameters, checksummed, replacing the previous one atomically."""
-    arrays: dict[str, np.ndarray] = {}
-    metadata = {"hyperparameters": _encode(hyperparameters, arrays), "state": _encode(state, arrays)}
-    _save_checked(path, WARM_FORMAT, key, metadata, arrays)
-
-
-def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, sites: Any) -> tuple[Any, Any] | None:
-    """A matching, whole start (hyperparameters, state), or None with the reason logged. The checksum covers the JSON
-    and every array; shapes, signs and finite moments are checked before any oracle installs them, the residual's length
-    is the route's (samples, or the band's groups), and a binary start's sites name the current labels and training
-    rows. Its representation is checked, not its convergence: the first oracle call solves it again."""
-    from sv_pgs.binary_likelihood import BernoulliSites
-    from sv_pgs.full_data_fit import _MODEL_STATE_ARRAYS, _ModelState
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
-
-    classes = {cls.__name__: cls for cls in (BernoulliSites, _ModelState, MixtureHyperparameters)}
-    try:
-        metadata, arrays = _load_checked(path, WARM_FORMAT, key)
-
-        def decode(value: Any) -> Any:
-            if not isinstance(value, dict):
-                return value
-            if "array" in value:
-                return arrays[value["array"]]
-            return classes[value["class"]](**{name: decode(entry) for name, entry in value["fields"].items()})
-
-        hyperparameters, state = decode(metadata["hyperparameters"]), decode(metadata["state"])
-        if not isinstance(hyperparameters, MixtureHyperparameters) or not isinstance(state, _ModelState):
-            raise ValueError("it holds no mean-field start")
-        for name in _MODEL_STATE_ARRAYS:
-            value = getattr(state, name)
-            size = residual_length if name == "residual" else prior.variant_count
-            if value.dtype != np.dtype(np.float64) or value.shape != (size,) or not np.all(np.isfinite(value)):
-                raise ValueError(f"its {name} is not {size} finite float64 values")
-        if np.any(state.variance < 0.0) or np.any(state.fourth < 0.0):
-            raise ValueError("a variance or fourth moment is negative")
-        scalars = (state.noise, state.effective, state.mean_move, state.noise_gain, state.elbo)
-        if not np.all(np.isfinite(scalars)) or state.noise <= 0.0 or state.effective <= 0.0:
-            raise ValueError("its scalars are not finite and positive")
-        if (hyperparameters.coefficients.shape != (prior.coefficient_size,) or not np.all(np.isfinite(hyperparameters.coefficients))
-                or hyperparameters.log_smoothing.shape != (len(prior.smoothing_blocks),) or np.any(np.isnan(hyperparameters.log_smoothing))):
-            raise ValueError("its hyperparameters do not fit the prior")
-        if (state.sites is None) != (sites is None):
-            raise ValueError("another likelihood")
-        if sites is not None and (
-            not isinstance(state.sites, BernoulliSites) or state.sites.weights.shape != sites.weights.shape
-            or not np.array_equal(state.sites.training, sites.training) or not np.array_equal(state.sites.labels, sites.labels) or state.noise != 1.0
-        ):
-            raise ValueError("another binary training problem")
-        log(f"eb warm start: loaded {path.parent.name[:16]}/{path.name}; solving again at its saved hyperparameters")
-        return hyperparameters, state
-    except FileNotFoundError:
-        return None
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, EOFError, BadZipFile) as error:
-        log(f"eb warm start: ignored {path.name} ({error})")
-        return None
-
-
-# ---------------------------------------------------------------------------
-# The mode mixture's search
-# ---------------------------------------------------------------------------
-
-MODE_FORMAT = "svpgs-mode-search-v1"
-MODE_INDEX = "modes.npz"
-"""In an ``eb`` unit: the mode mixture's search so far (``full_data_fit._mode_mixture``): the orders it has tried, its
-components' sources, the last admitted order's move, its unresolved solves and settled models. The run mirror reads it
-before the unit's other files and sends it after them, so a mirrored index names only sources the mirror holds."""
-MODE_SOURCE = "mode.{model}.{name}.npz"
-"""In an ``eb`` unit: where one of a model's components started, its members' means and noise variance (each source is
-written once, the main fixed point's at each search's start)."""
-
-
-def save_mode_source(path: Path, key: str, mean: np.ndarray, noise: float) -> None:
-    """A component's source (``MODE_SOURCE``), checksummed."""
-    _save_checked(path, MODE_FORMAT, key, {"noise": float(noise)}, {"mean": np.asarray(mean, dtype=np.float64)})
-
-
-def save_mode_search(path: Path, key: str, position: int, sources: list[list[str]], last_move: np.ndarray, unresolved: np.ndarray, settled: np.ndarray) -> None:
-    """The search's index (``MODE_INDEX``) after ``position`` orders (0: its start components and ridge start), each
-    model's sources in their components' order, checksummed and replacing the previous one atomically."""
-    _save_checked(
-        path, MODE_FORMAT, key, {"position": int(position), "sources": sources},
-        {"last_move": np.asarray(last_move, dtype=np.float64), "unresolved": np.asarray(unresolved, dtype=np.int64), "settled": np.asarray(settled, dtype=bool)},
-    )
-
-
-def load_mode_search(directory: Path, key: str, members: int, models: int) -> dict[str, Any] | None:
-    """The search ``key`` saved in ``directory`` with each source it names, whole (position, sources as (name, mean,
-    noise) per model, last_move, unresolved, settled), or None with the reason logged: the search then starts again."""
-    try:
-        metadata, arrays = _load_checked(directory / MODE_INDEX, MODE_FORMAT, key)
-        sources = metadata["sources"]
-        if (
-            len(sources) != models or any(not names or names[0] != "main" for names in sources)
-            or any(arrays[name].shape != (models,) for name in ("last_move", "unresolved", "settled"))
-        ):
-            raise ValueError("it does not fit this group's models")
-        loaded = []
-        for model, names in enumerate(sources):
-            entries = []
-            for name in names:
-                source, values = _load_checked(directory / MODE_SOURCE.format(model=model, name=name), MODE_FORMAT, key)
-                mean, noise = values["mean"], float(source["noise"])
-                if mean.shape != (members,) or not np.all(np.isfinite(mean)) or not np.isfinite(noise) or noise <= 0.0:
-                    raise ValueError(f"model {model}'s source {name} is not {members} finite means at a positive noise")
-                entries.append((name, mean, noise))
-            loaded.append(entries)
-        log(f"mode mixture: loaded its search after {metadata['position']} orders from {directory.name[:16]}")
-        return {"position": int(metadata["position"]), "sources": loaded, "last_move": arrays["last_move"],
-                "unresolved": arrays["unresolved"], "settled": arrays["settled"]}
-    except FileNotFoundError as error:
-        if Path(error.filename or "").name != MODE_INDEX:
-            log(f"mode mixture: ignored its saved search ({Path(error.filename or '').name} is missing)")
-        return None
-    except (OSError, ValueError, TypeError, KeyError, EOFError, BadZipFile) as error:
-        log(f"mode mixture: ignored its saved search ({error})")
-        return None
