@@ -12,17 +12,7 @@ import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
 from sv_pgs.warm_seeds import component_noises, main_means, read_seeds
-from tests.test_warm_seeds import _WORKING_BYTES, _held_out_scores, _request_arguments, _sample_route_oracles, arms  # noqa: F401 (``arms`` is the module's fixture)
-
-
-def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """``request``'s fit on the sample route, its empirical Bayes' sweeps (the oracles with an allowance), its mode
-    mixture's, and the mixture's orders from zero."""
-    made = _sample_route_oracles(monkeypatch)
-    model = fit_model.fit(request)
-    eb = sum(int(oracle.model_passes.sum()) for oracle in made if oracle.pass_allowance is not None)
-    mixture = sum(int(oracle.model_passes.sum()) for oracle in made if oracle.pass_allowance is None)
-    return model, eb, mixture, sum(oracle.order_seed is not None for oracle in made)
+from tests.test_warm_seeds import _TOLERANCE, _WORKING_BYTES, _fit, _held_out_scores, _request, arms  # noqa: F401 (``arms`` is the module's fixture)
 
 
 def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -32,14 +22,11 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
     components (each solved once from its earlier state: no order from zero), where the cold fit searched. Each
     component goes on to its fixed point here, one the cold search stopped on a plateau into its mode, so the mixture's
     mean (the scorer's coefficients) moves: the refit scores the held-out samples as the cold fit does to 0.999."""
-    cold_request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_counted"))
-    cold, cold_eb, cold_mixture, cold_orders = _fit(cold_request, monkeypatch)
+    cold, (cold_eb, cold_mixture, cold_orders) = arms.fits["with_sv"], arms.counts["with_sv"]
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
     (seed,) = seeds
-    request = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_eb_warm"), seeds=seeds,
-    )
-    warm, eb, mixture, orders = _fit(request, monkeypatch)
+    request = _request(arms, "with_sv", "with_sv_eb_warm", seeds=seeds)
+    warm, (eb, mixture, orders) = _fit(request, monkeypatch)
     components = seed.components.shape[0]
     print(
         f"warm start: with_sv cold {cold_eb} empirical Bayes and {cold_mixture} mode mixture sweeps ({cold_orders} orders); from its own saved "
@@ -49,7 +36,10 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
     # Each saved component solved once from its earlier state, in fewer sweeps than the cold search's orders from zero
     # took on average (a solve stopped on a plateau goes on into its mode: 5-11 sweeps against 3 when written).
     assert eb <= 10 and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)
+    assert any("its own hyperparameters" in refusal for refusal in warm.refusals)
+    assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
     assert bool(warm.certificate["outer_criterion_met"][0]) == bool(cold.certificate["outer_criterion_met"][0])
+    np.testing.assert_array_equal(warm.scoring[0].store_rows, cold.scoring[0].store_rows)
     main_noises = [component_noises(fit.scoring[0].posterior_draws, fit.noise_variance[0])[0] for fit in (warm, cold)]
     np.testing.assert_allclose(*main_noises, rtol=1e-3)
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1.0 / fit_model.DRAW_COUNT)
@@ -76,10 +66,8 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
         return fit_empirical_bayes(**keywords)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refused_once)
-    request = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_refused"), seeds=seeds,
-    )
-    fallen, _eb, _mixture, _orders = _fit(request, monkeypatch)
+    request = _request(arms, "with_sv", "with_sv_refused", seeds=seeds)
+    fallen, _counts = _fit(request, monkeypatch)
     # The seeded start (its continuation and mode mixture), then the fit from the prior.
     assert {"starts", "start_noise", "start_mean", "mixture_start"} <= calls[0] and "starts" not in calls[1]
     assert any("so it was fitted from the prior: no certified fixed point from this start (the test's)" in refusal for refusal in fallen.refusals)
@@ -109,10 +97,8 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", recorded)
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
-    request = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_walking"), seeds=seeds,
-    )
-    walked, _eb, _mixture, _orders = _fit(request, monkeypatch)
+    request = _request(arms, "with_sv", "with_sv_walking", seeds=seeds)
+    walked, _counts = _fit(request, monkeypatch)
     # The seeded start, then the fit from the prior (a lattice check's refit, if any, raises too and leaves it standing).
     assert continued[:2] == [True, False]
     assert not bool(walked.certificate["outer_criterion_met"][0])
@@ -141,12 +127,8 @@ def test_a_seed_keys_the_completed_models(arms: SimpleNamespace, monkeypatch: py
     monkeypatch.setattr(fit_model, "fit_models", keyed)
     for chosen in (None, seeds):
         with pytest.raises(_Keyed):
-            fit_model.fit(fit_model.FitRequest(
-                **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_keys"), seeds=chosen,
-            ))
+            fit_model.fit(_request(arms, "with_sv", "with_sv_keys", seeds=chosen))
     cold, seeded = keys
     assert seeded != cold
-    unseeded = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_keys"), seeds=(None,),
-    )
+    unseeded = _request(arms, "with_sv", "with_sv_keys", seeds=(None,))
     assert "seeds" not in fit_model.fit_identity(unseeded, "store")

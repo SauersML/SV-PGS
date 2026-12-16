@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 
 from all_of_us.fit import _mode_seeds, _request_people
-from sv_pgs import content_identity, fit_model, full_data_fit, stage2_wiring, warm_seeds
+from sv_pgs import content_identity, fit_model, full_data_fit, warm_seeds
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
@@ -354,20 +354,15 @@ def _sample_route_oracles(monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
-    """``request``'s fit on the sample route and the passes over the data every solve of it made, then those before it
-    searched its modes: empirical Bayes'."""
-    engine, climbed = stage2_wiring.fit_empirical_bayes, []
-
-    def counted(**problem):
-        fit = engine(**problem)
-        climbed.append(sum(oracle.passes for oracle in made))
-        return fit
-
+    """``request``'s fit on the sample route; its empirical Bayes' sweeps (the oracles with an allowance), its mode
+    mixture's, and the mixture's orders from zero."""
     with monkeypatch.context() as patched:
         made = _sample_route_oracles(patched)
-        patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
         model = fit_model.fit(request)
-    return model, sum(oracle.passes for oracle in made), climbed[-1]
+    climbs = [oracle.pass_allowance is not None for oracle in made]
+    sweeps = [int(oracle.model_passes.sum()) for oracle in made]
+    eb = sum(count for count, climb in zip(sweeps, climbs) if climb)
+    return model, (eb, sum(sweeps) - eb, sum(oracle.order_seed is not None for oracle in made))
 
 
 @pytest.fixture(scope="module")
@@ -387,12 +382,17 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
-    fits, passes, climbs = {}, {}, {}
+    fits, counts = {}, {}
     with pytest.MonkeyPatch.context() as monkeypatch:
         for arm, offset in offsets.items():
-            fits[arm], passes[arm], climbs[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
+            fits[arm], counts[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
             save_model(root / "models" / arm / "trait", fits[arm])
-    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, passes=passes, climbs=climbs)
+    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, counts=counts)
+
+
+def _request(arms: SimpleNamespace, arm: str, work: str, **changes) -> fit_model.FitRequest:
+    """``arm``'s fit of the arms' trait, in its own folder ``work``."""
+    return fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets[arm], arms.root / "work" / work), **changes)
 
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
@@ -455,45 +455,18 @@ def test_a_fit_hands_on_a_settled_search_only_for_the_seed_s_own_problem(arms: S
         raise _Handed
 
     monkeypatch.setattr(fit_model, "fit_models", capture)
-    work = arms.root / "work" / "settled"
-    for targets in (arms.targets, arms.targets + 0.01):
+    own = _request(arms, "with_sv", "settled", seeds=(seed,))
+    for request in (own, dataclasses.replace(own, targets=own.targets + 0.01)):
         with pytest.raises(_Handed):
-            fit_model.fit(fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, targets, arms.offsets["with_sv"], work), seeds=(seed,)))
+            fit_model.fit(request)
     assert handed[0][0].settled and not handed[1][0].settled
     in_memory = dataclasses.replace(seed, digest="", source="previous")
 
     def named(chosen):
-        request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], work), seeds=(chosen,))
-        return fit_model.fit_identity(request, "store")["seeds"]
+        return fit_model.fit_identity(dataclasses.replace(own, seeds=(chosen,)), "store")["seeds"]
 
     assert named(seed) == seed.digest
     assert named(in_memory) == named(dataclasses.replace(in_memory)) != named(dataclasses.replace(in_memory, means=1.01 * in_memory.means))
-
-
-def test_a_refit_from_its_own_saved_model_starts_at_its_fixed_point(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The with_sv arm refitted from its own saved model: the start is the saved state on the saved lattice, so the
-    outer loop finds it stationary and returns the same fit for a fraction of the cold fit's passes."""
-    seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    request = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_warm"), seeds=seeds,
-    )
-    warm, passes, _climbed = _fit(request, monkeypatch)
-    cold = arms.fits["with_sv"]
-    print(f"warm seeds: with_sv cold {arms.passes['with_sv']} passes, refit from its own saved model {passes} passes")
-    assert any("its own hyperparameters" in refusal for refusal in warm.refusals)
-    assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
-    assert bool(warm.certificate["outer_criterion_met"][0]) == bool(cold.certificate["outer_criterion_met"][0])
-    np.testing.assert_array_equal(warm.scoring[0].store_rows, cold.scoring[0].store_rows)
-    # The same main fixed point; the mixture's mean, the scorer's coefficients, holds the saved modes each solved again
-    # to its fixed point here (``test_warm_start_eb``), so only its held-out scores are compared.
-    mains = [warm_seeds.main_means(fit.scoring[0].posterior_draws, _WORKING_BYTES) for fit in (warm, cold)]
-    assert np.corrcoef(*mains)[0, 1] > 0.999
-    assert np.corrcoef(_held_out_scores(arms, warm), _held_out_scores(arms, cold))[0, 1] > 0.999
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=0.01)
-    # The outer loop's first check finds the saved state stationary: what is left is the first solve from it and one solve
-    # of each of the saved mixture's other components, its settled search standing (1086 passes cold and 78 seeded
-    # when this was written).
-    assert passes < arms.passes["with_sv"] / 2
 
 
 def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -501,20 +474,18 @@ def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNa
     one class density as the pooled density) reaches with_sv's cold fit, as two fits of one group agree
     (``test_stage2_wiring``: held-out scores to 0.99, noise to 5%)."""
     seeds = tuple(read_seeds(arms.root / "models" / "snv_indel" / "trait", _WORKING_BYTES).values())
-    request = fit_model.FitRequest(
-        **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_from_snv"), seeds=seeds,
-    )
-    warm, _passes, climbed = _fit(request, monkeypatch)
+    request = _request(arms, "with_sv", "with_sv_from_snv", seeds=seeds)
+    warm, (climbed, _mixture, _orders) = _fit(request, monkeypatch)
     cold = arms.fits["with_sv"]
-    print(f"warm seeds: empirical Bayes of with_sv {arms.climbs['with_sv']} passes cold, {climbed} from snv_indel's saved model")
+    print(f"warm seeds: empirical Bayes of with_sv {arms.counts['with_sv'][0]} sweeps cold, {climbed} from snv_indel's saved model")
     mapped = arms.fits["snv_indel"].scoring[0].store_rows.shape[0]
     assert any(f"{mapped:,} of this fit's {cold.scoring[0].store_rows.shape[0]:,} members mapped; the density of its class 0 alone" in refusal for refusal in warm.refusals)
     assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
     np.testing.assert_array_equal(warm.scoring[0].store_rows, cold.scoring[0].store_rows)
     assert np.corrcoef(_held_out_scores(arms, warm), _held_out_scores(arms, cold))[0, 1] > 0.99
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=0.05)
-    # Both search their modes in as many orders, whose passes the start does not shorten.
-    assert climbed < arms.climbs["with_sv"]
+    # Both search their modes in as many orders, whose sweeps the start does not shorten.
+    assert climbed < arms.counts["with_sv"][0]
 
 
 def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -541,7 +512,7 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     assert read_seeds(good, _WORKING_BYTES) and read_seeds(damaged, _WORKING_BYTES) == {}
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=cpu_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
-    request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
+    request = _request(arms, "with_sv", "unused")
     ((seed,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
     assert seed.source == str(good) and asked == []
 
@@ -552,8 +523,7 @@ def _seeded_fit(arms: SimpleNamespace, arm: str, monkeypatch: pytest.MonkeyPatch
     lines: list[str] = []
     monkeypatch.setattr(full_data_fit, "log", lines.append)
     made = _sample_route_oracles(monkeypatch)
-    work = arms.root / "work" / f"{arm}_{len(list((arms.root / 'work').iterdir()))}"
-    model = fit_model.fit(fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets[arm], work), **request))
+    model = fit_model.fit(_request(arms, arm, f"{arm}_{len(list((arms.root / 'work').iterdir()))}", **request))
     return model, [line for line in lines if line.startswith("mode mixture:")], [oracle.order_seed for oracle in made if oracle.order_seed is not None]
 
 
@@ -581,7 +551,7 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
         assert any("its own hyperparameters" in refusal for refusal in model.refusals)
     assert np.corrcoef(_held_out_scores(arms, found["with_sv"]), _held_out_scores(arms, arms.fits["with_sv"]))[0, 1] > 0.99
     # The mode seeds name the fit: other starts or orders are another fit.
-    request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
+    request = _request(arms, "with_sv", "unused")
     names = {
         fit_model.fit_identity(dataclasses.replace(request, **changes), "store").get("modes")
         for changes in ({}, {"mode_orders": 2}, {"mode_orders": 3}, {"mode_orders": 2, "mode_seeds": modes}, {"mode_orders": 2, "mode_seeds": (modes[0][:1],)})
@@ -615,7 +585,7 @@ def test_the_fit_step_gives_every_model_both_arms_saved_models_as_mode_seeds(arm
     patterns = tuple(str(mirror / "*" / "models" / arm / "{trait}") for arm in ("snv_indel", "with_sv"))
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=patterns), budget=cpu_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
-    request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
+    request = _request(arms, "with_sv", "unused")
     found = {arm: _mode_seeds(run, cohort, arms.store, request, arm) for arm in ("snv_indel", "with_sv")}
     assert [[seed.digest for seed in entry] for entry in found["snv_indel"]] == [[seed.digest for seed in entry] for entry in found["with_sv"]]
     ((first, second),) = found["with_sv"]
@@ -637,7 +607,7 @@ def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_
         change(metadata)
         (places[key] / "model.json").write_text(json.dumps(metadata))
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
-    request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
+    request = _request(arms, "with_sv", "unused")
     assert load_model(saved).provenance.cohort_digest == _request_people(request, 0)
     pattern = str(mirror / "*" / "models" / "{arm}" / "{trait}")
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(pattern,)), budget=cpu_budget())
