@@ -26,6 +26,8 @@ from tests.stage0_support import (
 
 SAMPLES = 540
 BLOCK_CAP = 128
+# The pass's samples: every 17th of the store is none of them.
+KEPT = np.flatnonzero(np.arange(SAMPLES) % 17)
 
 
 def _dataset(seed: int, variant_counts: dict[str, int], regular_hotspots: bool = False) -> InMemoryTileSource:
@@ -39,15 +41,8 @@ def _dataset(seed: int, variant_counts: dict[str, int], regular_hotspots: bool =
     return InMemoryTileSource(codes=codes, groups=groups)
 
 
-def _sample_groups(seed: int) -> np.ndarray:
-    labels = np.random.default_rng(seed).integers(0, 3, size=SAMPLES)
-    labels[::17] = -1
-    return labels
-
-
-def _run(source: InMemoryTileSource, sample_groups: np.ndarray, devices: int, columns: np.ndarray | None,
-         profile_target: int = 16384):
-    layout = build_sample_layout(sample_groups, profile_target=profile_target)
+def _run(source: InMemoryTileSource, devices: int, columns: np.ndarray | None, profile_target: int = 16384):
+    layout = build_sample_layout(KEPT, SAMPLES, profile_target=profile_target)
     plan = plan_genotype_pass(BLOCK_CAP)
     backends = [HostGenotypeBuffer(layout, plan.capacity_rows, columns, worker_count=3) for _ in range(devices)]
     blocks = []
@@ -59,9 +54,8 @@ def _run(source: InMemoryTileSource, sample_groups: np.ndarray, devices: int, co
 
 def test_block_statistics_are_exact_and_blocks_tile_each_chromosome() -> None:
     source = _dataset(1, {"chr21": 700})
-    sample_groups = _sample_groups(2)
     columns = np.random.default_rng(3).normal(size=(SAMPLES, 2))
-    layout, summary, blocks = _run(source, sample_groups, devices=1, columns=columns)
+    layout, summary, blocks = _run(source, devices=1, columns=columns)
     codes = source.codes["chr21"]
     boundaries = summary.chromosomes["chr21"].boundaries
     assert boundaries[0] == 0 and boundaries[-1] == codes.shape[0]
@@ -70,42 +64,25 @@ def test_block_statistics_are_exact_and_blocks_tile_each_chromosome() -> None:
     assert [(block.start, block.stop) for block in blocks] == list(zip(boundaries[:-1], boundaries[1:]))
     signed = codes.astype(np.int64) - 127
     for position, block in enumerate(blocks):
-        assert block.grams.dtype == np.int32
+        assert block.gram.dtype == np.int32
         if position == 0:
-            assert block.previous_start is None and block.previous_grams is None
+            assert block.previous_start is None and block.previous_gram is None
         else:
             assert block.previous_start == blocks[position - 1].start
-            assert block.previous_grams.dtype == np.int32
-        for group in range(3):
-            members = np.flatnonzero(sample_groups == group)
-            values = signed[block.start : block.stop, members]
-            np.testing.assert_array_equal(block.grams[group], values @ values.T)
-            if position:
-                previous = signed[block.previous_start : block.start, members]
-                np.testing.assert_array_equal(block.previous_grams[group], previous @ values.T)
-            np.testing.assert_array_equal(block.sums[group], values.sum(axis=1))
-            assert block.group_counts[group] == members.shape[0]
-            np.testing.assert_allclose(block.cross_products[group], values @ columns[members], rtol=1e-13, atol=1e-9)
-
-
-def test_group_statistics_add_up_to_any_union_of_groups() -> None:
-    source = _dataset(4, {"chr22": 400})
-    sample_groups = _sample_groups(5)
-    _, _, blocks = _run(source, sample_groups, devices=1, columns=None)
-    signed = source.codes["chr22"].astype(np.int64) - 127
-    members = np.flatnonzero(np.isin(sample_groups, [0, 2]))
-    for block in blocks:
-        values = signed[block.start : block.stop, members]
-        np.testing.assert_array_equal(block.grams[[0, 2]].astype(np.int64).sum(axis=0), values @ values.T)
-        np.testing.assert_array_equal(block.sums[[0, 2]].sum(axis=0), values.sum(axis=1))
-        assert block.group_counts[[0, 2]].sum() == members.shape[0]
+            assert block.previous_gram.dtype == np.int32
+        values = signed[block.start : block.stop, KEPT]
+        np.testing.assert_array_equal(block.gram, values @ values.T)
+        if position:
+            np.testing.assert_array_equal(block.previous_gram, signed[block.previous_start : block.start, KEPT] @ values.T)
+        np.testing.assert_array_equal(block.sums, values.sum(axis=1))
+        assert block.sample_count == KEPT.shape[0]
+        np.testing.assert_allclose(block.cross_products, values @ columns[KEPT], rtol=1e-13, atol=1e-9)
 
 
 @pytest.mark.parametrize("profile_target", [16384, 200])
 def test_partition_is_the_exact_optimum_of_the_cut_costs(profile_target: int) -> None:
     source = _dataset(7, {"chr20": 900}, regular_hotspots=True)
-    sample_groups = _sample_groups(8)
-    layout, summary, _ = _run(source, sample_groups, devices=1, columns=None, profile_target=profile_target)
+    layout, summary, _ = _run(source, devices=1, columns=None, profile_target=profile_target)
     assert layout.profile_count <= profile_target
     result = summary.chromosomes["chr20"]
     costs = reference_cut_costs(source.codes["chr20"], layout, BLOCK_CAP)
@@ -117,31 +94,28 @@ def test_partition_is_the_exact_optimum_of_the_cut_costs(profile_target: int) ->
 
 def test_a_full_buffer_forces_valid_cuts_on_ambiguous_ld() -> None:
     source = _dataset(7, {"chr20": 900})
-    sample_groups = _sample_groups(8)
-    layout, summary, blocks = _run(source, sample_groups, devices=1, columns=None)
+    layout, summary, blocks = _run(source, devices=1, columns=None)
     result = summary.chromosomes["chr20"]
     np.testing.assert_array_equal(result.cut_costs, reference_cut_costs(source.codes["chr20"], layout, BLOCK_CAP))
     assert result.forced_cuts > 0
     assert np.all(np.diff(result.boundaries) <= BLOCK_CAP)
     assert np.all(cut_allowed_from_groups(source.groups["chr20"])[result.boundaries])
     signed = source.codes["chr20"].astype(np.int64) - 127
-    members = np.flatnonzero(sample_groups == 1)
     for block in blocks:
-        values = signed[block.start : block.stop, members]
-        np.testing.assert_array_equal(block.grams[1], values @ values.T)
+        values = signed[block.start : block.stop, KEPT]
+        np.testing.assert_array_equal(block.gram, values @ values.T)
 
 
 def test_several_devices_give_the_single_device_blocks() -> None:
     source = _dataset(9, {"chr1": 520, "chr2": 300, "chr3": 450})
-    sample_groups = _sample_groups(10)
-    _, single_summary, single = _run(source, sample_groups, devices=1, columns=None)
-    _, multi_summary, multi = _run(source, sample_groups, devices=2, columns=None)
+    _, single_summary, single = _run(source, devices=1, columns=None)
+    _, multi_summary, multi = _run(source, devices=2, columns=None)
     key = lambda block: (block.chromosome, block.start)
     single = sorted(single, key=key)
     multi = sorted(multi, key=key)
     assert [key(block) for block in single] == [key(block) for block in multi]
     for left, right in zip(single, multi):
-        np.testing.assert_array_equal(left.grams, right.grams)
+        np.testing.assert_array_equal(left.gram, right.gram)
         np.testing.assert_array_equal(left.sums, right.sums)
     for name in ("chr1", "chr2", "chr3"):
         np.testing.assert_array_equal(
@@ -171,7 +145,7 @@ def test_a_failing_device_stops_the_other_devices_between_tiles() -> None:
             raise RuntimeError("device 1 failed")
 
     source.read_rows = gated_read
-    layout = build_sample_layout(_sample_groups(18))
+    layout = build_sample_layout(KEPT, SAMPLES)
     buffers = [HostGenotypeBuffer(layout, plan.capacity_rows, None, worker_count=2) for _ in range(2)]
     with pytest.raises(RuntimeError, match="device 1 failed"):
         run_genotype_pass(source, layout, buffers, plan, sink)
@@ -182,13 +156,12 @@ def test_a_failing_device_stops_the_other_devices_between_tiles() -> None:
 
 def test_missing_codes_are_rejected_only_for_included_samples() -> None:
     source = _dataset(11, {"chr5": 200})
-    sample_groups = _sample_groups(12)
-    assert sample_groups[0] == -1
+    assert KEPT[0] == 1
     source.codes["chr5"][36, 0] = 255
-    _run(source, sample_groups, devices=1, columns=None)
+    _run(source, devices=1, columns=None)
     source.codes["chr5"][37, 5] = 255
     with pytest.raises(ValueError, match="missing"):
-        _run(source, sample_groups, devices=1, columns=None)
+        _run(source, devices=1, columns=None)
 
 
 def test_chromosomes_go_longest_first_to_the_least_loaded_device() -> None:
@@ -313,7 +286,7 @@ def test_the_host_memory_estimate_bounds_what_the_pass_allocates(tmp_path) -> No
     targets = rng.normal(size=(samples, 2))
     budget = _cpu_budget()
     plan = plan_genotype_pass(cap)
-    estimate = host_buffer_bytes(build_sample_layout(np.zeros(samples, dtype=np.int64)), plan.capacity_rows, cap,
+    estimate = host_buffer_bytes(build_sample_layout(np.arange(samples), samples), plan.capacity_rows, cap,
                                  covariates.shape[1] + targets.shape[1], budget.cpu_threads)
     tracemalloc.start()
     try:
@@ -398,13 +371,12 @@ def test_the_dosage_store_source_streams_the_candidate_rows() -> None:
     tile_source.read_rows("chr2", 0, rows.shape[0], out)
     np.testing.assert_array_equal(out, all_codes[rows])
     np.testing.assert_array_equal(tile_source.unsplittable_groups("chr2"), group_first[rows])
-    layout, summary, blocks = _run(tile_source, _sample_groups(19), devices=1, columns=None)
+    layout, summary, blocks = _run(tile_source, devices=1, columns=None)
     signed = all_codes.astype(np.int64) - 127
-    members = np.flatnonzero(_sample_groups(19) == 0)
     for block in blocks:
         store_rows = tile_source.store_rows(block.chromosome)[block.start : block.stop]
-        values = signed[store_rows][:, members]
-        np.testing.assert_array_equal(block.grams[0], values @ values.T)
+        values = signed[store_rows][:, KEPT]
+        np.testing.assert_array_equal(block.gram, values @ values.T)
 
 
 def test_the_tie_screen_keeps_every_exact_tie_under_fp64_rounding():

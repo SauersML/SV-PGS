@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 import errno
-import gc
 import os
 import re
-import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,55 +40,6 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
         return full_data_fit._ended_fits(oracle, tolerance)
 
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", ended)
-
-
-def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collected(tmp_path, monkeypatch):
-    from sv_pgs import restart_store
-
-    folder = tmp_path / "model0"
-    folder.mkdir()
-    mapped = np.memmap(folder / "gram.bin", dtype=np.float64, mode="w+", shape=(16,))
-    mapping = weakref.ref(mapped)
-    cycle = [mapped]
-    cycle.append(cycle)
-    remove = restart_store.shutil.rmtree
-
-    def nfs_remove(directory, **keywords):
-        # On NFS an open mapping leaves a .nfs file and makes the final rmdir fail.
-        assert mapping() is None, "LD file is still mapped when scratch is removed"
-        remove(directory, **keywords)
-
-    monkeypatch.setattr(restart_store.shutil, "rmtree", nfs_remove)
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        del mapped, cycle
-        assert mapping() is not None
-        restart_store.remove_tree(folder)
-    finally:
-        if was_enabled:
-            gc.enable()
-    assert not folder.exists()
-
-
-def test_a_directory_that_cannot_be_removed_is_named_and_the_rest_of_it_goes(tmp_path, monkeypatch, capsys):
-    from sv_pgs import restart_store
-
-    unit = tmp_path / "unit"
-    (unit / "ld").mkdir(parents=True)
-    (unit / "ld" / "gram.f32").write_bytes(b"gram")
-    (unit / "statistics.npz").write_bytes(b"statistics")
-    rmdir = os.rmdir
-
-    def nfs_rmdir(path, **keywords):
-        if Path(path).name == "ld":
-            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
-        rmdir(path, **keywords)
-
-    monkeypatch.setattr(os, "rmdir", nfs_rmdir)
-    restart_store.remove_tree(unit)
-    assert f"still there: {unit / 'ld'}" in capsys.readouterr().err
-    assert [path.name for path in unit.rglob("*")] == ["ld"]
 
 
 @pytest.mark.parametrize("route", ["samples", "gram"])
@@ -711,7 +660,7 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
     assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
 
 
-def test_a_group_resumes_only_when_every_model_is_checkpointed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from sv_pgs import stage2_wiring
 
     generator = np.random.default_rng(9)
@@ -722,10 +671,12 @@ def test_a_group_resumes_only_when_every_model_is_checkpointed(tmp_path: Path, m
 
     _write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
+    from sv_pgs.units import discard
+
     fitted_groups: list[list[int]] = []
 
     def covariates_alone(_store, _columns, covariates, targets, _measurement, _budget, work_dir, _seed, draw_count, models, *_rest):
-        # A stand-in for the engine: each model's covariates-only fit, which checkpoints like any other.
+        # A stand-in for the engine: each model's covariates-only fit, kept like any other.
         assert work_dir.is_dir()
         fitted_groups.append(models.tolist())
         return [
@@ -741,19 +692,18 @@ def test_a_group_resumes_only_when_every_model_is_checkpointed(tmp_path: Path, m
         return stage2_wiring.fit_models(
             store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.ones((samples, 1)),
             covariate_columns=np.ones((3, 1), dtype=bool), targets=targets, training=training, trait_types=(TraitType.QUANTITATIVE,) * 3,
-            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=4, draw_count=4, checkpoint_key="key",
+            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=4, draw_count=4, identity={"store": "store"},
         )
 
     first = fit()
     assert fitted_groups == [[0, 1], [2]]
-    checkpoints = tmp_path / "work" / "checkpoints" / "key"
-    # A restart unit (``restart_store``): the models' checkpoints beside the unit's manifest.
-    assert sorted(path.name for path in checkpoints.iterdir()) == ["UNIT.json", "model0.npz", "model1.npz", "model2.npz"]
+    models = tmp_path / "work" / "restart" / "models"
+    assert sorted(path.name for path in models.iterdir()) == ["0", "1", "2"]
     resumed = fit()
     assert fitted_groups == [[0, 1], [2]]
     np.testing.assert_array_equal(resumed.noise_variance, first.noise_variance)
-    # One model of the pair lost its checkpoint: the pair is fitted again, the other group resumes.
-    (checkpoints / "model1.npz").unlink()
+    # A stop between the pair's two models: the pair is fitted again, the other group resumes.
+    discard(models / "1")
     again = fit()
     assert fitted_groups == [[0, 1], [2], [0, 1]]
     np.testing.assert_array_equal(again.noise_variance, first.noise_variance)

@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from all_of_us.held_out import partial_r2
 from benchmarks.bench_real import aou_compare, aou_ldpred2
 from sv_pgs.config import TraitType
 from sv_pgs.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
-from sv_pgs.workspace_pipeline import _partial_r2
 from tests.test_full_data_fit import _SAMPLES, _store
 
 
@@ -66,7 +66,7 @@ def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path
     dosage = store.read_codes(0, store.n_variants)[records].astype(np.float64).T / 127.0
     training, held_out = np.flatnonzero(cohort.training[:, 0]), np.flatnonzero(cohort.held_out[:, 0])
     score = (dosage[cohort.store_columns[held_out]] - dosage[cohort.store_columns[training]].mean(axis=0)) @ effects
-    expected = _partial_r2(cohort.targets[held_out, 0], score, cohort.covariates[held_out][:, :3])
+    expected = partial_r2(cohort.targets[held_out, 0], score, cohort.covariates[held_out][:, :3])
     assert result == {"trait": "trait", "held_out_rows": 100, "variants": records.shape[0], "pgs_partial_r2": pytest.approx(expected, rel=1e-9)}
     # Each held-out person's own score, by cohort row.
     assert sorted(rows.tolist()) == held_out.tolist()
@@ -144,7 +144,7 @@ def test_cross_fit_baseline_uses_each_held_out_models_training_rows_and_fold_wei
         test = aou_ldpred2.cohort_view(store, records, cohort, cohort.held_out[:, model], 0)
         means = train.codes(records).astype(np.float64).mean(axis=1) / 127.0
         score = (test.codes(records).astype(np.float64).T / 127.0 - means) @ effects
-        values.append((test.n_samples, _partial_r2(test.phenotype, score, test.covariates)))
+        values.append((test.n_samples, partial_r2(test.phenotype, score, test.covariates)))
         # Each held-out person's score is the one of the model that left them out.
         np.testing.assert_allclose([by_row[row] for row in aou_ldpred2.cohort_rows(cohort, cohort.held_out[:, model]).tolist()], score, rtol=1e-9)
     expected = sum(count * value for count, value in values) / sum(count for count, _ in values)
@@ -230,7 +230,7 @@ def test_the_comparison_reads_each_score_as_the_report_does_on_the_same_people()
     assert {row[2] for row in rows.values()} == {str(kept.shape[0])} and {row[3] for row in rows.values()} == {str(int(outcome.sum()))}
     for index, score in enumerate(aou_compare.SCORES):
         r2, auc = rows[(score, "pgs_partial_r2")], rows[(score, "pgs_auc")]
-        assert float(r2[5]) == pytest.approx(_partial_r2(outcome, genetic[index, kept], covariates), rel=1e-5)
+        assert float(r2[5]) == pytest.approx(partial_r2(outcome, genetic[index, kept], covariates), rel=1e-5)
         assert float(auc[5]) == pytest.approx(auc_components(outcome, genetic[index, kept]).auc, rel=1e-5)
         for row in (r2, auc):
             estimate, error, lower, upper = (float(value) for value in row[5:])
@@ -281,7 +281,7 @@ def test_each_fold_is_read_on_its_own_people_and_the_folds_are_weighted_by_their
         assert float(rows[(score, "pgs_partial_r2")][5]) == pytest.approx(estimate, rel=1e-5)
         assert float(rows[(score, "pgs_partial_r2")][6]) == pytest.approx(error, rel=1e-5)
         # Not the one pooled correlation of both folds' scores.
-        assert estimate != pytest.approx(_partial_r2(cohort.targets[:, 0], genetic[index], cohort.covariates), rel=1e-6)
+        assert estimate != pytest.approx(partial_r2(cohort.targets[:, 0], genetic[index], cohort.covariates), rel=1e-6)
 
 
 def test_scores_of_different_people_are_refused() -> None:

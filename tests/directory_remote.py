@@ -1,14 +1,16 @@
-"""A run mirror in a local directory for the tests, in place of GCS (``run_mirror.GcsRemote``)."""
+"""A run mirror in a local directory for the tests, in place of GCS (``all_of_us.mirror.GcsRemote``)."""
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 from collections.abc import Iterable
+from concurrent.futures import Executor, ThreadPoolExecutor
 from pathlib import Path
 
 import google_crc32c
 
-from sv_pgs.run_mirror import Version, _HashingFile, _RangeWriter, _transfer
+from all_of_us.mirror import Version, _HashingFile, _RangeWriter
 
 
 class DirectoryRemote:
@@ -16,6 +18,14 @@ class DirectoryRemote:
 
     def __init__(self, root: Path) -> None:
         self._root = Path(root)
+
+    def within(self, prefix: str) -> DirectoryRemote:
+        inside = copy.copy(self)
+        inside._root = self._root / prefix
+        return inside
+
+    def pool(self) -> Executor:
+        return ThreadPoolExecutor(max_workers=len(os.sched_getaffinity(0)))
 
     def sizes(self, prefix: str) -> dict[str, int]:
         if not self._root.is_dir():
@@ -45,17 +55,10 @@ class DirectoryRemote:
         os.replace(aside, target)
 
     def download(self, name: str, path: Path) -> str | None:
-        path.parent.mkdir(parents=True, exist_ok=True)
         with open(self._root / name, "rb") as source, open(path, "wb") as handle:
             written = _HashingFile(handle)
             shutil.copyfileobj(source, written)
         return written.hexdigest()
-
-    def download_parts(self, name: str, path: Path) -> None:
-        self.download(name, path)
-
-    def download_many(self, pairs: list[tuple[Path, str]]) -> list[str | None]:
-        return _transfer(pairs, lambda path, name: self.download(name, path))
 
     def version(self, name: str) -> Version:
         checksum = google_crc32c.Checksum()

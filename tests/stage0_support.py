@@ -90,12 +90,7 @@ class InMemoryTileSource:
 
 def reference_cut_costs(codes: NDArray[np.uint8], layout: SampleLayout, block_cap: int) -> NDArray[np.int64]:
     """``C(k)`` from every profile pair at once, with exact int64 products."""
-    profile_store_columns = np.concatenate(
-        [
-            layout.source_columns[layout.group_offsets[group] : layout.group_offsets[group] + layout.profile_counts[group]]
-            for group in range(layout.group_count)
-        ]
-    )
+    profile_store_columns = layout.source_columns[: layout.profile_count]
     signed = codes[:, profile_store_columns].astype(np.int64) - 127
     band = signed @ signed.T
     sums = signed.sum(axis=1)

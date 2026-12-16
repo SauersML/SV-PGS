@@ -24,6 +24,7 @@ from sv_pgs.dosage_store import (
     VariantTable,
     create_code_array,
     dosage_array_directory,
+    code_sums,
     encode_dosage_milli,
     open_column,
     shard_rows_for,
@@ -118,7 +119,7 @@ def _two_half_dosage() -> list[dict[str, np.ndarray]]:
     ]
 
 
-@pytest.fixture(params=["raw", "zstd", "rowdict"])
+@pytest.fixture(params=["raw", "zstd"])
 def two_half_store(request: pytest.FixtureRequest, tmp_path: Path) -> tuple[Path, list[dict[str, np.ndarray]]]:
     milli_by_half = _two_half_dosage()
     _write_store(tmp_path / "store", milli_by_half, request.param)
@@ -230,7 +231,7 @@ def test_raw_single_half_ranges_inside_a_shard_are_zero_copy_views(tmp_path: Pat
 
 def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
     milli_by_half = _two_half_dosage()
-    for codec, flipped_byte in (("raw", -6), ("zstd", 40), ("rowdict", 40)):
+    for codec, flipped_byte in (("raw", -6), ("zstd", 40)):
         root = tmp_path / codec
         _write_store(root, milli_by_half, codec)
         shard_path = dosage_array_directory(root, 0, "chr21") / "c" / "0" / "0"
@@ -244,7 +245,21 @@ def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="never stored"):
         with CodeShardWriter(tmp_path / "bad", layout, 0) as writer:
             writer.write_rows(np.full((4, 3), 255, dtype=np.uint8))
-    assert not (tmp_path / "bad" / "c" / "0" / "0.partial").exists()
+    with pytest.raises(ValueError, match="received 3 of its 4 rows"):
+        with CodeShardWriter(tmp_path / "bad", layout, 0) as writer:
+            writer.write_rows(np.zeros((3, 3), dtype=np.uint8))
+    assert not list((tmp_path / "bad" / "c" / "0").iterdir())
+
+
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
+@pytest.mark.parametrize("kept_bytes", [0, 7, -1])
+def test_a_shard_cut_short_is_refused_by_name(tmp_path: Path, codec: str, kept_bytes: int) -> None:
+    _write_store(tmp_path / "store", _two_half_dosage(), codec)
+    directory = dosage_array_directory(tmp_path / "store", 0, "chr21")
+    shard = directory / "c" / "0" / "0"
+    shard.write_bytes(shard.read_bytes()[:kept_bytes])
+    with pytest.raises(ValueError, match=str(shard)):
+        CodeArray(directory).read_rows_into(0, 4, np.empty((4, 37), dtype=np.uint8))
 
 
 def test_open_checks_the_sites_md5(tmp_path: Path) -> None:
@@ -274,7 +289,7 @@ def test_code_array_metadata_is_zarr_v3_sharded(two_half_store: tuple[Path, list
     assert sharding["name"] == "sharding_indexed"
     assert sharding["configuration"]["chunk_shape"] == [INNER_ROWS, 37]
     inner_codecs = [codec["name"] for codec in sharding["configuration"]["codecs"]]
-    assert inner_codecs in (["bytes"], ["bytes", "zstd", "crc32c"], ["bytes", "svpgs_rowdict", "crc32c"])
+    assert inner_codecs in (["bytes"], ["bytes", "zstd", "crc32c"])
     shard_bytes = (dosage_array_directory(root, 0, "chr22") / "c" / "1" / "0").read_bytes()
     index_entries = SHARD_ROWS // INNER_ROWS
     index = np.frombuffer(shard_bytes[-(16 * index_entries + 4) : -4], dtype="<u8").reshape(index_entries, 2)
@@ -283,7 +298,18 @@ def test_code_array_metadata_is_zarr_v3_sharded(two_half_store: tuple[Path, list
     assert np.all(index[written:] == np.uint64(2**64 - 1))
 
 
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+def test_code_sums_are_exact_past_the_samples_a_32_bit_sum_holds() -> None:
+    codes = np.random.default_rng(3).integers(0, 255, size=(3, 150_001), dtype=np.uint8)
+    codes[1] = 254
+    wide = codes.astype(np.int64)
+    for view in (codes, codes[:, ::2], codes[:, :0]):
+        sums, squares = code_sums(view)
+        expected = wide[:, ::2] if view.shape[1] == 75_001 else wide[:, : view.shape[1]]
+        np.testing.assert_array_equal(sums, expected.sum(axis=1))
+        np.testing.assert_array_equal(squares, (expected**2).sum(axis=1))
+
+
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: str) -> None:
     rng = np.random.default_rng(7)
     counts = (90, 41)

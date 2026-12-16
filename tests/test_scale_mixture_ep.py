@@ -2850,8 +2850,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
 
     def outer_state(_prior, hyperparameters, *arguments):
         return engine._State(
-            value=value(hyperparameters.coefficients), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size),
-            correction=INDEPENDENT_EFFECTS, error=0.01, decrement=0.01, offset=0.0,
+            value=value(hyperparameters.coefficients), error=0.01, decrement=0.01, offset=0.0,
         )
 
     def planned(_prior, hyperparameters, *arguments, **options):
@@ -2878,7 +2877,7 @@ def test_a_search_whose_polished_places_get_no_higher_ends(monkeypatch, later):
     monkeypatch.setattr(engine, "_newton_b", newton)
     monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: np.full(size, 1e-6))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert not fit.certified and "no certain rise of V over 8 polished places" in fit.refusal
+    assert not fit.certified and "no certified rise of V in 8 trials" in fit.refusal
     assert value(fit.hyperparameters.coefficients) == 0.0
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
 

@@ -760,6 +760,8 @@ class DualGaussian:
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
         self.unit_squares = column_squares(source, unweighted, self.count)
         self.metric_key: Any = None
+        # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
+        self.panels_checked = np.zeros(self.model_count, dtype=bool)
         self.noise_variance = np.ones(self.model_count)
         self._resolved: dict = {}
         self._state: dict = {}

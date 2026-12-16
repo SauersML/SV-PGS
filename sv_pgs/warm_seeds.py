@@ -20,7 +20,7 @@ also with other members.
 
 A seed changes where the outer loop starts and skips the nested search from the moment start. The prior, the data, the acceptance criteria and the certificate are
 those of a cold fit, and no seed value is ever reported as a fit. The objective has local maxima, so a warm fit can end
-at another one than a cold fit; its certificate's ``note`` and its checkpoint key (``digest``) therefore name the seed.
+at another one than a cold fit; its certificate's ``note`` and its identity (``fit_model.fit_identity``) therefore name the seed.
 
 Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), and a binary model's sites.
 
@@ -41,8 +41,9 @@ from pathlib import Path
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.artifact import _METADATA, FittedModel, load_model, named_digest
+from sv_pgs.artifact import _METADATA, FittedModel, load_model
 from sv_pgs.config import TraitType
+from sv_pgs.content_identity import named_digest
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import (
@@ -133,7 +134,7 @@ def content_digest(seed: Seed) -> str:
     """SHA-256 of everything a fit takes from ``seed`` (``warm_start``, whose note names its source and model): its
     members, scales, means, classes, log scales, lattice and densities, hyperparameters, noise, mixture components and
     their noises, whether its search settled, and the store sites, problem and offsets it was fitted on. It names a seed
-    read from memory, which has no saved model's ``digest``, in a fit's checkpoint key (``fit_model.fit_identity``)."""
+    read from memory, which has no saved model's ``digest``, in a fit's identity (``fit_model.fit_identity``)."""
     parts: dict[str, object] = {
         "source": seed.source, "model_name": seed.model_name, "store_rows": seed.store_rows, "signed_scales": seed.signed_scales,
         "means": seed.means, "class_index": seed.class_index, "log_scale": seed.log_scale, "log_density": seed.log_density,
