@@ -3,7 +3,7 @@ binary route's paired comparison (``svpgs_full_binary``).
 
 A Gaussian fit of a 0/1 outcome has no probability of its own (its predictor leaves [0, 1]), so its probability is its
 full linear predictor through the logistic recalibration fitted on the training rows' in-sample predictors (Platt
-scaling: logit P = a + b predictor, ``binary_likelihood.calibration``), training data only. The prediction carries the
+scaling: logit P = a + b predictor, ``probability_calibration.FrozenCalibration``), training data only. The prediction carries the
 harness's ``total`` and ``structural`` genetic scores, the full ``linear`` predictor and that ``probability``.
 """
 
@@ -20,11 +20,11 @@ from scipy.special import expit
 
 from benchmarks.bench_sim.submissions.svpgs_full import _array_module, cached_store, task_budget
 from benchmarks.bench_sim.submissions.svpgs_full_binary import linear_scores
-from sv_pgs.binary_likelihood import calibration
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import DRAW_COUNT
+from sv_pgs.probability_calibration import FrozenCalibration
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import device_scope
 from sv_pgs.stage2_wiring import fit_models
@@ -37,7 +37,7 @@ class Model:
     def score(self, test) -> dict:
         result = linear_scores(self.scoring, self.order, self.structural, test, False)
         if self.recalibration is not None:
-            result["probability"] = expit(self.recalibration.intercept + self.recalibration.slope * result["linear"])
+            result["probability"] = expit(self.recalibration.logits(result["linear"]))
         return result
 
 
@@ -61,10 +61,7 @@ def fit(train) -> Model:
         structural = np.asarray(train.variants["cls"]) >= 2
         recalibration = None
         if train.trait_type == "binary":
-            # The in-sample linear predictor as a logit through Platt's recalibration: calibration() fits
-            # logit P = a + b logit(p), so p = expit(predictor) makes it a + b predictor.
-            in_sample = linear_scores(scoring, order, structural, train, False)["linear"]
-            recalibration = calibration(phenotype, expit(in_sample))
+            recalibration = FrozenCalibration.fit(linear_scores(scoring, order, structural, train, False)["linear"], phenotype)
         profile = {"fit_seconds": time.time() - started, "device": budget.device_kind, "recalibration": None if recalibration is None else vars(recalibration)}
         log(f"svpgs_full_quant01: {profile}")
         return Model(scoring, order, structural, recalibration, profile)

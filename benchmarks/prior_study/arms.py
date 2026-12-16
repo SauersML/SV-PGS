@@ -4,6 +4,7 @@ Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genot
 and scoring):
 
 - ``full``: the production prior: a density per variant class, smooths of length, frequency and every annotation.
+- ``full_length_by_class``: ``full`` with a length curve for each variant class instead of one for all.
 - ``one_density``: one learned density for all records; no class, frequency or annotation enters.
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
@@ -63,7 +64,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
+ARMS = ("full", "full_length_by_class", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
@@ -175,7 +176,7 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
 @contextlib.contextmanager
 def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, models: int) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one."""
-    if arm == "full":
+    if arm in ("full", "full_length_by_class"):
         yield
         return
     if arm == "full_sparse_start":
@@ -316,6 +317,8 @@ class Stage:
     unresolved: list[int]
     untried: list[list[str]]
     """The penalty weights no plan of this stage or an earlier one was free to move."""
+    bounds: list[float]
+    """The bound on the log evidence (the ELBO) at the stage's prior."""
 
 
 @contextlib.contextmanager
@@ -335,12 +338,12 @@ def learning_watched() -> Iterator[list[Stage]]:
         tried.setdefault(model, set()).update(block.name for position, block in enumerate(prior.smoothing_blocks) if position not in held_edges)
         return step
 
-    def watched(prior, *arguments) -> list[OuterFit]:
+    def watched(prior, starts, oracle, *arguments) -> list[OuterFit]:
         started = time.time()
-        fits = learn(prior, *arguments)
+        fits = learn(prior, starts, oracle, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
-        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried))
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
         return fits
 
     def begun(**arguments):
@@ -363,7 +366,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
     trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
     truth = dict(np.load(folders[0] / "truth.npz"))
     annotations = {"quality": cohort.quality}
-    if arm in ("full", "full_sparse_start"):
+    if arm.startswith("full"):
         annotations |= {name: cohort.table[name].astype(np.float64) for name in traits.FIT_ANNOTATIONS}
     elif arm != "one_density":
         annotations[RECORD] = np.arange(cohort.quality.size, dtype=np.float64)
@@ -391,6 +394,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
                 training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
                 budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
+                length_by_class=arm == "full_length_by_class",
             )
         seconds = time.time() - started
     certificate = fitted.certificate
@@ -415,6 +419,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
+                "bounds": [stage.bounds[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],

@@ -222,7 +222,7 @@ def seeds_from_model(
 ) -> dict[str, Seed]:
     """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
     (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
-    natural parameters) with at least one member. A binary model (its start is its Polya-Gamma sites, which no artifact
+    natural parameters) with at least one member. A binary model (its start is its sites, which no artifact
     holds), an EP or tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
     read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
     seeds: dict[str, Seed] = {}
