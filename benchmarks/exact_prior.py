@@ -938,13 +938,13 @@ def mixtures(problem: Problem, rows: dict) -> dict:
             for name, row in rows.items() if isinstance(row, dict) and "parameters" in row}
 
 
-def by_posterior(problem: Problem, sweeps: int, shape: str) -> dict:
+def by_posterior(problem: Problem, sweeps: int, shape: str, evidences) -> dict:
     """What the posterior's approximation costs, apart from the choice of the prior: one mean-field solution and mixtures of
-    them against the exact posterior, under the prior that the bound learns and under the true one."""
+    them against the exact posterior, under the prior that each of ``evidences`` learns and under the true one."""
     family = SHAPES[shape](problem)
-    _notes, parameters = learn(problem, family, "bound", family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0])))
-    found = {}
-    for name, values in (("bound", family.hyperparameters(parameters)), ("true_prior", problem.true_density)):
+    starts, found = family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0])), {}
+    learned = {name: learn(problem, family, name, starts)[1] for name in evidences}
+    for name, values in [(name, family.hyperparameters(parameters)) for name, parameters in learned.items() if parameters is not None] + [("true_prior", problem.true_density)]:
         mean, errors = problem.posterior(values, sweeps, 601)
         found[name] = {"exact_r2_slope": problem.accuracy(mean), "exact_error_real_and_claimed": errors, "exact_error_by_block": rounded(problem.errors(mean)),
                        **problem.summary(values), **weighed_solutions(problem, values)}
@@ -959,7 +959,7 @@ def posterior_table(found: dict[tuple, list[dict]]) -> str:
         return f"{values.mean():+.4f} ({values.std(ddof=1) / np.sqrt(values.size) if values.size > 1 else np.nan:.4f}), {values.min():+.4f} to {values.max():+.4f}"
 
     lines, pairs = [], {"exact less one solution": ("exact", "first"), "by block less whole": ("by_block", "together"), "exact less by block": ("exact", "by_block")}
-    for prior in ("bound", "true_prior"):
+    for prior in [prior for prior in next(iter(found.values()))[0] if all(prior in row for traits in found.values() for row in traits)]:
         everything = {label: [] for label in pairs}
         for kind, traits in found.items():
             r2 = [{label: row[prior][label]["r2_slope"][0] for label in ("first", "together", "by_block")} | {"exact": row[prior]["exact_r2_slope"][0]} for row in traits]
@@ -1306,7 +1306,7 @@ def main() -> None:
                 print("BY_SOLUTIONS", json.dumps({"setting": setting, **found}, default=float), flush=True)
                 print(compact_solutions(setting, found), flush=True)
             elif arguments.part == "posterior":
-                found = by_posterior(problem_of(setting), arguments.sweeps, arguments.shape)
+                found = by_posterior(problem_of(setting), arguments.sweeps, arguments.shape, arguments.evidences)
                 print("BY_POSTERIOR", json.dumps({"setting": setting, "shape": arguments.shape, **found}, default=float), flush=True)
                 print(compact_mixtures(setting, found), flush=True)
                 by_kind.setdefault(setting[1:], []).append(found)
