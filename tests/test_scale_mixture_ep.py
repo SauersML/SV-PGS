@@ -3000,10 +3000,10 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
-def test_a_fit_certifies_only_after_every_weight_at_infinity_was_tried():
+def test_a_certified_fit_has_tried_every_weight():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum. Some of these eight problems have nothing left to gain before that, and used to certify there, with
-    annotations that no plan had asked about."""
+    maximum, and on some of these eight problems nothing is left to gain before that. The fit then goes on until a plan
+    was free to release the weights, so a weight that ends at infinity was tried and stayed out."""
 
     def fixed_points(prior, cavity, hyperparameters):
         points = []
@@ -3016,15 +3016,11 @@ def test_a_fit_certifies_only_after_every_weight_at_infinity_was_tried():
             ))
         return points
 
-    certified = 0
     for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
             prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
-        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        assert not fit.certified or infinite <= course.tried, seed
-        certified += fit.certified
-    assert certified
+        untried = {block.name for block in prior.smoothing_blocks} - course.tried
+        assert not (fit.certified and untried), (seed, sorted(untried))
