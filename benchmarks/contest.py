@@ -45,10 +45,12 @@ TOOLS = {"svpgs": "SV-PGS", "ridge": "this repository", "logistic_ridge": "this 
          "gmrm": "GMRM f561d2c4", "bayesr": "GMRM f561d2c4", "gvamp": "gVAMP 44117e98", "prscs": "PRS-CS fbc9ec01", "elastic": "LDAK 7.01", "megaprs": "LDAK 7.01", "megaprs_annotated": "LDAK 7.01"}
 """The program behind each method, at the version that ``r_environment.sh`` or ``rivals_environment.sh`` installs."""
 COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
-           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope")
+           "processor", "note", "tested", "trait_r2", "auc", "learned_variance", "true_variance", "cases", "log_loss", "expected_auc", "expected_log_loss", "expected_slope", "log_loss_saved", "score_size")
 """Of a file with one row for each fit. ``r2`` is that of the true genetic value, ``trait_r2`` that of the outcome. The
 variances are those of the genetic value in the test people: what a quantitative fit of SV-PGS expects, and the true one.
-``cases`` are the training people's. The last three are against each person's true risk."""
+``cases`` are the training people's. The expected
+ones are against each person's true risk, and ``log_loss_saved`` is what the score takes off the log loss of the covariates
+alone. ``score_size`` is the score's standard deviation beyond the covariates over that of the true genetic value."""
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 RECORDS = {"": ("all", 4), ".small": ("without SVs and repeats", 2), ".no_svs": ("without SVs", 3)}
 """The cohorts of the same people: what their folder's name ends in, what the table calls them, and the study's first class that they lack."""
@@ -99,18 +101,22 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
                  covariates[people], ["sex", "age", "batch", *[f"pc{k + 1}" for k in range(components.shape[1])]], training, traits)
 
 
-def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[str, np.ndarray]) -> dict[str, float]:
+def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[str, np.ndarray], alone: np.ndarray) -> dict[str, float]:
     """What a yes/no trait's AUC, log loss and slope would be on average over the cases that people with these true risks
-    could have become; with few cases the drawn ones say little. The slope is that of the genetic score on the log odds."""
+    could have become; with few cases the drawn ones say little. The slope is that of the genetic score on the log odds.
+    ``alone`` are the log odds from the covariates only: what the score saves is counted from there."""
+    def loss(log_odds: np.ndarray) -> float:
+        return float((np.logaddexp(0, log_odds) - risk * log_odds).mean())
+
     score = compare_commits.score_beyond(covariates, scores["genetic_mean"])
     values, place = np.unique(score, return_inverse=True)
     cases, controls = (np.bincount(place, weights, minlength=values.size) for weights in (risk, 1 - risk))
     found = {"expected_auc": float(cases @ (np.cumsum(controls) - controls / 2) / (cases.sum() * controls.sum()))}
     if "predictive_mean" in scores:
-        predicted = scores["predictive_mean"]
-        found["expected_log_loss"] = float(-(risk * np.log(predicted) + (1 - risk) * np.log1p(-predicted)).mean())
-        if score.any():
-            beyond = compare_commits.score_beyond(covariates, np.log(predicted) - np.log1p(-predicted))
+        predicted, true = (np.log(mean) - np.log1p(-mean) for mean in (scores["predictive_mean"], risk))
+        beyond = compare_commits.score_beyond(covariates, predicted) if score.any() else np.zeros(risk.size)
+        found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / compare_commits.beyond(covariates, true).std())}
+        if beyond.any():
             design = np.column_stack([methods.covariate_basis(covariates), beyond])
             found["expected_slope"] = float(methods.logistic_mode(design, risk, None, 0.0, np.zeros(design.shape[1]), np.zeros(risk.size))[0][-1])
     return found
@@ -118,16 +124,21 @@ def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[s
 
 def measures(cohort: Path, result: Path) -> dict[str, float]:
     """How accurate a finished fit's scores are. These numbers are not stored."""
-    with np.load(result.with_suffix(".npz")) as scores:
-        found = compare_commits.evaluate(cohort, result.parent.name, dict(scores))
-        kind, _, genetic, covariates = compare_commits.trait_of(cohort, result.parent.name)
-        with np.load(cohort / "traits.npz") as traits, np.load(cohort / "people.npz") as people:
-            if (known := f"genetic_risk_{result.parent.name}") in traits:
-                found |= against_the_risk(traits[known][~people["training"]], covariates, scores)
-        if "genetic_variance" in scores and kind == "quantitative" and genetic is not None:  # expected over the posterior: the scores' own variance and what each person's score leaves open
-            found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var())}
+    trait = result.parent.name
+    with np.load(result.with_suffix(".npz")) as scores, np.load(cohort / "traits.npz") as traits, np.load(cohort / "people.npz") as people:
+        found = compare_commits.evaluate(cohort, trait, dict(scores))
+        kind, _, genetic, covariates = compare_commits.trait_of(cohort, trait)
+        if (known := f"genetic_risk_{trait}") in traits:
+            training = people["training"]
+            alone = methods.covariates_alone(people["covariates"][training], traits[trait][training])
+            found |= against_the_risk(traits[known][~training], covariates, scores, alone[0] + covariates @ alone[1:])
+        if kind == "quantitative" and genetic is not None:
+            found["score_size"] = float(compare_commits.score_beyond(covariates, scores["genetic_mean"]).std() / compare_commits.beyond(covariates, genetic).std())
+            if "genetic_variance" in scores:  # expected over the posterior: the scores' own variance and what each person's score leaves open
+                found |= {"learned_variance": float(scores["genetic_mean"].var() + scores["genetic_variance"].mean()), "true_variance": float(genetic.var())}
     if result.stem in methods.WITHOUT_SCALE:
-        found.pop("calibration_slope", None)
+        for name in ("calibration_slope", "score_size"):
+            found.pop(name, None)
     return found
 
 
@@ -198,10 +209,12 @@ PROPERLY = 0.8
 """The share of the traits on which a method needs a score that differs between people (CONTEST.md)."""
 SIGNAL = 0.01
 """Ridge regression has found a signal where its score's ``genetic_r2`` is at least this (CONTEST.md)."""
-JUDGED = {"r2": ("r2", lambda value: value), "log loss": ("expected_log_loss", lambda value: -value), "slope": ("expected_slope", lambda value: -abs(value - 1))}
+NOTHING = 0.01
+"""A score whose ``score_size`` is below this counts as none (CONTEST.md)."""
+JUDGED = {"r2": ("r2", lambda value: value), "log loss": ("log_loss_saved", lambda value: value), "slope": ("expected_slope", lambda value: -abs(value - 1))}
 """The measures SV-PGS is judged by where they are known: the column, and what is larger the better the fit (CONTEST.md)."""
 MARGIN = 0.1
-"""SV-PGS has passed where, besides, the interval excludes a loss of this share of the best method's ``r2`` (CONTEST.md)."""
+"""SV-PGS has passed where, besides, the interval excludes a loss of this share of the best method's ``r2``, and of what it saves in log loss (CONTEST.md)."""
 
 
 def pooled(differences: list[np.ndarray]) -> tuple[float, float]:
@@ -337,15 +350,16 @@ def tables(folder: Path) -> dict[str, str]:
     ten scenarios of ``CONTEST`` together, where they are all there.
 
     ``verdicts.tsv`` has a row for each measure in ``JUDGED``. ``difference`` is how much better the other method is,
-    ``loses_at_most`` the unfavourable end of all the intervals as a share of the best method's ``r2``. What is over all
-    measures or none stands in the row of ``r2``: the verdict, SV-PGS's scores that are the same for everyone or missing
-    where ridge regression found a signal, and every method's fits without a score that differs between people."""
+    ``loses_at_most`` the unfavourable end of all the intervals as a share of the best method's mean. What is over all
+    measures or none stands in the row of ``r2``: the verdict, how often SV-PGS has no score (``NOTHING``)
+    where ridge regression found a signal, and every method's fits without a score."""
     with (folder / "fits.tsv").open(newline="") as handle:
         fits = [row for row in csv.DictReader(handle, delimiter="\t") if row["variants"] == RECORDS[""][0]]
     cells = list(dict.fromkeys((row["scenario"], row["heritability"]) for row in fits if row["method"] == "svpgs"))
     fits = [row for row in fits if (row["scenario"], row["heritability"]) in cells]
     measured = {measure: {(row["method"], row["scenario"], row["heritability"], row["seed"]): float(row[column]) for row in fits if row.get(column)} for measure, (column, _) in JUDGED.items()}
     found = measured["r2"]
+    scored = {(row["method"], row["scenario"], row["heritability"], row["seed"]) for row in fits if row["r2"] and float(row["r2"]) and not float(row.get("score_size") or 1) < NOTHING}
     tried = sorted({(row["scenario"], row["heritability"], row["seed"]) for row in fits})
     names = sorted({row["method"] for row in fits} - {"svpgs"})
 
@@ -363,11 +377,11 @@ def tables(folder: Path) -> dict[str, str]:
     for label, members in groups.items():
         places = [place for place in tried if place[:2] in members]
         ran = sorted({row["method"] for row in fits if (row["scenario"], row["heritability"]) in members})
-        without = {name: count for name in ran if (count := sum(not found.get((name, *place)) for place in places))}
-        improper = [name for name in ran if name != "svpgs" and len(places) - without.get(name, 0) < PROPERLY * len(places)]
-        rows, words, passed = [], [], False
+        without = {name: count for name in ran if (count := sum((name, *place) not in scored for place in places))}
+        improper = [name for name in ran if name != "svpgs" and sum(bool(found.get((name, *place))) for place in places) < PROPERLY * len(places)]
+        rows, words, near = [], [], []
         for measure, values in measured.items():
-            gaps = {name: pooled([better]) for name in ran if name not in ("svpgs", *improper) and (better := gains(measure, name, members)).size}
+            gaps = {name: pooled([better]) for name in ran if name not in ("svpgs", *improper) and (better := gains(measure, name, members)).size and np.isfinite(better).all()}
             if measure != "r2" and not gaps:
                 continue
             missing = measure != "slope" and not all(np.isfinite(values.get(("svpgs", *place), np.nan)) for place in places)  # a score that is the same for everyone has no slope
@@ -378,12 +392,13 @@ def tables(folder: Path) -> dict[str, str]:
                 name, (mean, half) = max(gaps.items(), key=lambda gap: gap[1][0])
                 means = [np.mean([values[method, *place] for place in places if (method, *place) in values] or [np.nan]) for method in (name, "svpgs")]
                 best = [name, *(f"{value:.4f}" for value in means), f"{mean:+.4f}", f"{mean - half:+.4f}", f"{mean + half:+.4f}"]
-                if measure == "r2":
+                if measure != "slope":
                     worst = max(mean + half for mean, half in gaps.values())
-                    most, passed = f"{worst / means[0]:.0%}" if means[0] > 0 else "", worst < MARGIN * means[0]
+                    most = f"{worst / means[0]:.0%}" if means[0] > 0 else ""
+                    near.append(worst < MARGIN * means[0])
             rows.append([*label, measure, str(len(places)), *best, words[-1], most])
-        nothing = sum(not found.get(("svpgs", *place)) and found.get(("ridge", *place), 0.0) >= SIGNAL for place in places)
-        verdict = "failed" if "behind" in words else "passed" if passed else "open"
+        nothing = sum(("svpgs", *place) not in scored and found.get(("ridge", *place), 0.0) >= SIGNAL for place in places)
+        verdict = "failed" if "behind" in words else "passed" if near and all(near) else "open"
         rows[0] += [verdict, str(nothing), " ".join(f"{name}:{count}" for name, count in without.items()), " ".join(improper)]
         verdicts += ["\t".join([*row, *[""] * (16 - len(row))]) for row in rows]
     made = {"verdicts.tsv": "\n".join(verdicts) + "\n"}

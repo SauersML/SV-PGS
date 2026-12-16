@@ -263,7 +263,7 @@ def logistic_mode(design: np.ndarray, outcome: np.ndarray, kernel: np.ndarray | 
             step /= 2
         free, dual, gained = free + step * (new_free - free), dual + step * (new_dual - dual), found[1] - height
         log_odds, height = found
-        if gained < 1e-6:
+        if not gained >= 1e-6:
             return free, dual, height - volume - 0.5 * np.linalg.slogdet(precision)[1]
 
 
@@ -305,6 +305,12 @@ def logistic_ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarra
 def on_the_covariates(covariates: np.ndarray, log_odds: np.ndarray) -> np.ndarray:
     """The intercept and the covariates' effects that give these log odds."""
     return np.linalg.lstsq(np.column_stack([np.ones(covariates.shape[0]), covariates]), log_odds, rcond=None)[0]
+
+
+def covariates_alone(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:
+    """The intercept and effects of a logistic regression on the covariates and nothing else."""
+    basis = covariate_basis(covariates)
+    return on_the_covariates(covariates, basis @ logistic_mode(basis, outcome, None, 0.0, np.zeros(basis.shape[1]), np.zeros(outcome.size))[0])
 
 
 def rivals() -> dict:
@@ -351,8 +357,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
         score += effects[part] @ (seen[stored[rows[part], fitted:]] / 127.0 - means[part, None])
     result, steepness = {"genetic_mean": score}, 1.0
     if intercept is None and kind == "binary" and method not in WITHOUT_SCALE:
-        basis, share = covariate_basis(covariates), outcome[:fitted].mean()
-        intercept = on_the_covariates(covariates, basis @ logistic_mode(basis, outcome[:fitted], None, 0.0, np.zeros(basis.shape[1]), np.zeros(fitted))[0])
+        intercept, share = covariates_alone(covariates, outcome[:fitted]), outcome[:fitted].mean()
         steepness = 1.0 if method == "ldpred2" else 1 / (share * (1 - share))  # what one step in the share of cases is on the log odds
     if intercept is not None:
         linear = intercept[0] + test_covariates @ intercept[1:] + steepness * score

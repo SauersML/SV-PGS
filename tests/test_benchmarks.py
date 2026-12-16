@@ -470,16 +470,16 @@ def test_the_case_shares_are_judged_together_with_one_value_for_each_seed(tmp_pa
 
 
 def test_a_yes_no_trait_is_lost_by_a_score_of_the_wrong_size(tmp_path):
-    def lines(slope, log_loss):
+    def lines(slope, saved):
         for seed in range(300, 304):
-            for method, own_slope, own_loss in (("svpgs", slope, log_loss), ("ridge", 1.1, 0.050)):
-                yield f"sparse_binary_1\t0.05\t{seed}\tall\t{method}\t{0.4 + 0.001 * seed % 0.01}\t{own_loss + 0.0001 * (seed % 2)}\t{own_slope + 0.01 * (seed % 2)}"
+            for method, own_slope, own_saving in (("svpgs", slope, saved), ("ridge", 1.1, 0.0050)):
+                yield f"sparse_binary_1\t0.05\t{seed}\tall\t{method}\t{0.4 + 0.001 * seed % 0.01}\t{own_saving + 0.0001 * (seed % 2)}\t{0.5 if seed > 300 else size}\t{own_slope + 0.01 * (seed % 2)}"
 
-    for slope, log_loss, expected in ((0.95, 0.050, ("passed", "ahead", "level")), (0.5, 0.050, ("failed", "behind", "level")), (0.95, 0.052, ("failed", "ahead", "behind"))):
-        header = "scenario\theritability\tseed\tvariants\tmethod\tr2\texpected_log_loss\texpected_slope"
-        (tmp_path / "fits.tsv").write_text("\n".join([header, *lines(slope, log_loss)]) + "\n")
+    for slope, saved, size, expected in ((0.95, 0.0050, 0.02, ("passed", "ahead", "level", "")), (0.5, 0.0050, 0.009, ("failed", "behind", "level", "ridge:1 svpgs:1")), (0.95, 0.0040, 0.5, ("failed", "ahead", "behind", ""))):
+        header = "scenario\theritability\tseed\tvariants\tmethod\tr2\tlog_loss_saved\tscore_size\texpected_slope"
+        (tmp_path / "fits.tsv").write_text("\n".join([header, *lines(slope, saved)]) + "\n")
         verdicts = _verdicts(contest.tables(tmp_path))
-        assert (verdicts["sparse_binary_1", "r2"]["verdict"], verdicts["sparse_binary_1", "slope"]["svpgs_is"], verdicts["sparse_binary_1", "log loss"]["svpgs_is"]) == expected
+        assert (verdicts["sparse_binary_1", "r2"]["verdict"], verdicts["sparse_binary_1", "slope"]["svpgs_is"], verdicts["sparse_binary_1", "log loss"]["svpgs_is"], verdicts["sparse_binary_1", "r2"]["without_a_score"]) == expected
 
 
 def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
@@ -503,13 +503,15 @@ def test_a_yes_no_score_is_measured_against_the_true_risk():
     rng = np.random.default_rng(5)
     covariates, genetic = rng.standard_normal((20000, 1)), 0.7 * rng.standard_normal(20000)
     risk = 1 / (1 + np.exp(4 - 0.3 * covariates[:, 0] - genetic))
-    found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))})
+    alone = np.full(20000, np.log(risk.mean() / (1 - risk.mean())))
+    found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))}, alone)
+    assert found["score_size"] == pytest.approx(0.5)
     assert found["expected_slope"] == pytest.approx(2.0, rel=1e-3)
     drawn = [compare_commits.auc_components((rng.random(20000) < risk).astype(float), compare_commits.score_beyond(covariates, genetic)).auc for _ in range(20)]
     assert found["expected_auc"] == pytest.approx(np.mean(drawn), abs=4 * np.std(drawn) / np.sqrt(20))
-    nothing = contest.against_the_risk(risk, covariates, {"genetic_mean": np.zeros(20000), "predictive_mean": np.full(20000, risk.mean())})
+    nothing = contest.against_the_risk(risk, covariates, {"genetic_mean": np.zeros(20000), "predictive_mean": np.full(20000, risk.mean())}, alone)
     mean = risk.mean()
-    assert nothing["expected_auc"] == 0.5 and "expected_slope" not in nothing
+    assert nothing["expected_auc"] == 0.5 and "expected_slope" not in nothing and nothing["score_size"] == 0 and nothing["log_loss_saved"] == pytest.approx(0, abs=1e-12)
     assert nothing["expected_log_loss"] == pytest.approx(-(mean * np.log(mean) + (1 - mean) * np.log(1 - mean)))
 
 

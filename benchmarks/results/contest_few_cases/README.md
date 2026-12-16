@@ -12,3 +12,5 @@ variance where the signal is weak. In the contest's five `infinitesimal` traits 
 regression. With 50 or 100 cases it gives most people the same score in many fits where ridge regression finds something. On sparse effects it is
 level with LDpred2 where the trait is quantitative, and slightly behind with few cases.
 Where it learns too little variance its scores are too small, so there it fails by the slope too, which lies above one.
+Logistic ridge regression picks one variance and should pick zero by chance too: by formula on about 30% of the traits with 50 cases at heritability
+0.05, and on 47% at 0.008.
