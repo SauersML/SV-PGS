@@ -35,13 +35,13 @@ from typing import Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType, VariantClass
+from sv_pgs.config import ModelConfig, TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
