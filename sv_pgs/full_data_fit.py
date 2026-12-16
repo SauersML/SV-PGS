@@ -3191,6 +3191,8 @@ def fit_empirical_bayes(
         for model, entry in enumerate(resumed):
             if entry is not None:
                 starts[model], noise[model] = entry[0], entry[1].noise
+        # A stage is a function of its start alone, so one begun again from a saved start is the same to the bit.
+        gaussian.forget()
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
