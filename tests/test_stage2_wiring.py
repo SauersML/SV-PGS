@@ -641,7 +641,7 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
 
     store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0))
-    monkeypatch.setattr(stage2_wiring, "_quarantine_codes", lambda fit: ["outer_criterion_met"])
+    monkeypatch.setattr(stage2_wiring, "_route_faults", lambda fit: ["budget_unresolved"])
     engine = stage2_wiring.fit_empirical_bayes
     refits: list[int] = []
 
@@ -662,9 +662,10 @@ def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp
     assert all(scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring)
 
 
-def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sample_route(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """A fit from the band route's state that ends with the outer criterion unmet, and the remaining gain unmeasured, is
-    fitted again alone on the sample route from the prior, which the gate accepts, its refusals saying why."""
+@pytest.mark.parametrize("search_open", [False, True])
+def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, search_open: bool) -> None:
+    """A band-route fit with a state left unresolved is fitted again alone on the sample route from the prior, which
+    the gate accepts, its refusals saying why. One whose search for the prior stays open is kept, and it is not accepted."""
     from sv_pgs import stage2_wiring
     from sv_pgs.fit_model import certificate_parts
     from sv_pgs.model_acceptance import acceptance
@@ -683,19 +684,25 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
 
         def search(models):
             searched = fit.search(models)
-            gain = np.full(np.shape(searched.certificate.remaining_gain), 0.0 if met else np.inf)
-            return dataclasses.replace(searched, certificate=dataclasses.replace(
-                searched.certificate, outer_criterion_met=np.full(gain.shape, met), remaining_gain=gain, prediction_move=gain,
-            ))
+            value = np.full(np.shape(searched.certificate.remaining_gain), 0.0 if met else np.inf)
+            settled = np.full(value.shape, met or not search_open)
+            search = value if search_open else np.zeros_like(value)
+            terms = {"remaining_gain": search, "prediction_move": search} | ({} if search_open else {"budget_unresolved": np.full(value.shape, int(not met))})
+            return dataclasses.replace(searched, certificate=dataclasses.replace(searched.certificate, outer_criterion_met=settled, **terms))
 
-        return dataclasses.replace(fit, certified=np.full_like(fit.certified, met), search=search)
+        return dataclasses.replace(fit, certified=np.full_like(fit.certified, met or not search_open), search=search)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", by_route)
     fitted = _fitted_group(store, covariate, model_targets[:, [4]], training[:, [4]], tmp_path / "work", 5)
-    (reason,) = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
-    assert reason.startswith("model 0: the band route's fit would be quarantined (outer_criterion_met") and reason.endswith("fitted again alone on the sample route")
     parts = certificate_parts(fitted.certificate, 1)
     decision = acceptance(parts.terms, parts.refusals)
+    reasons = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
+    if search_open:
+        assert not alone and not reasons
+        assert {issue["code"] for issue in decision["issues"] if issue["severity"] == "fatal"} == stage2_wiring.SEARCH_TERMS
+        return
+    (reason,) = reasons
+    assert reason.startswith("model 0: the band route's fit would be quarantined (budget_unresolved") and reason.endswith("fitted again alone on the sample route")
     assert decision["accepted"], decision["issues"]
 
 
@@ -788,10 +795,10 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (True, "memory"), (False, "certified")])
-def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
-    """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
+@pytest.mark.parametrize("first_certified, refit", [(False, "lower"), (True, "lower"), (False, "higher"), (True, "higher"), (False, "quadratic"), (True, "memory"), (False, "certified")])
+def test_of_a_fit_and_its_uncertified_lattice_refit_the_higher_bound_is_kept(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
+    """An uncertified refit costs one lattice move and leaves the check open; the model keeps the fit with the higher bound.
+    After a failed quadratic, or with no room for a refit, only the coarser fit is there; certified refits still advance until their lattice check
     passes. The modes are searched once, at the fit that is kept."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
@@ -817,7 +824,8 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
             searched.append(dataclasses.replace(found, certificate=dataclasses.replace(found.certificate, outer_criterion_met=certified)))
             return searched[-1]
 
-        fits.append(dataclasses.replace(fit, certified=certified, search=search))
+        bound = fit.bound if len(nodes) == 1 else fits[0].bound + (1.0 if refit == "higher" else -1.0)
+        fits.append(dataclasses.replace(fit, bound=bound, certified=certified, search=search))
         return fits[-1]
 
     def check(*arguments):
@@ -831,7 +839,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     assert len(nodes) == (3 if refit == "certified" else 2)
     # Refinement bisects midpoint cells without shrinking their integration interval.
     assert nodes[1] == 2 * nodes[0]
-    kept = fits[-1] if refit == "certified" else fits[0]
+    kept = fits[-1] if refit in ("certified", "higher") else fits[0]
     np.testing.assert_array_equal(fitted.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
     (modes,) = searched
     np.testing.assert_array_equal(modes.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)

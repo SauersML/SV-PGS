@@ -1500,8 +1500,9 @@ def test_a_search_started_at_its_certified_optimum_certifies_again():
     (again,) = fit_hyperparameters(prior, [fit.hyperparameters], fixed_points, 1 << 26, _EVIDENCE_TOLERANCE)
     assert again.certified and again.remaining_gain <= _EVIDENCE_TOLERANCE
     assert abs(again.step.evidence - fit.step.evidence) <= 2.0 * _EVIDENCE_TOLERANCE
-    # Its first plan certifies: no joint trial had to measure the zero step's remainder (and be refused for its zero gain).
-    assert again.halvings == 0 and len(again.history) == 1, (again.halvings, again.history)
+    # No joint trial had to measure the zero step's remainder (and be refused for its zero gain): its first plan has nothing
+    # left to gain, and the second, from the same x, was free to release the weights at infinity.
+    assert again.halvings == 0 and len(again.history) == 2, (again.halvings, again.history)
 
 
 def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credited():
@@ -3013,14 +3014,13 @@ def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
         eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
     ))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert fit.certified and fit.iterations == 1 and fit.fell == pytest.approx(2.998, abs=1e-12)
+    assert fit.certified and fit.fell == pytest.approx(2.998, abs=1e-12)
 
 
-def test_a_fit_can_certify_with_every_annotation_never_tried():
+def test_a_certified_fit_has_tried_every_weight():
     """Normal means, whose fixed point is the tilted law itself. A plan holds every weight at infinity until x is at its
-    maximum, and here the fit certifies before that: its certificate is right about the place it reached and says nothing
-    about the annotations, which ``Course.tried`` tells apart from annotations that were tried and stayed out.
-    Rounding decides which of these eight problems end so, so one is enough."""
+    maximum, and on some of these eight problems nothing is left to gain before that. The fit then goes on until a plan
+    was free to release the weights, so a weight that ends at infinity was tried and stayed out."""
 
     def fixed_points(prior, cavity, hyperparameters):
         points = []
@@ -3033,15 +3033,14 @@ def test_a_fit_can_certify_with_every_annotation_never_tried():
             ))
         return points
 
-    ended_so = []
+    certified = 0
     for seed in range(19, 27):
         prior, cavity = _problem(variant_count=150, seed=seed)
         course = engine.Course()
         (fit,) = fit_hyperparameters(
             prior, [initial_hyperparameters(prior)], partial(fixed_points, prior, cavity), _WORKING_BYTES, _EVIDENCE_TOLERANCE, [course],
         )
-        infinite = {block.name for block, weight in zip(prior.smoothing_blocks, fit.hyperparameters.log_smoothing) if weight == np.inf}
-        annotations = {block.name for block in prior.smoothing_blocks if block.name.startswith("annotation")}
-        print(f"seed {seed}: certified {fit.certified}, steps {fit.iterations}, infinite {sorted(infinite)}, tried {sorted(course.tried)}, refused {sorted(course.refused)}")
-        ended_so.append(bool(fit.certified and annotations and annotations <= infinite - course.tried))
-    assert any(ended_so)
+        untried = {block.name for block in prior.smoothing_blocks} - course.tried
+        assert not (fit.certified and untried), (seed, sorted(untried))
+        certified += fit.certified
+    assert certified

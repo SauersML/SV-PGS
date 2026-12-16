@@ -422,14 +422,18 @@ def _target_view(statistics: GenotypeSufficientStatistics, targets: Sequence[int
     )
 
 
-def _quarantine_codes(fit: _ModelFit) -> list[str]:
-    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit: empty where it would be accepted."""
+SEARCH_TERMS = frozenset({"outer_criterion_met", "remaining_gain", "prediction_move"})
+"""The fatal issues (``model_acceptance``) of a search for the prior that stays open. Every route runs the same search."""
+
+
+def _route_faults(fit: _ModelFit) -> list[str]:
+    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit that another route may be free of."""
     certificate = fit.certificate
     terms = {
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal" and issue["code"] not in SEARCH_TERMS]
 
 
 def stage2_source(
@@ -564,8 +568,8 @@ def _fit_group(
 
     On the band route, taken where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the
     samples' starts. A group whose joint fit has no certified start is fitted model by model, and a model whose band
-    fit has none, or would be quarantined (``model_acceptance``), again alone from the prior on the samples. A model with
-    no fit on any route is quarantined alone. Its refusals say why.
+    fit has none, or a fault of that route (``_route_faults``), again alone from the prior on the samples. A fit whose
+    search for the prior stays open is kept. A model with no fit on any route is quarantined alone. Its refusals say why.
 
     A binary model passes the separation check first. Stage 0 then runs on the sites at the training prevalence
     p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
@@ -902,15 +906,19 @@ def _fit_group(
                         for model in moving
                     })
                     break
-                # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
-                # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
+                # Neither lattice is certified for a model whose refit isn't, so its certificate says so whichever fit it keeps: the
+                # one with the higher bound. Each lattice's prior is a finite mixture, so both bounds are on evidences of the same
+                # data. Rechecking both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
-                if kept:
-                    finish(fit.search(kept), fit_prior, kept, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
-                        + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
-                        for model in kept
-                    })
+                for candidate, candidate_prior, higher in ((fit, fit_prior, False), (refit, moved, True)):
+                    chosen = [model for model in kept if bool(refit.bound[model] > fit.bound[model]) == higher]
+                    if chosen:
+                        finish(candidate.search(chosen), candidate_prior, chosen, {
+                            model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; "
+                            f"the fit on {candidate_prior.grid_size} nodes stands, its bound the higher by {abs(refit.bound[model] - fit.bound[model]):.3g} nats"
+                            + ("" if fit.certified[model] else "; the fit it continued was uncertified as well, and the lattice is not moved again")
+                            for model in chosen
+                        })
                 pending = [model for model in moving if model not in kept]
                 fit_prior, fit = moved, refit
         finally:
@@ -954,11 +962,11 @@ def _fit_group(
         for column in everyone:
             alone(column, routes, (note,))
     if band is not None:
-        # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
-        # fitted again alone on the sample route, the reference route both compute.
+        # The band route answers for a fit only where it left no fault of its own: a model with one is fitted again alone
+        # on the sample route, the reference route both compute.
         band.release()
         for column in sorted(banded):
-            codes = _quarantine_codes(results[genetic[column]])
+            codes = _route_faults(results[genetic[column]])
             if codes:
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:
