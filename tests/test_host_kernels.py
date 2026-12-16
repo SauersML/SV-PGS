@@ -120,7 +120,7 @@ def _operand(rng, rows, columns):
 
 
 @pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("columns", [1, 2, 3, 4, 5, 8, 9, 40])
+@pytest.mark.parametrize("columns", [0, 1, 2, 3, 4, 5, 8, 9, 40])
 @pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1001)])
 def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, columns, side):
     _assert_products_are_exact(monkeypatch, shape, columns, side)

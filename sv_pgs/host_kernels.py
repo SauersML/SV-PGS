@@ -262,28 +262,30 @@ def _dot4(codes, sign, a, b, c, d):
 
 
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _back_few(codes, flipped, left, rows, span, out):
-    """out = U'left' for ``left`` [2 or 4, samples], a contiguous row a column."""
-    variants, (columns, samples) = out.shape[0], left.shape
+def _back_few(codes, flipped, minor, scale, left, sums, rows, span, out):
+    """out = X'left' for the first columns of ``left`` [2 or 4, samples], a contiguous row a column."""
+    variants, (width, samples) = out.shape[0], left.shape
     for task in numba.prange(-(-variants // rows)):
         first = np.int64(task) * rows
         last = min(variants, first + rows)
-        total = np.zeros((last - first, columns))
+        total = np.zeros((last - first, width))
         for start in range(0, samples, span):
             stop = min(samples, start + span)
             for variant in range(first, last):
-                row, sign, sums = codes[variant, start:stop], -1.0 if flipped[variant] else 1.0, total[variant - first]
-                if columns == 2:
+                row, sign, part = codes[variant, start:stop], -1.0 if flipped[variant] else 1.0, total[variant - first]
+                if width == 2:
                     s, t = _dot2(row, sign, left[0, start:stop], left[1, start:stop])
-                    sums[0] += s
-                    sums[1] += t
+                    part[0] += s
+                    part[1] += t
                 else:
                     s, t, v, w = _dot4(row, sign, left[0, start:stop], left[1, start:stop], left[2, start:stop], left[3, start:stop])
-                    sums[0] += s
-                    sums[1] += t
-                    sums[2] += v
-                    sums[3] += w
-        out[first:last] = total
+                    part[0] += s
+                    part[1] += t
+                    part[2] += v
+                    part[3] += w
+        for variant in range(first, last):
+            for k in range(out.shape[1]):
+                out[variant, k] = (total[variant - first, k] - minor[variant] * sums[k]) / scale[variant]
 
 
 @numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
@@ -372,9 +374,11 @@ class HostCodes:
             return self._back_product(operand, self._listed(columns), False)
         rows = np.zeros((2 if columns <= 2 else _FEW, self.samples))
         rows[:columns] = operand.T
-        out, side = np.empty((self.means.shape[0], rows.shape[0])), _block_side()
-        launch(_back_few, self.codes, self.flipped, rows, _task_rows(out.shape[0], side), self._few_samples(), out)
-        return (out[:, :columns] - self.minor[:, None] * rows[:columns].sum(axis=1)) / self.signed_scales[:, None]
+        out = np.empty((self.means.shape[0], columns))
+        launch(
+            _back_few, self.codes, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
+        )
+        return out
 
     @staticmethod
     def _few_samples() -> int:
@@ -395,19 +399,22 @@ class HostCodes:
 
     def accumulate(self, right: Any, image: NDArray[np.float64]) -> None:
         """image [n, K] += X right for right [p, K]."""
-        scaled = self._operand(right, self.means.shape[0]) / self.signed_scales[:, None]
-        if image.shape != (self.samples, scaled.shape[1]):
-            raise ValueError(f"image must be [{self.samples}, {scaled.shape[1]}]")
-        offset = (self.minor[:, None] * scaled).sum(axis=0)  # not a BLAS product: its threads would spin beside the kernel's
-        variants, columns = scaled.shape
+        operand = self._operand(right, self.means.shape[0])
+        variants, columns = operand.shape
+        if image.shape != (self.samples, columns):
+            raise ValueError(f"image must be [{self.samples}, {columns}]")
+        # The offsets are no BLAS products: its threads would spin beside the kernel's.
         if columns <= _FEW:
             signed = np.zeros((columns, -(-variants // _FEW) * _FEW))
-            signed[:, :variants] = scaled.T
-            shift = 127.0 * signed.reshape(columns, -1, _FEW).sum(axis=2)
-            signed[:, :variants][:, self.flipped] *= -1.0
+            held = signed[:, :variants]
+            np.divide(operand.T, self.signed_scales, out=held)
+            offset = (self.minor * held).sum(axis=1)
+            shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FEW, _FEW).sum(axis=2)
+            held[:, self.flipped] *= -1.0
             launch(_forward_few, self.codes, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
             return
-        scaled, listed, side = np.ascontiguousarray(scaled), self._listed(columns), _block_side()
+        scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
+        offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
         rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
         _launch_blas(
             _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
