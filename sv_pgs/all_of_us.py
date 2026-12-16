@@ -16,8 +16,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Iterator, Mapping, Sequence, TypeVar
 
 import numpy as np
-from scipy.special import ndtri
-from scipy.stats import norm
 
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.phenotype_measurement import Occasions, SplitNotIdentified, fit_occasion_model, marginal_transform
@@ -1235,25 +1233,12 @@ def build_all_of_us_disease_sql(disease_definition: DiseaseDefinition) -> str:
     """One row per EHR participant: diagnosis dates, exclusion flags, the
     disease's drug and procedure evidence, the EHR depth (all condition dates,
     and those before the landmark that a control can have) and the
-    ages the liability target needs. Lab evidence comes from the measurement
+    ages of the first evidence. Lab evidence comes from the measurement
     query (fetch_all_of_us_lab_criterion_rows); the case and control rules are
     applied in _prepare_training_rows."""
     dataset = _require_env("WORKSPACE_CDR")
     return f"""
-WITH primary_consent AS (
-  SELECT
-    observation.person_id,
-    MIN(observation.observation_date) AS primary_consent_date
-  FROM `{dataset}.concept` AS concept
-  JOIN `{dataset}.concept_ancestor` AS concept_ancestor
-    ON concept.concept_id = concept_ancestor.ancestor_concept_id
-  JOIN `{dataset}.observation` AS observation
-    ON concept_ancestor.descendant_concept_id = observation.observation_concept_id
-  WHERE concept.concept_name = 'Consent PII'
-    AND concept.concept_class_id = 'Module'
-  GROUP BY observation.person_id
-),
-ehr_participants AS (
+WITH ehr_participants AS (
   SELECT
     person_id,
     MIN(observation_period_start_date) AS observation_start_date,
@@ -1379,7 +1364,6 @@ SELECT
   condition_summaries.first_condition_date,
   ehr_participants.observation_start_date,
   ehr_participants.observation_end_date,
-  primary_consent.primary_consent_date,
   -- year_of_birth is the only birth field OMOP requires; a mid-year birthday
   -- makes the ages unbiased with error at most half a year.
   person.year_of_birth,
@@ -1409,8 +1393,6 @@ LEFT JOIN medication_summaries
   ON medication_summaries.person_id = ehr_participants.person_id
 LEFT JOIN procedure_summaries
   ON procedure_summaries.person_id = ehr_participants.person_id
-LEFT JOIN primary_consent
-  ON primary_consent.person_id = ehr_participants.person_id
 ORDER BY ehr_participants.person_id
 """.strip()
 
@@ -1530,13 +1512,11 @@ def prepare_all_of_us_disease_sample_table(
         "sample_id",
         "person_id",
         "target",
-        "liability_target",
         "age_at_onset",
         "phenotype_occurrence_count",
         "first_condition_date",
         "observation_start_date",
         "observation_end_date",
-        "primary_consent_date",
         "age_at_first_condition",
         "age_at_observation_end",
         "age_at_observation_end_squared",
@@ -1580,11 +1560,6 @@ def prepare_all_of_us_disease_sample_table(
                 "min_occurrences": MIN_DISEASE_OCCURRENCES,
                 "min_condition_dates": MIN_DISEASE_OCCURRENCES,
                 "ehr_depth_landmark_days": EHR_DEPTH_LANDMARK_DAYS,
-                "liability_target_definition": (
-                    "E[liability | status, age] under the age-of-onset threshold model; a case's age is its "
-                    "earliest evidence (diagnosis, case procedure or qualifying lab occasion); cumulative "
-                    "incidence by age from the cohort's own Kaplan-Meier curve within sex at birth"
-                ),
                 "billing_project_env": "GOOGLE_PROJECT",
                 "cdr_dataset_env": "WORKSPACE_CDR",
                 "billing_project": billing_project,
@@ -2649,20 +2624,10 @@ def _prepare_training_rows(
             exclusion_counts["n_excluded_age"] += 1
         else:
             training_rows.append(dict(row, target=0, age_at_onset=None))
-    targets = np.array([row["target"] for row in training_rows], dtype=np.float64)
-    event_ages = np.array(
-        [
-            float(row["age_at_onset"] if row["target"] == 1 else row["age_at_observation_end"])
-            for row in training_rows
-        ]
-    )
-    sex_names = [row.get("sex_at_birth_name") for row in training_rows]
-    liability_targets = _liability_targets(targets, event_ages, sex_names)
-    for row, liability_target, sex_name in zip(training_rows, liability_targets, sex_names, strict=True):
+    for row in training_rows:
         age = float(row["age_at_observation_end"])
-        row["liability_target"] = float(liability_target)
         row["age_at_observation_end_squared"] = age * age
-        row["age_at_observation_end_x_female"] = age if sex_name == "female" else 0.0
+        row["age_at_observation_end_x_female"] = age if row.get("sex_at_birth_name") == "female" else 0.0
         row["log1p_pre_landmark_condition_dates"] = math.log1p(int(row["pre_landmark_condition_dates"]))
     encoded_categorical_columns = _add_one_hot_omop_categorical_covariates(
         training_rows, PHENOTYPE_CATEGORICAL_COVARIATES
@@ -2671,8 +2636,8 @@ def _prepare_training_rows(
         training_rows,
         encoded_categorical_columns,
         {
-            "n_cases": int(targets.sum()),
-            "n_controls": int(len(targets) - targets.sum()),
+            "n_cases": case_evidence_counts.total(),
+            "n_controls": len(training_rows) - case_evidence_counts.total(),
             "n_cases_by_evidence": dict(sorted(case_evidence_counts.items())),
             **{name: exclusion_counts[name] for name in _PHENOTYPE_EXCLUSION_COUNTS},
         },
@@ -2686,64 +2651,6 @@ def _as_date(value: Any) -> datetime.date:
 def _age_on(date: datetime.date, year_of_birth: int) -> float:
     """Age in years, taking a mid-year birthday as the disease query does."""
     return (date - datetime.date(year_of_birth, 7, 1)).days / 365.25
-
-
-def _liability_targets(targets: np.ndarray, event_ages: np.ndarray, sex_names: list[Any]) -> np.ndarray:
-    """E[liability | status, age] under the age-of-onset liability threshold model.
-
-    Liability l ~ N(0, 1); a person becomes a case at the first age a with
-    l >= t(a) = Phi^-1(1 - K(a)), where K is the cumulative incidence by age,
-    so a case diagnosed at age a has l = t(a) and a person unaffected at age c
-    has l < t(c), whose mean is E[l | l < t] = -phi(t) / Phi(t) = -phi(t) / S(c).
-    K is the Kaplan-Meier cumulative incidence of first diagnosis by age
-    (cases: event at the first diagnosis age; controls: censored at the end of
-    observation) within sex at birth, female and male separately and everyone
-    else on the pooled curve. A case's K is the mid-point of the survival step
-    at its own age, so the transform never reaches K = 1. Approximations:
-    no left truncation at EHR entry (first diagnosis dates of prevalent cases
-    are late), and the cohort's own incidence, which a disease-enriched cohort
-    inflates, stands in for the population's (LT-FH++, Pedersen 2022, without
-    family history).
-    """
-    liabilities = np.empty(len(targets))
-    female = np.array([name == "female" for name in sex_names], dtype=bool)
-    male = np.array([name == "male" for name in sex_names], dtype=bool)
-    everyone = np.ones(len(targets), dtype=bool)
-    for members, curve_members in ((female, female), (male, male), (~(female | male), everyone)):
-        event_times, survival = _kaplan_meier_survival(event_ages[curve_members], targets[curve_members])
-        cases = members & (targets == 1)
-        controls = members & (targets == 0)
-        after = _survival_at(event_times, survival, event_ages[cases], strictly_before=False)
-        before = _survival_at(event_times, survival, event_ages[cases], strictly_before=True)
-        liabilities[cases] = ndtri(0.5 * (after + before))
-        control_survival = _survival_at(event_times, survival, event_ages[controls], strictly_before=False)
-        thresholds = ndtri(control_survival)
-        liabilities[controls] = -norm.pdf(thresholds) / control_survival
-    return liabilities
-
-
-def _kaplan_meier_survival(ages: np.ndarray, events: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Distinct event ages and the Kaplan-Meier survival just after each; a
-    person censored at an event age is still at risk there."""
-    event_ages = np.sort(ages[events == 1])
-    event_times = np.unique(event_ages)
-    at_risk = len(ages) - np.searchsorted(np.sort(ages), event_times, side="left")
-    diagnosed = np.searchsorted(event_ages, event_times, side="right") - np.searchsorted(
-        event_ages, event_times, side="left"
-    )
-    return event_times, np.cumprod(1.0 - diagnosed / at_risk)
-
-
-def _survival_at(
-    event_times: np.ndarray,
-    survival: np.ndarray,
-    ages: np.ndarray,
-    *,
-    strictly_before: bool,
-) -> np.ndarray:
-    """S(age) (events at the age included) or S(age-) (excluded)."""
-    steps = np.searchsorted(event_times, ages, side="left" if strictly_before else "right")
-    return np.concatenate([[1.0], survival])[steps]
 
 
 def _normalize_name(value: str) -> str:

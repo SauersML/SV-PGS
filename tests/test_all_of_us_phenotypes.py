@@ -1,9 +1,8 @@
 """All of Us phenotypes: the disease panel and the quantitative traits.
 
 Covers the disease and trait catalogues, the BigQuery SQL against the OMOP CDM
-v5.4 schema and its parameters, the disease case and control rules with the
-age-of-onset liability target, the per-person quantitative target
-(treatment precedence and corrections, variance components, the empirical
+v5.4 schema and its parameters, the disease case and control rules, the
+per-person quantitative target (treatment precedence and corrections, variance components, the empirical
 BLUP against the dense Henderson mixed-model solution), the sample-table and
 census writers, and the CLI commands that prepare them.
 """
@@ -20,7 +19,6 @@ from pathlib import Path
 import numpy as np
 import pytest
 from google.cloud import bigquery
-from scipy.stats import norm, truncnorm
 
 from sv_pgs.all_of_us import (
     CKD_EPI_2021_SEX_COEFFICIENTS,
@@ -38,7 +36,6 @@ from sv_pgs.all_of_us import (
     TreatmentRule,
     UnitConversion,
     WindowConcept,
-    _liability_targets,
     _occasion_design,
     _prepare_training_rows,
     available_disease_names,
@@ -204,7 +201,6 @@ def _disease_row(
         "first_condition_date": "2020-01-01" if occurrence_count else None,
         "observation_start_date": "2015-01-01",
         "observation_end_date": "2024-01-01",
-        "primary_consent_date": "2018-06-01",
         "year_of_birth": 1975,
         "age_at_first_condition": 40.0 + person_id % 30 if occurrence_count else None,
         "age_at_first_case_procedure": 50.0 if case_procedure_dates else None,
@@ -338,7 +334,6 @@ def test_build_all_of_us_disease_sql_uses_workspace_cdr_and_snomed_concept_ances
     assert "`aou_workspace.cdr_dataset.concept_ancestor`" in sql
     assert "JOIN `aou_workspace.cdr_dataset.observation` AS observation" in sql
     assert "concept_code IN UNNEST(@case_snomed_codes)" in sql
-    assert "primary_consent_date" in sql
     # A case needs MIN_DISEASE_OCCURRENCES distinct diagnosis dates, not rows.
     assert "GROUP BY condition_occurrence.person_id, condition_occurrence.condition_start_date" in sql
     assert "COUNTIF(condition_days.has_disease_code) AS phenotype_occurrence_count" in sql
@@ -381,7 +376,6 @@ def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, m
     assert rows[0]["person_id"] == "101"
     assert rows[0]["target"] == "1"
     assert rows[1]["sample_id"] == "102"
-    assert float(rows[0]["liability_target"]) > 0.0 > float(rows[1]["liability_target"])
     assert rows[0]["sex_at_birth_concept_id_45880669"] == "1"
     metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Three participants: each of their counts is 1 to 20, so none is written (All of Us dissemination rule).
@@ -446,58 +440,6 @@ def test_disease_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path
     assert "n_cases=suppressed n_controls=suppressed" in caplog.text
     count_fields = ("raw_row_count", "row_count", "n_cases", "n_controls", "n_cases_by_evidence", *(name for name in metadata if name.startswith("n_excluded")))
     assert _participant_counts_are_reportable([count for name in count_fields for count in _written_counts(metadata[name])])
-
-
-def _case_liability_within_rounding(probability: float):
-    """ndtri(probability), a case's liability, to its float64 forward error bound.
-
-    Either side reaches it in at most 10 rounded operations: two Kaplan-Meier
-    steps (3 each), the survival mid-point (2) and ndtri (2). The relative
-    condition number of z = ndtri(p) is p / (phi(z) |z|).
-    """
-    liability = norm.ppf(probability)
-    return within_rounding(liability, 10, probability / (norm.pdf(liability) * abs(liability)))
-
-
-def _control_liability_within_rounding(survival: float):
-    """-phi(z) / S with z = ndtri(S), a control's liability, to its float64 forward error bound.
-
-    Either side reaches it in at most 15 rounded operations: two Kaplan-Meier
-    steps (3 each), ndtri (2), the normal density (6) and the quotient (1). The
-    relative condition number with respect to S is |1 + z S / phi(z)|.
-    """
-    threshold = norm.ppf(survival)
-    liability = truncnorm(-np.inf, threshold).mean()
-    return within_rounding(liability, 15, abs(1.0 + threshold * survival / norm.pdf(threshold)))
-
-
-def test_liability_target_matches_the_age_of_onset_threshold_model():
-    # One stratum: cases diagnosed at 50 and 60, controls censored at 55, 65, 70.
-    # Kaplan-Meier: S(50) = 4/5, S(60) = 4/5 * 2/3.
-    targets = np.array([1.0, 0.0, 1.0, 0.0, 0.0])
-    ages = np.array([50.0, 55.0, 60.0, 65.0, 70.0])
-    liabilities = _liability_targets(targets, ages, ["female"] * 5)
-    survival_50, survival_60 = 0.8, 0.8 * 2.0 / 3.0
-    assert liabilities[0] == _case_liability_within_rounding((1.0 + survival_50) / 2.0)
-    assert liabilities[1] == _control_liability_within_rounding(survival_50)
-    assert liabilities[2] == _case_liability_within_rounding((survival_50 + survival_60) / 2.0)
-    assert liabilities[3] == liabilities[4] == _control_liability_within_rounding(survival_60)
-    # Earlier onset means higher liability; every control sits below zero.
-    assert liabilities[0] > liabilities[2] > 0.0 > liabilities[1] > liabilities[3]
-
-
-def test_liability_target_uses_sex_specific_incidence_and_pools_unknown_sex():
-    targets = np.array([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
-    ages = np.array([50.0, 60.0, 60.0, 60.0, 70.0, 60.0])
-    sexes = ["female", "female", "male", "male", "male", None]
-    liabilities = _liability_targets(targets, ages, sexes)
-    # Female curve: S(50) = 1/2, so the female case sits at norm.ppf(3/4).
-    assert liabilities[0] == _case_liability_within_rounding(0.75)
-    # No male event by 60: the male controls' threshold is +inf and their mean 0.
-    assert liabilities[2] == liabilities[3] == 0.0
-    # The unknown-sex control uses the pooled curve: S(60) = 5/6 after the
-    # event at 50 among six people.
-    assert liabilities[5] == _control_liability_within_rounding(5.0 / 6.0)
 
 
 def test_the_disease_panel_is_the_fifteen_preregistered_diseases():
