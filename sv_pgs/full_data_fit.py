@@ -117,15 +117,14 @@ def block_grams(
     """Stage 0's projected Grams, R_b within each block and R_{b,b+1} between neighbours (zero across a chromosome's
     end), as the stored float32 arrays themselves: memory-mapped views, no copy. A model's metric W = training /
     sigma^2 enters as ``scale = 1 / noise``; every model of a fit shares the arrays through
-    ``dataclasses.replace(grams, scale=...)``, and ``marginal_variances`` promotes one window at a time to float64.
+    ``dataclasses.replace(grams, scale=...)``.
     (Building float64 copies per model and refresh held about 12 GB of each kind per model at p = 466k and ran
     e2e-scale's chr22 fit out of host memory at 45 GB.)
 
     With ``working_bytes`` the blocks are cut into parts no wider than the data's LD reaches (``ld_extent``) and
     whose leave-block-out windows fit the budget (``window_width`` on ``array_module``): a window of three whole Stage 0
     blocks is sized only by Stage 0's budget (256 GB of float64 working set at bench-sim's 28k-column blocks), not by
-    the fit's, and its cost, |W|^3 per window, is set by its width. The dual solver and the
-    marginal variances must be given the same partition."""
+    the fit's, and its cost, |W|^3 per window, is set by its width."""
     ld = statistics.ld
     blocks = tuple(np.asarray(ld.block(block_index).reduced_columns, dtype=np.int64) for block_index in range(ld.block_count))
     within = tuple(ld.block(block_index).projected_gram for block_index in range(ld.block_count))
