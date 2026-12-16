@@ -149,6 +149,22 @@ def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     assert traits["genetic"].var() == pytest.approx(summary["heritability"], rel=1e-6)
 
 
+def test_other_traits_have_their_own_causes_and_the_asked_share_of_cases(tmp_path):
+    pytest.importorskip("msprime")
+    summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")
+    assert simulate.other_traits(tmp_path / "cohort", tmp_path / "ill", 2, 0.1, 1) == simulate.other_traits(tmp_path / "cohort", tmp_path / "well", 2, None, 1) == ["trait0", "trait1"]
+    ill, well = (np.load(tmp_path / name / "traits.npz") for name in ("ill", "well"))
+    for name in ("trait0", "trait1"):
+        genetic = well[f"genetic_{name}"]
+        assert ill[name].mean() == pytest.approx(0.1, abs=0.002) and genetic.var() == pytest.approx(summary["heritability"], rel=1e-6)
+        assert well[name][ill[name] == 1].min() > well[name][ill[name] == 0].max() and np.array_equal(genetic, ill[f"genetic_{name}"])
+    assert abs(np.corrcoef(well["genetic_trait0"], well["genetic_trait1"])[0, 1]) < 0.9
+    assert np.array_equal(np.load(tmp_path / "ill/codes.npy"), np.load(tmp_path / "cohort/codes.npy"))
+    np.savez(tmp_path / "scores.npz", genetic_mean=np.column_stack([well[f"genetic_{name}"][~np.load(tmp_path / "well/people.npz")["training"]] for name in ("trait0", "trait1")]))
+    found = speed.held_out(tmp_path / "well", ["trait0", "trait1"], tmp_path / "scores.npz")
+    assert float(found["r2_genetic"]) == 1.0 and 0.2 < float(found["r2"]) < 0.8
+
+
 def _cohort(redundant: bool):
     rng = np.random.default_rng(24)
     codes = rng.integers(0, 255, size=(23, 80), dtype=np.uint8)
