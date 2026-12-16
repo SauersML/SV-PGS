@@ -56,8 +56,10 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
   - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249, with 13 of the 20 scores the same for everyone; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**, with 5. The change repairs failures more than it improves scores.
   - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares.
   - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
+
+  `contest_tuning.csv` has the value of every setting on every tuning trait, with the commit that made it: `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option added to that method's call in `rivals.py` or `methods.R`.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
+- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` refuses them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds.
 
 ## Sizes
 
