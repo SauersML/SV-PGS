@@ -1569,46 +1569,41 @@ def test_offset_group_levels_are_the_gathered_helmert_rows_and_many_groups_need_
     np.testing.assert_allclose(per_group.sum(), 0.0, atol=1e-12)
 
 
-def test_the_lattice_check_flags_mass_at_a_lattice_end_and_passes_a_contained_density():
-    """F17: at a fitted state whose density rises to the lattice's top, the extended lattice changes the normalizers;
-    a density well inside a fine lattice changes under neither refinement nor extension."""
-    rng = np.random.default_rng(7)
-    count = 50
-    nodes = np.linspace(-6.0, 2.0, 33)
+def _checked(shape, count=50, nodes=np.linspace(-6.0, 2.0, 33), scale=30.0):
+    """The lattice check of the log density ``shape`` of the nodes, for ``count`` effects of precision 50 whose shifts spread by ``scale``."""
     prior = scale_mixture_prior(
         class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
         annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
     )
-    cavity = Cavity(precision=np.full(count, 50.0), shift=rng.normal(0.0, 30.0, count))
-
-    def at(log_density):
-        coefficients = np.zeros(prior.coefficient_size)
-        coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (log_density - log_density.mean())
-        return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.zeros(len(prior.smoothing_blocks)))
-
-    rising = engine.lattice_check(prior, at(3.0 * nodes), cavity, 1 << 24, 64)
-    assert rising.extend and rising.extended_log_normalizer > rising.tolerance
-    contained = engine.lattice_check(prior, at(-0.5 * ((nodes + 2.0) / 0.7) ** 2), cavity, 1 << 24, 64)
-    assert not contained.extend and not contained.refine, contained.record()
+    hyperparameters = MixtureHyperparameters(prior.coefficient_map[: prior.grid_size].T @ shape(nodes), np.zeros(len(prior.smoothing_blocks)))
+    cavity = Cavity(precision=np.full(count, 50.0), shift=np.random.default_rng(7).normal(0.0, scale, count))
+    return engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64), prior, hyperparameters, cavity
 
 
-@pytest.mark.parametrize("weight", [0.0, np.inf])
-def test_the_lattice_check_passes_a_density_whose_end_at_the_top_is_convex_and_empty(weight):
-    """All effects near zero: the log density falls by 60 nats to the top along a parabola that turns just past it, so its
-    own continuation is as high at the longer lattice's top as at the bottom. No mass is at the top that a longer lattice
-    could show, whether the density is held to a parabola (a weight at infinity) or not."""
-    nodes = np.linspace(-6.0, 2.0, 33)
-    prior = scale_mixture_prior(
-        class_index=np.zeros(50, dtype=np.int64), log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
-    )
-    log_density = 60.0 * np.square((nodes - 2.1) / 8.1)
-    hyperparameters = MixtureHyperparameters(
-        coefficients=prior.coefficient_map[: prior.grid_size].T @ log_density, log_smoothing=np.full(len(prior.smoothing_blocks), weight),
-    )
-    cavity = Cavity(precision=np.full(50, 50.0), shift=np.random.default_rng(7).normal(0.0, np.sqrt(50.0), 50))
-    check = engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64)
-    assert not check.extend, check.record()
+def test_the_lattice_check_asks_for_a_longer_lattice_only_where_the_data_want_one():
+    """A density well inside a fine lattice passes. One that rises to the top passes too where every effect is small: mass
+    past the top would only take from the nodes the data see. With effects far past the top the data want it."""
+    inside = _checked(lambda t: -0.5 * np.square((t + 2.0) / 0.7))[0]
+    assert not inside.extend and not inside.refine, inside.record()
+    assert not _checked(lambda t: 3.0 * t, scale=7.0)[0].extend
+    assert not _checked(lambda t: 60.0 * np.square((t - 2.1) / 8.1), scale=7.0)[0].extend
+    assert _checked(lambda t: 3.0 * t, scale=600.0)[0].extend
+
+
+@pytest.mark.parametrize("scale", [30.0, 120.0, 600.0])
+def test_no_mass_past_the_top_adds_more_than_the_check_allows(scale):
+    """The gain the check states bounds that of every mixture of the density with one node past the top, and it is the slope
+    toward the best of them."""
+    check, prior, hyperparameters, cavity = _checked(lambda t: 0.5 * t, scale=scale)
+    nodes = prior.log_variance_grid
+    past = nodes[-1] + (nodes[1] - nodes[0]) * np.arange(1, nodes.shape[0])
+    here = engine.tilted_moments(prior, hyperparameters, cavity, 1 << 24, np).log_normalizer
+    variance = np.exp(past)[None, :]
+    kept = 1.0 + variance * cavity.precision[:, None]
+    ratio = np.exp(-0.5 * np.log(kept) + 0.5 * np.square(cavity.shift)[:, None] * variance / kept - here[:, None])
+    gains = [np.sum(np.log1p(share * (ratio - 1.0)), axis=0).max() for share in np.geomspace(1e-7, 0.5, 60)]
+    assert max(gains) <= check.gain_past_top + 1e-9
+    np.testing.assert_allclose(check.gain_past_top, max(np.sum(ratio - 1.0, axis=0).max(), 0.0), rtol=1e-9)
 
 
 def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rises_at_the_new_top():
@@ -1633,27 +1628,6 @@ def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rise
     expected[2, wider > 2.0] = 6.0
     actual = class_log_density(moved, continued.coefficients)
     np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
-
-
-def test_lattice_check_releases_each_comparison_prior_before_constructing_the_next(monkeypatch):
-    prior, cavity = _problem(variant_count=30, seed=8, node_count=9)
-    hyperparameters = initial_hyperparameters(prior)
-    expected = engine.lattice_check(prior, hyperparameters, cavity, _WORKING_BYTES, 64)
-    previous = []
-
-    def tracked(move):
-        def invoke(*args):
-            assert all(reference() is None for reference in previous), "the previous dense comparison prior is still live"
-            moved, coefficients = move(*args)
-            previous.append(weakref.ref(moved))
-            return moved, coefficients
-        return invoke
-
-    monkeypatch.setattr(engine, "halved_lattice", tracked(engine.halved_lattice))
-    monkeypatch.setattr(engine, "extended_lattice", tracked(engine.extended_lattice))
-    actual = engine.lattice_check(prior, hyperparameters, cavity, _WORKING_BYTES, 64)
-    assert actual == expected
-    assert len(previous) == 2 and all(reference() is None for reference in previous)
 
 
 @pytest.mark.parametrize("move, transfer", [
@@ -2764,6 +2738,46 @@ def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(
     assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     assert fit.remaining_gain == left and fit.certified == (left == 0.0)
+
+
+def test_a_plan_after_a_refused_release_is_a_new_one(monkeypatch):
+    """The first plan frees a penalty weight, which loses a nat at its own fixed point and is put back. The next plan, from
+    the same state with that weight held, promises a nat by a move of x: it is tried, and the fit certifies where it leads."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    size, target, holds = start.coefficients.size, start.coefficients + 1.0, []
+
+    def value(hyperparameters):
+        return -1.0 if np.isfinite(hyperparameters.log_smoothing[0]) else float(np.array_equal(hyperparameters.coefficients, target))
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, **keywords):
+        holds.append(0 in held_edges)
+        freed = (np.arange(start.log_smoothing.size) == 0) & (not holds[-1])
+        return engine.HyperStep(
+            hyperparameters=MixtureHyperparameters(coefficients=target if holds[-1] else hyperparameters.coefficients, log_smoothing=np.where(freed, 0.0, np.inf)),
+            evidence=1.0, evidence_error=0.0, smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: engine._State(
+        value=value(hyperparameters), rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0,
+        polished=True, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and holds == [False, True, True]
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, target)
+    np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):

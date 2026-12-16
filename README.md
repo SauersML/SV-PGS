@@ -48,8 +48,9 @@ Before you use your own data, read [what the files hold](docs/formats.md). Three
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, calibrates the
 imputed dosages where long-read calls exist to calibrate them on, can add directly called structural variants, fits
-every trait with and without structural variants, and compares the two on held-out people. Each step is checkpointed,
-so a rerun resumes where the last one stopped.
+every trait with and without structural variants, and compares the two on held-out people. A rerun goes on after the
+last finished step. Within the fit it keeps the linkage disequilibrium and every finished group of traits; the traits
+that were being fitted start again.
 
 - The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
