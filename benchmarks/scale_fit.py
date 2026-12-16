@@ -8,8 +8,8 @@
 people. ``--start`` multiplies the moment start's prior variance and ``--width`` replaces its log-normal's width, in steps of
 the lattice, for a second starting point. ``--route`` says where a
 quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``--cap`` is
-the widest LD block, in variants, where the machine would allow a wider one. ``--factor-threads`` gives the band's factor its own
-BLAS threads: the fit's many small products are fastest on one. ``compare`` says how far
+the widest LD block, in variants, where the machine would allow a wider one. ``--blas-threads`` is for the few
+large BLAS calls, the products with the genotypes and the band's factor: the fit's many small ones are fastest on one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. The progress log on stderr holds the times by phase.
 """
 import argparse
@@ -39,13 +39,14 @@ def cohort(folder: Path, arguments) -> None:
 
 
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        factor_threads: int | None = None) -> None:
-    from threadpoolctl import threadpool_limits
+        blas_threads: int | None = None) -> None:
+    from threadpoolctl import ThreadpoolController
 
     from sv_pgs import full_data_fit, stage2_wiring
     from sv_pgs.artifact import load_model
     from sv_pgs.band_solve import BandFactor
     from sv_pgs.cli import main
+    from sv_pgs.code_products import CodeBlockTile
     from sv_pgs.progress import sample_quiet_stacks
 
     out.mkdir(parents=True)
@@ -94,15 +95,22 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     if cap is not None:
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
-    if factor_threads is not None:
+    if blas_threads is not None:
+        libraries = ThreadpoolController()
+
         def threaded(work):
             @functools.wraps(work)
-            def run(*given):
-                with threadpool_limits(factor_threads, "blas"):
-                    return work(*given)
+            def run(*given, **named):
+                with libraries.limit(limits=blas_threads, user_api="blas"):
+                    return work(*given, **named)
             return run
 
-        BandFactor.__init__, BandFactor.solve = threaded(BandFactor.__init__), threaded(BandFactor.solve)
+        for owner, names in (
+            (BandFactor, ("__init__", "solve")),
+            (CodeBlockTile, ("matmat", "accumulate_matmat", "rmatmat", "weighted_column_squares", "weighted_gram")),
+        ):
+            for name in names:
+                setattr(owner, name, threaded(getattr(owner, name)))
     # A network disk keeps a folder whose files are still mapped, and the fit ends there with its model lost: what cannot be removed stays.
     remove = shutil.rmtree
     shutil.rmtree = lambda path: remove(path, ignore_errors=True)
@@ -116,7 +124,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
     model = load_model(out / "model")
     report = {
-        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
         "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
         "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
         "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
@@ -166,7 +174,7 @@ if __name__ == "__main__":
     fitting.add_argument("--heritability", type=float)
     fitting.add_argument("--route", choices=["samples", "band"], required=True)
     fitting.add_argument("--cap", type=int)
-    fitting.add_argument("--factor-threads", type=int)
+    fitting.add_argument("--blas-threads", type=int)
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -174,6 +182,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.factor_threads)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads)
     else:
         compare(given.left, given.right)
