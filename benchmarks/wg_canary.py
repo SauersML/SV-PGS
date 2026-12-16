@@ -369,7 +369,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
     original_sites = pipeline._plain_chromosome_sites
     original_call = phase_timer.TimedOracle.__call__
     original_mixture = full_data_fit._mode_mixture
-    original_fit = full_data_fit.fit_full_data
+    original_fit = full_data_fit.fit_empirical_bayes
     original_eb_log = scale_mixture_ep.log
     original_loop = full_data_fit._timed_hyperparameters
 
@@ -458,7 +458,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
             (pipeline, "_utc", lambda: time.strftime("%Y%m%dT%H%M%S%z")),
             (phase_timer.TimedOracle, "__call__", call), (full_data_fit, "_mode_mixture", mixture), (full_data_fit, "_timed_hyperparameters", loop),
             (scale_mixture_ep, "log", eb_log),
-            (stage2_wiring, "fit_full_data", fit),
+            (stage2_wiring, "fit_empirical_bayes", fit),
             (full_data_fit, "moment_starts", timed_function(full_data_fit.moment_starts, "moment_starts")),
             (stage2_wiring, "annotation_design", timed_function(stage2_wiring.annotation_design, "annotation_design")),
             (socket, "create_connection", no_remote), (socket.socket, "connect", no_remote), (socket, "getaddrinfo", no_remote),
