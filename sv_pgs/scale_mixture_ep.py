@@ -3000,9 +3000,10 @@ def _lines(
 
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
-) -> F64Array:
+) -> tuple[F64Array, F64Array]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
-    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log.
+    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
+    and the error it reached.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3028,7 +3029,7 @@ def _line_log_integrals(
     """
     count = directions.shape[1]
     if not count:
-        return np.zeros(0)
+        return np.zeros(0), np.zeros(0)
     lines = _lines(prior, log_smoothing, origin, directions, cavity, working_bytes)
     tolerance = max(share, _HALF_PRECISION)
     nodes = np.concatenate([-_KRONROD_NODES[:-1], _KRONROD_NODES[::-1]])
@@ -3038,7 +3039,7 @@ def _line_log_integrals(
     # half-lines' u ranges have total width 2, which an interval's share of the target is taken of.
     intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
     done_value, done_error = np.zeros(count), np.zeros(count)
-    logs = np.full(count, np.nan)
+    logs, reached = np.full(count, np.nan), np.zeros(count)
     open_ = list(range(count))
     while open_:
         points_of, steps_of = {}, {}
@@ -3075,7 +3076,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
             if total_error <= target:
-                logs[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi))
+                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
             settled = error <= 0.5 * target * (highs - lows)
             if np.all(settled):
@@ -3114,7 +3115,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
             still_open.append(column)
         open_ = still_open
-    return logs
+    return logs, reached
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3168,7 +3169,7 @@ def _repeated(name: str, cavity: Cavity, inputs: tuple[object, ...], compute: Ca
 
 def _laplace_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float
-) -> F64Array:
+) -> tuple[F64Array, F64Array]:
     """``_line_corrections`` at an evidence's place to ``tolerance`` / 2 in their sum, each distinct input once per cavity
     (and per correction, held by identity). They depend on the evidence's -H and responses, which come from the
     correction, so those are keyed too: equal coefficients can come with a different -H once a lazy correction has grown."""
@@ -3182,10 +3183,10 @@ def _laplace_corrections(
 
 def _line_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, share: float
-) -> F64Array:
+) -> tuple[F64Array, F64Array]:
     """Per standardized direction at x (``_standardized``), the log of its exact line integral over its Laplace term, to
-    ``share``; the limit covers a density collapsing to a point. Every direction is integrated whatever the share, so V
-    is one function of the place. It raises where x is not inside a basin or an integral fails.
+    ``share``, and the error it reached; the limit covers a density collapsing to a point. Every direction is integrated
+    whatever the share, so V is one function of the place. It raises where x is not inside a basin or an integral fails.
 
     What stays uncertified: the integrals are one-dimensional, so the mixed cumulants between directions are not
     represented (-x^2/2 - y^2 - x^2 y^2 has exact Gaussian slices and a joint correction of -0.24)."""
@@ -3261,7 +3262,7 @@ def _correction_slopes(
 
     def total(at: F64Array, coefficients: F64Array, share: float) -> float | None:
         try:
-            return float(np.sum(_line_corrections(view, at, coefficients, cavity, working_bytes, share)))
+            return float(np.sum(_line_corrections(view, at, coefficients, cavity, working_bytes, share)[0]))
         except FloatingPointError:
             return None
 
@@ -3322,19 +3323,20 @@ def _corrected(
     It matters most at a fold of the inner maximum, where the data's negative curvature nearly cancels the penalty:
     there -1/2 log|B + S| rises without bound while the integral stays finite, so the Laplace value draws the search
     to the fold [sim-only: a 10-nat correction where the neighbouring basin was 3.6 nats better].
-    The recorded error is a local numerical diagnostic, not a bound on the joint log normalizer.
+    Its error takes what the integrals reached, usually far less than the ``tolerance`` / 2 they were asked for, which
+    would leave a certificate half its tolerance. It is a local numerical diagnostic, no bound on the joint log normalizer.
     Mixed-direction cumulants are not bounded by these line integrals.
     None when the evidence is None or a line quadrature cannot meet its numerical tolerance.
     """
     if evidence is None:
         return None
     try:
-        corrections = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, tolerance)
+        corrections, reached = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, tolerance)
     except FloatingPointError:
         return None
     return replace(
         evidence, value=evidence.laplace_value + float(np.sum(corrections)),
-        error=evidence.error + max(0.5 * tolerance, corrections.shape[0] * _HALF_PRECISION),
+        error=evidence.error + float(np.sum(reached)),
     )
 
 
