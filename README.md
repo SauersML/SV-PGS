@@ -136,6 +136,20 @@ so a rerun resumes where the last one stopped.
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help`
 
+## Changes in results
+
+December 2026:
+
+- **Some annotated fits that were reported as converged are now reported as unresolved.** Such a fit runs in two stages,
+  and solves that the first stage left unfinished were not counted. They now count, so `converged` is false for these
+  fits. The count changes no coefficient. A model saved earlier keeps its old report; fit it again to know.
+- **Predictive variances** of a quantitative trait use the residual variance of all the fit's components together, where
+  they used the main component's alone.
+- **Many covariates.** The variances of the genotype effects are estimated without the directions the covariates take
+  up. Fits with few people per covariate change most.
+- **`score`** refuses people files it used to misread: fractional or repeated `sample_indices`, a true/false mask, and
+  covariates without names.
+
 ## Tests
 
 ```bash
