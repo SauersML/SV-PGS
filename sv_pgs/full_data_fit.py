@@ -29,6 +29,7 @@ import gc
 import hashlib
 import weakref
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
@@ -487,13 +488,19 @@ def _collect_cycles() -> None:
         )
 
 
+def _largest_error(solves: list[tuple[float, float]], asked: float) -> float:
+    """``GaussianPosterior.reached`` from each solve's (request, largest relative error over its columns)."""
+    return max((error for request, error in solves if request <= asked), default=0.0)
+
+
 def _relative_solve(
-    gaussian: Any, model: int, variances: F64Array, ensure: Callable[[], None], starts: dict | None = None, reached: list[float] | None = None,
+    gaussian: Any, model: int, variances: F64Array, ensure: Callable[[], None], starts: dict | None = None,
+    reached: list[tuple[float, float]] | None = None,
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R, each column to relative error e in the posterior metric, from any solver with the dual solver's
     ``posterior_solve`` contract (``dual_solve.DualGaussian``), warm-started from
-    ``starts`` (``_posterior``). ``reached`` receives each solve's largest relative error over its columns
-    (``GaussianPosterior.reached``): e, or above it where a column stopped at float64's floor."""
+    ``starts`` (``_posterior``). ``reached`` receives each solve's request e and the largest relative error its
+    certificates give over its columns: at most e, or above it where a column stopped at float64's floor."""
 
     def relative_solve(right: F64Array, relative_tolerance: float) -> F64Array:
         # A column is done when its certified error b is at most e times the lower bound on ||x||_A. The first b
@@ -554,7 +561,7 @@ def _relative_solve(
         # reads), after ``ensure``, whose refactoring, if any, is the dual iterate's own line.
         timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves, warm=int(held is not None))
         if reached is not None:
-            reached.append(worst)
+            reached.append((relative_tolerance, worst))
         return solution
 
     return relative_solve
@@ -1772,17 +1779,18 @@ class _FullDataMeanField:
         # R^-1 right: the dual solver's A = Xp'Xp / sigma^2 + diag(tau) at these sites is R itself. The solves are
         # warm-started across fixed points and hold the oracle and this host snapshot only: ``_ensure`` refactors the
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
-        reached: list[float] = []
+        reached: list[tuple[float, float]] = []
         solve = _member_solve(
             _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau, algebraic=True,
         )
-        noise_solve: tuple[F64Array, float] | None = None
+        # (dh_1, the noise equation's coefficient, the relative tolerance both were solved to).
+        noise_solve: tuple[F64Array, float, float] | None = None
 
         def cavity_response(mean_by_z: F64Array, variance_by_z: F64Array, relative_tolerance: float) -> tuple[F64Array, F64Array]:
             # The docstring's formulas, R^-1 by the dual solver to the relative tolerance asked and Xp'Xp by tile passes.
             nonlocal noise_solve
             scaled = np.where(live[:, None], mean_by_z / np.where(live, variance, 1.0)[:, None], 0.0)
-            if binary or noise_solve is not None:
+            if binary or (noise_solve is not None and noise_solve[2] <= relative_tolerance):
                 mean_step = solve(scaled, relative_tolerance)
                 # Xp'Xp dm and r'Xp dm (``_response_products``: on the samples from one image X dm, which both read).
                 products, residual_terms = self._response_products(residual, mean_step, model, metric)
@@ -1798,7 +1806,7 @@ class _FullDataMeanField:
                 scalar = residual_dimension - (
                     2.0 * residual_one + float(squares @ (variance_by_shift * shift_one[:, 0] - variance_by_omega * omega))
                 ) / noise
-                noise_solve = shift_one, scalar
+                noise_solve = shift_one, scalar, relative_tolerance
             shift_step = -(products - squares[:, None] * mean_step) / noise
             if binary:
                 # Known noise: no noise response. The sites' own response is left out of the
@@ -1809,7 +1817,7 @@ class _FullDataMeanField:
                 # quantitative fixture's B, whose response is exact, differs from its own differences [sim].
                 return shift_step, np.zeros_like(shift_step)
             assert noise_solve is not None
-            shift_one, scalar = noise_solve
+            shift_one, scalar, _asked = noise_solve
             right = -2.0 * residual_terms + squares @ (
                 np.where(live[:, None], variance_by_z, 0.0) + variance_by_shift[:, None] * shift_step
             )
@@ -1823,7 +1831,7 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
+        posterior = GaussianPosterior(cavity_response=cavity_response, reached=partial(_largest_error, reached))
         cavity = Cavity(precision=omega, shift=shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 

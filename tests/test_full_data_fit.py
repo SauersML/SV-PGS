@@ -589,7 +589,10 @@ def test_the_cavity_response_matches_finite_differences_of_the_fixed_point(tmp_p
 
     np.testing.assert_allclose(np.concatenate([point.cavity.shift, point.cavity.precision]), cavity(0.0), rtol=1e-4, atol=1e-3)
     by_step, numeric = difference(tilted), difference(cavity)
+    # Asked coarsely first: the noise's own response, kept between calls, is solved again for the finer one.
+    point.posterior.cavity_response(by_step[:count, None], by_step[count:, None], 0.5)
     shift_step, precision_step = point.posterior.cavity_response(by_step[:count, None], by_step[count:, None], 1e-8)
+    assert point.posterior.reached(1e-8) <= 1e-8 < point.posterior.reached(0.5) <= 0.5
     np.testing.assert_allclose(shift_step[:, 0], numeric[:count], atol=2e-3 * float(np.max(np.abs(numeric[:count]))))
     np.testing.assert_allclose(precision_step[:, 0], numeric[count:], rtol=2e-3)
 
@@ -1090,12 +1093,14 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
     np.testing.assert_array_equal(solved, right)
 
 
-def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
+def test_a_response_is_charged_the_error_its_solves_reached():
     """A posterior-solve column whose certificate stopped above its request (float64's floor, ``posterior_solve``) is
     accepted, and the posterior reports the relative error it reached; B's response is charged that, not the request,
-    which can claim a solve 50 times more accurate than it is."""
+    which can claim a solve 50 times more accurate than it is. Below the request the certificate is the exact
+    residual's as well, and is what is charged; a coarser solve before does not count for a finer request."""
+    from functools import partial
     from types import SimpleNamespace
-    from sv_pgs.full_data_fit import _norm_bounds, _relative_solve
+    from sv_pgs.full_data_fit import _largest_error, _norm_bounds, _relative_solve
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
@@ -1108,18 +1113,19 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
         return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]])
 
     gaussian.posterior_solve = posterior_solve
-    reached: list[float] = []
+    reached: list[tuple[float, float]] = []
     solved = _relative_solve(gaussian, 0, np.ones(2), lambda: None, None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
     assert len(calls) == 1 and len(reached) == 1
     lower, _upper = _norm_bounds(np.ones(2), np.array([0.5e-4, 50e-4]))
-    assert reached[0] == pytest.approx(50e-4 / lower[1], rel=1e-12) and reached[0] > 1e-4
+    assert reached[0] == (1e-4, pytest.approx(50e-4 / lower[1], rel=1e-12)) and reached[0][1] > 1e-4
     response = lambda mean_by_z, variance_by_z, tolerance: (mean_by_z, variance_by_z)
-    charged = GaussianPosterior(cavity_response=response, reached=lambda: max(reached))
-    assert _charged_resolution(charged, 1e-4) == reached[0]
+    charged = GaussianPosterior(cavity_response=response, reached=partial(_largest_error, [(1e-2, 5e-3), *reached]))
+    assert _charged_resolution(charged, 1e-4) == reached[0][1]
+    assert _charged_resolution(charged, 1e-2) == max(5e-3, reached[0][1])
     assert _charged_resolution(GaussianPosterior(cavity_response=response), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda: 1e-6), 1e-4) == 1e-4
-    assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda: 1.0), 1e-4) == _EPSILON
+    assert _charged_resolution(GaussianPosterior(cavity_response=response, reached=lambda _asked: 1e-6), 1e-4) == 1e-6
+    assert _charged_resolution(GaussianPosterior(cavity_response=response, exact=True, reached=lambda _asked: 1.0), 1e-4) == _EPSILON
 
 
 def test_warm_starts_no_later_solve_asks_for_are_released_after_two_oracle_calls(monkeypatch):
