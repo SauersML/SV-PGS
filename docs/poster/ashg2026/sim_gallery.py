@@ -1,8 +1,8 @@
-"""Figures of the simulation study run on MSI (benchmarks/power/grid.py on bench-sim v7's 1000 Genomes chr22 cohort,
-Beagle-imputed arm), drawn for the poster and fit for print. Nothing here is from All of Us.
+"""Figures of the simulation study run on the cluster (benchmarks/power/grid.py on bench-sim v7's 1000 Genomes chr22
+cohort, Beagle-imputed arm), drawn for the poster and fit for print. Nothing here is from All of Us.
 
-Every value is read from the replicate results copied from MSI (simulation.py's LOCAL tree: grid, grid-truth, window,
-window-truth), and from simulation_summary.json for the AUC at full h² and the imputation accuracy bins.
+Every value is read from the replicate results copied from the cluster (simulation.py's LOCAL tree: grid, grid-truth,
+window, window-truth), and from simulation_summary.json for the AUC at full h² and the imputation accuracy bins.
 
     uv run --with matplotlib python docs/poster/ashg2026/sim_gallery.py [output directory]
 

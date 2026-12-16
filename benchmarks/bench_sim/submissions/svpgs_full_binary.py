@@ -1,6 +1,6 @@
 """bench-sim submission: SV-PGS by the full-data route with the trait's own likelihood.
 
-A binary trait is fitted on its Bernoulli likelihood (``sv_pgs.binary_likelihood``: the Polya-Gamma bound on the
+A binary trait is fitted on its Bernoulli likelihood (``sv_pgs.binary_likelihood``: the quadratic sites on the
 streamed mean-field route), a quantitative one exactly as ``svpgs_full`` fits it. The prediction carries, besides the
 harness's genetic ``total`` and ``structural`` scores, the full linear predictor with the covariates (``linear``) and,
 for a binary trait, the posterior predictive P(y = 1) (``probability``: E sigmoid(eta + shift) under the draws' spread
@@ -20,7 +20,8 @@ import numpy as np
 from benchmarks.bench_sim.submissions.svpgs_full import BLOCK_ROWS, _array_module, cached_store, task_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, posterior_predictive_probability
+from sv_pgs.binary_likelihood import posterior_predictive_probability
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import device_scope

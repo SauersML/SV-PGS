@@ -1747,6 +1747,49 @@ def test_the_lattice_check_flags_mass_at_a_lattice_end_and_passes_a_contained_de
     assert not contained.extend and not contained.refine, contained.record()
 
 
+@pytest.mark.parametrize("weight", [0.0, np.inf])
+def test_the_lattice_check_passes_a_density_whose_end_at_the_top_is_convex_and_empty(weight):
+    """All effects near zero: the log density falls by 60 nats to the top along a parabola that turns just past it, so its
+    own continuation is as high at the longer lattice's top as at the bottom. No mass is at the top that a longer lattice
+    could show, whether the density is held to a parabola (a weight at infinity) or not."""
+    nodes = np.linspace(-6.0, 2.0, 33)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(50, dtype=np.int64), log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
+    )
+    log_density = 60.0 * np.square((nodes - 2.1) / 8.1)
+    hyperparameters = MixtureHyperparameters(
+        coefficients=prior.coefficient_map[: prior.grid_size].T @ log_density, log_smoothing=np.full(len(prior.smoothing_blocks), weight),
+    )
+    cavity = Cavity(precision=np.full(50, 50.0), shift=np.random.default_rng(7).normal(0.0, np.sqrt(50.0), 50))
+    check = engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64)
+    assert not check.extend, check.record()
+
+
+def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rises_at_the_new_top():
+    """Four classes: a parabola with its peak inside, one that turns past the top, one that rises to it, one with its peak
+    past it. On the old nodes nothing changes; the second and the third stay at their lowest value past the top."""
+    nodes = np.linspace(-6.0, 2.0, 33)
+    prior = scale_mixture_prior(
+        class_index=np.arange(8) % 4, log_variance_offset=np.zeros(8), annotation_design=np.zeros((8, 0)), annotation_groups=(),
+        nodes=nodes, floor=-5.0, top=1.0,
+    )
+
+    def shapes(t):
+        return np.stack([-np.square(t + 2.0), 0.9 * np.square(t - 3.5), 3.0 * t, -0.2 * np.square(t - 4.0)])
+
+    values = shapes(nodes) - shapes(nodes).mean(axis=1, keepdims=True)
+    parts = np.vstack([values.mean(axis=0), values - values.mean(axis=0)])
+    coefficients = (parts @ prior.coefficient_map[: prior.grid_size, : prior.pooled_size]).ravel()
+    moved, continued = engine.extended_lattice(prior, MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks))))
+    wider = moved.log_variance_grid
+    expected = shapes(wider)
+    expected[1, wider > 3.5] = 0.0
+    expected[2, wider > 2.0] = 6.0
+    actual = class_log_density(moved, continued.coefficients)
+    np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
+
+
 def test_lattice_check_releases_each_comparison_prior_before_constructing_the_next(monkeypatch):
     prior, cavity = _problem(variant_count=30, seed=8, node_count=9)
     hyperparameters = initial_hyperparameters(prior)
@@ -1768,8 +1811,10 @@ def test_lattice_check_releases_each_comparison_prior_before_constructing_the_ne
     assert len(previous) == 2 and all(reference() is None for reference in previous)
 
 
-@pytest.mark.parametrize("move", [engine.halved_lattice, engine.extended_lattice])
-def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move):
+@pytest.mark.parametrize("move, transfer", [
+    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
+])
+def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
     from sv_pgs.stage2_wiring import _move_lattice
 
     prior, _ = _problem(variant_count=30, seed=8, node_count=9)
@@ -1785,7 +1830,7 @@ def test_group_relattice_constructs_one_prior_and_preserves_separate_model_trans
         calls.append(1)
         return move(*args)
 
-    shared, transferred = _move_lattice(prior, [first, second], counted)
+    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
     assert len(calls) == 1
     for actual, (separate, reference) in zip(transferred, expected):
         np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
@@ -2416,6 +2461,30 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     np.testing.assert_array_equal(second, np.zeros(1))
 
 
+def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
+    # Along a ray on which the objective only approaches its supremum, no request for x to double precision ends. The
+    # base falls back to the decrement it has; its sides asked for none, failed at every step, and the check raised
+    # that no basin was there. A request finer than the base's decrement is refused here, as it is on such a ray.
+    prior, cavity = _annotated_problem(101)
+    weights, ascended, interior = _ascended(prior, cavity)
+    evidence = _corrected(
+        prior, weights, _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
+        cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
+    )
+    assert evidence is not None and evidence.inner_decrement > 0.0 and abs(evidence.value - ascended.value) <= evidence.error + ascended.error
+    check = lambda: engine._stationarity(prior, weights, evidence, interior, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    resolved = check()
+    solve = engine._evidence
+    monkeypatch.setattr(engine, "_evidence", lambda *arguments: None if arguments[6] < evidence.inner_decrement else solve(*arguments))
+    approached = check()
+    assert approached.better is None and np.all(approached.steps[interior] > 0.0) and not np.any(approached.folds)
+    # A forward difference of step h = 2 (E / s)^(1/2) errs by at most 2 (E s)^(1/2), with E = s (2 decrement)^(1/2).
+    scale = 0.5 * (evidence.effective_degrees + evidence.penalty_sizes)
+    allowed = 2.0 * np.max(scale) * ((2.0 * evidence.inner_decrement) ** 0.25 + engine._HALF_PRECISION ** 0.5)
+    inside = np.ix_(interior, interior)
+    assert np.max(np.abs(approached.curvature[inside] - resolved.curvature[inside])) <= 2.0 * allowed
+
+
 @pytest.mark.parametrize("step", [np.nan, np.inf])
 def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypatch, step):
     from types import SimpleNamespace
@@ -2620,3 +2689,44 @@ def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, start.log_smoothing)
     np.testing.assert_array_equal(solved[-1], start.coefficients)
+
+
+@pytest.mark.parametrize("edge", [False, True], ids=["release", "edge"])
+@pytest.mark.parametrize("promised, left", [(3.0, 3.0), (-0.9, 0.0)], ids=["gain", "loss"])
+def test_a_refused_move_of_a_weight_that_nothing_judged_leaves_its_promise_open(monkeypatch, edge, promised, left):
+    """The plan frees one penalty weight, or moves it to its edge, and nothing else has a gain. The move has no fixed
+    point, so its promised gain was never measured: the fit ends where it stood, but uncertified, with that gain left. A
+    promised loss takes nothing off."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    first = 0.0 if edge else np.inf
+    start = replace(initial_hyperparameters(prior), log_smoothing=np.full(len(prior.smoothing_blocks), first))
+    size, moved = start.coefficients.size, []
+
+    def fixed_points(hyperparameters):
+        moved.append(hyperparameters[0].log_smoothing[0] != first)
+        return [None if moved[-1] else FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0,
+        )]
+
+    def step(_prior, hyperparameters, *arguments, held_edges, held_finite, **keywords):
+        moves = 0 not in (held_finite if edge else held_edges)
+        weights = np.where((np.arange(start.log_smoothing.size) == 0) & moves, np.inf if edge else 0.0, first)
+        return engine.HyperStep(
+            hyperparameters=replace(hyperparameters, log_smoothing=weights), evidence=promised if moves else 0.0, evidence_error=0.0,
+            smoothing_gradient=0.0, stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+        )
+
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda *arguments: engine._State(
+        value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, polished=True,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", step)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=np.zeros(size), total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.0,
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert sum(moved) == 1 and fit.hyperparameters.log_smoothing[0] == first
+    np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
+    assert fit.remaining_gain == left and fit.certified == (left == 0.0)
