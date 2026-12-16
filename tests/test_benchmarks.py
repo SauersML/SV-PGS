@@ -1,4 +1,5 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
+import csv
 import json
 import os
 
@@ -6,7 +7,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, rivals, simulate
+from benchmarks import compare_commits, contest, methods, rivals, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -408,6 +409,24 @@ def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
     assert (failed["method"], failed["genetic_r2"], failed["note"]) == ("gmrm", "-", "failed: no")
     assert (ours["scenario"], ours["heritability"], ours["seed"], ours["genetic_r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "0.25", "yes", "7", "-")
     assert (without["variants"], without["tool"], without["genetic_r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+
+
+def test_a_fits_time_is_split_over_its_finished_rounds():
+    phases = ("stage0 40.0 s", "curvature_form 30.0 s factor=12.0 columns=3", "eb_iteration 50.0 s round=1 solve=15.0 other=35.0", "eb_iteration 10.4 s round=2 solve=8.0 other=2.4",
+              "curvature_form 99.0 s factor=98.0 columns=3")  # the third round never ended
+    log = "\n".join(f"[2026-01-01 00:0{minute}:00 | {minute}m0s | peak {2048 + minute} MB | 900 MB] timing: {phase}" for minute, phase in enumerate(phases))
+    assert speed.timed(log) == {
+        "searches": "0", "rounds": "2", "seconds_stage0": "40", "seconds_rounds": "60", "seconds_curvature": "30", "seconds_factor": "12", "seconds_means": "23", "seconds_rest": "7",
+        "round_seconds": "50,10", "peak_gb": "2.0",
+    }
+    assert speed.timed("nothing was logged")["seconds_stage0"] == "-"
+
+
+def test_the_speed_summary_is_the_one_of_its_fits():
+    with open(speed.RESULTS / "fits.tsv", newline="") as handle:
+        rows = list(csv.DictReader(handle, delimiter="\t"))
+    assert tuple(rows[0]) == speed.COLUMNS and all(None not in row and all(row.values()) for row in rows)
+    assert (speed.RESULTS / "summary.tsv").read_text() == speed.summary(rows)
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():
