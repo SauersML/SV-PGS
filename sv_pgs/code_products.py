@@ -595,7 +595,6 @@ class CodeBlockTile:
         variants, samples = (int(extent) for extent in self._codes.shape)
         columns = int(operand.shape[1])
         padded = self._padded_rows(operand, samples)
-        total = xp.zeros((variants, columns), dtype=xp.float64)
         operand_bytes = _FLOAT64_BYTES * columns * samples
         # fixed: the operand, the total, the integer products and two fp64 recombination terms;
         # per sample: the digit split of its operand row
