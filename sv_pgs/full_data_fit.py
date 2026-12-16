@@ -115,6 +115,7 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     MomentStart,
     NoCertifiedProgress,
+    NoResponse,
     OuterFit,
     ScaleMixturePrior,
     derived_lattice,
@@ -1783,7 +1784,7 @@ class _FullDataMeanField:
         # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
         self._solve_starts = _SolveStarts()
         # Which state each model's column of the dual solver was last factored at (``_ensure``).
-        self._solver_version = np.zeros(model_count, dtype=np.int64)
+        self._solver_version = np.full(model_count, -1, dtype=np.int64)
         self.undecided_blocks = 0
         self.information: list = []
         # Solves that ended at their derived work budget (``SweepBudget``), per model, with their reasons in refusals.
@@ -1995,7 +1996,9 @@ class _FullDataMeanField:
         return state
 
     def _state(self, model: int) -> _ModelState:
-        """Model ``model``'s state: copies of its columns and residual, its scalars, and its sites (by reference)."""
+        """Model ``model``'s state: copies of its columns and residual, its scalars, and its sites (by reference), under a
+        number of its own: what the dual solver is factored at (``_ensure``)."""
+        self.version += 1
         return self._charged(_ModelState(
             mean=self.mean[:, model].copy(), variance=self.variance[:, model].copy(), shift=self.shift[:, model].copy(),
             third=self.third[:, model].copy(), fourth=self.fourth[:, model].copy(), residual=self.residual[model].copy(),
@@ -2054,11 +2057,27 @@ class _FullDataMeanField:
             precision[:, model] = np.where(live, 1.0 / np.where(live, state.variance, 1.0), np.inf) - omega
             shift[:, model] = np.where(live, state.mean / np.where(live, state.variance, 1.0) - state.shift, 0.0)
         noise[model] = state.noise
-        self._iterate(precision, shift, noise)
+        try:
+            self._iterate(precision, shift, noise)
+        except (np.linalg.LinAlgError, MemoryError) as error:
+            # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
+            # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
+            # halves. The oracle's first points have nothing to fall back to.
+            if isinstance(error, MemoryError):
+                if self.refreshes == 1:
+                    raise
+                log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
+            # What the solver holds now is no state's factor.
+            self._solver_version[:] = -1
+            self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
+            raise NoResponse(self.refusals[-1]) from error
+        finally:
+            if moved:
+                self.sites[model] = current
+                self._install_metric()
+        # The other models' columns were factored where the oracle stands, each at the state it was last put at.
+        self._solver_version[:] = [-1 if at is None else at.version for at in self._at]
         self._solver_version[model] = state.version
-        if moved:
-            self.sites[model] = current
-            self._install_metric()
 
     # the design, streamed
 
@@ -2535,8 +2554,6 @@ class _FullDataMeanField:
             "dual_iterate", time.perf_counter() - started, iterations=certificate.iterations, restarts=certificate.restarts,
             passes=self.gaussian.count.passes - passes, columns=self.model_count + self.gaussian.resolved_count,
         )
-        self.version += 1
-        self._solver_version[:] = self.version
 
     def _sites(self, model: int) -> tuple[F64Array, F64Array, F64Array, np.ndarray]:
         omega = self.member_squares[:, model] / float(self.noise[model])
@@ -2550,8 +2567,8 @@ class _FullDataMeanField:
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         """Each model's fixed point of the higher ELBO between the solve from the carried state and the solve from the
         start (coordinate ascent has several fixed points at one x; the latter is not
-        run where it is known to need more passes than its budget, ``_solved``), with the dual solver factored at q's
-        sites, which the fixed points' responses read (``_fixed_point``).
+        run where it is known to need more passes than its budget, ``_solved``). The dual solver is factored at q's
+        sites when a fixed point's response first asks for it (``_ensure``): a trial refused before that never does.
 
         A model at a fixed point this oracle returned for it, asked at the same hyperparameters, keeps that point
         unsolved while other models are solved: the outer loop of a joint fit asks every model at each call, a model
@@ -2594,24 +2611,8 @@ class _FullDataMeanField:
             log(f"mean-field oracle: models {', '.join(str(model) for model in held)} keep their fixed points; solving {', '.join(str(model) for model in solving)}")
         if not solving:
             return [self._held[model][2] if model in held else None for model in range(self.model_count)]
-        entry = self._solved(hyperparameters, solving)
-        if entry is None:
+        if self._solved(hyperparameters, solving) is None:
             return [None] * self.model_count
-        try:
-            self._iterate(self.site_precision, self.site_shift, self.noise)
-        except (np.linalg.LinAlgError, MemoryError) as error:
-            # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
-            # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
-            # halves. The oracle's first call has no point to fall back to.
-            if isinstance(error, MemoryError):
-                if self.refreshes == 0:
-                    raise
-                log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
-            self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
-            for model, state in zip(solving, entry):
-                self._restore_state(state, model)
-            return [None] * self.model_count
-        del entry
         self.refreshes += 1
         for model in solving:
             if self.elbo[model] > self.best_elbo[model]:
@@ -2709,8 +2710,8 @@ class _FullDataMeanField:
 
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
-        ``tolerance``, the dual solver refactored at the restored sites; returns each model's hyperparameters and which
-        models were restored (their outer-loop diagnostics describe another state: ``fit_full_data``)."""
+        ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
+        describe another state: ``fit_full_data``)."""
         chosen = list(hyperparameters)
         restored = np.array([
             self.best_state[model] is not None and self.best_elbo[model] > self.elbo[model] + tolerance for model in range(self.model_count)
@@ -2718,8 +2719,6 @@ class _FullDataMeanField:
         for model in np.flatnonzero(restored):
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
-        if np.any(restored):
-            self._iterate(self.site_precision, self.site_shift, self.noise)
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
         self.best_state, self._held, self._at = ([None] * self.model_count for _list in range(3))
         return tuple(chosen), restored
@@ -3305,9 +3304,9 @@ def fit_empirical_bayes(
         try:
             with device_scope(device):
                 return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
-        except (FloatingPointError, np.linalg.LinAlgError) as error:
+        except (FloatingPointError, np.linalg.LinAlgError, NoResponse) as error:
             spent = bool(oracle.allowance_spent.any())
-            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
+            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError, NoResponse)) and not continued
             if (spent or stuck) and all(state is not None for state in oracle.best_state):
                 # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
                 # certified progress or a failed quadratic (a continuation's caller has the prior's fit to fall
@@ -3323,7 +3322,6 @@ def fit_empirical_bayes(
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, state in enumerate(oracle.best_state):
                     oracle._restore_state(state, model)
-                oracle._iterate(oracle.site_precision, oracle.site_shift, oracle.noise)
                 return oracle, _ended_fits(oracle, 0.5 / draw_count)
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
@@ -3603,7 +3601,7 @@ def _mode_mixture(
     weighted fitted genetic values by at most the draws' resolution, ||Xp d||^2 / sigma^2 <= 1/K. A refused order leaves
     the last admitted move standing; with no admitted order the search is unresolved. The main fixed point is the
     first component and the fixed point from the Gaussian member's posterior mean (``_ridge_mean``, when ``moments`` are
-    given) the second, and the main fixed point's dual-solver state is put back at the end. A model outside ``models`` (None:
+    given) the second. A model outside ``models`` (None:
     every model) is its main fixed point alone, unsearched and unsettled.
 
     On whole-genome All of Us LDL cholesterol, the SNV-only and SNV+SV main fixed points agreed on their shared SNVs
@@ -3856,6 +3854,8 @@ def _mode_mixture(
             ),
             sites=list(main.sites),
         )
+        # The ridge's solve took the shared solver from the main fixed point, whose next response factors again.
+        main._solver_version[:] = -1
         if ridge._solved(list(hyperparameters), searching) is not None:
             admit(ridge, searching, "ridge")
             average = [weighted(model)[0] for model in range(count)]
@@ -3895,7 +3895,6 @@ def _mode_mixture(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
                 f"without settling: {len(means[model])} components, unresolved"
             )
-    main._iterate(main.site_precision, main.site_shift, main.noise)
     counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
     for model in range(count):
