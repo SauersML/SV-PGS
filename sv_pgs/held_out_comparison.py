@@ -132,15 +132,15 @@ def paired_delta_r2(
 
 
 class RecalibrationSeparationError(ValueError):
-    """A logistic recalibration has no finite maximum because its score separates the labels."""
+    """A logistic recalibration has no finite maximum: its score separates the labels, or they hold one class."""
 
 
 def logistic_recalibration_coefficients(score: NDArray, labels: NDArray) -> NDArray:
     """Maximum-likelihood (a, b) of logit P(y=1) = a + b*score.
 
-    The maximum is finite and unique unless the score separates the labels (Albert and Anderson 1984),
-    which is refused. A constant score has an intercept-only fit with slope zero.
-    Damped Newton ascends the strictly concave log-likelihood and stops once the
+    The maximum is finite and unique unless the score separates the labels (Albert and Anderson 1984)
+    or they hold one class, which is refused (``RecalibrationSeparationError``). A constant score has an
+    intercept-only fit with slope zero. Damped Newton ascends the strictly concave log-likelihood and stops once the
     Newton decrement, half of which estimates the remaining gain, is below the fp64 resolution of the
     log-likelihood. The maximum is equivariant under an affine map of the score, and the Newton decrement
     is invariant under it, so the fit runs on the standardized score, where the linear predictor carries
@@ -151,7 +151,7 @@ def logistic_recalibration_coefficients(score: NDArray, labels: NDArray) -> NDAr
     labels, score = _binary_inputs(labels, score)
     positive = labels == 1.0
     if not positive.any() or positive.all():
-        raise ValueError("recalibration needs both cases and controls")
+        raise RecalibrationSeparationError("a logistic recalibration needs both cases and controls")
     prevalence = float(np.mean(positive))
     if np.ptp(score) == 0.0:
         # Only the intercept is identifiable. The zero slope represents the

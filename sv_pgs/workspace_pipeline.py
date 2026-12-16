@@ -4162,7 +4162,10 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
 def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     """Every model of both arms scored for the whole cohort (``predict_models``), an arm at a time (``_arm_scores``). An
     unscorable trait (``_fit_verdicts``) is not read: its scores stay NaN, and the step's summary names it with its codes
-    under ``quarantined``; the summary names each uncertified trait, scored like the rest, under ``uncertified``.
+    under ``quarantined``; the summary names each uncertified trait, scored like the rest, under ``uncertified``. A
+    disease model whose reserved families give no finite calibration (no case or no control among them, or a score that
+    separates the two) keeps its scores and has no probabilities: its calibrated logits stay NaN, and the summary names
+    it with its arms under ``uncalibrated``.
 
     A run that fitted some arms (``fit_arms``), whose fit stopped after its part, scores those arms here while their
     store is on its disk, and stops after that part (StepPart): their records and batches are what a run holding every
@@ -4224,6 +4227,7 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     genetic_mean = columns["genetic_mean"]
     calibrated_logits = np.full_like(linear_predictor, np.nan)
     calibrators = []
+    uncalibrated: dict[str, list[str]] = {}
     from sv_pgs.probability_calibration import FrozenCalibration
     if run.config.calibration_fraction:
         for model, trait in enumerate(cohort.model_traits):
@@ -4233,7 +4237,12 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
             if np.any(reserved & (cohort.training[:, model] | cohort.held_out[:, model])):
                 raise ValueError("Calibration overlaps training or evaluation")
             for arm_index, arm in enumerate(ARMS):
-                calibration = FrozenCalibration.fit(linear_predictor[arm_index, reserved, model], cohort.targets[reserved, trait])
+                try:
+                    calibration = FrozenCalibration.fit(linear_predictor[arm_index, reserved, model], cohort.targets[reserved, trait])
+                except held_out_comparison.RecalibrationSeparationError as error:
+                    LOGGER.warning("workspace pipeline: %s has no probabilities in %s: %s", cohort.model_names[model], arm, error)
+                    uncalibrated.setdefault(cohort.model_names[model], []).append(arm)
+                    continue
                 calibrated_logits[arm_index, :, model] = calibration.logits(linear_predictor[arm_index, :, model])
                 calibrators.append({"arm": arm, "model": cohort.model_names[model], **dataclasses.asdict(calibration),
                                     "source": "independent_development_families", "evaluation_labels_used": False})
@@ -4254,6 +4263,7 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     return {
         "arms": list(ARMS), "models": len(ARMS) * sum(len(cohort.trait_models(trait)) for trait in reported), "prediction_batches": prediction_batches,
         "scored_rows": int(cohort.store_columns.shape[0]), "quarantined": quarantined, "uncertified": uncertified,
+        "uncalibrated": uncalibrated,
     }
 
 
@@ -5828,7 +5838,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                         (rows.shape[0], _held_out_metric(metric, targets[rows], linear[arm_index, rows], genetic[arm_index, rows], frozen[arm_index, rows], covariates[rows]))
                         for rows in selected
                     ]
-                    accuracy.append((name, arm, cell, level, *metric_counts, metric, f"{_fold_weighted(values):.6g}" if values else ""))
+                    accuracy.append((name, arm, cell, level, *metric_counts, metric, _number(_fold_weighted(values))))
             # The paired comparison per cell of all held-out rows and per ancestry group (a fold is one term of
             # every cell's sum, and the halves are a measurement split rather than a population).
             if cell not in ("all", "ancestry"):
@@ -5852,7 +5862,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                 else:
                     z_text, p_text, inference = "", "", "undefined"
                 comparison.append((
-                    name, cell, level, *metric_counts, metric, f"{combined.estimate:.6g}", f"{combined.standard_error:.6g}",
+                    name, cell, level, *metric_counts, metric, _number(combined.estimate), _number(combined.standard_error),
                     z_text, p_text, inference,
                 ))
     baselines, refused_baselines = _baseline_scores(run, cohort)

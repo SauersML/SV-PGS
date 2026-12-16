@@ -170,6 +170,32 @@ def test_frozen_probabilities_include_single_class_folds_without_refitting_calib
     assert float(metrics['calibration_slope']['value']) == pytest.approx(np.mean(slopes), rel=1e-5)
 
 
+def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_keeps_the_others(tmp_path, monkeypatch):
+    n = 300
+    labels = np.tile([0., 1.], n // 2)
+    fold = np.repeat(np.arange(3), 100)
+    linear = labels + np.random.default_rng(3).normal(size=n)
+    cohort = SimpleNamespace(trait_names=('disease',), trait_types=(TraitType.BINARY,), targets=labels[:, None], held_out=np.ones((n, 1), dtype=bool), trait_models=lambda trait: np.array([0]),
+        covariates=np.ones((n, 1)), covariate_columns=np.ones((1, 1), bool), folds=fold, families=np.arange(n),
+        ancestry=['group'] * n, half=['imputed'] * n, evaluated_folds=lambda trait, fold_count: tuple(range(fold_count)))
+    both = np.stack([linear, linear + np.random.default_rng(4).normal(size=n)])[:, :, None]
+    logits = both.copy()
+    logits[pipeline.ARMS.index('with_sv'), fold == 0] = np.nan
+    scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=logits, held_out_structural=both[0])
+    monkeypatch.setattr(pipeline, '_fit_cohort', lambda run: cohort)
+    monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
+    pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
+    probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}
+    for name in ('accuracy.tsv', 'comparison.tsv'):
+        pipeline.check_exportable(tmp_path / name)
+        with (tmp_path / name).open() as handle:
+            for row in csv.DictReader(handle, delimiter='\t'):
+                # Every cell but the other two folds' reads fold 0; a comparison reads both arms.
+                without = row['metric'] in probabilities and row.get('arm') != 'snv_indel' and (row['cell'], row['level']) not in {('fold', '1'), ('fold', '2')}
+                shown = [row[column] for column in ('value', 'estimate', 'standard_error') if column in row]
+                assert shown and all((text == '') == without and text != 'nan' for text in shown)
+
+
 def test_a_cells_rows_show_no_small_count_by_their_difference_and_stay_exportable(tmp_path, monkeypatch):
     def group(fold_cases, fold_size):
         labels = np.concatenate([np.r_[np.ones(cases), np.zeros(fold_size - cases)] for cases in fold_cases])
