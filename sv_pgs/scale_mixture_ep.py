@@ -3314,8 +3314,9 @@ def _line_log_integrals(
             lows, highs, signs = intervals[column]
             halves = 0.5 * (highs - lows)
             points = points_of[column]
-            if np.max(evaluated[column]) - value > limits[column]:
-                raise FloatingPointError("the objective rises past its value at x along a direction by more than x has left to gain")
+            rise = float(np.max(evaluated[column])) - value
+            if rise > limits[column]:
+                raise FloatingPointError(f"the objective rises {rise:.3g} past its value at x along a direction, where x has at most {limits[column]:.3g} left to gain")
             with np.errstate(over="ignore", invalid="ignore"):
                 folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
                 kronrod_value = folded @ kronrod
@@ -3484,8 +3485,9 @@ def _standardized(
     """(penalized value, Tierney-Kadane terms, standardized directions, remaining gains) at x: the eigenvectors of -H's Schur
     complement on the complement of the profiled null space, each moved with the null coordinates' first-order
     response and scaled to unit curvature, and each one's O(1) term k4/8 + 5 k3^2/24 from exact third and fourth
-    derivatives. A direction's remaining gain is the quadratic model's, (g'b)^2 / 2 at unit curvature: zero at a
-    maximum. None where the Schur complement is not positive definite (x is not inside a basin)."""
+    derivatives. A direction's remaining gain is the most its fourth-order expansion can rise at its Newton step s = g'b
+    (unit curvature), s^2 / 2 + |k3 s^3| / 6 + |k4 s^4| / 24: zero at a maximum. None where the Schur complement is not
+    positive definite (x is not inside a basin)."""
     penalty = _penalty_matrix(prior, log_smoothing)
     objective = _data_objective(prior, coefficients, cavity, working_bytes)
     value, gradient, hessian = _penalized(prior, objective, log_smoothing, penalty, coefficients)
@@ -3505,7 +3507,9 @@ def _standardized(
         eigenvalues = np.maximum(eigenvalues, _EPSILON * float(np.max(np.abs(eigenvalues))))
     directions = moved @ eigenvectors / np.sqrt(eigenvalues)[None, :]
     third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, 0.5 * np.square(directions.T @ gradient)
+    steps = np.abs(directions.T @ gradient)
+    gains = steps**2 / 2.0 + np.abs(third) * steps**3 / 6.0 + np.abs(fourth) * steps**4 / 24.0
+    return value, fourth / 8.0 + 5.0 * third**2 / 24.0, directions, gains
 
 
 def _correction_value(

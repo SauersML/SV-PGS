@@ -979,7 +979,7 @@ def test_a_line_that_climbs_a_second_hill_has_no_value(monkeypatch, gain):
         return float(engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, limits)[0])
 
     assert abs(integral(-np.inf) - gain) <= 1e-3
-    with pytest.raises(FloatingPointError, match="more than x has left to gain"):
+    with pytest.raises(FloatingPointError, match="left to gain"):
         integral(276.0)
 
 
