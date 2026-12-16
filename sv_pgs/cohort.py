@@ -2,10 +2,9 @@
 
 Every trait sees the same genotype rows and the same structure covariates (intercept, genetic
 PCs, the pipeline-half and cohort indicators). Its other covariates are its own, from its own
-sample table (lead ruling, 2026-09-19: no covariate matrix is shared across traits). Targets are
-one column per trait, NaN where a participant has no value for that trait. Folds are assigned
-once, before any phenotype is built: relatives stay inside one fold, and every stratum (pipeline
-half x ancestry) is spread evenly over the folds.
+sample table. Targets are one column per trait, NaN where a participant has no value for that
+trait. Folds are assigned once, before any phenotype is built: relatives stay inside one fold,
+and every stratum (pipeline half x ancestry) is spread evenly over the folds.
 """
 
 from __future__ import annotations
@@ -349,8 +348,8 @@ def build_cohort(
 
     ``pipeline_half`` (the imputation half, from pipeline_half_levels) and ``genotype_source``
     (imputed or long-read-called rows) become indicators over the cohort. Each trait's own
-    covariates come from its own table (lead ruling: no covariate matrix is shared across traits):
-    numeric columns as they are, categorical ones as indicators over the rows the trait observes.
+    covariates come from its own table: numeric columns as they are, categorical ones as
+    indicators over the rows the trait observes.
     No rank is required: a trait's rows can take a column's rank away (a sex-restricted disease),
     and each model projects onto its own columns' span (dual_solve.covariate_whitener).
     """

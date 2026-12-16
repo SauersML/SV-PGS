@@ -428,23 +428,27 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     work_dir = target.with_name(f".{target.name}.work")
     work_dir.mkdir(exist_ok=True)
     log(f"fit: working in {work_dir}; a fit stopped before its model is saved goes on from there")
-    model = fit(
-        FitRequest(
-            store=store,
-            store_columns=arrays["store_columns"],
-            covariates=arrays["covariates"],
-            covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
-            covariate_columns=arrays["covariate_columns"],
-            targets=arrays["targets"],
-            training=arrays["training"],
-            model_names=tuple(str(name) for name in arrays["model_names"]),
-            trait_types=tuple(arrays["trait_types"].tolist()),
-            research_ids=research_ids,
-            log_variance_offset=None,
-            budget=budget,
-            work_dir=work_dir,
-            seed=cohort_seed(store_path, research_ids),
+    try:
+        model = fit(
+            FitRequest(
+                store=store,
+                store_columns=arrays["store_columns"],
+                covariates=arrays["covariates"],
+                covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
+                covariate_columns=arrays["covariate_columns"],
+                targets=arrays["targets"],
+                training=arrays["training"],
+                model_names=tuple(str(name) for name in arrays["model_names"]),
+                trait_types=tuple(arrays["trait_types"].tolist()),
+                research_ids=research_ids,
+                log_variance_offset=None,
+                budget=budget,
+                work_dir=work_dir,
+                seed=cohort_seed(store_path, research_ids),
+            )
         )
-    )
-    save_model(target, model)
+        save_model(target, model)
+    except BaseException:
+        log(f"fit: stopped before its model was saved; the same command goes on from {work_dir}")
+        raise
     shutil.rmtree(work_dir)

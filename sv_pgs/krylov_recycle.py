@@ -1,5 +1,5 @@
-"""Stage 2's EP linear response by block flexible GCRO-DR: every direction in one block Krylov space, with a
-read-free block-local preconditioner.
+"""Stage 2's EP linear response by block flexible GCRO-DR: every direction in one block Krylov space, a read-free
+block-local preconditioner, and a subspace recycled across outer steps.
 
 The total curvature B needs the cavity response dP to every coefficient direction (``scale_mixture_ep.
 _total_curvature_columns``): the fixed point of an affine map whose linear part is
@@ -12,14 +12,20 @@ columns. Block GMRES (O'Leary 1980; Vital 1990) builds the block Krylov space K_
 from the same j applications. An application of I - L is one posterior solve (Sigma on its columns), which is where the
 store reads are, and its r columns ride the same reads.
 
-Two more things cut applications without changing what is accepted (the caller's true-residual test):
+Three more things cut applications without changing what is accepted (the caller's true-residual test):
 - **Flexible right preconditioning** (Saad 1993) by the exact inverse of I - L_loc, L with Sigma replaced by the block
   diagonal of the window covariance that ``marginal_variances`` forms (``local_response``). It is read-free, factored
   once per block per fixed point and applied to all columns; the directions a flexible cycle keeps are the ones it
   applied the true operator to, so the preconditioner changes speed only.
 - **Deflated restarts** (GCRO-DR: Parks, de Sturler, Mackey, Johnson & Maiti 2006; its flexible form, Carvalho, Gratton,
   Lago & Vasseur 2011). At each restart the harmonic Ritz vectors of the slowest part are kept as U with C = (I - L) U
-  orthonormal, so a restarted cycle keeps what the last one learned. It holds one block (the right-hand side's rank).
+  orthonormal, so a restarted cycle keeps what the last one learned. It holds one block (the right-hand side's rank):
+  refreshing it for a new operator is one application, the cost of one block step.
+- **Recycling across solves** (``RecycledSpace``): the kept U, whose image under the next operator, one application,
+  starts that solve with the slow directions in hand. Measured on tests/test_full_data_fit's fixture [sim-only] it
+  saves nothing once the block-local preconditioner is on (it costs its one application per solve), so the engine
+  does not pass one; it is here to be measured again at chr22 scale, where the local preconditioner leaves more of
+  the cross-block coupling to the outer solve.
 """
 
 from __future__ import annotations
@@ -31,12 +37,19 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.linalg import eig, lu_factor, lu_solve
 
-from sv_pgs.marginal_variances import BlockGrams, BulkSolve, _cached_block_terms, _prepare
+from sv_pgs.marginal_variances import BlockGrams, BulkSolve, _block_terms, _prepare
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _ITEM_BYTES = np.dtype(np.float64).itemsize
 
 F64 = NDArray[np.float64]
+
+
+@dataclass
+class RecycledSpace:
+    """U (p x k): the search directions kept from the last solve (empty until one ran); owned by the caller per model."""
+
+    vectors: F64 | None = None
 
 
 @dataclass(frozen=True)
@@ -55,12 +68,12 @@ def _svqb(values: F64) -> tuple[F64, F64]:
     if values.shape[1] == 0:
         return values[:, :0], np.zeros((0, 0))
     gram = values.T @ values
-    # Unit columns first (Stathopoulos and Wu 2002): a small column is a direction like any other, not a rounding error.
-    norms = np.sqrt(np.diag(gram))
-    scale = np.where(norms > 0.0, 1.0 / np.where(norms > 0.0, norms, 1.0), 0.0)
-    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * scale[:, None] * (gram + gram.T) * scale)
-    resolvable = eigenvalues > eigenvalues[-1] * values.shape[0] * _EPSILON
-    basis = values @ (scale[:, None] * eigenvectors[:, resolvable] / np.sqrt(eigenvalues[resolvable]))
+    eigenvalues, eigenvectors = np.linalg.eigh(0.5 * (gram + gram.T))
+    largest = float(eigenvalues[-1])
+    resolvable = eigenvalues > largest * values.shape[0] * _EPSILON
+    if not largest > 0.0 or not bool(np.any(resolvable)):
+        return values[:, :0], np.zeros((0, values.shape[1]))
+    basis = values @ (eigenvectors[:, resolvable] / np.sqrt(eigenvalues[resolvable]))
     return basis, basis.T @ values
 
 
@@ -118,13 +131,14 @@ def block_gcro_dr(
     working_bytes: int,
     start: F64 | None = None,
     precondition: Callable[[F64], F64] | None = None,
+    recycled: RecycledSpace | None = None,
 ) -> KrylovSolve:
     """Block flexible GCRO-DR (module docstring) for A X = right, A = ``apply`` a linear map on p x c blocks.
 
     It iterates until its recurrence residual is at most max(rtol ||right||_F, atol), then measures the true residual
     once and returns it: whether that meets the caller's test (and what to do if not, e.g. tighten the products) is the
     caller's. The Arnoldi cycle is the longest that ``working_bytes`` holds (its bases and search directions, the
-    kept pair, and the solution, residual and right-hand side). It stops on its own measured progress, not a count:
+    recycled pair, and the solution, residual and right-hand side). It stops on its own measured progress, not a count:
     a cycle whose residual does not fall, from a start that already held the last cycle's harmonic Ritz space, leaves
     the next cycle the same search space, so it raises FloatingPointError there (a first cycle that does not fall still
     hands the next one its deflated space, a different one, and that cycle is measured).
@@ -147,6 +161,14 @@ def block_gcro_dr(
     # Whether ``residual`` is the true right - A X, or the recurrence's: only a true one is returned.
     residual_is_true = True
     kept: tuple[F64, F64] | None = None
+    if recycled is not None and recycled.vectors is not None and recycled.vectors.shape[0] == size and recycled.vectors.shape[1]:
+        image, triangle = _orthonormal(operator(recycled.vectors))
+        if image.shape[1]:
+            kept = (recycled.vectors @ np.linalg.pinv(triangle), image)
+            coefficients = image.T @ residual
+            solution += kept[0] @ coefficients
+            residual -= image @ coefficients
+            residual_is_true = False
     columns_available = int(working_bytes) // (_ITEM_BYTES * size)
     while not (before := float(np.linalg.norm(residual))) <= target:
         if not np.isfinite(before):
@@ -217,6 +239,8 @@ def block_gcro_dr(
                 f"the block linear response stagnated: cycle {counts['cycles']} left its residual at {after:.3e} (from {before:.3e}, "
                 f"target {target:.3e}) after {counts['applications']} applications"
             )
+    if recycled is not None and kept is not None:
+        recycled.vectors = kept[0]
     true_residual = residual if residual_is_true else right - operator(solution)
     true_norm = float(np.linalg.norm(true_residual))
     if not np.isfinite(true_norm):
@@ -230,9 +254,8 @@ def local_response(solve: BulkSolve, grams: BlockGrams) -> Callable[[F64, F64, F
         M = I - (I - diag(weight) S2_loc) (diag(left) Sigma_loc diag(right) + diag(diagonal)),
 
     Sigma_loc the block diagonal of the window covariance ``marginal_variances`` forms (each block's Sigma_bb, bulk and
-    resolved rows alike) and S2_loc = Sigma_loc o Sigma_loc. It costs no read: the window algebra is the refresh's own
-    (``_cached_block_terms``), each block's p_b x p_b M_b is LU-factored once per call, and M^-1 applies to any number
-    of columns.
+    resolved rows alike) and S2_loc = Sigma_loc o Sigma_loc. It costs no read: the window algebra is formed once here,
+    each block's p_b x p_b M_b is LU-factored once per call, and M^-1 applies to any number of columns.
     """
     variant_count = solve.site_precision.shape[0]
     covered = np.zeros(variant_count, dtype=bool)
@@ -240,12 +263,15 @@ def local_response(solve: BulkSolve, grams: BlockGrams) -> Callable[[F64, F64, F
         covered[members] = True
     if not bool(np.all(covered)):
         raise ValueError("the blocks must cover every variant")
+    # The window algebra is formed at the first call, once per fixed point, not for posteriors B never asks about.
+    covariances: list[F64] = []
 
     def build(left: F64, right: F64, diagonal: F64, weight: F64) -> Callable[[F64], F64]:
-        cross, bulk_variance, core_inverse, _is_resolved = _prepare(solve, grams)
+        if not covariances:
+            cross, bulk_variance, core_inverse, _is_resolved = _prepare(solve, grams)
+            covariances.extend(_block_terms(solve, grams, cross, bulk_variance, core_inverse, block).covariance for block in range(len(grams.blocks)))
         factors = []
-        for block, members in enumerate(grams.blocks):
-            covariance = _cached_block_terms(solve, grams, cross, bulk_variance, core_inverse, block).covariance
+        for members, covariance in zip(grams.blocks, covariances):
             response = left[members, None] * covariance * right[None, members] + np.diag(diagonal[members])
             variance_map = np.eye(members.shape[0]) - weight[members, None] * np.square(covariance)
             factors.append((members, lu_factor(np.eye(members.shape[0]) - variance_map @ response)))

@@ -7,6 +7,7 @@ around ``full_data_fit.fit_models``; the driver's own accuracy is tested with it
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -399,7 +400,7 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
 
 
 def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
     command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
@@ -417,9 +418,25 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     with pytest.raises(RuntimeError, match="stopped"):
         main(command)
     assert not (tmp_path / "model").exists()
+    assert f"goes on from {tmp_path / '.model.work'}" in capsys.readouterr().err
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
+
+
+def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+
+    def busy(path: Path) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr(fit_model.shutil, "rmtree", busy)
+    with pytest.raises(OSError, match="Directory not empty"):
+        fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
+    assert load_model(tmp_path / "model").model_names == cohort.model_names
 
 
 @pytest.mark.parametrize("change, message", [

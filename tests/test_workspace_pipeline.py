@@ -2079,7 +2079,8 @@ def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) 
     """Every package function a step's body calls, in this process and on any thread, is among the definitions that key
     it (``step_code``), so no edit to what a step runs leaves its earlier output standing. The run, its config and the
     machine's budget are handed to every step: what a step reads of the first two is in its inputs and its upstream
-    steps' keys, and the budget's sizes set how much it reads at once."""
+    steps' keys (the config's own classes name files, whose contents are inputs), and the budget's sizes set how much it
+    reads at once."""
     from sv_pgs import step_code
 
     synthetic, client = workspace
@@ -2116,7 +2117,8 @@ def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) 
         sys.monitoring.set_events(tool, 0)
         sys.monitoring.free_tool_id(tool)
     assert set(ran) == set(STEP_NAMES)
-    handed = {("sv_pgs.workspace_pipeline", "_Run"), ("sv_pgs.workspace_pipeline", "WorkspaceConfig"), ("sv_pgs.compute_budget", "ComputeBudget")}
+    config_classes = ("WorkspaceConfig", "ImputedHalfInput", "PoppedSidecars")
+    handed = {("sv_pgs.compute_budget", "ComputeBudget"), *(("sv_pgs.workspace_pipeline", name) for name in ("_Run", *config_classes))}
     left_out = {}
     for name, called in ran.items():
         reached = {(label.partition(":")[0], defined) for label in step_code.closure(step_code.SOURCE_TREE, step_code.STEP_ROOTS[name]) for defined in label.partition(":")[2].split(",")}

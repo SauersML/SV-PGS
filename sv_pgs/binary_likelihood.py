@@ -58,8 +58,7 @@ to one set of weights and is keyed by them (``BernoulliSites.key``). Under the j
 returns q's per-sample predictor moments and its Gaussian value
 E_q[-||W^1/2 (z - eta)||^2 / 2] - KL(q(beta) || p(beta)) + H(q(alpha | beta)). A solver that profiles the covariates
 by the projector reports -(||r||^2 + tr(Xt Cov(beta) Xt')) / 2 - KL + ``covariate_evidence(weights, covariates)``. The
-mean-field routes (``mean_field.MeanFieldFixedPoints``, ``full_data_fit._FullDataMeanField``) run the same two steps
-inside their fixed points, with the xi update in the place of the noise update; ``bernoulli_ascent`` is the driver for
+mean-field route (``full_data_fit._FullDataMeanField``) runs the same two steps inside its fixed points, with the xi update in the place of the noise update; ``bernoulli_ascent`` is the driver for
 any solver that exposes only this interface (``GaussianPriorStep``, ``CovariateStep``).
 
 **Separation.** With alpha flat the bound has no maximum when the covariates alone (quasi-)separate the labels: xi and
@@ -360,8 +359,8 @@ class GaussianPriorStep:
         Xt Cov(beta) Xt' = t K (I + t K)^-1,   E beta = t U Xt'(I + t K)^-1 y~_P,
 
     (the Gaussian evidence of y~_P over the covariates' complement, q the exact conditional posterior). t is searched
-    over the resolvable range of K's nonzero spectrum, [sqrt(eps) / lambda_max, 1 / (sqrt(eps) lambda_min)], as
-    ``small_n.GaussianMember`` does. The dense reference of the binary route: tests and the dense end of a mixture."""
+    over the resolvable range of K's nonzero spectrum, [sqrt(eps) / lambda_max, 1 / (sqrt(eps) lambda_min)].
+    The tests' dense reference of the binary route."""
 
     def __init__(self, genotypes: F64Array, covariates: F64Array, relative_variances: F64Array) -> None:
         self.genotypes = np.asarray(genotypes, dtype=np.float64)

@@ -6,10 +6,8 @@ import numpy as np
 import pytest
 
 from benchmarks.bench_sim.harness import auc
-from benchmarks import svpgs_method
 from sv_pgs import scale_mixture_ep as mixture
 from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts
-from sv_pgs.small_n import dense_statistics, small_n_prior, small_n_start, _DenseFixedPoints
 
 
 def test_auc_ties_are_order_invariant():
@@ -27,26 +25,6 @@ def test_residual_variance_ignores_redundant_covariates_and_held_out_nan():
     covariates[-1] = np.nan
     actual = covariate_residual_variance(outcome, training, covariates)
     np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
-
-
-def test_dense_rank_and_zero_reliability_preserve_model():
-    rng = np.random.default_rng(22)
-    codes = rng.integers(0, 3, size=(12, 3), dtype=np.uint8) * 127
-    target = rng.normal(size=12)
-    offsets = np.array([0., -np.inf, 0.])
-    redundant = dense_statistics(codes, np.ones((12, 2)), target, offsets)
-    simple = dense_statistics(codes[:, [0, 2]], np.ones((12, 1)), target)
-    assert redundant.covariate_rank == simple.covariate_rank == 1
-    np.testing.assert_array_equal(redundant.active_rows, [0, 2])
-    prior = small_n_prior(redundant, np.zeros(3, dtype=int), offsets, 64)
-    simple_prior = small_n_prior(simple, np.zeros(2, dtype=int), np.zeros(2), 64)
-    start, noise, moment = small_n_start(redundant, prior)
-    _, simple_noise, simple_moment = small_n_start(simple, simple_prior)
-    np.testing.assert_allclose(noise, simple_noise)
-    np.testing.assert_allclose(moment.mean_variance, simple_moment.mean_variance)
-    solver = _DenseFixedPoints(redundant, prior, start, noise, 64, 1 << 20)
-    solver._refresh(start)
-    assert np.all(np.isfinite(solver.mean))
 
 
 def test_kernel_classes_are_streamed_before_allocating_over_budget(monkeypatch):
@@ -70,18 +48,6 @@ def test_kernel_classes_are_streamed_before_allocating_over_budget(monkeypatch):
         iterator.close()
     finally:
         mixture._STEP_CACHE.reset(token)
-
-
-def test_benchmark_preserves_dosage_cn_and_reliability():
-    values = np.array([[0., 0.], [0.5, 3.], [2., 6.]])
-    codes, units = svpgs_method.bench_real_encoding(values)
-    np.testing.assert_allclose(codes / units, values, atol=0.5 / units.min())
-    np.testing.assert_array_equal(codes[-1], [254, 254])
-    offsets = svpgs_method.bench_real_log_reliability(SimpleNamespace(reliability=np.array([1., 0.25, 0.])))
-    np.testing.assert_allclose(offsets, [0., np.log(0.25), -np.inf])
-    with pytest.raises(ValueError, match="defined"):
-        svpgs_method.bench_real_log_reliability(SimpleNamespace(reliability=np.array([np.nan])))
-    assert svpgs_method._training_seed(values, np.arange(3)) != svpgs_method._training_seed(np.floor(values), np.arange(3))
 
 
 def test_real_stage0_tie_moment_start(tmp_path):

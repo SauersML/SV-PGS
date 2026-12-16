@@ -1,14 +1,9 @@
-"""The one place the fast path learns what hardware it runs on.
+"""What hardware this process may use: its devices, their free memory, the host memory and the CPU threads.
 
-Every block size, batch size, prefetch depth and chunk length in the fast
-path (dosage store reader, Stage 0 genotype pass, Stage 2 full-data fit,
-scoring) is derived from a :class:`ComputeBudget`, never from a
-hardcoded constant.
-
-The CPU is a first-class device: CUDA is used iff CuPy sees at least one
-device. A node that exposes NVIDIA devices but whose CuPy runtime cannot use
-them, or can use only some of them, raises instead of silently running on the
-CPU or on the rest.
+Every block size, batch size, prefetch depth and chunk length is derived from a
+:class:`ComputeBudget`. CUDA is used iff CuPy sees at least one device. A node
+that exposes NVIDIA devices but whose CuPy runtime cannot use them, or can use
+only some of them, raises instead of silently running on the CPU or on the rest.
 
 Memory is measured, never taken as a hand-set share: host bytes are the
 kernel's MemAvailable, capped by every memory cgroup the process sits in and by
@@ -240,8 +235,8 @@ def _memory_stat_bytes(stat_file: Path, key: str) -> int:
 
 
 RUNQ_MEMORY_VARIABLE = "RUNQ_MEM_BYTES"
-"""The per-task memory allotment the team's task runner (runq) exports. Its tasks share one Slurm job,
-so the job cgroup's headroom is every task's at once; the allotment is this task's share of it."""
+"""The memory allotment of this process, in bytes, set by a task runner whose tasks share one Slurm job: the job
+cgroup's headroom is every task's at once, and the allotment is this task's share of it."""
 
 
 def _address_space_headroom_bytes(status_file: Path = Path("/proc/self/status")) -> int | None:

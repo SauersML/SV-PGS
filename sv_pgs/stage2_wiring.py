@@ -1,13 +1,23 @@
-"""Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
+"""Store -> fitted models: the production wiring of Stage 0, the prior and Stage 2, run once per group of models.
 
-Models that train on the same rows with the same covariates and likelihood are one group (``model_groups``). Stage 0's
-Grams, the LD blocks and the prior's schema depend on rows, covariates and records, never on a target, so a group shares
-them and every pass over the genotypes; each model keeps its own hyperparameters, noise, lattice check and certificate.
-A group's models also share the seed of their draws and the start lattice, which covers them all.
-
-Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
-held. A binary model is a group of its own, fitted on its Polya-Gamma bound (``binary_likelihood``); its reported noise
-variance is that problem's known unit noise, which its predictive never reads.
+The models that train on the same rows with the same covariates and the same likelihood are one group
+(``model_groups``): Stage 0's Grams, its LD blocks and band, the candidate records and the prior's schema depend on the
+rows, the covariates and the records, never on a target, so the group's models share them and the dual solver's passes
+(each further model adds right-hand-side columns, not passes). Each group gets:
+Stage 0 on its training rows and covariate columns with every model's target as a column, the start lattice covering its
+models' single-variant likelihoods, the prior with one class per variant class present, the records' unit offsets and
+frequency function from the store's units and reliabilities (``imputation_reliability``), the store's other sidecar columns as its
+annotation groups (``annotation_design``), the dual Gaussian with a column per model, ``fit_full_data`` by the
+mean-field fixed points (``full_data_fit._FullDataMeanField``) and ``scoring_models``. Stage 0's pass keeps the training
+codes of every record it reads (``training_codes``): Stage 2's resident codes are filled from them, every device at once,
+before the band's costs are measured, and the far field's columns are read from them, so no step after Stage 0 reads
+the store while they are held (a restarted fit's Stage 0, far field and codes are its restart units', which read none).
+Each model keeps its own hyperparameters, noise, lattice check, certificate and prior digest, as when fitted alone: a
+group shares the store's reads, never a hyperparameter, so there is no cross-trait pooling of the prior. A group's
+models share its probes' and draws' seed and start lattice. The finite numerical tolerances and local empirical-Bayes maxima can also affect
+agreement with separate fits. A band-accelerated fit continues on the sample route before its final acceptance check.
+A binary model (0/1 targets) is a group of its own, fitted on its Polya-Gamma bound (``binary_likelihood``), on the same
+route; its reported noise variance is its whitened problem's known unit noise, which its predictive never reads.
 """
 
 from __future__ import annotations
@@ -38,7 +48,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.eb_monitor import MONITOR_SWITCH, EbMonitor, EvaluationCodes, EvaluationRows, GroupEvaluation, monitor_on
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import FitCertificate, FullDataFit, MixtureStart, block_grams, covariate_residual_variance, fit_full_data, scoring_models, stage0_lattice, state_digest
 from sv_pgs.marginal_variances import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import acceptance
@@ -113,8 +123,12 @@ never a smooth's argument."""
 
 def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | None = None) -> F64Array:
     """Each record's log r^2: the caller's ``log_variance_offset`` (the measurement model's), or else the log of the
-    store's ``quality`` column, its reported imputation r^2 (``imputation_reliability.checked_log_reliability``). A store
-    without the column is fitted as measured perfectly, r^2 = 1, which the log says.
+    store's ``quality`` column, its reported imputation r^2 (``imputation_reliability.checked_log_reliability``).
+
+    A store without the column carries no measurement, and the only model that lets its records be
+    fitted at all is perfect measurement, r^2 = 1. A hard-called benchmark store means exactly that;
+    a store that has lost its column does not, and the two are told apart by reading the line this
+    logs, not by the prior.
     """
     if log_variance_offset is not None:
         return checked_log_reliability(log_variance_offset, "the caller's log_variance_offset")
@@ -166,10 +180,14 @@ def _cap_limits(store: DosageStore, candidates: I64Array, training_columns: I64A
 def _block_cap(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariate_count: int, budget: ComputeBudget, work_dir: Path,
 ) -> int:
-    """The largest cap the memory and the disk allow, no larger than a chromosome's candidate count (in cap steps). Stage
-    0's buffers grow with the cap, and the LD store under ``work_dir`` is about candidates x cap x
-    LD_STORE_BYTES_PER_VARIANT_AND_CAP bytes. The band is cut from that store and never larger, so the store may take half
-    the disk's free space."""
+    """The largest cap the memory and the disk allow, but no larger than a chromosome's candidate count (in cap steps):
+    Stage 0's buffers grow with the cap, a block never holds more than its chromosome's candidates, and the LD store
+    Stage 0 writes under ``work_dir`` is about candidates x cap x LD_STORE_BYTES_PER_VARIANT_AND_CAP bytes. The summary
+    band is cut from that store and written beside it, never larger than it, so the store may take half the disk's
+    free space. The memory alone set the cap before, which at 20M candidates on an A100 VM asked 3.6 TB of disk per
+    model and failed when the disk filled, hours into Stage 0.
+
+    There is at least one candidate: ``_fit_group`` returns the null genetic models before Stage 0 when there is none."""
     memory_cap, chromosome_cap = _cap_limits(store, candidates, training_columns, covariate_count, budget)
     free_bytes = shutil.disk_usage(work_dir).free
     try:
@@ -234,8 +252,7 @@ class _CovariateFit:
 
     ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
     ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
-    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span
-    (``small_n._covariate_basis``): the targets then lie in the covariates' span to working precision, so the data
+    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span: the targets then lie in the covariates' span to working precision, so the data
     say nothing about a residual for a genetic model to explain.
     """
 
@@ -264,10 +281,12 @@ def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _Covari
 def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: str) -> _ModelFit:
     """The model of a training set with no genetic column to fit: the covariates alone, and no variant.
 
-    It is the fit's answer, not a failure: every record's reliability can be zero, every candidate monomorphic on these
-    rows, or the targets explained by the covariates to working precision. Nothing is searched, so every certificate term is
-    0, and ``reason`` says which case it was. The noise variance is the covariates' residual variance as computed, 0 where
-    they span the targets.
+    This is the fit's answer, not a failure. A training set can legitimately have no genetic column: every record's
+    reliability can be zero, every candidate can be monomorphic on its own rows, or the covariates can already
+    explain its targets to working precision. The predictor is then the covariate part alone, the prior is empty,
+    and there is nothing approximated and nothing to search, so every certificate term is 0 and ``reason`` says
+    which case it was. The noise variance is the covariates' own residual variance as computed, never a floor and
+    never rounded up: where the covariates span the targets it can be 0, and the predictive variance is 0 with it.
     """
     log(f"stage2 wiring: null genetic model ({reason}); the covariates alone, noise {covariate_fit.noise:.6g}")
     scoring = ScoringModel(
@@ -482,13 +501,17 @@ def _stage0(
     budget: ComputeBudget, work_dir: Path, restart: RestartStore, group: str, store_key: str,
     tiles: Callable[[int], DosageStoreTileSource] | None = None,
 ) -> tuple[Path, dict]:
-    """Stage 0's restart unit for these inputs, made where there is none this machine can use. Its key holds the store's
-    content, the candidate records, the training rows, covariates and targets in their order, the configuration, the devices
-    it ran on, the source that Stage 0's pass and codec reach, and the block cap it was cut at.
-
-    The cap is a resource choice (``_block_cap``), so a unit is found by its other facts and serves wherever this machine
-    can hold its cap, the largest first: the disk that a restored unit fills lowers the cap computed now. A unit cut at a cap
-    this machine cannot hold is made again under its own key. ``tiles`` gives the pass's tile source at the cap it cuts."""
+    """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
+    holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
+    configuration, the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
+    the source Stage 0's pass and the unit's codec reach, never the engine's, and the
+    block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
+    chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
+    chromosomes allow its cap, the largest such first: recomputed from the disk a restored unit already fills, the cap
+    fell and missed the unit at every restart. A unit cut at a cap this machine cannot hold is made again at this
+    machine's, under its own key, which supersedes it here and, through the mirror, there (a whole mirrored unit is
+    never replaced, so a rebuild under the same key would have been restored and refused at every restart). ``tiles``
+    gives the pass's tile source at the cap it cuts (the EB monitor's tee, ``_fit_group``), which reads the same tiles."""
     named = facts({
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
@@ -528,9 +551,13 @@ def _stage0(
 def _band(
     ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str, make: bool,
 ) -> BandStore | None:
-    """The summary band's restart unit (``gram_space.summary_band``), made where there is none and ``make`` asks (else
-    None): keyed by the Stage 0 unit it is cut from, the samples, the test's level, kappa and the source that builds it.
-    Only the band route makes one: the sample route prices a pass over a band laid out in the group's scratch."""
+    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none and
+    ``make`` asks (else None): keyed by the Stage 0 unit's build it is cut from (whose lag profiles set its extents),
+    the samples, the test's level, kappa and the source of the band's builder and of the definitions it reaches, never
+    of the sweeps beside it in ``gram_space``. Only the band route makes one (``_fit_group``). The sample route prices
+    a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
+    so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
+    the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
         "source": unit_digests()["band"],
@@ -550,17 +577,11 @@ def _band(
     return BandStore(found[0])
 
 
-def _mixture_start(starts: Sequence[tuple[F64Array, F64Array]], settled: Sequence[bool]) -> MixtureStart:
-    """Each model's start components (components x members) and their noises, one per model, as a ``MixtureStart``: a
-    model with fewer is padded with its last."""
-    counts = np.array([components.shape[0] for components, _noises in starts], dtype=np.int64)
-    padded = []
-    for index in range(int(counts.max())):
-        padded.append([(components[min(index, count - 1)], noises[min(index, count - 1)]) for (components, noises), count in zip(starts, counts)])
-    return MixtureStart(
-        means=tuple(np.column_stack([mean for mean, _noise in models]) for models in padded),
-        noises=tuple(np.array([noise for _mean, noise in models]) for models in padded), counts=counts, settled=np.array(settled, dtype=bool),
-    )
+def _fitted_cavity(fit: FullDataFit, model: int) -> Cavity:
+    """Model ``model``'s cavity at the fitted state: mean field's pseudo-likelihoods, or EP's own cavities."""
+    if fit.member_omega is not None:
+        return Cavity(precision=fit.member_omega[:, model], shift=fit.member_shift[:, model])
+    return Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model])
 
 
 def _fit_group(
@@ -588,27 +609,54 @@ def _fit_group(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
-    """One group (``model_groups``) of the request's ``models``, on the sorted store columns ``training_columns``, which its
-    covariates (intercept first) and targets [n, models] follow. A model with no genetic column to fit is the null genetic
-    model.
+    """The group of the request's ``models`` (``model_groups``) on the sorted store columns ``training_columns``, whose
+    covariates (intercept first) and targets [n, models] follow them: one Stage 0 with a target column per model, one
+    prior, one dual Gaussian with a column per model and one ``fit_full_data``, then each model's own lattice check,
+    scoring, noise, hyperparameters, certificate and prior digest. A model is the null genetic model where its training
+    set has no genetic column to fit.
 
-    Where a pass over the band measures cheaper (``pass_costs``), the band's fit is where the samples' starts. A group whose
-    joint band fit has no certified start is fitted model by model, and a model whose band fit has none, or would be
-    quarantined (``model_acceptance``), again alone from the prior on the samples; its refusals say why.
+    On the band route (``gram_space``, where a pass over the band measures cheaper) no model's fit is lost to the route: a
+    group whose joint fit has no certified start is fitted model by model on the same Stage 0, and a model whose band-route
+    fit has no certified start, or would be quarantined (``model_acceptance``: its outer criterion unmet, a returned state
+    unresolved, a quadrature check left open, ...), is fitted again alone on the sample route, the reference route both
+    compute; each such model's refusals say why.
 
-    A binary model passes the separation check first. Stage 0 then runs on its start's equal-weight problem (weights 1/4,
-    response 4 kappa, noise 4), exact at xi = 0.
+    A binary model (0/1 targets) is a group of its own, fitted on its Polya-Gamma bound (``binary_likelihood``): after the
+    separation check, Stage 0 runs on its start's equal-weight problem (every weight 1/4, response 4 kappa, noise 4), where
+    the lattice and the EB start are exact, and the dual solver starts in that metric with its sites at xi = 0.
 
-    - ``length_by_class``: each variant class whose lengths vary bends the shared length smooth by its own learned
-      deviation. ``ld_score_prior``: the Stage 0 LD score is a learned smooth of the prior variance (``annotation_design``).
-    - ``seeds`` (one per model or None; quantitative models): earlier fits to start from (``warm_seeds``), used where every
-      model of the fit has one. A seeded fit with no certified start is fitted from the prior, and its certificate says so.
-    - ``mode_orders``: every mode search is the seeded one, from ``mode_seeds``' components (a sequence per model), then the
-      model's own seed's, the ridge start and that many orders (``full_data_fit._mode_mixture``).
-    - ``evaluation``: the rows the EB monitor scores (``eb_monitor``). Nothing of the fit reads them, and a Stage 0 reused
-      from its restart unit leaves them unscored.
-    - ``restart``: Stage 0, the far-field scale, the band, the codes and each model's best state are units of ``group``
-      there, each reused where its key matches (``restart_store``). A ``store_key`` of None keys them to this call alone."""
+    With ``length_by_class`` (the hierarchical length-by-type prior) each variant class whose lengths vary bends the
+    shared length smooth by its own learned deviation (``annotation_design``'s ``by_class``, ``BY_CLASS_ANNOTATIONS``);
+    without it every class shares one length curve, the prior of the runs so far. With ``ld_score_prior`` the level of
+    LD around each member, its Stage 0 LD score, is a learned smooth of the prior variance beside the frequency function
+    (``annotation_design.ld_score_annotation``), in either prior form; without it the prior has none, as so far.
+
+    ``seeds`` (one per model, in group order, None for a model without one) are earlier fits these models start from
+    (``warm_seeds``): a fit whose every model has a start begins at them, as a lattice continuation does (their
+    hyperparameters, noise, main fixed point and, where every seed holds one, mode mixture: ``full_data_fit.MixtureStart``),
+    in place of the moment start and the nested search, on the seeds' lattice where they share one that covers the
+    start lattice (``seed_lattice``), and each such model's certificate notes its seed. A quantitative mean-field fit
+    only. A seeded fit with no certified start is fitted again from the prior, as without seeds, and its certificate
+    says so: a seed moves where the fit starts, never whether it is fitted.
+
+    ``mode_orders`` (None: the whole-budget search) makes every fit's mode search the seeded one
+    (``full_data_fit._mode_mixture``): its start components are ``mode_seeds``' (one sequence per model, in group order:
+    saved fits of the trait, both arms' in the matched comparison, so both arms start alike) and then each model's own
+    seed's where it is none of them, each mapped onto the model's members (``warm_seeds.start_components``), then the
+    ridge start and ``mode_orders`` random orders. A group any of whose models has no start component searches from the
+    ridge start and the orders alone.
+
+    ``evaluation``, the group's evaluation rows, is the EB monitor's alone (``eb_monitor``): Stage 0's pass keeps their
+    codes as it reads, and the mean-field fit logs each outer-loop call's posterior mean scored on them. Nothing of the
+    fit reads it. A Stage 0 reused from its restart unit reads no tile, so the monitor then logs its calls unscored.
+
+    Its products are ``restart``'s units of ``group`` (``restart_store``; by default a store in ``work_dir``), each
+    reused where its key matches: Stage 0 (keyed by ``store_key``, the candidates, the training rows, covariates and
+    targets, the configuration, the devices and Stage 0's modules; its block cap a resource choice it records, reused
+    where this machine's memory allows it), the far-field scale and the band (keyed by that Stage 0 unit's build and
+    their own inputs and producing definitions), each block's codes (``CodeCache``) and each model's best mean-field
+    start (``WarmStart``, keyed by ``request_key``). A ``store_key`` of None (a caller that did not digest the store)
+    keys this call's products to it alone."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
     request_key = request_key if request_key is not None else uuid.uuid4().hex
@@ -694,7 +742,7 @@ def _fit_group(
     classes, class_index = np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)
     class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
     table = store.variant_table
-    # The store's annotations per member and the frequency function; ``fit_empirical_bayes`` nests them on the prior without
+    # The store's annotations per member and the frequency function; ``fit_full_data`` nests them on the prior without
     # annotations, so each enters where the evidence rises.
     # The simpler prior (``annotated_prior`` False, the 2 x 2 comparison's) keeps the frequency function and drops the
     # store's annotations.
@@ -855,11 +903,22 @@ def _fit_group(
                 for column in columns
             ]
             if all(components.shape[0] > 0 for components, _noises in mapped):
-                continuation["mixture_start"] = _mixture_start(mapped, [False] * len(columns))
+                counts = np.array([components.shape[0] for components, _noises in mapped], dtype=np.int64)
+                continuation["mixture_start"] = MixtureStart(
+                    means=tuple(np.column_stack([components[min(index, components.shape[0] - 1)] for components, _noises in mapped]) for index in range(int(counts.max()))),
+                    noises=tuple(np.array([noises[min(index, noises.shape[0] - 1)] for _components, noises in mapped]) for index in range(int(counts.max()))),
+                    counts=counts, settled=np.zeros(len(columns), dtype=bool),
+                )
             else:
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
         elif continuation and all(entry.components is not None and entry.component_noises is not None for entry in starting):
-            continuation["mixture_start"] = _mixture_start([(entry.components, entry.component_noises) for entry in starting], [entry.settled for entry in starting])
+            # The seeds' mode mixtures start this fit's (``full_data_fit.MixtureStart``), a shorter one padded with its first.
+            counts = np.array([entry.components.shape[0] for entry in starting], dtype=np.int64)
+            continuation["mixture_start"] = MixtureStart(
+                means=tuple(np.column_stack([entry.components[min(index, entry.components.shape[0] - 1)] for entry in starting]) for index in range(int(counts.max()))),
+                noises=tuple(np.array([entry.component_noises[min(index, entry.components.shape[0] - 1)] for entry in starting]) for index in range(int(counts.max()))),
+                counts=counts, settled=np.array([entry.settled for entry in starting], dtype=bool),
+            )
         seed_notes = {} if any(entry is None for entry in starting) else {position: (entry.note,) for position, entry in enumerate(starting)}
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
@@ -897,29 +956,38 @@ def _fit_group(
         # The EB monitor's view of these models (their positions in the group).
         watched = None if monitor is None else monitor.view([genetic[column] for column in columns])
 
-        def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
-            problem = dict(
+        def solve(fit_prior: ScaleMixturePrior, **continuation) -> FullDataFit:
+            fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, band=None, null_scale=kappa, monitor=watched, mode_orders=mode_orders,
-                warm_start=WarmStart(restart, group, request_key),
+                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, monitor=watched, mode_orders=mode_orders,
+                **{"warm_start": WarmStart(restart, group, request_key), **continuation},
             )
-            if on_band:
-                # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
-                # fit reported convergence with held-out scores that correlated 0.951 with the sample route's), so its fit
-                # is only where the sample route's starts.
-                start = start | fit_empirical_bayes(**(problem | {"band": fit_band} | start)).continuation()
+            if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
+                # The band's far-field stopping estimate can miss a slowly converging direction: a grouped fixture
+                # reported convergence but its held-out scores correlated only 0.951 with the sample-route reference.
+                # Continue from its fitted state on the samples before accepting it, its mode search from the band fit's
+                # components (``full_data_fit.MixtureStart``). An unresolved continuation is handled by the existing
+                # per-model sample-route fallback, rather than accepting the band's certificate.
+                log(f"stage2 wiring: continuing the band fit of {len(columns)} models on the sample route for final validation")
                 fit_band.release()
-            return fit_empirical_bayes(**(problem | start))
+                fit = fit_full_data(
+                    gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
+                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
+                    start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
+                    warm_start=WarmStart(restart, group, request_key), mixture_start=fit.mixture_start(), mode_orders=mode_orders,
+                )
+            return fit
 
+        # ``inference``'s fixed points: the mean-field route by default until the EP route (with its double loop, which
+        # passes the wiring store EP refused 59 of 65 calls on) is measured on bench-sim.
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
-        # derived from the start's single-variant likelihoods only. Each model whose check passes has its modes searched
-        # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
+        # derived from the start's single-variant likelihoods only. Each model whose check passes is finished from the fit
+        # as it stands; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
         # models are fitted again on the lattice moved for them, and those are checked there.
         fit_prior = prior
-        modes = {name: value for name, value in continuation.items() if name == "mixture_start"}
         try:
             try:
-                fit = solve(fit_prior, on_band, **continuation)
+                fit = solve(fit_prior, **continuation)
             except (FloatingPointError, np.linalg.LinAlgError) as error:
                 if not seed_notes:
                     raise
@@ -931,22 +999,19 @@ def _fit_group(
                 }
                 # Not from the restart store's states either: the seeded fit kept its own there, under this prior's key. The
                 # seeded search keeps its mode starts.
-                modes = {} if mode_orders is None else modes
-                fit = solve(fit_prior, on_band, warm_start=None, **modes)
+                fit = solve(fit_prior, warm_start=None, **({} if mode_orders is None or "mixture_start" not in continuation else {"mixture_start": continuation["mixture_start"]}))
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
                 # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
                 gc.collect()
-                checks = {model: lattice_check(
-                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), share, draw_count,
-                ) for model in pending}
+                checks = {model: lattice_check(fit_prior, fit.hyperparameters[model], _fitted_cavity(fit, model), share, draw_count) for model in pending}
                 for model, check in checks.items():
                     log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_prior.grid_size} nodes: {check.record()}")
                 moving = [model for model in pending if checks[model].refine or checks[model].extend]
                 passed = [model for model in pending if model not in moving]
                 if passed:
-                    finish(fit.search(passed), fit_prior, passed, {})
+                    finish(fit, fit_prior, passed, {})
                 if not moving:
                     break
                 moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
@@ -955,23 +1020,29 @@ def _fit_group(
                 if any(checks[model].refine for model in moving):
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice)
                 try:
-                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
-                    refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters}))
-                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
-                    # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the fit they have, and each certificate says the
+                    # Continued from the fit on the checked lattice (its hyperparameters carried to the moved lattice, its
+                    # noise, its members' means and its mode mixture's components), not from the prior: on bench-sim chr22
+                    # [sim] the refit from the prior repeated the whole nested search, 50 minutes of the fit, to reach the
+                    # state the first fit had.
+                    refit = solve(
+                        moved, starts=moved_hyperparameters, start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
+                        mixture_start=fit.mixture_start(),
+                    )
+                except (FloatingPointError, np.linalg.LinAlgError) as error:
+                    # No fit on the checked lattice: these models keep the fit they have, and each certificate says the
                     # quadrature check that fit failed was never resolved, so the artifact never reads as a passed check.
-                    finish(fit.search(moving), fit_prior, moving, {
+                    finish(fit, fit_prior, moving, {
                         model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
                         for model in moving
                     })
                     break
                 # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
                 # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
-                kept = [model for model in moving if not refit.certified[model]]
+                kept = [model for model in moving if not refit.certificate.outer_criterion_met[model]]
                 if kept:
-                    finish(fit.search(kept), fit_prior, kept, {
+                    finish(fit, fit_prior, kept, {
                         model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
-                        + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
+                        + ("" if fit.certificate.outer_criterion_met[model] else ", uncertified as well, and the lattice is not moved again")
                         for model in kept
                     })
                 pending = [model for model in moving if model not in kept]
@@ -1081,13 +1152,23 @@ def fit_models(
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> FittedModels:
-    """Every model of ``fit_model.fit``, a group at a time (``_fit_group``, which says what the options do).
+    """Every model of ``fit_model.fit``, a group at a time (``model_groups``; see the module docstring); ``inference``
+    names the fixed point (``full_data_fit.fit_full_data``): the mean-field route until the EP route (structured-genome's
+    genome-scale EP) is measured on bench-sim, which then replaces it.
 
-    Each completed model is checkpointed on its own under ``checkpoint_key``, a restart unit whose facts are ``identity``
-    (``fit_model.fit_identity``), so a fit whose checkpoints no longer match logs which input changed. A group is fitted
-    again unless all its models are checkpointed, with a seed made from the request's and its models' indices, so a rerun
-    fits it the same way; its other units are released once they are. ``evaluation`` holds each model's evaluation rows for
-    the EB monitor, with the intercept first as in ``covariates``."""
+    ``evaluation`` (its covariates with the intercept first, as ``covariates``) gives each model's evaluation rows to
+    the EB monitor alone (``eb_monitor``), which logs each outer-loop call's held-out metrics under ``model_names``;
+    nothing fitted, saved or checkpointed reads it. With the monitor switched off (``eb_monitor.MONITOR_SWITCH``) it
+    is dropped here, before any group.
+
+    Each model's completed fit is checkpointed on its own under ``checkpoint_key`` in ``restart`` (by default a store in
+    ``work_dir``: checkpoints/<key>/model<i>.npz), a unit whose facts are ``identity`` (``fit_model.fit_identity``'s named
+    digests), so a fit whose checkpoints no longer match logs which named input changed; a group is fitted again unless
+    every one of its models is, and a group's seed is the request's with its models' indices, so a rerun fits it the same
+    way. A group's other units (Stage 0, the band, its codes and EB starts: ``_fit_group``) are released once its models
+    are checkpointed. ``seeds`` (one per model, None for a model without one) are the earlier fits the models' empirical
+    Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a sequence per model) and ``mode_orders`` make
+    each mode search the seeded one (``_fit_group``); the caller's ``identity`` names them (``fit_model.fit_identity``)."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
     # Stage 0 runs a buffer on every device, and Stage 2's reads are sharded over them by LD block (``stage2_source``).

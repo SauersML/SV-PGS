@@ -9,7 +9,7 @@
 #
 # GPU_COUNT defaults to 2 (a2-highgpu-2g); use GPU_COUNT=1 for a2-highgpu-1g.
 # STEPS (default "smoke bench tests") picks the task's commands, run in the order given: smoke is
-# benchmarks/gpu_smoke.py, bench is benchmarks/sweep_bench.py (seconds per mean-field sweep on one GPU),
+# benchmarks/gpu_smoke.py, bench is benchmarks/sweep_bench.py (old against new seconds per mean-field sweep on one GPU),
 # stage0 is benchmarks/stage0_bench.py (old against new Stage 0 phases on one GPU), tests the CUDA test files, sweeps
 # the mean-field sweep's CUDA and check test files alone.
 # GPU_COUNT=1 STEPS=bench measures the sweep alone on one A100, GPU_COUNT=1 STEPS=stage0 Stage 0 alone.
@@ -39,7 +39,7 @@ smoke_task() {
     export LD_LIBRARY_PATH="$(ls -d "$RUN"/venv/lib/python3.12/site-packages/nvidia/*/lib | paste -sd:)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
     export TMPDIR="$RUN/tmp" PYTHONUNBUFFERED=1
     cd "$RUN/source"
-    # The smoke command first, the mean-field sweep's benchmark, then every CUDA test
+    # The smoke command first, the mean-field sweep's benchmark (its own fifteen-minute deadline), then every CUDA test
     # file (env.tar's cache holds the dev group, pytest included): the CUDA tests skip on a laptop and on CI, so this
     # job is where they run. Any of them failing fails the task. The Stage 0 benchmark (stage0: Stage 0 and the steps up
     # to the EB, old against new on one GPU, FAIL where a pair disagrees) runs only where STEPS names it.
@@ -47,12 +47,12 @@ smoke_task() {
     for step in ${STEPS:-smoke bench tests}; do
         case "$step" in
             smoke) "$RUN/venv/bin/python" -m benchmarks.gpu_smoke || status=$? ;;
-            bench) timeout "${SWEEP_BENCH_SECONDS:-900}" "$RUN/venv/bin/python" -m benchmarks.sweep_bench || status=$? ;;
+            bench) "$RUN/venv/bin/python" -m benchmarks.sweep_bench || status=$? ;;
             stage0) timeout "${STAGE0_BENCH_SECONDS:-900}" "$RUN/venv/bin/python" -m benchmarks.stage0_bench || status=$? ;;
             tests) timeout "${PYTEST_SECONDS:-1200}" "$RUN/venv/bin/python" -m pytest -q -p no:cacheprovider tests/*_cuda.py \
                      tests/test_scale_mixture_ep.py -k "cuda or device or chunk" || status=$? ;;
             sweeps) timeout "${PYTEST_SECONDS:-1200}" "$RUN/venv/bin/python" -m pytest -q -p no:cacheprovider tests/test_sweep_models_cuda.py \
-                     tests/test_sweep_models.py || status=$? ;;
+                     tests/test_device_sweep_cuda.py tests/test_sweep_arm_cuda.py tests/test_device_sweep_guard.py tests/test_sweep_models.py || status=$? ;;
             restore) "$RUN/venv/bin/python" -m benchmarks.restore_bench make "$BENCH_MIRROR" "$OPS/bench_sizes.txt" \
                        && "$RUN/venv/bin/python" -m benchmarks.restore_bench restore "$BENCH_MIRROR" "$RUN/bench_run" || status=$?
                      rm -rf "$RUN/bench_run"

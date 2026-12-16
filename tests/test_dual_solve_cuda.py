@@ -22,7 +22,7 @@ def test_cuda_certified_solve_matches_the_host() -> None:
         right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
         count = dual_solve.PassCount()
         bound = array_module.asarray(_solve_bound(np.asarray(right.get() if hasattr(right, "get") else right)))
-        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, relaxed=True)
+        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
         solution = result.solution.get() if hasattr(result.solution, "get") else result.solution
         results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))
     (host, host_bound), (device, _device_bound) = results
@@ -38,7 +38,7 @@ def test_cuda_code_tiles_with_relaxed_digits_keep_the_certificate() -> None:
     count = dual_solve.PassCount()
     host_right = cupy.asnumpy(right)
     bound = cupy.asarray(_solve_bound(host_right))
-    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, relaxed=True)
+    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
     assert bool(cupy.all(result.residual_norm <= bound))
     assert any(relative_error > 0.0 for relative_error in result.relative_errors)
     exact = host_right - np.column_stack([
@@ -133,7 +133,7 @@ def test_cuda_rank_losing_covariates_match_the_host() -> None:
         host_right = np.asarray(right.get() if hasattr(right, "get") else right)
         assert np.all(np.isfinite(host_right))
         bound = array_module.asarray(_solve_bound(host_right))
-        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, relaxed=True)
+        result = dual_solve.certified_block_cg(source, models, right, array_module.zeros_like(right), array_module.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
         solution = np.asarray(result.solution.get() if hasattr(result.solution, "get") else result.solution)
         assert np.all(np.isfinite(solution))
         results.append((solution, np.asarray(bound.get() if hasattr(bound, "get") else bound)))

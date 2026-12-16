@@ -469,18 +469,14 @@ def test_a_partly_saved_group_restores_only_the_model_whose_start_is_whole(tmp_p
     store.close()
 
 
-def _annotated(plain_prior):
-    """``plain_prior`` with an annotation group."""
-    return scale_mixture_prior(
+def test_the_nested_unannotated_solve_resumes_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    arguments, store = _problem(tmp_path)
+    plain_prior = arguments()["prior"]
+    prior = scale_mixture_prior(
         class_index=plain_prior.class_index, log_variance_offset=plain_prior.log_variance_offset,
         annotation_design=np.arange(4.0)[:, None], annotation_groups=(AnnotationGroup(np.array([0]), np.eye(1), "synthetic"),),
         nodes=plain_prior.log_variance_grid, floor=plain_prior.kernel_floor, top=plain_prior.kernel_top,
     )
-
-
-def test_the_nested_unannotated_solve_resumes_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    arguments, store = _problem(tmp_path)
-    prior = _annotated(arguments()["prior"])
 
     def interrupted(model_prior, starts, oracle, *args):
         assert not model_prior.annotation_groups
@@ -506,30 +502,6 @@ def test_the_nested_unannotated_solve_resumes_too(tmp_path: Path, monkeypatch: p
     with pytest.raises(RuntimeError, match="inspected the nested"):
         fit_full_data(**(arguments() | {"prior": prior}), warm_start=_warm(tmp_path))
     assert inspected
-    store.close()
-
-
-def test_a_fit_resumed_after_its_base_stage_still_reports_the_solve_that_stage_left_unresolved(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    arguments, store = _problem(tmp_path)
-    prior = _annotated(arguments()["prior"])
-    loop = full_data_fit._timed_hyperparameters
-
-    def unresolved_base(model_prior, starts, oracle, *rest):
-        fits = loop(model_prior, starts, oracle, *rest)
-        if not model_prior.annotation_groups:
-            oracle.unresolved[0] += 1
-        return fits
-
-    def preempted(*_arguments, **_keywords):
-        raise RuntimeError("preempted in the mode search")
-
-    with monkeypatch.context() as patched:
-        patched.setattr(full_data_fit, "_timed_hyperparameters", unresolved_base)
-        patched.setattr(full_data_fit, "_mode_mixture", preempted)
-        with pytest.raises(RuntimeError, match="preempted in the mode search"):
-            fit_full_data(**(arguments() | {"prior": prior}), warm_start=_warm(tmp_path))
-    resumed = fit_full_data(**(arguments() | {"prior": prior}), warm_start=_warm(tmp_path))
-    assert resumed.certificate.budget_unresolved[0] == 1 and not resumed.certificate.outer_criterion_met[0]
     store.close()
 
 

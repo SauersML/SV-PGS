@@ -24,8 +24,7 @@ the band. True LD between blocks two apart is what Stage 0's partition cuts at t
 data's (``marginal_variances.ld_extent``). Chance LD does not vanish: an unlinked pair has r^2 of mean 1/n, so the far
 field adds to each field c_j a term sum_{k beyond j's band} G_jk E beta_k, of variance G_jj (1/n) sum_k G_kk E beta_k^2
 (``far_field_ratio``): relative to the noise's own G_jj sigma^2 that is the far variants' share of the genetic variance
-over sigma^2, whatever n is (0.71 on the two-chromosome test store at h2 = 0.5, where a fit on the band alone ended
-uncertified [own-sim]). So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
+over sigma^2, whatever n is. So the band is an accelerator only (``full_data_fit._GramMeanField`` with the dual solver):
 the band's sweeps with the far field corrected from the samples by iterative refinement, a few reads of the store per
 solve in place of one per sweep, and the dual solver's solves. The far field's size at the fitted state is logged
 (``far_field_ratio``).
@@ -51,6 +50,7 @@ import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.mean_field import tilted_law
 from sv_pgs.memory_broker import HOST, current_broker, device_pool, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
@@ -65,44 +65,6 @@ def _host(values: Any) -> np.ndarray:
 
 
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _tilted(h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
-    """Member ``member``'s q_j at precision ``omega`` and shift ``h``: its prior's scale mixture times exp(h b - omega
-    b^2 / 2) over the lattice, as (log normalizer, mean, variance, third and fourth central moments); ``log_weights``
-    and ``conditional`` are scratch (the nodes' weights and conditional variances)."""
-    node_count = node_variance.shape[1]
-    peak = -np.inf
-    for node in range(node_count):
-        variance_node = node_variance[member, node]
-        ratio = variance_node * omega
-        if ratio == np.inf:
-            conditional[node] = 1.0 / omega
-            log_weights[node] = log_density[row, node] - 0.5 * (log_node_variance[member, node] + np.log(omega)) + 0.5 * h * h * conditional[node]
-        else:
-            conditional[node] = 1.0 / (1.0 / variance_node + omega) if variance_node > 0.0 else 0.0
-            log_weights[node] = log_density[row, node] - 0.5 * np.log1p(ratio) + 0.5 * h * h * conditional[node]
-        if log_weights[node] > peak:
-            peak = log_weights[node]
-    total = 0.0
-    for node in range(node_count):
-        log_weights[node] = np.exp(log_weights[node] - peak)
-        total += log_weights[node]
-    log_normalizer = peak + np.log(total)
-    new_mean = 0.0
-    for node in range(node_count):
-        new_mean += log_weights[node] / total * h * conditional[node]
-    new_variance = 0.0
-    new_third = 0.0
-    new_fourth = 0.0
-    for node in range(node_count):
-        offset = h * conditional[node] - new_mean
-        weight = log_weights[node] / total
-        new_variance += weight * (conditional[node] + offset * offset)
-        new_third += weight * (offset * offset * offset + 3.0 * conditional[node] * offset)
-        new_fourth += weight * (offset**4 + 6.0 * conditional[node] * offset * offset + 3.0 * conditional[node] * conditional[node])
-    return log_normalizer, new_mean, new_variance, new_third, new_fourth
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
     """The shift of member ``member``'s coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its
     mean m_j = E_q b_j (``GramBand.sweep``'s): q_j is then its law at shift h - kappa (m_j - target), so m_j solves
@@ -110,7 +72,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
     least one (M rises with the shift, by the law's variance), so its root lies within |g(m)| of any m: Newton's steps
     inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
     mean = target
-    moments = _tilted(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+    moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
     gap = mean - moments[1]
     lower, upper = (mean - gap, mean) if gap > 0.0 else (mean, mean - gap)
     while gap != 0.0:
@@ -120,7 +82,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         if candidate == lower or candidate == upper:
             break
         mean = candidate
-        moments = _tilted(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+        moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
         gap = mean - moments[1]
         if gap > 0.0:
             upper = mean
@@ -139,7 +101,7 @@ def _gram_sweep(
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
     groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (class, node variances and moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field._sweep``'s, with its
+    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
@@ -165,7 +127,7 @@ def _gram_sweep(
                 h, omega, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), row, member, log_density, node_variance,
                 log_node_variance, log_weights, conditional,
             )
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = _tilted(
+        log_normalizer, new_mean, new_variance, new_third, new_fourth = tilted_law(
             h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional,
         )
         step = new_mean - old_mean
@@ -189,7 +151,7 @@ def _gram_sweep(
 
 @dataclass
 class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``mean_field._sweep``'s, with ``residual_size`` the size of the residual
+    """A Gram-space sweep's ELBO pieces: as ``mean_field.sweep``'s, with ``residual_size`` the size of the residual
     square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
 
     divergence: float
@@ -248,12 +210,8 @@ class GramBand:
         self._arrays: dict | None = None
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
-        self.reads = 0
         self.read_bytes = 0
-        self._unscaled()
-
-    def _unscaled(self) -> None:
-        """The far field's measured scale unset (1: chance's own 1/n per pair; ``far_field_scale`` sets the store's)."""
+        # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
         self.far_scale = 1.0
 
     @classmethod
@@ -288,9 +246,8 @@ class GramBand:
         band._arrays.update({("cross", block): values for block, values in enumerate(cross) if values is not None})
         band._broker = current_broker()
         band._cache = {}
-        band.reads = 0
         band.read_bytes = 0
-        band._unscaled()
+        band.far_scale = 1.0
         return band
 
     # blocks
@@ -313,7 +270,6 @@ class GramBand:
         if self._arrays is not None:
             return self._arrays[key]
         values = read_block(self.ld, kind, block)
-        self.reads += 1
         self.read_bytes += int(values.nbytes)
         return values
 
@@ -401,9 +357,6 @@ class GramBand:
                 out[own] += self._times(cross, values[following], xp)
                 out[following] += self._times(cross, values[own], xp, transposed=True)
         return out
-
-    def quadratic(self, values: F64Array) -> float:
-        return float(values @ _host(self.product(values[:, None]))[:, 0])
 
     # the sweep
 
@@ -508,12 +461,13 @@ class GramBand:
     def _device_sweep(self, cupy, member_blocks, group, sign, class_index, log_density, scales, grid, noise, mean, variance, shift, third, fourth, grouped) -> SweepResult:
         import cupyx
 
-        from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, CudaPanelKernels
+        from sv_pgs.device_sweep import PANEL, PIECE_COLUMNS, _kernel, step_threads
 
-        node_count, class_count = np.int32(grid.shape[0]), np.int32(log_density.shape[0])
-        kernels = CudaPanelKernels(cupy, node_count)
-        log_density_device, grid_device = cupy.asarray(np.ascontiguousarray(log_density)), cupy.asarray(grid)
-        noise_device = cupy.full(1, float(noise))
+        kernel = _kernel(cupy)
+        log_density_device = cupy.asarray(np.ascontiguousarray(log_density))
+        node_count = int(grid.shape[0])
+        # The step kernel's per-(member, node) scratch (``device_sweep.sweep_piece``): one panel's worth each.
+        scratch = [cupy.empty(PANEL * node_count, dtype=cupy.float64) for _name in ("conditional", "base", "weight")]
         device_grouped = cupy.asarray(grouped)
         squares = cupy.asarray(self.squares)
         divergence = weighted_variance = sizes = quadratic = quadratic_size = 0.0
@@ -523,19 +477,13 @@ class GramBand:
             field = self._block_field(block, device_grouped, cupy, within)
             local = cupy.asarray(group[members] - own.start)
             signs = cupy.asarray(sign[members])
-            count = members.shape[0]
-            state = [cupy.empty(count) for _name in ("mean", "variance", "shift", "third", "fourth")]
-            state[0][...] = cupy.asarray(mean[members])
+            log_node_variance = cupy.ascontiguousarray(cupy.asarray(scales[members])[:, None] + cupy.asarray(grid)[None, :])
+            node_variance = cupy.exp(log_node_variance)
+            state = [cupy.asarray(np.ascontiguousarray(values[members])) for values in (mean, variance, shift, third, fourth)]
             member_squares = squares[own][local]
-            pieces = cupy.empty((count, PIECE_COLUMNS))
+            classes = cupy.asarray(np.ascontiguousarray(class_index[members]))
+            pieces = cupy.zeros((members.shape[0], PIECE_COLUMNS))
             moved = cupy.zeros(own.stop - own.start)
-            conditional, base = cupy.empty((count, int(node_count))), cupy.empty((count, int(node_count)))
-            span = (np.int64(0), np.int32(count), np.int32(1), node_count)
-            kernels.node_terms(
-                (cupy.asarray(scales[members]), member_squares, cupy.asarray(class_index[members]), log_density_device, grid_device, noise_device, *span,
-                 class_count, conditional, base),
-                count * int(node_count),
-            )
             for first in range(0, members.shape[0], PANEL):
                 last = min(first + PANEL, members.shape[0])
                 rows, panel_signs = local[first:last], signs[first:last]
@@ -544,18 +492,21 @@ class GramBand:
                 panel_gram = cupy.ascontiguousarray(gram_rows[:, rows] * panel_signs[:, None] * panel_signs[None, :])
                 projection = cupy.ascontiguousarray(field[rows] * panel_signs)
                 step = cupy.empty(last - first, dtype=cupy.float64)
-                kernels.given_panel((
-                    projection, panel_gram, np.int32(last - first), np.int32(last - first), np.float64(noise), conditional[first:last], base[first:last],
-                    node_count, member_squares[first:last], state[0][first:last], state[2][first:last], step,
-                ))
+                kernel(
+                    (1,), (step_threads(kernel),),
+                    (
+                        panel_gram, projection, cupy.ascontiguousarray(member_squares[first:last]), classes[first:last], log_density_device,
+                        np.int32(node_count), node_variance[first:last], log_node_variance[first:last], np.float64(float(noise)),
+                        np.int32(last - first),
+                        state[0][first:last], state[1][first:last], state[2][first:last], state[3][first:last], state[4][first:last], step, pieces[first:last],
+                        *scratch,
+                    ),
+                )
                 signed_step = step * panel_signs
                 # c_b -= R_b[:, g_P] s_P dm_P: R_b's rows g_P (its columns, R_b symmetric), transposed.
                 field -= gram_rows.T @ signed_step
                 cupyx.scatter_add(moved, rows, signed_step)
                 del gram_rows
-            kernels.node_moments(
-                (conditional, base, member_squares, noise_device, *span, state[0], state[2], state[1], state[3], state[4], pieces), count,
-            )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = cupy.asnumpy(piece)
             device_grouped[own] += moved
@@ -607,9 +558,7 @@ def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, f
     |b| (|b| + |b+1|) float32 Grams) and its products by the work (n |b|; |b| (|b| + 2 |b+1|)). Every sweep, product
     and solve of the fit is a whole number of such passes in either space, so the cheaper pass is the cheaper fit. The
     samples' read counts only where the devices cannot hold the codes (``holds_codes``): a held set is read from the
-    store once, to fill it, and every later pass is its products alone. Charged a read per pass, an All of Us chr22
-    fit's sample pass measured 7 s where its sweeps took 0.4 s [real], and at the whole genome the band route chosen
-    on that count read an 82 GB band the devices could not hold at every sweep."""
+    store once, and every later pass is its products alone."""
     xp = array_module
 
     def synchronized() -> float:
@@ -783,14 +732,12 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     ones, so the band holds the LD the data show and 2 p w float32 entries in place of Stage 0's sum of squared block
     widths. An extent is never capped: a region whose LD reaches far (admixture's local-ancestry tracts, an inversion)
     keeps its wide parts, and each block's extent is logged. ``null_scale`` is kappa, the unlinked pairs' measured
-    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``), without which a
-    pooled cross-ancestry cohort's extents ran to every block's edge.
+    mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
+    over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
 
     The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
     parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen. The whole genome takes the sample route (``pass_costs``), and copying the band
-    there read Stage 0's 150-169 GB of Grams and wrote 82-98 GB, 9-14 minutes of an arm [real], for a band the fit
-    then released. Written whole, the files are the ones the band was always written as, byte for byte."""
+    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
     from sv_pgs.lag_profiles import lag_pairs
     from sv_pgs.marginal_variances import extent_from_profile
 
@@ -874,9 +821,8 @@ def far_field_scale(
     and projected on the covariates as Stage 0 projects its Grams, and their pairwise r^2 over the pairs no block reaches
     (``starts`` the blocks' first columns and ``linked[b]`` whether blocks b and b + 1 are neighbours: pairs in other
     blocks than a column's own and its linked neighbours'). Stage 0's blocks serve before the band is cut: the extent
-    test reads its excess against this kappa (``summary_band``). On bench-sim chr22 [sim] the pooled
-    cohort's pairs beyond 20 Mb sit at 1.30 / n' (0.30 / n' above chance at 150 standard errors: between-group structure
-    the PCs leave), so chance alone would under-state the far field. m is the least count whose chance standard error,
+    test reads its excess against this kappa (``summary_band``). Structure that the covariates leave, as in a cohort pooled
+    over ancestries, puts kappa above 1. m is the least count whose chance standard error,
     2 / m for m (m - 1) / 2 pairs of chi-square(1) r^2 n', is within the fit's resolution 1 / (2K) of the scale: 4K
     columns, one read of each, never a pass over the store; none at all where ``codes``, the training codes Stage 0's pass
     kept (``training_codes.TrainingCodes``), hold them, which give the store's own codes."""

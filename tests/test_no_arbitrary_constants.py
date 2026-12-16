@@ -35,7 +35,9 @@ CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config
 
 # (module path relative to sv_pgs/, symbol) -> (class, allowed values, citation)
 REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'the requested fault report length'),
+    ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'live_resume/gpu_guard.py TRAIL: the requested live fault report length'),
+    ('device_sweep.py', 'SWEEP_RTOL'): ('external-config', frozenset({1e-9}), 'live_resume/fast_sweep.py RTOL: the existing sweep verification tolerance'),
+    ('device_sweep.py', 'SWEEP_ATOL'): ('external-config', frozenset({1e-300}), 'live_resume/fast_sweep.py ATOL_TINY: the existing sweep verification floor'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria'): ('spec', frozenset({160.0, 6.5, 60.0, 90, 30.0}), 'JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160 mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days)'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_case_age_years'): ('spec', frozenset({40.0}), 'GOLD report: COPD diagnosis from age 40'),
     ('all_of_us.py', 'PREGNANCY_WINDOW_DAYS_BEFORE'): ('spec', frozenset({294}), '42 weeks, where post-term begins; ACOG Committee Opinion 736 (2018): postpartum through 12 weeks'),
@@ -62,6 +64,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('run_mirror.py', '_push_step'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'restore'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('phase_timer.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
+    ('phase_timer.py', 'DeviceBusy.kernel_seconds'): ('unit', frozenset({1e3}), 'milliseconds per second: cupy.cuda.get_elapsed_time reports milliseconds (cudaEventElapsedTime)'),
     ('run_mirror.py', '_restore_restart'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', '_restore_downloads'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'COMPOSE_SOURCES'): ('spec', frozenset({32}), "Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)"),
@@ -129,6 +132,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('engine_kernels.py', 'derivative_row_bytes'): ('derived', frozenset({8, 3}), "byte accounting of a derivative chunk's device row: its eight fields and three float64 inputs beside its two K outputs"),
     ('engine_kernels.py', 'variant_derivatives'): ('derived', frozenset({8}), "the eight per-row fields of scale_mixture_ep._variant_derivatives (_DERIVATIVE_FIELDS)"),
     ('engine_kernels.py', '_objective_row_bytes'): ('derived', frozenset({6}), "byte accounting of a chunk's device arrays: three float64 inputs, two outputs and the |log Z| temporary per row"),
+    ('resident_codes.py', 'read_tile_rows'): ('derived', frozenset({3}), "byte accounting of CodeBlockTile._codes_times: the fp64 total and two recombination terms per row"),
     ('fast_scoring.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127.0}), '8-bit store code offset'),
     ('fast_scoring.py', '_FLOAT64_BYTES'): ('definitional', frozenset({8}), 'float64 itemsize'),
     ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
@@ -136,16 +140,11 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('logistic_ep.py', '_LOG_SIGMOID_CURVATURE_BOUND'): ('math', frozenset({0.25}), 'max of sigmoid(w) sigmoid(-w), the curvature of -log sigmoid, attained at w = 0'),
     ('genotype_buffers.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127}), '8-bit store code offset'),
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
-    ('lasso_path.py', 'PATH_LENGTH'): ('spec', frozenset({100}), 'glmnet default nlambda (Friedman, Hastie and Tibshirani 2010)'),
-    ('lasso_path.py', 'PATH_RATIO'): ('spec', frozenset({0.01}), 'glmnet default lambda.min.ratio where n < p (Friedman, Hastie and Tibshirani 2010)'),
-    ('lasso_path.py', 'FOLDS'): ('spec', frozenset({10}), 'cv.glmnet default nfolds, the mr.ash workflow lasso start'),
-    ('lasso_path.py', 'FLOAT32_ROUNDINGS'): ('math', frozenset({3}), 'float32 roundings in one product term: each factor and the product (Higham, Accuracy and Stability, 2002, section 3.1)'),
-    ('lasso_path.py', 'THRESHOLD'): ('spec', frozenset({1e-7}), 'glmnet default thresh: coordinate descent convergence (Friedman, Hastie and Tibshirani 2010)'),
-    ('lasso_path.py', 'DEVIANCE_CHANGE'): ('spec', frozenset({1e-5}), 'glmnet default fdev: the path stops on a smaller fractional deviance change (glmnet.control)'),
-    ('lasso_path.py', 'DEVIANCE_MAX'): ('spec', frozenset({0.999}), 'glmnet default devmax: the path stops past this deviance ratio (glmnet.control)'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
-    ('device_sweep.py', 'MAX_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
+    ('device_sweep.py', 'PROJECT_THREADS'): ('spec', frozenset({1024}), "CUDA's maximum threads per block (CUDA C++ Programming Guide, maxThreadsPerBlock = 1024 for every compute capability >= 2.0), a power of two as the tree reduction needs"),
     ('device_sweep.py', 'PIECE_COLUMNS'): ('definitional', frozenset({3}), 'the per-member ELBO pieces the host sweep returns: KL term, ||x||^2 v, and the KL pieces sizes'),
+    ('device_sweep.py', 'HostPanelKernels.panel_step'): ('math', frozenset({3.0, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2 (mean_field._sweep)'),
+    ('device_sweep.py', '_tilted'): ('math', frozenset({3.0, 4, 6.0, 12.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2 (mean_field._sweep), and their derivatives in the mean d: 3 d^2 + 3 c and 4 d^3 + 12 c d'),
     ('full_data_fit.py', '_FullDataMeanField._gram_columns'): ('derived', frozenset({3}), "byte accounting of a piece's panel Gram build (device_sweep._piece_grams): the decoded columns with the decode's temporaries, their projection and the panels' stack, at most three dense arrays at once"),
     ('marginal_variances.py', 'window_width.fits'): ('definitional', frozenset({3}), 'a window is a block and its two neighbours, b - 1, b and b + 1 (_window_blocks)'),
     ('marginal_variances.py', 'window_width.fits.within'): ('definitional', frozenset({3}), 'a window is a block and its two neighbours, b - 1, b and b + 1 (_window_blocks)'),
@@ -172,7 +171,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotype_measurement.py', '_log_prior_sum_bound'): ('derived', frozenset({3.0, 4.0}), 'moments m = 0, 1, 2; |T|^m N(T; 0, tau^2) has four monotone pieces for m > 0 (two for m = 0)'),
     ('progress.py', 'elapsed'): ('unit', frozenset({60}), 'seconds per minute and minutes per hour'),
     ('annotation_design.py', '_SPLINE_DEGREE'): ('math', frozenset({3}), "the cubic spline: the lowest degree whose integral of f''^2 is finite with f'' continuous, and whose roughness penalty's null space is exactly the linear functions (Wahba 1990, section 1.3)"),
-    ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness (lead ruling 6c9976a): its null space is a normal log-density, the proper lambda = infinity limit'),
+    ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),
     ('scale_mixture_ep.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({10}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the four derivatives once formed'),
     ('scale_mixture_ep.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
     ('scale_mixture_ep.py', '_KRONROD_NODES'): ('spec', frozenset({0.20778495500789848, 0.4058451513773972, 0.5860872354676911, 0.7415311855993945, 0.8648644233597691, 0.9491079123427585, 0.9914553711208126}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
@@ -200,15 +199,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('full_data_fit.py', '_FullDataFixedPoints._solve'): ('math', frozenset({0.25}), "KL(q || q') to second order in a site change: 1/2 r'Sigma r + 1/4 dtau'(Sigma o Sigma) dtau, the Fisher metric of q's statistics (beta, -beta^2/2); the variance part's 1/4 = 1/2 x 1/2"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
-    ('mean_field.py', '_sweep'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
     ('gram_space.py', 'far_field_scale'): ('derived', frozenset({4}), "m = 4K columns: kappa's chance standard error 2 / m within the fit's resolution 1 / (2K)"),
-    ('gram_space.py', '_tilted'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
-    ('mean_field.py', 'MeanFieldFixedPoints._fixed_point.cavity_response'): ('math', frozenset({-2.0}), "the noise's stationarity differentiated: d||r||^2 = 2 r'dr with dr = -Xp dm (module docstring)"),
+    ('mean_field.py', 'tilted_law'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
     ('full_data_fit.py', '_FullDataMeanField._fixed_point.cavity_response'): ('math', frozenset({-2.0}), "the same stationarity on the streamed design: d||r||^2 = 2 r'dr with dr = -Xp dm (mean_field's docstring)"),
-    ('small_n.py', '_DenseFixedPoints._tilted_rows.tilted'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian component: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2; kappa4 = m4 - 3 m2^2'),
-    ('small_n.py', '_ec_free_energy'): ('math', frozenset({0.25, 4.0}), 'the tilted covariance of (beta, -beta^2/2) from its central moments, the Hessian of the per-site conjugate: Var(beta^2)/4 = (k4 + 2v^2 + 4 m k3 + 4 m^2 v)/4'),
-    ('small_n.py', '_site_blocks'): ('math', frozenset({0.25, 4.0}), 'the covariance of the statistics (beta, -beta^2/2) from the tilted central moments: Var(beta^2)/4 = (k4 + 2v^2 + 4 m k3 + 4 m^2 v)/4'),
-    ('small_n.py', '_Kernel.update_divergence'): ('math', frozenset({0.25}), 'the second-order KL of a site change: the Fisher metric of (beta, -beta^2/2), 1/2 r Sigma r + 1/4 dtau (Sigma o Sigma) dtau'),
     ('store_converter.py', 'IMPUTATION_ERROR_RATE'): ('external-config', frozenset({0.001}), 'GLIMPSE2 --err-imp of the aou2_50k imputation run; the removed background is an exact function of it'),
     ('store_converter.py', 'MAXIMUM_KEPT_PATHS'): ('external-config', frozenset({10}), 'pop-glimpse2 max_alleles of the aou2_50k imputation run'),
     ('store_converter.py', 'NO_LOCUS'): ('definitional', frozenset({4294967295}), 'uint32 maximum as the no-locus sentinel'),
@@ -223,7 +216,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('sv_fusion.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
     ('sv_fusion.py', 'MINIMUM_CALIBRATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
     ('sv_fusion.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
-    ('eb_monitor.py', 'MONITOR_SHARE'): ('spec', frozenset({0.05}), "the EB monitor's time bound, at most 5% of the fit's: the lead's specification of a log-only monitor that no result reads"),
+    ('eb_monitor.py', 'MONITOR_SHARE'): ('spec', frozenset({0.05}), "what the EB monitor's log may cost, at most 5% of the fit's time: no result reads it"),
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
@@ -381,12 +374,12 @@ def _scanned_modules() -> list[Path]:
 
 
 def _literals() -> list[tuple[str, int, str, object]]:
+    """Each literal under its module's file name: the tables above do not depend on the module's folder."""
     rows = []
     for path in _scanned_modules():
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
-        relative = str(path.relative_to(PACKAGE))
-        rows.extend((relative, line, symbol, value) for line, symbol, value in finder.found)
+        rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 
 
@@ -396,7 +389,7 @@ def _allowed(table: dict[tuple[str, str], tuple[str, frozenset[object], str]], m
 
 def test_every_numeric_literal_in_the_package_is_exempt_registered_or_pending() -> None:
     arbitrary = [
-        f"sv_pgs/{module}:{line} {symbol} = {value!r}"
+        f"{module}:{line} {symbol} = {value!r}"
         for module, line, symbol, value in _literals()
         if value not in _allowed(REGISTRY, module, symbol) and value not in _allowed(PENDING, module, symbol)
     ]
@@ -427,4 +420,4 @@ def test_every_registered_entry_is_classified_and_still_occurs() -> None:
 def test_no_arbitrary_constant_is_pending() -> None:
     present = _present()
     remaining = {key: entry for key, entry in PENDING.items() if set(entry[1]) & present.get(key, set())}
-    assert not remaining, "\n  ".join(f"sv_pgs/{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())
+    assert not remaining, "\n  ".join(f"{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())

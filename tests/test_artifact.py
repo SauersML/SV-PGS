@@ -350,7 +350,7 @@ def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: 
     assert scored("renamed", sample_indices=samples, covariates=covariates, covariate_names=np.array(["age", "other"])) == 1
     assert scored("unnamed", sample_indices=samples, covariates=covariates) == 1
     assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 1
-    renamed, unnamed, repeated = capsys.readouterr().err.strip().splitlines()
+    renamed, unnamed, repeated = [line for line in capsys.readouterr().err.splitlines() if line.startswith("sv-pgs score: ")]
     assert "the model's are" in renamed and "add covariate_names=np.array(['age', 't2d:sex=female']) to it" in unnamed and "never overwritten" in repeated
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
 

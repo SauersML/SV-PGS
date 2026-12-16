@@ -12,8 +12,8 @@ scoring spreads its blocks over the devices (``fast_scoring``). This module shar
   Its ``map_reduce`` runs a read's blocks on all devices at once, each into its own sample-side
   image, and sums the images in device order, so the result is deterministic. Its ``fill`` makes
   the read that fills each device's resident codes on all devices at once.
-
-An exposed device that CUDA cannot use is an error when the budget is detected (``compute_budget.check_visible_devices``).
+* :func:`log_device_plan` records the decision. An exposed device that CUDA cannot use is an error when the budget
+  is detected (``compute_budget.check_visible_devices``).
 
 Integer products are computed wholly on one device, so they are the same bits whichever device ran
 them. Any association of a fp64 sum over ``B`` block images is within ``gamma_(B-1) * sum_b |image_b|``
@@ -23,10 +23,10 @@ eq. 4.4), so the devices' sum and the single-device sum differ by at most twice 
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 import contextvars
+import threading
 from dataclasses import dataclass, replace
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -85,6 +85,11 @@ def devices_for_blocks(budget: ComputeBudget, block_count: int) -> ComputeBudget
     )
 
 
+def log_device_plan(budget: ComputeBudget, plan: DevicePlan) -> None:
+    """The device decision, logged once when a fit starts."""
+    log(f"  device plan ({budget.device_kind}): {plan.describe()}")
+
+
 def _current_device(cupy: Any) -> int:
     """The current CUDA device, 0 on an array module with no devices (numpy standing in for CuPy)."""
     runtime = getattr(getattr(cupy, "cuda", None), "runtime", None)
@@ -109,6 +114,18 @@ def native_blocks(source: Any, cupy: Any) -> Iterator[tuple[int, int, Any, int]]
         yield start, stop, tile, device_id
 
 
+class ShardTileSource(Protocol):
+    """One device's share of the blocks: ``iter_tiles`` yields ``(local_index, tile)`` in the order
+    of ``DevicePlan.blocks_on`` for that device, each tile valid until the next is requested
+    (``store_block_source.StoreGenotypeBlockSource`` built on that device, say)."""
+
+    def iter_tiles(self) -> Iterator[tuple[int, Any]]: ...
+
+    def holds_codes(self) -> bool: ...
+
+    def fill(self) -> bool: ...
+
+
 @gpu_guard.traced
 def moved(cupy: Any, values: Any, device_id: int) -> Any:
     """``values`` (a cupy array on any device, or a numpy array) as a contiguous array on ``device_id``,
@@ -117,7 +134,9 @@ def moved(cupy: Any, values: Any, device_id: int) -> Any:
     A peer copy is waited for, as is every device after each block of a sharded read (``ShardedDualSource.blocks``) and
     before a pool settle on the main thread (``memory_broker._DeviceMeter.settle``). With the copy left in flight and
     only the source device's stream ordered after it, 25 of 186 two-device whole-genome attempts died of
-    cudaErrorLaunchFailure; with these three synchronous, 41 two-device attempts ran with none [real]."""
+    cudaErrorLaunchFailure, most at their first EB posterior solve of 130-150 columns or at a second device's first
+    read; the live round's hook that made these three synchronous (``SVPGS_GPU_GUARD=harden``) ran 41 two-device
+    attempts, about 49 such solves among them, with none [real, aou-w* and aou-m1d/m2-e1]."""
     if isinstance(values, np.ndarray):
         with _cupy_device_context(cupy, device_id):
             return cupy.asarray(values)
@@ -148,6 +167,14 @@ def _synchronize_devices(cupy: Any, device_ids: Any) -> None:
         return
     for device_id in device_ids:
         device(int(device_id)).synchronize()
+
+
+def _synchronize(cupy: Any) -> None:
+    """Wait for the current device's stream; nothing on an array module with no streams (numpy, which stands in for
+    CuPy where the sharded source is checked on the host, as ``compute_budget._cupy_device_context`` lets it)."""
+    stream = getattr(getattr(cupy, "cuda", None), "get_current_stream", None)
+    if stream is not None:
+        stream().synchronize()
 
 
 class _PeerOperand:
@@ -219,10 +246,10 @@ prepared operand), ``rows`` the block's ``[start:stop]`` slices of the variant-s
 
 class ShardedDualSource:
     """A ``dual_solve.DualTileSource`` whose LD blocks are spread over several CUDA devices by a
-    :class:`DevicePlan`. ``shards[position]`` (a ``store_block_source.StoreGenotypeBlockSource`` on
-    that device) streams the blocks of ``plan.device_ids[position]`` in ascending order; the home device, where callers keep their operands, is ``plan.device_ids[0]``."""
+    :class:`DevicePlan`. ``shards[position]`` streams the blocks of ``plan.device_ids[position]``;
+    the home device, where callers keep their operands, is ``plan.device_ids[0]``."""
 
-    def __init__(self, shards: Sequence[Any], plan: DevicePlan, block_bounds: Sequence[tuple[int, int]], sample_count: int, cupy: Any) -> None:
+    def __init__(self, shards: Sequence[ShardTileSource], plan: DevicePlan, block_bounds: Sequence[tuple[int, int]], sample_count: int, cupy: Any) -> None:
         if len(shards) != len(plan.device_ids):
             raise ValueError("one shard per planned device")
         if len(block_bounds) != plan.block_devices.shape[0]:
@@ -265,7 +292,7 @@ class ShardedDualSource:
         budget = devices_for_blocks(budget, len(block_rows))
         sample_count = int(store.n_samples if sample_indices is None else np.asarray(sample_indices).shape[0])
         plan = plan_blocks(budget.device_ids, [rows.shape[0] for rows in block_rows], sample_count)
-        log(f"  device plan: {plan.describe()}")
+        log_device_plan(budget, plan)
         shard_host_bytes = budget.host_bytes // len(budget.device_ids)
         shards = []
         for position, device_id in enumerate(budget.device_ids):
@@ -299,29 +326,35 @@ class ShardedDualSource:
         (``store_block_source.StoreGenotypeBlockSource.holds_codes``)."""
         return all(shard.holds_codes() for shard in self._shards)
 
-    def _on_every_device(self, name: str, work: Callable[[int], Any]) -> list[Any]:
-        """``work(position)`` for all devices at once, each on its own thread in its device's context, its queued work run
-        before it returns; the results in device order. Each thread runs in a copy of this one's context: a new thread
-        starts with an empty one, where the fit's memory scope (``memory_broker.current_broker``) is unset and its reads
-        would go unbudgeted."""
-
-        def on_device(position: int) -> Any:
-            device_id = self.plan.device_ids[position]
-            with _cupy_device_context(self._cupy, device_id):
-                result = work(position)
-                _synchronize_devices(self._cupy, (device_id,))
-                return result
-
-        with ThreadPoolExecutor(len(self._shards), thread_name_prefix=name) as pool:
-            running = [pool.submit(contextvars.copy_context().run, on_device, position) for position in range(len(self._shards))]
-        return [device.result() for device in running]
-
     def fill(self) -> bool:
-        """Every shard's resident codes filled now, all devices at once (``StoreGenotypeBlockSource.fill``: nothing is read
-        where the ledger would not hold a shard's set); whether every shard holds its set whole after it. Through
-        ``native_blocks`` the first read visits the blocks in variant order on one thread, a device at a time, so each
-        device's fill waited on the other's."""
-        return all(self._on_every_device("stage2-fill", lambda position: self._shards[position].fill()))
+        """Every shard's resident codes filled now, all devices at once, each shard's read on its own
+        thread in its device's context (``StoreGenotypeBlockSource.fill``: nothing is read where the
+        ledger would not hold a shard's set); whether every shard holds its set whole after it. Through
+        ``native_blocks`` the first read visits the blocks in variant order on one thread, a device at a
+        time, so each device's fill waited on the other's."""
+        failures: list[BaseException] = []
+        held = [False] * len(self._shards)
+
+        def device_worker(position: int) -> None:
+            try:
+                with _cupy_device_context(self._cupy, self.plan.device_ids[position]):
+                    held[position] = bool(self._shards[position].fill())
+                    _synchronize(self._cupy)
+            except BaseException as error:
+                failures.append(error)
+
+        # As in ``map_reduce``: each worker runs in a copy of this thread's context, the fit's memory scope with it.
+        workers = [
+            threading.Thread(target=contextvars.copy_context().run, args=(device_worker, position), name=f"stage2-fill-{device_id}")
+            for position, device_id in enumerate(self.plan.device_ids)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        if failures:
+            raise failures[0]
+        return all(held)
 
     def blocks(self) -> Iterator[tuple[int, int, Any]]:
         """Every block in variant order, as a tile that takes and returns home-device arrays, each handed over once every
@@ -335,7 +368,7 @@ class ShardedDualSource:
         ``code_products.CodeBlockTile`` of a store source), valid until the next block is requested. The caller enters
         the device to use it; no device context spans a yield.
 
-        A mean-field sweep (``device_sweep.PanelSweeps``) reads the held codes where they are and hands its residual
+        A mean-field sweep (``device_sweep.sweep_models``) reads the held codes where they are and hands its residual
         from one block's device to the next: through ``blocks`` each panel's columns were decoded on the block's device
         and copied home, 25 array operations and a peer copy of n x 32 float64 for every 32 columns, the All of Us
         whole-genome sweeps' 35-70 s [real]."""
@@ -358,20 +391,39 @@ class ShardedDualSource:
     def map_reduce(self, work: BlockWork, shared: Mapping[str, Any], rows: Mapping[str, Any], image_shape: tuple[int, ...]) -> Any:
         """Run ``work`` on every block, all devices at once, and return the sum of the devices'
         images on the home device, summed in device order."""
-        work = gpu_guard.traced(work)
+        images: list[Any] = [None] * len(self._shards)
+        failures: list[BaseException] = []
 
-        def device_image(position: int) -> Any:
+        def device_worker(position: int) -> None:
             device_id = self.plan.device_ids[position]
-            device_shared = {name: moved(self._cupy, values, device_id) for name, values in shared.items()}
-            image = self._cupy.zeros(image_shape, dtype=self._cupy.float64)
-            for block, (_index, tile) in zip(self.plan.blocks_on(position), self._shards[position].iter_tiles(), strict=True):
-                start, stop = self.block_bounds[int(block)]
-                block_rows = {name: moved(self._cupy, values[start:stop], device_id) for name, values in rows.items()}
-                work(start, stop, tile, device_shared, block_rows, image)
-            return image
+            blocks = self.plan.blocks_on(position)
+            try:
+                with _cupy_device_context(self._cupy, device_id):
+                    device_shared = {name: moved(self._cupy, values, device_id) for name, values in shared.items()}
+                    image = self._cupy.zeros(image_shape, dtype=self._cupy.float64)
+                    for block, (_index, tile) in zip(blocks, self._shards[position].iter_tiles(), strict=True):
+                        start, stop = self.block_bounds[int(block)]
+                        block_rows = {name: moved(self._cupy, values[start:stop], device_id) for name, values in rows.items()}
+                        work(start, stop, tile, device_shared, block_rows, image)
+                    _synchronize(self._cupy)
+                    images[position] = image
+            except BaseException as error:
+                failures.append(error)
 
-        total, *others = self._on_every_device("stage2-device", device_image)
+        # Each worker runs in its own copy of this thread's context: a new thread starts with an empty one, where the fit's
+        # memory scope (``memory_broker.current_broker``) is unset and its reads would go unbudgeted.
+        workers = [
+            threading.Thread(target=contextvars.copy_context().run, args=(device_worker, position), name=f"stage2-device-{device_id}")
+            for position, device_id in enumerate(self.plan.device_ids)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join()
+        if failures:
+            raise failures[0]
         with _cupy_device_context(self._cupy, self.home_id):
-            for image in others:
+            total = images[0]
+            for image in images[1:]:
                 total = total + moved(self._cupy, image, self.home_id)
             return total

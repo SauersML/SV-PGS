@@ -24,13 +24,6 @@ def test_the_seed_is_stable_across_processes():
     assert [int(value) for value in printed] == [seeds.seed_from_name(name) for name in REAL_GENE_IDS]
 
 
-def test_the_benchmarks_seed_their_per_name_fits_through_the_helper():
-    """The fit that seeds from a name (bench-real's small-n route) calls the helper."""
-    from benchmarks import svpgs_small_n
-
-    assert svpgs_small_n.seed_from_name is seeds.seed_from_name
-
-
 def test_no_benchmark_builds_a_seed_from_a_name_prefix():
     sources = sorted((REPOSITORY_ROOT / "benchmarks").rglob("*.py"))
     assert sources, "the benchmark sources were not found"

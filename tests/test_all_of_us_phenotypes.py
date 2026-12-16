@@ -1175,7 +1175,7 @@ def _replicate_rows(person_count: int, repeated: int, seed: int) -> list[dict[st
 
 
 def test_single_readings_give_the_transformed_reading_with_reliability_one(caplog):
-    # Without replicates only tau^2 + E[s] is identified: the target is the transformed reading (lead ruling).
+    # Without replicates only tau^2 + E[s] is identified: the target is the transformed reading.
     rows = _replicate_rows(120, 0, seed=8)
     definition = resolve_measurement_definition("mean_corpuscular_volume")
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):

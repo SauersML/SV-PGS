@@ -122,7 +122,7 @@ def test_marginals_track_the_dense_inverse_across_cuts_and_block_jacobi_does_not
 
 
 def test_the_window_terms_cache_is_keyed_on_every_gram_part_a_window_reads():
-    """The cached window terms of a solve and its within-block Grams are not another layout's (Codex EB review 13): with
+    """The cached window terms of a solve and its within-block Grams are not another layout's: with
     the same solve and the same within tuple, Grams without their cross-Grams (each window its own block alone) give
     each block's own terms, not the three-block windows' held ones."""
     from dataclasses import replace
@@ -645,6 +645,15 @@ def test_a_singular_float32_middle_block_completes_within_its_rounding():
     solve = _solve(columns, precision, np.zeros(0, dtype=np.int64))
     variances = marginal_variances(solve, stored)
     assert np.all(np.isfinite(variances)) and np.all(variances > 0.0)
+
+
+def test_a_window_whose_sites_are_all_resolved_gives_the_dense_inverse():
+    # Every site resolved leaves no bulk: B and its rounding allowance are zero in every three-block window.
+    columns = _genotypes(np.random.default_rng(33), 400, 60, 0.9)
+    precision = np.full(60, 2.0)
+    blocks = (np.arange(0, 20), np.arange(20, 40), np.arange(40, 60))
+    variances = marginal_variances(_solve(columns, precision, np.arange(60)), _grams(columns, blocks))
+    np.testing.assert_allclose(variances, np.diag(np.linalg.inv(columns.T @ columns + np.diag(precision))), rtol=1e-9)
 
 
 def test_a_refused_window_names_its_block_and_the_inconsistent_piece():

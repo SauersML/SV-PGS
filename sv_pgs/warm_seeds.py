@@ -1,57 +1,32 @@
-"""A fitted model as the start of another fit: the empirical Bayes warm start across runs, code versions and arms.
+"""A fitted model as the start of another fit, in place of the prior's moment start.
 
-A whole-genome arm spends hours in empirical Bayes (EB: 1-5 h on the All of Us arms [real]), and a code fix, a new
-round, a deleted job or a new run identity started every one of them from the prior's moment start again: no EB state
-outlived its run (22 arm fits were deleted 1.6 h in, and earlier rounds that reached EB were each restarted by code
-fixes [real]). A saved model (``artifact.save_model``) already holds everything a start needs: each member's store row
-and standardization scale (``fast_scoring.ScoringModel``), the noise variance, the hyperparameters, and, in the
-mean-field route's draw law (``draw_laws.ProductMixtureDraws``), the lattice they are written on, every class's log
-density there, every member's log prior scale and, per component of the mode mixture, every member's natural
-parameters, from which the main fixed point's means are exact (``main_means``). So every model any run has saved, of
-any code version, is a seed (``Seed``) for a later fit of the same trait: the next round's refit of the same arm, the
-other arm of the same trait (with_sv's members are snv_indel's plus the structural records, on the same store rows),
-or the same arm after a change of its filters.
+A saved model (``artifact.save_model``) holds everything a start needs: each member's store row and standardization
+scale, the noise variance, the hyperparameters and, in the mean-field draw law (``draw_laws.ProductMixtureDraws``), the
+lattice, every class's log density on it, every member's log prior scale and each mixture component's natural
+parameters, from which the main fixed point's means are exact (``main_means``). A saved mean-field model of a
+quantitative trait can seed (``Seed``) a later fit of that trait on the same store sites (``artifact.sites_digest``),
+also with other members.
 
-``warm_start`` maps a seed onto a new fit's prior and members, by store row (the seed and the fit must index one
-store's sites, ``artifact.sites_digest``), as the continuation ``full_data_fit.fit_full_data`` already takes from a fit
-on another lattice (``starts``, ``start_noise``, ``start_mean``):
+``warm_start`` maps a seed onto a new fit's prior and members, by store row:
 
-- the members' means, the main fixed point's (the state the seed's outer loop ended at, not the mode mixture's average
-  the scorer reads, which is no fixed point of a single q: started from that average, a refit of the seed's own
-  problem climbed 0.63 nats on its first step on the synthetic store), each a mapped member's raw effect kept (its
-  standardized mean times the new scale over the seed's: the scales are the training rows' code sd, which a changed
-  cohort moves) and zero on a member the seed did not fit (a structural record seeded from snv_indel);
-- the noise variance, the seed's (a binary model, whose noise is known, is never seeded);
-- the hyperparameters, the seed's own where they are this prior's (the same classes, by their store variant class, and
-  the same schema, verified by the class densities and every shared member's log prior scale they give, which must be
-  the seed's to rounding; carried to this lattice by ``transfer_hyperparameters`` where the seed's lattice is another),
-  else the density alone: the seed's class density with the most shared members, continued onto this lattice as the
-  pooled density, every class deviation, annotation effect and level zero at its lambda = infinity edge, from which the
-  EB releases each block only where its evidence rises, as from the nested start (``embed_hyperparameters``).
+- The members' means are the main fixed point's, not the mode mixture's average, which is no fixed point of one q. A
+  mapped member keeps its raw effect (its standardized mean times the new scale over the seed's); a member the seed did
+  not fit starts at zero.
+- The noise variance is the seed's. A binary model, whose noise is known, is never seeded.
+- The hyperparameters are the seed's own where they are this prior's: the same classes and schema, verified by the class
+  densities and shared members' log prior scales they give, and carried to this lattice by
+  ``transfer_hyperparameters``. Otherwise only the density of the seed's class with the most shared members is kept, as
+  the pooled density, with every class deviation, annotation effect and level at its lambda = infinity edge.
 
-What a seed changes, and what it cannot. The fit from a seed is the same EB outer loop on the same prior and data,
-with the same acceptance criteria (the remaining gain within 1 / (2K) nats, the prediction move within p_eff / K) and
-a certificate computed at the state it returns: no seed value is ever reported as a fit. A seed only moves where the
-loop starts, and skips the nested search from the moment start. At a seed that is this problem's own fixed point the
-loop's first check finds it stationary, and its mode mixture solves the saved components again, its settled search
-standing where its main fixed point comes back (``full_data_fit._mode_mixture``: no ridge start or order from zero;
-on the synthetic store of ``tests/test_warm_seeds.py`` the refit's passes over the data fell from 1086 to 78, 72 of
-them the solves of the saved mixture's 18 other components [sim]). From any other seed it climbs to a fixed point
-like any start; the EB objective has local maxima, so it can be another one than the cold start reaches, within the
-criteria, which is why the note says where each model started (``note``, among the certificate's refusals, where
-``model_acceptance`` reads a note as information). For the same reason where a fit starts is in its keys: the fit
-step's holds the configured patterns (``workspace_pipeline.WorkspaceConfig.warm_start_models``), and each seed carries
-its saved model's digest (``digest``, its model.json's, which holds its arrays' checksum) for the engine's checkpoints,
-so a fit's checkpoints are never resumed from another start.
+A seed changes where the outer loop starts and skips the nested search from the moment start. The prior, the data, the acceptance criteria and the certificate are
+those of a cold fit, and no seed value is ever reported as a fit. The objective has local maxima, so a warm fit can end
+at another one than a cold fit; its certificate's ``note`` and its checkpoint key (``digest``) therefore name the seed.
 
-What a seed cannot recover: Stage 0, the summary band and the resident codes are the run's own (a seed holds no LD),
-and a binary model's sites, an EP fit's or a model with no member are no seed (``seeds_from_model``).
+Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), a binary model's sites, and an EP fit's.
 
-Mode seeds (``start_components``, ``WorkspaceConfig.mode_seed_models``): the matched comparison of two arms starts
-each arm's mode search from both arms' saved modes, each mapped onto the arm's members as the means are (the other
-arm's structural records at zero, or dropped), and both arms search alike from them (``full_data_fit._mode_mixture``'s
-seeded search). Whether an arm scores a mode the other arm found is then its own evidence's choice, not which orders
-each arm's search happened to try.
+``start_components`` maps several seeds' mixture components in the same way, to start the mode search
+(``full_data_fit._mode_mixture``) of two matched fits from the same modes. Whether a fit then scores a mode is decided by
+its own evidence.
 """
 
 from __future__ import annotations
@@ -160,9 +135,8 @@ class Seed:
 def content_digest(seed: Seed) -> str:
     """SHA-256 of everything a fit takes from ``seed`` (``warm_start``, whose note names its source and model): its
     members, scales, means, classes, log scales, lattice and densities, hyperparameters, noise, mixture components and
-    their noises, whether its search settled, and the store sites, problem and offsets it was fitted on. A fit's
-    checkpoints name a seed read from memory by it (``fit_model.fit_identity``): such a seed has no saved model's
-    ``digest``, and its source alone named two different seeds alike, so one's completed fit was returned for the other."""
+    their noises, whether its search settled, and the store sites, problem and offsets it was fitted on. It names a seed
+    read from memory, which has no saved model's ``digest``, in a fit's checkpoint key (``fit_model.fit_identity``)."""
     parts: dict[str, object] = {
         "source": seed.source, "model_name": seed.model_name, "store_rows": seed.store_rows, "signed_scales": seed.signed_scales,
         "means": seed.means, "class_index": seed.class_index, "log_scale": seed.log_scale, "log_density": seed.log_density,
@@ -217,10 +191,8 @@ def main_means(law: ProductMixtureDraws, working_bytes: int, component: int = 0)
 def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, host_bytes: int = 0, cpu_threads: int = 1) -> F64Array:
     """``main_means`` of each of the law's first ``count`` components (count x members), several at once on threads:
     as many as ``host_bytes`` holds of one call's node-wide intermediates (a tile's rows x the lattice x
-    ``_ROW_INTERMEDIATES`` float64s, all ``main_means`` makes), at most ``cpu_threads``, and one where ``host_bytes``
-    holds no more. Each component's is the same call it is alone, on its own thread with the caller's context, so the
-    same bits; numpy's array work releases the interpreter lock. One at a time, round x3's LDL fits read their 140
-    saved mode components on one core for 35 minutes, about 15 s each, while their GPUs waited [real]."""
+    ``_ROW_INTERMEDIATES`` float64s), at most ``cpu_threads`` and at least one. The result has the same bits for any
+    number of threads."""
     rows = int(law.shape[0])
     per_call = min(rows, tile_rows(law, working_bytes)) * int(np.shape(law.log_variance_grid)[0]) * _ROW_INTERMEDIATES * _FLOAT64_BYTES
     threads = max(1, min(count, int(cpu_threads), int(host_bytes) // max(per_call, 1)))
@@ -231,18 +203,14 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
         return np.stack([future.result() for future in futures])
 
 
-def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
-    """Each of the law's components' noise variances from the model's, their average at the law's weights: a component's
-    omega is its members' squared projected columns over its own noise (``full_data_fit._mode_mixture``), so omega_0 /
-    omega_c is sigma_c^2 / sigma_0^2 at every member; the median over the members where both are positive, 1 where none
-    is."""
-    first = np.asarray(law.omega[0], dtype=np.float64)
-    ratios = np.ones(len(law.omega))
-    for component, omega in enumerate(law.omega):
-        usable = (first > 0.0) & (np.asarray(omega) > 0.0)
-        if usable.any():
-            ratios[component] = np.median(first[usable] / np.asarray(omega, dtype=np.float64)[usable])
-    return float(noise) * ratios / float(np.asarray(law.weights, dtype=np.float64) @ ratios)
+def component_noise(law: ProductMixtureDraws, component: int, noise: float) -> float:
+    """The noise variance of the law's ``component``, from the first's (``noise``): each component's omega is its
+    members' squared projected columns over its own noise (``full_data_fit._mode_mixture``), so omega_0 / omega_c is
+    sigma_c^2 / sigma_0^2 at every member; the median over the members where both are positive, the first's own where
+    none is."""
+    first, other = np.asarray(law.omega[0], dtype=np.float64), np.asarray(law.omega[component], dtype=np.float64)
+    usable = (first > 0.0) & (other > 0.0)
+    return float(noise) * float(np.median(first[usable] / other[usable])) if usable.any() else float(noise)
 
 
 def seeds_from_model(
@@ -267,16 +235,15 @@ def seeds_from_model(
             continue
         count = int(counts[index])
         components = component_means(law, working_bytes, count, host_bytes, cpu_threads) if 0 < count <= len(law.shift) else None
-        noises = component_noises(law, float(noise))
         seeds[name] = Seed(
             source=source, model_name=name, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
             signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), means=main_means(law, working_bytes) if components is None else components[0].copy(),
             class_index=np.asarray(law.class_index, dtype=np.int64), log_scale=np.asarray(law.log_scale, dtype=np.float64),
             log_density=np.asarray(law.log_density, dtype=np.float64), log_variance_grid=np.asarray(law.log_variance_grid, dtype=np.float64),
-            hyperparameters=hyperparameters, noise=float(noises[0]), sites_digest=model.provenance.sites_digest,
+            hyperparameters=hyperparameters, noise=float(noise), sites_digest=model.provenance.sites_digest,
             problem_digest=model.provenance.problem_digest, offset_digest=model.provenance.offset_digest,
             components=components, settled=components is not None and int(budgeted[index]) == 0 and bool(whole[index]), digest=digest,
-            component_noises=None if components is None else noises[:count],
+            component_noises=None if components is None else np.array([component_noise(law, component, float(noise)) for component in range(count)]),
             weights=None if components is None else np.asarray(law.weights, dtype=np.float64)[:count].copy(),
         )
     return seeds
