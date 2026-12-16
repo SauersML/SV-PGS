@@ -226,7 +226,8 @@ def _mean_field_fit(tmp_path: Path):
             grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
         )
         return fit_full_data(
-            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", **continuation,
+            gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
+            **({"inference": "mean_field"} | continuation),
         )
 
     return fit
@@ -561,6 +562,33 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
             "the outer loop stalls uncertified on the tied store (remaining 0.11 against 0.031): its second joint trial's "
             "certified gain, 0.060 with resolution 0.054, is refused and the next plan is the same state's"
         )
+
+
+def test_a_kept_ep_fit_is_scored_at_its_own_posterior_after_a_refit_moved_the_solver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A lattice refit runs on the dual solver of the fit it continues. Where the refit is refused, EP's fit is scored from
+    that solver's mean and draws, which are its own again by then."""
+    from types import SimpleNamespace
+
+    from sv_pgs import full_data_fit
+
+    def once(_prior, starts, oracle, _working_bytes, tolerance):
+        assert all(point is not None for point in oracle(list(starts)))
+        ended = oracle if isinstance(oracle, full_data_fit._FullDataMeanField) else SimpleNamespace(best_hyperparameters=list(starts), unresolved=np.zeros(1))
+        return full_data_fit._ended_fits(ended, tolerance)
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", once)
+    monkeypatch.setitem(globals(), "fit_full_data", full_data_fit.fit_empirical_bayes)
+    fit = _mean_field_fit(tmp_path)(inference="ep")
+    solver = fit.search([0]).gaussian
+    own = np.asarray(solver.mean).copy()
+    solver.iterate(
+        site_precision=np.full(own.shape, float(_TRAINING)), site_shift=np.zeros(own.shape), noise_variance=solver.noise_variance,
+        error_bound=np.full(1, 1.0 / _DRAWS), probe_residual_ratio=1.0 / _DRAWS,
+    )
+    moved = np.linalg.norm(np.asarray(solver.mean) - own)
+    assert moved > 0.0
+    fit.search([0])
+    assert np.linalg.norm(np.asarray(solver.mean) - own) < 0.01 * moved
 
 
 def _two_trait_oracle(tmp_path: Path):
