@@ -124,7 +124,7 @@ def records_of(position: np.ndarray, frequency: np.ndarray, rng: np.random.Gener
     genes = np.sort(rng.choice(np.arange(position[-1] + 1), size=max(1, int(position[-1] // 100_000)), replace=False))
     nearest = np.abs(position[:, None] - genes[None, :]).min(axis=1)
     return {
-        "kind": kind, "ref_length": np.where(loses, length + 1, 1), "alt_length": np.where(loses, 1, length + 1), "sv_length": length,
+        "kind": kind, "ref_length": np.where(loses, length + 1, 1), "alt_length": np.where(loses, 1, length + 1), "sv_length": np.maximum(length, 1),
         "quality": r2, "log_tss_distance": np.log10(1.0 + nearest), "in_gene": nearest < 20_000, "in_exon": (nearest < 20_000) & (rng.random(count) < 0.05),
     }
 

@@ -226,7 +226,7 @@ def main() -> None:
     if len(arguments.commits) > 2:
         parser.error("give one or two commits")
     traits = ("quantitative", "binary") if arguments.trait == "both" else (arguments.trait,)
-    with tempfile.TemporaryDirectory(prefix="svpgs-bench.") as scratch:
+    with tempfile.TemporaryDirectory(prefix="svpgs-bench.", ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
         started = time.perf_counter()
         cohorts = {name: simulate(SIZES[name], arguments.seed, root / name) for name in dict.fromkeys(["tiny", arguments.size])}
