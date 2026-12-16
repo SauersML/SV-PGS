@@ -131,9 +131,8 @@ def prior_lines(
             scoring = fitted.scoring[all_rows_model(fitted, trait)]
             effects = variant_effects(scoring, codes_per_unit, working_bytes)
             rows = effects.store_rows
-            unit = codes_per_unit[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-            prior = prior_moments(scoring, unit)
-            found = effect_summaries(trait, arm, classes[rows], bins[rows], lengths[rows], effects, unit, prior, frequency[rows])
+            prior = prior_moments(scoring, effects.unit)
+            found = effect_summaries(trait, arm, classes[rows], bins[rows], lengths[rows], effects, prior, frequency[rows])
             # The effects step keeps a model's lines as JSON before writing them; the same round trip writes the same text.
             found = json.loads(json.dumps({name: found[name] for name in TABLES}, default=str))
             for name in TABLES:

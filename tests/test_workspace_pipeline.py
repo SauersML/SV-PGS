@@ -2882,8 +2882,8 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     count = classes.shape[0]
     mean = np.abs(generator.normal(0.0, 0.01, count))
     mean[:10] *= -1.0
-    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), mean, np.full(count, 0.01), np.full(count, 0.6), np.full(count, 0.4))
     unit = generator.uniform(0.5, 2.0, count)
+    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), mean, np.full(count, 0.01), np.full(count, 0.6), np.full(count, 0.4), unit)
     # The prior grows with log length, and deletions start above SNVs.
     legend = ["snv", "deletion", "insertion", "duplication"]
     class_index = np.array([legend.index(name) for name in names])
@@ -2891,7 +2891,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     law = _mixture_law(class_index, 0.3 * np.log(lengths) + 0.5 * (class_index == 1), np.log(generator.dirichlet(np.ones(6), size=4)), grid)
     prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)
     frequency = generator.uniform(0.01, 0.99, count)
-    lines = workspace_pipeline.effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, unit, prior, frequency)
+    lines = workspace_pipeline.effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, prior, frequency)
 
     by_class = {(line[2], line[3]): line for line in lines["effects_by_class.tsv"]}
     # The 8 long deletions are hidden, and the next smallest of the deletions' bins with them; the duplications are
@@ -2936,7 +2936,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
 
     # Every table passes the export check; without a prior there are no prior lines.
     assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
-    without = workspace_pipeline.effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, unit, None, frequency)
+    without = workspace_pipeline.effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, None, frequency)
     assert without["prior_by_length.tsv"] == without["prior_enrichment.tsv"] == [] and without["effects_by_class.tsv"] == lines["effects_by_class.tsv"]
     # The frequency tables' class rows are the enrichment table's, and without a prior their prior columns are blank.
     assert [line[2:4] for line in lines["frequency_alpha.tsv"]] == [line[2:4] for line in lines["prior_enrichment.tsv"]]
@@ -2985,7 +2985,8 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     assert float(difference["posterior_alpha_ci_low"]) < float(difference["posterior_alpha"]) < float(difference["posterior_alpha_ci_high"])
     # The deletions' alpha is the slope over their three shown bins' means, each weighted by its records.
     deletion = classes == "deletion"
-    shown = [deletion & (workspace_pipeline.frequency_bins(np.minimum(frequency, 1.0 - frequency)) == level) for level in ("0.05-0.1", "0.1-0.2", "0.2-0.5")]
+    minor = np.minimum(frequency, 1.0 - frequency)
+    shown = [deletion & (minor > low) & (minor <= high) for low, high in ((0.05, 0.1), (0.1, 0.2), (0.2, 0.5))]
     expected = workspace_pipeline.frequency_alpha(
         np.array([heterozygosity[cell].sum() for cell in shown]), np.array([second[cell].sum() for cell in shown]), np.array([float(cell.sum()) for cell in shown])
     )
@@ -3275,12 +3276,12 @@ def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
     classes = np.array(names, dtype=object)
     legend = sorted(set(names))
     count = lengths.shape[0]
-    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), np.full(count, 0.01), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5))
-    law = _mixture_law(np.array([legend.index(name) for name in names]), 0.3 * np.nan_to_num(np.log(lengths)), np.log(np.full((len(legend), 3), 1.0 / 3.0)), np.linspace(-10.0, -6.0, 3))
     unit = np.ones(count)
+    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), np.full(count, 0.01), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5), unit)
+    law = _mixture_law(np.array([legend.index(name) for name in names]), 0.3 * np.nan_to_num(np.log(lengths)), np.log(np.full((len(legend), 3), 1.0 / 3.0)), np.linspace(-10.0, -6.0, 3))
     prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)
     frequency = np.linspace(0.01, 0.5, count)
-    return workspace_pipeline.effect_summaries("ldl", "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, unit, prior, frequency)
+    return workspace_pipeline.effect_summaries("ldl", "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, prior, frequency)
 
 
 def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_to_twenty_records() -> None:

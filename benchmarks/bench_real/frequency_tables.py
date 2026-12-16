@@ -5,8 +5,8 @@ effects step's per-record tables alone, so it runs where the run's store does no
 Inputs: each ``<trait>.<arm>.tsv.gz`` named (the effects step's per-record table of one all-rows model, kept in the
 workspace), of which only the columns variant_class, length, mean_value, effect and posterior_sd are read, in their
 store order (the jackknife's blocks). A record's counted allele frequency is its mean value over two, its mean dosage
-over the model's training rows, where the effects step reads the store's sum over every sample; a copy number's
-(FREQUENCY_EXCLUDED_CLASSES) is never read. The posterior second moment of one allele's effect is effect^2 +
+over the model's training rows, where the effects step reads the store's sum over every sample; a copy number's is
+never read. The posterior second moment of one allele's effect is effect^2 +
 posterior_sd^2. The tables carry no prior (its columns blank), which the per-record tables do not hold: the prior's
 frequency columns come from ``prior_tables.py`` or the effects step itself.
 

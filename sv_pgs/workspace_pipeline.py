@@ -3769,45 +3769,45 @@ UNKNOWN_LENGTH = "unknown"
 @dataclass(frozen=True, slots=True)
 class VariantEffects:
     """One fitted model's effects per fitted store record, in the record's own units (one ALT allele, or one copy), on the fitted
-    likelihood's scale: beta / sigma x codes_per_unit, for beta the effect of the standardized signed code and sigma its SD. The
-    moments are those of the law the model's draws come from."""
+    likelihood's scale: ``unit`` x beta, for beta the effect of the standardized signed code. The moments are those of the law the
+    model's draws come from."""
 
     store_rows: I64Array
     mean: F64Array
     standard_deviation: F64Array
     probability_positive: F64Array
     probability_negative: F64Array
+    unit: F64Array
+
+    @property
+    def second_moment(self) -> F64Array:
+        """E[effect^2 | data], per unit."""
+        return self.mean * self.mean + self.standard_deviation * self.standard_deviation
+
+    @property
+    def standardized_second_moment(self) -> F64Array:
+        """E[beta^2 | data], a record's own share of the genetic variance."""
+        return self.second_moment / (self.unit * self.unit)
 
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
     """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draws a tile of rows
     at a time within ``working_bytes``."""
-    rows = np.asarray(scoring.store_rows, dtype=np.int64)
+    rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-    law = scoring.posterior_draws
-    variance = np.empty(rows.shape[0])
-    coefficients = np.asarray(scoring.coefficients, dtype=np.float64)
-    positive = np.empty(rows.shape[0])
-    negative = np.empty(rows.shape[0])
+    law, count = scoring.posterior_draws, rows.shape[0]
+    variance, positive, negative = np.empty(count), np.empty(count), np.empty(count)
     step = tile_rows(law, working_bytes)
-    for start in range(0, rows.shape[0], step):
-        stop = min(start + step, rows.shape[0])
+    for start in range(0, count, step):
+        stop = min(start + step, count)
+        tile, mean = slice(start, stop), coefficients[start:stop]
         if isinstance(law, ProductMixtureDraws):
-            variance[start:stop], positive[start:stop], negative[start:stop] = law.marginal_summary(
-                start, stop, coefficients[start:stop], include_negative=True)
+            variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean, include_negative=True)
         else:
             draws = law.tile(start, stop)
-            variance[start:stop] = np.mean((draws - coefficients[start:stop, None]) ** 2, axis=1)
-            positive[start:stop] = np.mean(draws > 0.0, axis=1)
-            negative[start:stop] = np.mean(draws < 0.0, axis=1)
-    coefficients = np.asarray(scoring.coefficients, dtype=np.float64)
-    return VariantEffects(
-        store_rows=rows,
-        mean=coefficients * unit,
-        standard_deviation=np.sqrt(variance) * unit,
-        probability_positive=positive,
-        probability_negative=negative,
-    )
+            variance[tile] = np.mean((draws - mean[:, None]) ** 2, axis=1)
+            positive[tile], negative[tile] = np.mean(draws > 0.0, axis=1), np.mean(draws < 0.0, axis=1)
+    return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
 
 def length_bins(lengths: F64Array) -> NDArray:
@@ -3818,19 +3818,6 @@ def length_bins(lengths: F64Array) -> NDArray:
         edges.append(edges[-1] * LENGTH_DECADE)
     labels = [SHORT_RECORDS, *(f"{low}-{high - 1}" for low, high in zip(edges, edges[1:])), UNKNOWN_LENGTH]
     return np.array(labels, dtype=object)[np.searchsorted(edges, lengths, side="right")]
-
-
-PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
-"""The class every prior and posterior enrichment is relative to: SNVs, the class every arm fits."""
-FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
-"""The minor allele frequency bins of ``effect_by_frequency.tsv``: (low, high], the first from 0 inclusive. A display
-grouping, never an input to any fit; a run's fit floor (``fit_minimum_minor_allele_frequency``) leaves the lower ones
-empty, and an empty bin has no row."""
-FREQUENCY_EXCLUDED_CLASSES = (VariantClass.COPY_NUMBER.value,)
-"""Classes the frequency tables leave out: a copy number's unit is one copy, so its mean is no allele frequency."""
-JACKKNIFE_BLOCKS = 200
-"""The posterior enrichment's jackknife blocks: contiguous runs of the fitted records in store (genome) order, as LD
-score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291), each long against LD."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -3848,7 +3835,7 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
     given per unit. None for dense draws, which hold no prior."""
     law = scoring.posterior_draws
-    if not hasattr(law, "log_density"):
+    if not isinstance(law, ProductMixtureDraws):
         return None
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     density = np.asarray(law.log_density, dtype=np.float64)
@@ -3860,148 +3847,167 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     )
 
 
+JACKKNIFE_BLOCKS = 200
+"""The delete-one-block jackknife's blocks: contiguous runs of the fitted records in store (genome) order, as LD score regression's
+200 (Bulik-Sullivan et al. 2015, Nat Genet 47:291), each long against LD."""
+
+
+def jackknife_blocks(count: int, blocks: int) -> I64Array:
+    """Each of ``count`` rows' block: ``blocks`` contiguous runs, or one a row where there are fewer rows."""
+    blocks = min(blocks, count)
+    return np.repeat(np.arange(blocks), np.diff(np.linspace(0, count, blocks + 1).astype(np.int64)))
+
+
+def _jackknife_error(deleted: F64Array) -> float:
+    """The jackknife standard error of a value from what it is without each block; NaN for fewer than two blocks, or where it is
+    nothing without one."""
+    blocks = deleted.shape[0]
+    if blocks < 2 or not np.all(np.isfinite(deleted)):
+        return float("nan")
+    return float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
+
+
 def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
     """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), and its delete-one-block jackknife standard error over ``blocks`` contiguous runs of the
-    rows (fewer where there are fewer rows). The error is NaN where deleting a block leaves either set empty."""
-    count = values.shape[0]
-    blocks = min(blocks, count)
-    block = jackknife_blocks(count, blocks)
+    relative to their sum), and its jackknife standard error over ``blocks`` blocks (``jackknife_blocks``)."""
+    block = jackknife_blocks(values.shape[0], blocks)
+    blocks = min(blocks, values.shape[0])
 
     def sums(mask: BoolArray) -> tuple[F64Array, F64Array]:
-        return np.bincount(block[mask], weights=values[mask], minlength=blocks), np.bincount(block[mask], minlength=blocks).astype(np.float64)
+        counts = np.bincount(block[mask], minlength=blocks).astype(np.float64) if means else np.ones(blocks)
+        return np.bincount(block[mask], weights=values[mask], minlength=blocks), counts
 
-    member_sum, member_count = sums(member)
-    reference_sum, reference_count = sums(reference)
-    if not means:
-        member_count, reference_count = np.ones(blocks), np.ones(blocks)
+    (member_sum, member_count), (reference_sum, reference_count) = sums(member), sums(reference)
     with np.errstate(divide="ignore", invalid="ignore"):
         estimate = (member_sum.sum() / member_count.sum()) / (reference_sum.sum() / reference_count.sum())
         deleted = ((member_sum.sum() - member_sum) / (member_count.sum() - member_count)) / (
             (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
         )
-    if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float(estimate), float("nan")
-    return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
+    return float(estimate), _jackknife_error(deleted)
 
 
-def summary_class_rows(classes: NDArray, lengths: F64Array) -> list[tuple[str, BoolArray, bool]]:
-    """The class rows of ``prior_enrichment.tsv`` and ``frequency_alpha.tsv``, each (name, members, hidden): a class's
-    structural records (COMMUNITY_SV_MINIMUM_LENGTH and longer) for a class that has any, its whole (shorter) part for
-    any other, by name, then every structural record together where any record is structural. A class row is hidden as
-    ``effect_summaries`` hides it, and every structural record together where it is 1 to 20 records."""
-    structural = structural_lengths(lengths)
-    structural_counts = Counter(classes[structural].tolist())
-    short_counts = Counter(classes[~structural].tolist())
-    hidden = suppressed_levels({name: (members,) for name, members in structural_counts.items()}) | {
-        name for name in suppressed_levels({name: (members,) for name, members in short_counts.items()}) if name not in structural_counts
-    }
-    rows = [(name, (classes == name) & (structural if name in structural_counts else ~structural), name in hidden) for name in sorted(set(classes.tolist()))]
-    if structural.any():
-        rows.append(("all_structural", structural, int(structural.sum()) < MINIMUM_REPORTED_PARTICIPANTS))
-    return rows
+def _with_interval(estimate: float, standard_error: float) -> tuple[float, float, float, float]:
+    """An estimate, its standard error, and the two ends of its normal interval at CONFIDENCE_LEVEL."""
+    half = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0) * standard_error
+    return estimate, standard_error, estimate - half, estimate + half
+
+
+PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
+"""The class every prior and posterior enrichment is relative to: SNVs, the class every arm fits."""
+ALL_STRUCTURAL = "all_structural"
+"""The class name of the rows over every structural record together."""
+
+
+@dataclass(frozen=True, slots=True)
+class _RecordParts:
+    """Which counts of one model's records its tables show. The records form one tree, so no difference of shown counts gives 1 to
+    20 of them: they are the structural parts (``structural_lengths``) and the shorter parts of the classes, two partitions each
+    hidden as one (``suppressed_levels``), and a structural part is its length bins, hidden with it or as a partition too."""
+
+    classes: NDArray
+    structural: BoolArray
+    hidden_structural: set[str]
+    hidden_short: set[str]
+
+    @classmethod
+    def of(cls, classes: NDArray, lengths: F64Array) -> _RecordParts:
+        structural = structural_lengths(lengths)
+        hidden = [
+            suppressed_levels({name: (members,) for name, members in Counter(classes[part].tolist()).items()}) for part in (structural, ~structural)
+        ]
+        return cls(classes, structural, *hidden)
+
+    def length_rows(self, bins: NDArray) -> Iterator[tuple[str, str, BoolArray, bool]]:
+        """Each class's length bins, by name: the class, the bin, its records and whether they are hidden."""
+        cells = Counter(zip(self.classes.tolist(), bins.tolist()))
+        hidden = {(name, SHORT_RECORDS) for name in self.hidden_short}
+        for name in {name for name, level in cells if level != SHORT_RECORDS}:
+            sizes = {level: (members,) for (owner, level), members in cells.items() if owner == name and level != SHORT_RECORDS}
+            hidden |= {(name, level) for level in (sizes if name in self.hidden_structural else suppressed_levels(sizes))}
+        for name, level in sorted(cells):
+            yield name, level, (self.classes == name) & (bins == level), (name, level) in hidden
+
+    def class_rows(self) -> Iterator[tuple[str, BoolArray, bool]]:
+        """Each class by name, its structural records or, where it has none, its shorter ones, then ALL_STRUCTURAL: the class, its
+        records and whether they are hidden."""
+        structural = set(self.classes[self.structural].tolist())
+        for name in sorted(set(self.classes.tolist())):
+            part, hidden = (self.structural, self.hidden_structural) if name in structural else (~self.structural, self.hidden_short)
+            yield name, (self.classes == name) & part, name in hidden
+        if structural:
+            yield ALL_STRUCTURAL, self.structural, int(self.structural.sum()) < MINIMUM_REPORTED_PARTICIPANTS
+
+
+def _counted(member: BoolArray, hidden: bool, values: Callable[[BoolArray], Sequence[Any]]) -> Sequence[Any]:
+    """A row's record count and its ``values`` over ``member``, or, ``hidden``, the count's text alone."""
+    members = int(member.sum())
+    return (hidden_records(members),) if hidden else (members, *values(member))
+
+
+def _prior_values(parts: _RecordParts, prior: PriorMoments, second: F64Array) -> tuple[Callable[[BoolArray], Sequence[Any]], ...]:
+    """What PRIOR_BY_LENGTH and what PRIOR_ENRICHMENT say of a row's records, for ``second`` their E[beta^2 | data]. Hidden SNVs show
+    nothing relative to them: their mean would follow from a shown mean and its enrichment. Where the structural records or the
+    shorter ones are 1 to 20 in all, a value relative to every record would give that count back."""
+    snvs, every = parts.classes == PRIOR_REFERENCE_CLASS, np.ones(parts.classes.shape[0], dtype=bool)
+    compared = bool(snvs.any()) and PRIOR_REFERENCE_CLASS not in parts.hidden_short
+    totalled = all(not 0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (parts.structural, ~parts.structural))
+    snv_variance = prior.variance[snvs].mean() if compared else np.nan
+
+    def relative(member: BoolArray, reference: BoolArray, shown: bool, means: bool = True) -> tuple[float, float, float, float]:
+        return _with_interval(*jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS, means) if shown else (np.nan, np.nan))
+
+    def of_bin(member: BoolArray) -> Sequence[Any]:
+        variance = prior.variance[member]
+        return (
+            variance.mean(), np.exp(np.mean(np.log(variance))), prior.absolute_effect[member].mean(), variance.mean() / snv_variance,
+            second[member].mean(), *relative(member, snvs, compared),
+        )
+
+    def of_class(member: BoolArray) -> Sequence[Any]:
+        variance = prior.variance[member]
+        share, _error, *share_ends = relative(member, every, totalled, means=False)
+        heritability, _error, *heritability_ends = relative(member, every, totalled)
+        return (
+            variance.mean(), variance.mean() / snv_variance, variance.sum() / prior.variance.sum() if totalled else "", second[member].mean(),
+            *relative(member, snvs, compared), share, *share_ends, int(member.sum()) / member.shape[0] if totalled else "",
+            heritability, *heritability_ends,
+        )
+
+    return of_bin, of_class
 
 
 def effect_summaries(
-    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, unit: F64Array, prior: PriorMoments | None,
-    frequency: F64Array,
+    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, prior: PriorMoments | None, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file name,
-    from its records in store order; without a learned ``prior``, no prior rows and blank prior columns.
+    from its records in store order; without a learned ``prior``, no prior rows and blank prior columns."""
+    parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
-    The records form one tree, so no difference of shown counts gives 1 to 20 records: all of them are the structural parts
-    (``structural_lengths``) and the shorter parts of the classes, and a structural part is its length
-    bins. Each partition is hidden as one (``suppressed_levels``), and a hidden part hides its bins."""
-    structural = structural_lengths(lengths)
-    structural_classes = sorted(set(classes[structural].tolist()))
-    short_counts = Counter(classes[~structural].tolist())
-    structural_counts = Counter(classes[structural].tolist())
-    hidden_structural = suppressed_levels({name: (members,) for name, members in structural_counts.items()})
-    hidden_short = suppressed_levels({name: (members,) for name, members in short_counts.items()})
-    cells = Counter(zip(classes.tolist(), bins.tolist()))
-    hidden_bins: set[tuple[str, str]] = {(name, SHORT_RECORDS) for name in hidden_short}
-    for name in structural_classes:
-        sizes = {level: (members,) for (owner, level), members in cells.items() if owner == name and level != SHORT_RECORDS}
-        hidden_bins |= {(name, level) for level in (sizes if name in hidden_structural else suppressed_levels(sizes))}
-    # Where either total is 1 to 20 records, a value relative to every fitted record would give that count back.
-    totals_shown = all(not 0 < int(total) < MINIMUM_REPORTED_PARTICIPANTS for total in (structural.sum(), (~structural).sum()))
+    def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
+        mean, absolute = effects.mean[member], np.abs(effects.mean[member])
+        signs = {"positive": int(np.sum(mean > 0.0)), "negative": int(np.sum(mean < 0.0))}
+        hidden = suppressed_levels({"zero": (mean.shape[0] - sum(signs.values()),), **{sign: (count,) for sign, count in signs.items()}})
+        return (
+            *("suppressed" if sign in hidden else count for sign, count in signs.items()), effects.probability_positive[member].sum(),
+            effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute), np.sqrt(second[member].mean()),
+        )
+
     lines: dict[str, Rows] = {table.name: [] for table in (EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT)}
-    root_mean_square = np.sqrt(effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation)
-    pairs = sorted(set(zip(classes.tolist(), bins.tolist())))
-    for name, level in pairs:
-        member = (classes == name) & (bins == level)
-        members = int(member.sum())
-        if (name, level) in hidden_bins:
-            lines[EFFECTS_BY_CLASS.name].append(EFFECTS_BY_CLASS.row(trait, arm, name, level, hidden_records(members)))
-            continue
-        mean = effects.mean[member]
-        positive, negative = int(np.sum(mean > 0.0)), int(np.sum(mean < 0.0))
-        signs = suppressed_levels({"positive": (positive,), "negative": (negative,), "zero": (members - positive - negative,)})
-        absolute = np.abs(mean)
-        lines[EFFECTS_BY_CLASS.name].append(EFFECTS_BY_CLASS.row(
-            trait, arm, name, level, members, "suppressed" if "positive" in signs else positive, "suppressed" if "negative" in signs else negative,
-            effects.probability_positive[member].sum(), effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute),
-            np.sqrt(np.mean(root_mean_square[member] ** 2)),
-        ))
-    lines.update(frequency_dependence(
-        trait, arm, classes, lengths, frequency, effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation,
-        None if prior is None else prior.variance * unit * unit,
-    ))
-    if prior is None:
-        return lines
-    reference = classes == PRIOR_REFERENCE_CLASS
-    second = (effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation) / (unit * unit)
-    # A hidden reference shows nothing relative to it: its mean would follow from a shown mean and its enrichment.
-    reference_shown = bool(reference.any()) and PRIOR_REFERENCE_CLASS not in hidden_short
-    with np.errstate(divide="ignore", invalid="ignore"):
-        prior_reference = float(prior.variance[reference].mean()) if reference_shown else float("nan")
-    quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
-    every = np.ones(classes.shape[0], dtype=bool)
-
-    def interval(estimate: float, standard_error: float) -> tuple[float, float]:
-        return estimate - quantile * standard_error, estimate + quantile * standard_error
-
-    for name, level in pairs:
-        member = (classes == name) & (bins == level)
-        if (name, level) in hidden_bins:
-            lines[PRIOR_BY_LENGTH.name].append(PRIOR_BY_LENGTH.row(trait, arm, name, level, hidden_records(int(member.sum()))))
-            continue
-        variance = prior.variance[member]
-        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
-        lines[PRIOR_BY_LENGTH.name].append(PRIOR_BY_LENGTH.row(
-            trait, arm, name, level, int(member.sum()), variance.mean(), np.exp(np.mean(np.log(variance))), prior.absolute_effect[member].mean(),
-            variance.mean() / prior_reference, second[member].mean(), enrichment, standard_error, *interval(enrichment, standard_error),
-        ))
-    for name, member, hidden in summary_class_rows(classes, lengths):
-        members = int(member.sum())
-        if hidden:
-            lines[PRIOR_ENRICHMENT.name].append(PRIOR_ENRICHMENT.row(trait, arm, name, hidden_records(members)))
-            continue
-        enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
-        share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
-        heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
-        lines[PRIOR_ENRICHMENT.name].append(PRIOR_ENRICHMENT.row(
-            trait, arm, name, members, prior.variance[member].mean(), prior.variance[member].mean() / prior_reference,
-            prior.variance[member].sum() / prior.variance.sum() if totals_shown else "", second[member].mean(), enrichment, standard_error, *interval(enrichment, standard_error),
-            share, *interval(share, share_error), members / classes.shape[0] if totals_shown else "", heritability,
-            *interval(heritability, heritability_error),
-        ))
-    return lines
+    by_length, per_allele = {EFFECTS_BY_CLASS: signs_and_sizes}, None
+    if prior is not None:
+        by_length[PRIOR_BY_LENGTH], of_class = _prior_values(parts, prior, effects.standardized_second_moment)
+        per_allele = prior.variance * effects.unit * effects.unit
+        lines[PRIOR_ENRICHMENT.name] = [PRIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()]
+    for name, level, member, hidden in parts.length_rows(bins):
+        for table, values in by_length.items():
+            lines[table.name].append(table.row(trait, arm, name, level, *_counted(member, hidden, values)))
+    return {**lines, **frequency_dependence(trait, arm, classes, lengths, frequency, second, per_allele)}
 
 
-def frequency_bins(minor: F64Array) -> NDArray:
-    """Each record's minor allele frequency bin (FREQUENCY_EDGES), labelled "low-high"."""
-    edges = np.asarray(FREQUENCY_EDGES)
-    index = np.searchsorted(edges[1:-1], minor, side="left")
-    labels = np.array([f"{low:g}-{high:g}" for low, high in zip(edges[:-1], edges[1:])], dtype=object)
-    return labels[index]
-
-
-def jackknife_blocks(count: int, blocks: int) -> I64Array:
-    """Each of ``count`` rows' delete-one-block jackknife block: ``blocks`` contiguous runs (fewer where there are fewer
-    rows), as LD score regression's (Bulik-Sullivan et al. 2015, Nat Genet 47:291)."""
-    blocks = min(blocks, count)
-    return np.repeat(np.arange(blocks), np.diff(np.linspace(0, count, blocks + 1).astype(np.int64)))
+FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
+"""The minor allele frequency bins of EFFECT_BY_FREQUENCY: (low, high], the first from 0 inclusive. A display grouping, never an
+input to any fit; an empty bin has no row."""
+FREQUENCY_BINS = tuple(f"{low:g}-{high:g}" for low, high in zip(FREQUENCY_EDGES, FREQUENCY_EDGES[1:]))
 
 
 def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Array) -> F64Array:
@@ -4025,76 +4031,62 @@ def frequency_dependence(
     trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array | None,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
-    allele's, ``second`` and ``prior`` one allele's posterior second moment and prior variance. The rows and their hiding are
-    PRIOR_ENRICHMENT's (``summary_class_rows``) without FREQUENCY_EXCLUDED_CLASSES; a class's bins are hidden as a partition,
-    and every alpha reads only shown cells. The alpha of all structural records is hidden too where 1 to 20 copy numbers are
-    left out, or 1 to 20 records kept."""
-    excluded = np.isin(classes, FREQUENCY_EXCLUDED_CLASSES)
+    allele's, ``second`` and ``prior`` one allele's posterior second moment and prior variance. The rows are PRIOR_ENRICHMENT's
+    without the copy numbers, whose unit is no allele; a class's bins are hidden as a partition, and every alpha reads only
+    shown bins. ALL_STRUCTURAL's is hidden too where 1 to 20 copy numbers are left out, or 1 to 20 records kept."""
+    copies = classes == VariantClass.COPY_NUMBER.value
+    rows: list[tuple[str, BoolArray, bool]] = []
+    for name, member, hidden in _RecordParts.of(classes, lengths).class_rows():
+        if name != VariantClass.COPY_NUMBER.value:
+            few = any(0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (member & ~copies, member & copies))
+            rows.append((name, member & ~copies, hidden or few))
     heterozygosity = 2.0 * frequency * (1.0 - frequency)
-    bins = frequency_bins(np.minimum(frequency, 1.0 - frequency))
-    levels = frequency_bins(np.asarray(FREQUENCY_EDGES[1:])).tolist()
-    block = jackknife_blocks(classes.shape[0], JACKKNIFE_BLOCKS)
-    blocks = int(block.max()) + 1 if block.size else 0
-    quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
-    lines: dict[str, Rows] = {EFFECT_BY_FREQUENCY.name: [], FREQUENCY_ALPHA.name: []}
-    notes = ("descriptive_prior_and_LD_dependent",)
+    level = np.searchsorted(FREQUENCY_EDGES[1:-1], np.minimum(frequency, 1.0 - frequency), side="left")
 
-    def sums(member: BoolArray, values: F64Array) -> F64Array:
-        """[blocks, levels] sums of ``values`` over ``member``'s records."""
-        return np.stack([np.bincount(block[member & (bins == level)], weights=values[member & (bins == level)], minlength=blocks)
-                         for level in levels], axis=1)
+    def moments(member: BoolArray) -> Sequence[Any]:
+        return heterozygosity[member].mean(), "" if prior is None else prior[member].mean(), second[member].mean()
 
-    def alphas(member: BoolArray) -> tuple[float, float, F64Array]:
-        """Over ``member``'s records: the prior's alpha, the posterior's, and the posterior's on each block's deletion."""
-        counts, mixed, moment = sums(member, np.ones(classes.shape[0])), sums(member, heterozygosity), sums(member, second)
-        whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
-        deleted = frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
-        learned = frequency_alpha(mixed.sum(axis=0), sums(member, prior).sum(axis=0), counts.sum(axis=0)) if prior is not None else np.nan
-        return float(learned), whole, deleted
-
-    def jackknife(deleted: F64Array) -> float:
-        if blocks < 2 or not np.all(np.isfinite(deleted)):
-            return float("nan")
-        return float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
-
-    rows = [(name, member & ~excluded, hidden or any(0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (member & excluded, member & ~excluded)))
-            for name, member, hidden in summary_class_rows(classes, lengths) if name not in FREQUENCY_EXCLUDED_CLASSES]
-    # the records of shown (class, bin) cells, which every alpha reads
+    by_frequency: Rows = []
     readable = np.zeros(classes.shape[0], dtype=bool)
     for name, member, hidden in rows:
-        if name == "all_structural":
+        if name == ALL_STRUCTURAL:
             continue
-        sizes = {level: (int(np.sum(member & (bins == level))),) for level in levels if np.any(member & (bins == level))}
-        hidden_levels = set(sizes) if hidden else suppressed_levels(sizes)
-        for level, (count,) in sizes.items():
-            chosen = member & (bins == level)
-            if level in hidden_levels:
-                lines[EFFECT_BY_FREQUENCY.name].append(EFFECT_BY_FREQUENCY.row(trait, arm, name, level, hidden_records(count)))
-                continue
-            readable |= chosen
-            lines[EFFECT_BY_FREQUENCY.name].append(EFFECT_BY_FREQUENCY.row(
-                trait, arm, name, level, count, heterozygosity[chosen].mean(), prior[chosen].mean() if prior is not None else "", second[chosen].mean(),
-            ))
-    reference = next((member for name, member, hidden in rows if name == PRIOR_REFERENCE_CLASS and not hidden), None)
-    _learned, reference_whole, reference_deleted = alphas(reference & readable) if reference is not None else (np.nan, np.nan, None)
-    for name, member, hidden in rows:
-        members = int(member.sum())
-        if hidden:
-            lines[FREQUENCY_ALPHA.name].append(FREQUENCY_ALPHA.row(trait, arm, name, hidden_records(members), notes=notes))
-            continue
-        read = member & readable
-        learned, whole, deleted = alphas(read)
-        error = jackknife(deleted)
-        compared = reference_deleted is not None and name != PRIOR_REFERENCE_CLASS
-        difference = whole - reference_whole if compared else np.nan
-        difference_error = jackknife(deleted - reference_deleted) if compared else np.nan
-        lines[FREQUENCY_ALPHA.name].append(FREQUENCY_ALPHA.row(
-            trait, arm, name, members, len(set(bins[read].tolist())), learned, whole, error, whole - quantile * error, whole + quantile * error,
-            difference, difference_error, difference - quantile * difference_error, difference + quantile * difference_error, notes=notes,
-        ))
-    return lines
+        sizes = {FREQUENCY_BINS[number]: (int(count),) for number, count in enumerate(np.bincount(level[member])) if count}
+        hidden_bins = set(sizes) if hidden else suppressed_levels(sizes)
+        for label in sizes:
+            chosen = member & (level == FREQUENCY_BINS.index(label))
+            if label not in hidden_bins:
+                readable |= chosen
+            by_frequency.append(EFFECT_BY_FREQUENCY.row(trait, arm, name, label, *_counted(chosen, label in hidden_bins, moments)))
 
+    shape = min(JACKKNIFE_BLOCKS, classes.shape[0]), len(FREQUENCY_BINS)
+    cell = jackknife_blocks(classes.shape[0], JACKKNIFE_BLOCKS) * shape[1] + level
 
+    def alphas(member: BoolArray) -> tuple[float, float, F64Array]:
+        """Over ``member``'s records: the prior's alpha, the posterior's, and the posterior's without each jackknife block."""
+        def sums(values: F64Array) -> F64Array:
+            return np.bincount(cell[member], weights=values[member], minlength=shape[0] * shape[1]).reshape(shape)
+
+        counts, mixed, moment = sums(np.ones(classes.shape[0])), sums(heterozygosity), sums(second)
+        whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
+        deleted = frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
+        return np.nan if prior is None else float(frequency_alpha(mixed.sum(axis=0), sums(prior).sum(axis=0), counts.sum(axis=0))), whole, deleted
+
+    snvs = next((member for name, member, hidden in rows if name == PRIOR_REFERENCE_CLASS and not hidden), None)
+    _prior, snv_alpha, snv_deleted = (np.nan, np.nan, np.nan) if snvs is None else alphas(snvs & readable)
+
+    def slopes(member: BoolArray) -> Sequence[Any]:
+        learned, whole, deleted = alphas(member & readable)
+        # the SNVs' own row is not compared with itself
+        difference = (np.nan, np.nan) if member is snvs else (whole - snv_alpha, _jackknife_error(deleted - snv_deleted))
+        return np.unique(level[member & readable]).shape[0], learned, *_with_interval(whole, _jackknife_error(deleted)), *_with_interval(*difference)
+
+    return {
+        EFFECT_BY_FREQUENCY.name: by_frequency,
+        FREQUENCY_ALPHA.name: [
+            FREQUENCY_ALPHA.row(trait, arm, name, *_counted(member, hidden, slopes), notes=("descriptive_prior_and_LD_dependent",)) for name, member, hidden in rows
+        ],
+    }
 
 
 def read_locus_panel(path: str | Path) -> list[dict[str, Any]]:
@@ -4150,17 +4142,16 @@ def locus_variance(
     for locus in loci:
         if trait not in locus["traits"]:
             continue
-        window = (chromosomes == int(locus["chromosome"])) & (positions >= int(locus["start"])) & (positions <= int(locus["end"]))
-        kept = window & ~rare
-        window_total = float(second[kept].sum())
-        head = (trait, arm, locus["name"], locus["kind"], int(locus["chromosome"]), int(locus["start"]), int(locus["end"]))
+        chromosome, first, last = (int(locus[key]) for key in ("chromosome", "start", "end"))
+        window = (chromosomes == chromosome) & (positions >= first) & (positions <= last)
+        window_total = float(second[window & ~rare].sum())
         for name in [*sorted(set(classes[window].tolist())), "all"]:
             member = window if name == "all" else window & (classes == name)
-            variance = float(second[member & kept].sum())
-            shown = bool((member & kept).any())
+            kept = member & ~rare
+            variance = float(second[kept].sum()) if kept.any() else np.nan
             lines.append(LOCUS_VARIANCE.row(
-                *head, name, int((member & kept).sum()), int((member & rare).sum()), variance if shown else "",
-                variance / total if shown and total > 0.0 else "", variance / window_total if shown and window_total > 0.0 else "",
+                trait, arm, locus["name"], locus["kind"], chromosome, first, last, name, int(kept.sum()), int((member & rare).sum()), variance,
+                variance / total if total > 0.0 else "", variance / window_total if window_total > 0.0 else "",
             ))
     return lines
 
@@ -4282,17 +4273,14 @@ def _effects_batch(
             compression={"method": "gzip", "compresslevel": 1},
         )
         classes, bins = records.classes[rows], records.bins[rows]
-        unit = records.codes_per_unit[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-        prior = prior_moments(scoring, unit)
+        prior = prior_moments(scoring, effects.unit)
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, unit, prior, frequency)
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, prior, frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(
                 trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
-                locus_classes(classes, bins),
-                (effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation) / (unit * unit),
-                trained * fewest_carriers(table, rows, records.sample_count),
+                locus_classes(classes, bins), effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
             )
         _write_json(temporary / "summary.json", {"tables": tables, "prior": prior is not None})
     return checkpoint.path
@@ -4820,11 +4808,9 @@ def _across_traits(key: Sequence[str], entries: Sequence[_Resampled]) -> tuple[R
         return [], [], None
     result, covariance = found
     names = [entry.name for entry in entries]
-    quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
     meta = [
         META_ANALYSIS.row(
-            *key, model, ";".join(names), effect.estimate, effect.standard_error, effect.estimate - quantile * effect.standard_error,
-            effect.estimate + quantile * effect.standard_error, effect.z_score, 2.0 * stats.norm.sf(abs(effect.z_score)),
+            *key, model, ";".join(names), *_with_interval(effect.estimate, effect.standard_error), effect.z_score, 2.0 * stats.norm.sf(abs(effect.z_score)),
             result.heterogeneity_q, result.heterogeneity_p, result.i_squared, tau_squared, result.positive, "joint_bootstrap",
         )
         for model, effect, tau_squared in (("fixed", result.fixed, ""), ("random", result.random, result.tau_squared))

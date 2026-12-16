@@ -70,9 +70,9 @@ def _prior_tables(directory: Path, trait: str) -> dict:
     )
     unit = np.ones(count)
     prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)
-    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), generator.normal(0.0, 0.01, count), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5))
+    effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), generator.normal(0.0, 0.01, count), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5), unit)
     frequency = np.linspace(0.01, 0.5, count)
-    lines = workspace_pipeline.effect_summaries(trait, "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, unit, prior, frequency)
+    lines = workspace_pipeline.effect_summaries(trait, "with_sv", classes, workspace_pipeline.length_bins(lengths), lengths, effects, prior, frequency)
     assert not output_tables.write_tables(directory, {name: lines[name] for name in ("prior_by_length.tsv", "prior_enrichment.tsv")})["not_exportable"]
     return lines
 
