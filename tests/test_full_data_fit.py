@@ -217,14 +217,14 @@ def _mean_field_fit(tmp_path: Path):
     return fit
 
 
-def test_a_fit_returns_the_noise_of_its_mixture_and_continues_from_its_main_mode_s(tmp_path: Path) -> None:
+def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
     """The residual variance beside the mixture's mean and draws is the mixture's, sum_c w_c sigma_c^2, not its first
     mode's: a prediction's variance is that plus the draws'."""
     fit = _mean_field_fit(tmp_path)()
     noises = np.array([noise[0] for noise in fit.component_noises])
     assert noises.size > 1 and np.ptp(noises) > 0.0
     np.testing.assert_allclose(fit.noise_variance[0], fit.component_weights[:, 0] @ noises, rtol=1e-12)
-    assert fit.main_noise[0] == noises[0] != fit.noise_variance[0]
+    assert fit.noise_variance[0] != noises[0]
 
 
 def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,7 +236,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     (``_mode_mixture``), where it is merged, and the main fixed point comes back, so the settled search stands: neither
     the ridge start nor an order runs again."""
     from sv_pgs import full_data_fit
-    from sv_pgs.full_data_fit import _FullDataMeanField
+    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField
 
     fit = _mean_field_fit(tmp_path)
     sweep = _FullDataMeanField._sweep
@@ -269,8 +269,10 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     sweeps.update(eb=0, mixture=0)
     searches[0] = 0
     warm = fit(
-        starts=list(cold.hyperparameters), start_noise=cold.main_noise, start_mean=cold.component_means[0],
-        mixture_start=cold.mixture_start(),
+        starts=cold.hyperparameters, start_noise=cold.component_noises[0], start_mean=cold.component_means[0],
+        mixture_start=MixtureStart(
+            means=cold.component_means, noises=cold.component_noises, counts=cold.certificate.mixture_components, settled=cold.mixture_settled,
+        ),
     )
     components = int(cold.certificate.mixture_components[0])
     print(
@@ -285,7 +287,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     assert warm.certificate.outer_criterion_met[0] == cold.certificate.outer_criterion_met[0]
     for hyperparameters, earlier in zip(warm.hyperparameters, cold.hyperparameters):
         np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
-    np.testing.assert_allclose(warm.main_noise, cold.main_noise, rtol=1e-3)
+    np.testing.assert_allclose(warm.component_noises[0], cold.component_noises[0], rtol=1e-3)
     # The ridge component was merged, so the mixture's noise moves with its weights, within the draws' resolution.
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1.0 / _DRAWS)
     assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
