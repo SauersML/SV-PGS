@@ -13,7 +13,6 @@ from sv_pgs.binary_likelihood import (
     GaussianStep,
     SeparatedLabels,
     _trapezoid_rule,
-    ascertainment_offset,
     assert_no_separation,
     bernoulli_ascent,
     covariate_evidence,
@@ -21,7 +20,6 @@ from sv_pgs.binary_likelihood import (
     posterior_predictive_probability,
     predictive_intercept_shift,
 )
-from sv_pgs.held_out_comparison import logistic_recalibration_coefficients
 from tests.test_fast_scoring import gamma
 
 
@@ -185,21 +183,6 @@ def test_separation_is_found_exactly_and_only_where_it_is() -> None:
     assert_no_separation(np.column_stack([ones, -2.25 + 1e-9 * score]), mixed)
     assert_no_separation(np.column_stack([ones, np.full(5000, -2.25)]), mixed)
     assert_no_separation(np.zeros((5000, 0)), mixed)
-
-
-def test_ascertainment_moves_the_intercept_by_the_prevalence_logits() -> None:
-    """A case-control sample of a logistic population recovers the population intercept after the offset."""
-    generator = np.random.default_rng(8)
-    score = generator.normal(size=400_000)
-    population = (generator.random(score.shape[0]) < expit(-3.0 + score)).astype(float)
-    cases = np.flatnonzero(population == 1.0)
-    rows = np.concatenate([cases, generator.choice(np.flatnonzero(population == 0.0), size=cases.shape[0], replace=False)])
-    intercept, slope = logistic_recalibration_coefficients(score[rows], population[rows])
-    standard_error = np.sqrt(4.0 / cases.shape[0])
-    assert slope == pytest.approx(1.0, abs=4.0 * standard_error)
-    assert intercept + ascertainment_offset(0.5, float(population.mean())) == pytest.approx(-3.0, abs=4.0 * standard_error)
-    with pytest.raises(ValueError):
-        ascertainment_offset(0.0, 0.1)
 
 
 def exact_predictive(eta: float, variance: float) -> tuple[float, float]:

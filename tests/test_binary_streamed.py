@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from scipy.special import expit, logit
+from scipy.special import expit
 
 from sv_pgs import fit_model
 from sv_pgs.artifact import predict
@@ -178,16 +178,13 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     samples = store.n_samples
     training = np.arange(samples) < _TRAINING
 
-    def request(prevalence):
-        return fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
-            covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, labels, np.nan)[:, None], training=training[:, None],
-            model_names=("disease/fold0",), trait_types=(TraitType.BINARY,), research_ids=tuple(f"person{index}" for index in range(samples)),
-            log_variance_offset=None, budget=_budget(), work_dir=tmp_path / f"work{prevalence}", seed=3, population_prevalence=(prevalence,),
-        )
-
-    (tmp_path / "workNone").mkdir()
-    model = fit_model.fit(request(None))
+    (tmp_path / "work").mkdir()
+    model = fit_model.fit(fit_model.FitRequest(
+        store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariate[:, None], covariate_names=("covariate",),
+        covariate_columns=np.ones((1, 1), dtype=bool), targets=np.where(training, labels, np.nan)[:, None], training=training[:, None],
+        model_names=("disease/fold0",), trait_types=(TraitType.BINARY,), research_ids=tuple(f"person{index}" for index in range(samples)),
+        log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=3,
+    ))
     assert model.scoring[0].trait_type == TraitType.BINARY
     assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     prediction = predict(model, store, np.arange(samples), covariate[:, None], _budget())
@@ -197,9 +194,3 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
     assert float(chance[training].mean()) == pytest.approx(float(labels[training].mean()), abs=0.02)
     held_out = ~training
     assert auc_components(labels[held_out], chance[held_out]).auc > 0.5 + 0.5 * (auc_components(labels[held_out], genetic[held_out]).auc - 0.5)
-    # A deployment prevalence moves only the intercept shift, by logit(K) - logit(p) (the fit is otherwise the same).
-    (tmp_path / "work0.05").mkdir()
-    deployed = fit_model.fit(request(0.05))
-    offset = logit(0.05) - logit(float(labels[training].mean()))
-    assert deployed.scoring[0].predictive_intercept_shift == pytest.approx(model.scoring[0].predictive_intercept_shift + offset, rel=1e-9, abs=1e-9)
-    np.testing.assert_allclose(deployed.scoring[0].coefficients, model.scoring[0].coefficients, rtol=1e-9, atol=1e-12)

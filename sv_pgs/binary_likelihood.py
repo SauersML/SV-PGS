@@ -30,11 +30,6 @@ lowers it is retaken, shorter, from where it began. Fixed points are L's own wha
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
 rank) to the projected Gaussian value. A flat prior needs labels that no direction of the covariates (quasi-)separates
 (``assert_no_separation``), or the posterior is improper.
-
-**Deployment prevalence.** Sampling that depends on y alone keeps every logistic slope and moves the intercept by
-log(s_1 / s_0) for the sampling fractions s_y (Anderson 1972, Biometrika 59:19; Prentice and Pyke 1979, Biometrika
-66:403), so a model fitted at sample prevalence p serves a population of prevalence K after adding
-``ascertainment_offset(p, K)`` = logit(K) - logit(p). K must be the prevalence of the same outcome over the same horizon.
 """
 
 from __future__ import annotations
@@ -382,15 +377,6 @@ def fit_binary_covariates(covariates: F64Array, labels: F64Array, tolerance: flo
 
     _sites, state, ascent = bernoulli_ascent(step, BernoulliSites.start(labels), tolerance)
     return state, ascent
-
-
-def ascertainment_offset(sample_prevalence: float, population_prevalence: float) -> float:
-    """logit(K) - logit(p): the intercept's move from a case-control sample of prevalence p to a population of
-    prevalence K (module docstring)."""
-    sample, population = float(sample_prevalence), float(population_prevalence)
-    if not (0.0 < sample < 1.0 and 0.0 < population < 1.0):
-        raise ValueError("prevalences must lie strictly between 0 and 1.")
-    return float(logit(population) - logit(sample))
 
 
 def training_prevalence(labels: F64Array) -> float:
