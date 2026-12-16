@@ -19,7 +19,7 @@ docstring says what it measures, which arguments it takes and which packages it 
 against a truth that it cannot read. `COMMITMENTS.txt` holds the hashes of the sealed test scenarios and of the study's plan,
 and says where the plan can be read and which two hashes cannot be checked here.
 
-**In `bench_real/`**, `SV_GAIN_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis plans. Each says when it was
-written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
+**In `bench_real/`**, `SV_GAIN_PRESPEC.txt`, `SV_REPLICATION_PRESPEC.txt` and `FASTPGS_SCREEN_PRESPEC.txt` are the analysis
+plans. Each says when it was written, what had been seen by then, and every later amendment. `sv_gain_meta.py`, `sv_gain_replication.py` and
 `fastpgs_meta.py` carry them out. The `aou_*` files fit the other methods on the same people as a run. Only aggregates leave
 the workspace.

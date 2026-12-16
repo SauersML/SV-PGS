@@ -650,8 +650,7 @@ DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
 #
 # The catalogue is the panel's 11 quantitative traits (design-traits
 # mixed_panel_v1). Codes and units were read off the public All of Us Data
-# Browser (CDR 2025Q4R5). No participant counts are reproduced here (user rule,
-# 2026-09-19: no AoU-related data outside the permitted environment).
+# Browser (CDR 2025Q4R5). No participant counts are reproduced here.
 
 ADULT_AGE_YEARS = 18
 # Values from an inpatient or emergency stay, or up to 30 days either side of

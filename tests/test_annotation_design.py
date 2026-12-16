@@ -254,8 +254,7 @@ def test_a_factor_prior_does_not_depend_on_which_level_comes_first() -> None:
 def test_a_near_dependent_earlier_annotation_never_drops_a_later_independent_one():
     """The screen drops a column for what it adds to the columns before it, never a later annotation's columns for an
     earlier one's near-dependence: a length smooth observed on a few rows (its spline directions barely resolved) must
-    leave every column of a distance smooth observed everywhere (ENSG00000187605.16 [real] lost all of
-    log_tss_distance this way)."""
+    leave every column of a distance smooth observed everywhere."""
     rng = np.random.default_rng(5)
     rows = 20_000
     length = np.full(rows, np.nan)
