@@ -1,0 +1,216 @@
+"""Traits drawn from known priors on a bench-sim cohort, to ask whether the learned prior earns its keep.
+
+Every trait's effects are drawn from a prior written down in full, so the same fit can be given the true prior (the
+oracle) and what the fit learns can be compared with the truth. An effect per ALT allele is
+
+    b_j ~ sum_k w_ck N(0, exp(node_k + s_j)),   c the record's class,
+
+with w a class's mixing weights over the log-variance nodes and s_j a function of the record's annotations. The nodes
+are shifted so that the expected genetic variance is the scenario's heritability; the effects are not rescaled after
+the draw, so the oracle's prior is exactly the one they came from.
+
+Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-allele variance rising for rare alleles):
+
+- ``infinitesimal``: every record causal, one variance per allele. One Gaussian is the truth; every class, length,
+  frequency and annotation is noise.
+- ``sparse``: 0.5% causal, one variance. One density is the truth; every annotation is noise.
+- ``classes``: the share of causal records and their variance differ by class (CLASS_EFFECTS), with ALPHA.
+- ``sv_per_record``: 1% causal; a causal record of at least 50 bp has 20 times the variance, with ALPHA.
+- ``sv_per_base``: 1% causal; variance proportional to the square root of the length in bases, with ALPHA.
+- ``annotated``: 1% causal; variance follows smooth curves of length and distance to the nearest gene start, and is
+  higher in exons, with ALPHA.
+- ``wrong``: 1% causal with t effects on 2.5 degrees of freedom; variance steps up within 5 kb of a gene start and
+  oscillates with log length, which the spline of a few knots cannot follow.
+- ``structured``: ``annotated``, plus an ancestry effect on the trait worth 5% of its variance.
+- ``binary_5`` and ``binary_20``: ``annotated`` on the liability scale, with 5% and 20% cases.
+
+    python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --seeds 5
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+
+STUDY_SEED = 20261215
+SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
+HERITABILITIES = (0.007, 0.05)
+"""Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
+5% is the stronger setting."""
+ALPHA = -0.38
+"""Per-allele variance proportional to [2p(1 - p)]^ALPHA: the mean over 25 UK Biobank traits (Schoech et al. 2019)."""
+CLASS_EFFECTS = {
+    "snv": (0.005, 1.0), "deletion": (0.02, 2.0), "insertion": (0.02, 2.0), "str_vntr_repeat": (0.03, 4.0),
+    "duplication": (0.2, 10.0), "inversion": (0.2, 10.0), "insertion_mei": (0.1, 5.0),
+}
+"""``classes``: each class's causal share and causal variance relative to an SNV's; other classes as duplications."""
+ZERO_NODE = -40.0
+"""The log variance, relative to a causal record's, that stands for no effect."""
+TAIL_FREEDOM = 2.5
+ANCESTRY_VARIANCE = 0.05
+COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
+BLOCK = 2048
+
+
+def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
+    """Log-variance nodes and weights of a t distribution as a normal scale mixture: its inverse-gamma mixing density."""
+    nodes = np.arange(-6.0, 12.0, spacing)
+    log_density = -0.5 * freedom * nodes - 0.5 * freedom * np.exp(-nodes)
+    weights = np.exp(log_density - log_density.max())
+    return nodes, weights / weights.sum()
+
+
+def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(nodes [K], weights [classes, K], log scale [records]) of a scenario, before the heritability sets the level.
+    The nodes are evenly spaced, so the oracle can use them as the fit's lattice."""
+    labels, classes = table["class_labels"], table["class_index"]
+    length, frequency = np.log(table["sv_length"].astype(np.float64)), table["frequency"]
+    log_variance = np.log(2.0 * frequency * (1.0 - frequency))
+    scale = np.zeros(classes.size)
+    share = np.full(len(labels), 0.01)
+    nodes, tail = np.array([0.0]), np.array([1.0])
+    if name == "infinitesimal":
+        share[:] = 1.0
+    elif name == "sparse":
+        share[:] = 0.005
+    else:
+        scale += ALPHA * log_variance
+    if name == "classes":
+        effects = [CLASS_EFFECTS.get(label, CLASS_EFFECTS["duplication"]) for label in labels]
+        share = np.array([causal for causal, _fold in effects])
+        scale += np.log([fold for _causal, fold in effects])[classes]
+    elif name == "sv_per_record":
+        scale += np.log(20.0) * (table["sv_length"] >= 50)
+    elif name == "sv_per_base":
+        scale += 0.5 * length
+    elif name in ("annotated", "structured", "binary_5", "binary_20"):
+        scale += 2.5 * np.exp(-0.5 * np.square((length - np.log(1000.0)) / 2.0)) - 0.3 * (table["log_tss_distance"] - np.log(10_000.0)) + 1.5 * table["in_exon"]
+    elif name == "wrong":
+        scale += 1.5 * np.sin(2.0 * length) + 2.0 * (table["log_tss_distance"] < np.log(5_000.0))
+        nodes, tail = tail_nodes(TAIL_FREEDOM, 0.5)
+    spacing = 0.5 if nodes.size > 1 else -ZERO_NODE / 4.0
+    lattice = np.arange(ZERO_NODE, nodes[-1] + 0.5 * spacing, spacing)
+    weights = np.zeros((len(labels), lattice.size))
+    weights[:, lattice.size - nodes.size:] = share[:, None] * tail
+    weights[:, 0] += 1.0 - share
+    return lattice, weights, scale
+
+
+def study_table(cohort: Path) -> dict:
+    """The records' fields the truths and the fits read: the store's class, its length, frequency and annotations."""
+    from sv_pgs.config import VariantClass
+    from sv_pgs.variant_typing import normalize_variant_token, structural_variant_class_from_token
+
+    variants, annotations = np.load(cohort / "variants.npz"), np.load(cohort / "annotations.npz")
+    cls, change = variants["cls"], variants["len_change"]
+    names = np.empty(cls.size, dtype=object)
+    names[cls == 0] = VariantClass.SNV.value
+    names[(cls == 1) & (change < 0)] = VariantClass.DELETION.value
+    names[(cls == 1) & (change > 0)] = VariantClass.INSERTION.value
+    names[cls == 2] = VariantClass.STR_VNTR_REPEAT.value
+    for token in np.unique(variants["svtype"][cls == 3]):
+        known = normalize_variant_token(str(token))
+        members = (cls == 3) & (variants["svtype"] == token)
+        if known in (None, ".", ""):
+            names[members] = np.where(change[members] < 0, VariantClass.DELETION.value, VariantClass.INSERTION.value)
+        else:
+            names[members] = structural_variant_class_from_token(known).value
+    labels, index = np.unique(names.astype(str), return_inverse=True)
+    rng = np.random.default_rng(STUDY_SEED)
+    count = cls.size
+    return {
+        "class_labels": labels.tolist(), "class_index": index, "class_names": names.astype(str),
+        "sv_length": np.maximum(np.abs(change), 1), "frequency": np.load(cohort / "frequency.npy"),
+        "in_exon": annotations["in_exon"].astype(np.float64), "in_gene": annotations["in_gene"].astype(np.float64),
+        "log_tss_distance": np.maximum(annotations["log_tss_distance"], 0.0),
+        # Annotations that no scenario reads.
+        "noise_smooth": np.sin(variants["pos"] / 150_000.0) + 0.3 * rng.standard_normal(count), "noise_normal": rng.standard_normal(count),
+        "noise_common": (rng.random(count) < 0.3).astype(np.float64), "noise_rare": (rng.random(count) < 0.03).astype(np.float64),
+    }
+
+
+FIT_ANNOTATIONS = ("sv_length", "in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
+
+
+def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.ndarray, heritability: float) -> dict:
+    """One trait's effects per ALT allele with the prior they were drawn from, its nodes at the level that gives the
+    expected genetic variance ``heritability``. A seed's effects at two heritabilities differ by one factor only."""
+    lattice, weights, scale = architecture(scenario, table)
+    classes = table["class_index"]
+    expected = float(np.sum(genotype_variance * np.exp(scale) * (weights @ np.exp(lattice))[classes]))
+    level = np.log(heritability / expected)
+    rng = np.random.default_rng([STUDY_SEED, SCENARIOS.index(scenario), seed])
+    node = (rng.random(classes.size)[:, None] > np.cumsum(weights, axis=1)[classes][:, :-1]).sum(axis=1)
+    effects = rng.standard_normal(classes.size) * np.exp(0.5 * (lattice[node] + scale + level))
+    effects[node == 0] = 0.0
+    return {"effects": effects, "nodes": lattice + level, "weights": weights, "log_scale": scale}
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--cohort", type=Path, required=True)
+    parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
+    args = parser.parse_args()
+    genotypes = np.load(args.cohort / "truth_G.npy", mmap_mode="r")
+    samples = np.load(args.cohort / "samples.npz")
+    count, people = genotypes.shape
+    training = np.flatnonzero(~samples["is_test"])
+    mean, variance = np.empty(count), np.empty(count)
+    for first in range(0, count, BLOCK):
+        block = np.asarray(genotypes[first:first + BLOCK])[:, training].astype(np.float32)
+        mean[first:first + BLOCK], variance[first:first + BLOCK] = block.mean(axis=1), block.var(axis=1)
+    np.save(args.cohort / "frequency.npy", np.clip(mean / 2.0, 0.5 / people, 1.0 - 0.5 / people))
+    np.save(args.cohort / "measured.npy", np.ones(count, dtype=bool))
+    table = study_table(args.cohort)
+    np.savez(args.cohort / "study_table.npz", **table)
+    print(dict(zip(table["class_labels"], np.bincount(table["class_index"]).tolist())), flush=True)
+
+    keys = [(scenario, heritability, seed) for scenario in args.scenarios for heritability in HERITABILITIES for seed in range(args.seeds)]
+    truths = [draw_effects(scenario, seed, table, variance, heritability) for scenario, heritability, seed in keys]
+    effects = np.column_stack([truth["effects"] for truth in truths]).astype(np.float32)
+    genetic = np.zeros((people, len(keys)), dtype=np.float64)
+    for first in range(0, count, BLOCK):
+        block = np.asarray(genotypes[first:first + BLOCK], dtype=np.float32) - mean[first:first + BLOCK, None].astype(np.float32)
+        genetic += block.T @ effects[first:first + BLOCK]
+
+    ancestry = samples["realized_proportions"].astype(np.float64)
+    noise = np.random.default_rng(STUDY_SEED)
+    # The fits' ancestry covariates: every person's proportions as principal components would give them, not exactly.
+    np.savez(args.cohort / "pcs_truth.npz", pcs=ancestry[:, :4] + 0.03 * noise.standard_normal((people, 4)))
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+    for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
+        rng = np.random.default_rng([STUDY_SEED, SCENARIOS.index(scenario), seed, 1])
+        liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)
+        if scenario == "structured":
+            levels = ancestry @ rng.standard_normal(ancestry.shape[1])
+            liability += np.sqrt(ANCESTRY_VARIANCE) * (levels - levels.mean()) / levels.std()
+        prevalence = {"binary_5": 0.05, "binary_20": 0.2}.get(scenario)
+        phenotype = fixed + liability
+        if prevalence is not None:
+            phenotype = (phenotype > np.quantile(phenotype, 1.0 - prevalence)).astype(np.float64)
+        out = args.cohort / "study" / f"{scenario}_h{heritability}_s{seed}"
+        out.mkdir(parents=True, exist_ok=True)
+        causal = np.flatnonzero(truth["effects"])
+        np.savez(
+            out / "truth.npz", genetic_value=genetic[:, column], phenotype=phenotype, causal=causal, per_allele=truth["effects"][causal],
+            genotype_means=mean[causal], nodes=truth["nodes"], weights=truth["weights"], log_scale=truth["log_scale"],
+        )
+        by_class = np.bincount(table["class_index"], weights=variance * np.square(truth["effects"]), minlength=len(table["class_labels"]))
+        (out / "scenario.json").write_text(json.dumps({
+            "params": {"scenario": scenario, "h2": heritability, "seed": seed, "binary": prevalence is not None, "prevalence": prevalence},
+            "summary": {
+                "causal_count": int(causal.size), "genetic_variance": float(genetic[:, column].var()),
+                "variance_by_class": dict(zip(table["class_labels"], by_class.tolist())),
+                "structural_share": float(by_class[[label != "snv" for label in table["class_labels"]]].sum() / by_class.sum()),
+            },
+        }, indent=1))
+        print(scenario, heritability, seed, causal.size, round(float(genetic[:, column].var()), 5), flush=True)
+
+
+if __name__ == "__main__":
+    main()
