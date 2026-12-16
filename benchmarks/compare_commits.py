@@ -91,12 +91,10 @@ class Commit:
         with tarfile.open(archive) as handle:
             handle.extractall(self.tree, filter="data")
         archive.unlink()
-        # A commit older than the runner takes the runner's first version.
-        first = git("log", "--diff-filter=A", "--format=%H", "HEAD", "--", RUNNER).split()[-1]
-        source = self.sha if git("ls-tree", "--name-only", self.sha, RUNNER) else first
+        own = git("ls-tree", "--name-only", self.sha, RUNNER)
         self.runner = self.tree / "runner" / "run_commit.py"
         self.runner.parent.mkdir()
-        self.runner.write_text(git("show", f"{source}:{RUNNER}") + "\n")
+        self.runner.write_text(git("show", f"{self.sha}:{RUNNER}") if own else (REPOSITORY / RUNNER).read_text())
         self.python = sys.executable
         if (self.tree / "uv.lock").read_bytes() != (REPOSITORY / "uv.lock").read_bytes():
             environment = self.tree / "environment"

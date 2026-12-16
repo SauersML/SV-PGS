@@ -6,8 +6,9 @@
 
 ``benchmarks/compare_commits.py`` runs these as separate processes so that each has its own time and peak memory. It
 takes this file from the commit it measures. Whoever changes the store's or the command line's interface changes this
-file in the same commit, and older commits keep the version that fits them.
+file in the same commit. A commit that has no such file is measured with the caller's, so this one also fits the baseline.
 """
+import inspect
 import sys
 from pathlib import Path
 
@@ -63,11 +64,14 @@ def fit(cohort: Path, work: Path, trait: str) -> None:
 
 
 def score(cohort: Path, work: Path, trait: str) -> None:
+    from sv_pgs.artifact import write_predictions
     from sv_pgs.cli import main
 
     people = np.load(cohort / "people.npz")
     test = np.flatnonzero(~people["training"])
-    np.savez(work / "people.npz", sample_indices=test, covariates=people["covariates"][test])
+    # The baseline's score command refuses the covariates' names; later ones ask for them.
+    named = "covariate_names" in inspect.getsource(write_predictions)
+    np.savez(work / "people.npz", sample_indices=test, covariates=people["covariates"][test], **({"covariate_names": people["covariate_names"]} if named else {}))
     sys.exit(main(["score", str(work / "model"), str(work / "store"), str(work / "people.npz"), str(work / "scores.npz")]))
 
 
