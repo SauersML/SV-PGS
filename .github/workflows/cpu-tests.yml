@@ -1,6 +1,5 @@
 name: cpu-tests
 
-# Supplemental checks after main is updated, and on pull requests; the Linux MSI suite is the landing gate.
 on:
   push:
     branches: [main]
@@ -11,6 +10,9 @@ concurrency:
   group: cpu-tests-${{ github.ref }}
   cancel-in-progress: true
 
+env:
+  UV_PYTHON: "3.12"
+
 jobs:
   runtime-install:
     # Catch runtime imports accidentally supplied only by the development environment.
@@ -18,11 +20,6 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
@@ -44,47 +41,25 @@ jobs:
           IMPORT_EVERY_MODULE
 
   cpu-fast-tests:
-    # Every test file, sharded, less the slow ones (-m "not slow"); those run on MSI.
+    # Every test but the slow ones, one process per core, each test file whole in one process.
     runs-on: ubuntu-latest
-    # Bound a shard containing a stalled numerical solve.
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [0, 1, 2]
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: 1
+      OPENBLAS_NUM_THREADS: 1
+      NUMBA_NUM_THREADS: 2
     steps:
       - uses: actions/checkout@v4
-
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
 
       - name: Install uv
         uses: astral-sh/setup-uv@v3
 
-      - name: Cache uv venv
-        uses: actions/cache@v4
-        with:
-          path: |
-            .venv
-            ~/.cache/uv
-          key: uv-${{ runner.os }}-py3.12-${{ hashFiles('pyproject.toml', 'uv.lock') }}
-          restore-keys: |
-            uv-${{ runner.os }}-py3.12-
-
       - name: uv sync (CPU only; no GPU extra)
         run: uv sync
 
-      - name: Run every test file in this shard
-        run: |
-          set -o pipefail
-          ls tests/test_*.py | sort | awk -v shard=${{ matrix.shard }} 'NR % 3 == shard' > shard_files.txt
-          uv run pytest -q -rfEs -m "not slow" --durations=15 $(cat shard_files.txt) 2>&1 | tee pytest_output.txt
-
-      - name: Upload pytest output on failure
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: pytest-output-shard-${{ matrix.shard }}
-          path: pytest_output.txt
+      # A test past five minutes is stalled: its process prints every thread's stack and exits, which fails that test
+      # alone, and a new process takes the rest.
+      - name: Run the tests
+        run: >
+          uv run pytest -q -rfEs -m "not slow" -n 4 --dist loadfile --durations=25
+          -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true

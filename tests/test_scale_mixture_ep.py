@@ -674,6 +674,7 @@ def test_the_global_log_normal_start_reaches_the_null_models_maximum():
     assert objective.value >= brute - 1e-6
 
 
+@pytest.mark.slow
 def test_the_hyper_steps_evidence_is_at_least_the_exact_infinity_edges():
     prior, cavity = _log_normal_problem(33)
     step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)

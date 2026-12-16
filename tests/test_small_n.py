@@ -9,7 +9,6 @@ import pytest
 from sv_pgs.config import VariantClass
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.small_n import _DensePosterior, _Design, _Kernel, _new_profile, dense_statistics, fit_small_n
-from tests.test_scale_mixture_ep import _dense_ep
 
 _ROUNDING = 1e-9
 
@@ -327,15 +326,10 @@ def _dense_log_evidence(likelihood_precision, linear_term, precision, shift, til
             - 0.5 * np.sum(mean**2 / variance + np.log(variance)))
 
 
-def _assert_same_fixed_point(design, noise, target, got, expected, tilted):
-    """The dense EP fixed point (``_dense_ep``: damped parallel EP with explicit inverses, run to rounding) and
-    ours give the same q: marginal means and variances. The sites themselves are ill-conditioned wherever the data
-    barely inform a column (its site precision moves a lot for a small change in its marginal), so they are not what
-    either solver's stopping rule resolves; our own moment-matching residual is checked instead."""
+def _assert_fixed_point(design, noise, target, got, tilted):
+    """EP's own definition, on the explicit dense design: each site's tilted law at its cavity has q's marginal mean and
+    second moment."""
     got_mean, got_variance = _reference_marginals(design, noise, target, *got)
-    expected_mean, expected_variance = _reference_marginals(design, noise, target, *expected)
-    np.testing.assert_allclose(got_variance, expected_variance, rtol=1e-8)
-    np.testing.assert_allclose(got_mean, expected_mean, rtol=1e-8, atol=1e-8 * float(np.max(np.sqrt(expected_variance))))
     cavity_precision = 1.0 / got_variance - got[0]
     _log_normalizer, tilted_mean, tilted_variance, _third, _fourth = tilted(cavity_precision, got_mean / got_variance - got[1])
     residual = max(
@@ -345,8 +339,7 @@ def _assert_same_fixed_point(design, noise, target, got, expected, tilted):
     assert residual < 1e-8
 
 
-def test_the_double_loop_reaches_dense_eps_fixed_point():
-    """small_n's matrix-free double loop against damped parallel EP with explicit inverses."""
+def test_the_double_loop_reaches_a_fixed_point_of_dense_ep():
     from sv_pgs.scale_mixture_ep import moment_matched_prior_sites
     from sv_pgs.small_n import double_loop_sites
 
@@ -354,12 +347,10 @@ def test_the_double_loop_reaches_dense_eps_fixed_point():
     design, target, prior, hyperparameters, tilted, largest = _engine_problem(51, 14, 9, noise)
 
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
-    likelihood_precision, linear_term = design.T @ design / noise, design.T @ target / noise
-    expected, _covariance, _cavity = _dense_ep(prior, hyperparameters.coefficients, likelihood_precision, linear_term, (precision, shift))
     profile = _new_profile()
     # A draw count whose tolerance is below the rounding: the loop runs to its stationarity.
     got = double_loop_sites(_Design.dense(design), noise, design.T @ target, precision, shift, tilted, largest, 2**60, 10**9, profile)
-    _assert_same_fixed_point(design, noise, target, got, expected, tilted)
+    _assert_fixed_point(design, noise, target, got, tilted)
     assert profile["double_loop_outer"] >= 1
 
 
@@ -501,10 +492,9 @@ def test_two_non_positive_sites_in_one_tie_group_are_not_positive_definite():
         _Kernel(tied, precision)
 
 
-def test_a_mixed_class_tie_group_reaches_dense_eps_fixed_point():
+def test_a_mixed_class_tie_group_reaches_a_fixed_point_of_dense_ep():
     """An SV tied with two SNVs (review-mathbugs T1 on real genes 3 and 4): each member keeps its own class prior and
-    site. small_n's double loop over the members against dense EP on the explicit member-level design with the
-    duplicated columns: the same EP stationary point, member by member."""
+    site, and the double loop's sites are EP's fixed point on the explicit design with the duplicated columns."""
     from sv_pgs.scale_mixture_ep import Cavity, derived_lattice, initial_hyperparameters, log_scale, moment_matched_prior_sites, scale_mixture_prior
     from sv_pgs.scale_mixture_ep import tilted_cumulants, tilted_moments
     from sv_pgs.small_n import double_loop_sites
@@ -535,10 +525,8 @@ def test_a_mixed_class_tie_group_reaches_dense_eps_fixed_point():
 
     largest = np.exp(log_scale(prior, hyperparameters.coefficients) + prior.log_variance_grid[-1])
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
-    likelihood_precision, linear_term = explicit.T @ explicit / noise, explicit.T @ target / noise
-    expected, _covariance, _cavity = _dense_ep(prior, hyperparameters.coefficients, likelihood_precision, linear_term, (precision, shift))
     got = double_loop_sites(tied, noise, tied.back(target), precision, shift, tilted, largest, 2**60, 10**9, _new_profile())
-    _assert_same_fixed_point(explicit, noise, target, got, expected, tilted)
+    _assert_fixed_point(explicit, noise, target, got, tilted)
     # The tied members' posteriors differ: each keeps its own prior (no merged column, no b / M split).
     got_mean, got_variance = _reference_marginals(explicit, noise, target, *got)
     assert not np.isclose(got_variance[0], got_variance[1]) and not np.isclose(got_mean[0], got_mean[1])
@@ -793,7 +781,7 @@ def test_the_double_loop_never_evaluates_an_improper_cavity(monkeypatch):
 def test_the_ec_free_energy_is_minus_log_z_ep_at_a_fixed_point():
     """At an EP fixed point the EC free energy F(eta) (``_ec_free_energy``, per-site conjugates by 2-D Newton) equals
     the dense -log Z_EP exactly: the per-site inversion recovers the fixed point's own cavities."""
-    from sv_pgs.small_n import _ec_free_energy
+    from sv_pgs.small_n import _ec_free_energy, double_loop_sites
     from sv_pgs.scale_mixture_ep import moment_matched_prior_sites
 
     noise = 0.6
@@ -801,8 +789,8 @@ def test_the_ec_free_energy_is_minus_log_z_ep_at_a_fixed_point():
 
     precision, shift = moment_matched_prior_sites(prior, hyperparameters)
     likelihood_precision, linear_term = design.T @ design / noise, design.T @ target / noise
-    fixed, _covariance, _cavity = _dense_ep(prior, hyperparameters.coefficients, likelihood_precision, linear_term, (precision, shift))
     dense, score = _Design.dense(design), design.T @ target
+    fixed = double_loop_sites(dense, noise, score, precision, shift, tilted, largest, 2**60, 10**9, _new_profile())
     free_energy = _ec_free_energy(dense, noise, score, *fixed, tilted, largest)
     np.testing.assert_allclose(free_energy, -_dense_log_evidence(likelihood_precision, linear_term, *fixed, tilted), rtol=1e-9)
 

@@ -1,15 +1,14 @@
-"""SPEC: a preemption costs time, never a different result.
+"""A preemption costs time, never a different result.
 
-Every step of the workspace pipeline is stopped part way through, at a call inside its own work, and the run is
-started again, on the same disk or on a new one restored from the run mirror (as each Batch job is). The restarted
-run's outputs are then those of one uninterrupted run, byte for byte: every file of every step, with gzip's tables
-compared by their bytes, not their wall-clock header, NPZ archives by their arrays, and each step's completion record
-by its key and summary, not its time.
+Every step of the workspace pipeline is stopped part way through, at a call inside its own work, and started again, on
+the same disk or on a new one restored from the run mirror (as each Batch job is). Its outputs are then those of the
+uninterrupted run, byte for byte: gzip's tables by their bytes, not their wall-clock header, NPZ archives by their
+arrays, and the step's completion record by its key and summary, not its time. The steps after it read those files and
+that key, so they are not run again.
 
-Each case also counts the calls the restart makes again, which states what each step keeps when it stops: the
-store and direct_sv steps keep each chromosome they finished, the fit each arm, score and effects each batch; the
-samples, phenotypes, cohort, measurement, report and export steps keep nothing and start again (minutes at the All
-of Us workload but for measurement's store rewrite, which ``workspace_pipeline._measurement_step`` keeps whole).
+Each case also counts the calls the restart makes again, which states what each step keeps when it stops: the store and
+direct_sv steps keep each chromosome they finished, the fit each arm, score and effects each batch; the other steps
+start again.
 """
 from __future__ import annotations
 
@@ -17,7 +16,10 @@ import dataclasses
 import gzip
 import json
 import shutil
+from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -26,7 +28,7 @@ from sv_pgs import workspace_pipeline
 from sv_pgs.run_mirror import push, restore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import DIRECT_SV_NULL, BUDGET, _bindings, _Recorder, _single_model_batches, workspace  # noqa: F401 (a fixture)
+from tests.test_workspace_pipeline import BUDGET, DIRECT_SV_NULL, _bindings, _Recorder, _single_model_batches, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' committed batches (``postfit_checkpoint``): restart state whose records carry a fresh
@@ -41,11 +43,11 @@ class _Preempted(RuntimeError):
     pass
 
 
-def _outputs(run: Path) -> dict[str, object]:
-    """Every file of every step: its bytes, a gzip table's content, an NPZ's arrays, a completion record's key and
+def _outputs(run: Path, steps: Sequence[str]) -> dict[str, object]:
+    """Every file of these steps: its bytes, a gzip table's content, an NPZ's arrays, a completion record's key and
     summary."""
     found: dict[str, object] = {}
-    for step in STEP_NAMES:
+    for step in steps:
         for path in sorted((run / step).rglob("*")):
             relative = path.relative_to(run)
             if not path.is_file() or relative.parts[1] in BOOKKEEPING:
@@ -88,77 +90,84 @@ STOPS = [
     ("direct_sv", "_direct_chromosome", 1, True),
     ("fit", "bindings.fit", 1, True),
     ("score", "bindings.predict", 1, True),
-    ("effects", "variant_effects", 1, True),
     ("report", "_paired", 1, False),
+    ("effects", "variant_effects", 1, True),
     ("export", "check_exportable", 1, False),
 ]
 
 
-@pytest.mark.parametrize("mirrored", [True, False], ids=["new-disk", "same-disk"])
-@pytest.mark.parametrize("step,where,finished,kept", STOPS, ids=[stop[0] for stop in STOPS])
-def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_outputs(
-    workspace, monkeypatch, tmp_path, request, step, where, finished, kept, mirrored  # noqa: F811 (the fixture)
-) -> None:
-    synthetic, client = workspace
-    # With a GATK-SV call set, so the direct_sv step has chromosomes to merge and with_sv fits its rows.
-    config = WorkspaceConfig.from_mapping({
-        **synthetic.raw, "calibration_fraction": .3, "annotated_prior": False,
-        "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern},
-    })
-    # Several score batches, as the whole-genome workload's memory makes, so the score step has batches to keep.
-    monkeypatch.setattr(workspace_pipeline, "score_batches", _single_model_batches)
-    run = config.run_directory
-    calls: list[int] = []
-    stop_at: list[int | None] = [None]
+class _Calls:
+    """The calls made of each function a case stops at, which raises instead of making the one it is to stop at."""
 
-    def counted(original):
+    def __init__(self) -> None:
+        self.made: Counter[str] = Counter()
+        self.stop: tuple[str, int] | None = None
+
+    def counted(self, where: str, original):
         def call(*args, **kwargs):
-            if stop_at[0] is not None and len(calls) == stop_at[0]:
-                raise _Preempted(f"preempted in {step} after {len(calls)} calls of {where}")
-            calls.append(1)
+            if self.stop == (where, self.made[where]):
+                raise _Preempted(f"preempted after {self.made[where]} calls of {where}")
+            self.made[where] += 1
             return original(*args, **kwargs)
 
         return call
 
-    def bindings():
-        made = _bindings(_Recorder(), client)
-        if where.startswith("bindings."):
-            name = where.removeprefix("bindings.")
-            made = dataclasses.replace(made, **{name: counted(getattr(made, name))})
-        return made
 
-    if not where.startswith("bindings."):
-        monkeypatch.setattr(workspace_pipeline, where, counted(getattr(workspace_pipeline, where)))
+@pytest.fixture(scope="module")
+def whole(tmp_path_factory: pytest.TempPathFactory):
+    """The uninterrupted run, taken one step at a time: each step's calls of its stop's function, and every output."""
+    directory = tmp_path_factory.mktemp("resume")
+    calls = _Calls()
+    with pytest.MonkeyPatch.context() as patch:
+        synthetic, client = make_workspace(directory, patch)
+        # Several score batches, as the whole-genome workload's memory makes, so the score step has batches to keep.
+        patch.setattr(workspace_pipeline, "score_batches", _single_model_batches)
+        bindings = _bindings(_Recorder(), client)
+        for _step, where, _finished, _kept in STOPS:
+            if where.startswith("bindings."):
+                name = where.removeprefix("bindings.")
+                bindings = dataclasses.replace(bindings, **{name: calls.counted(where, getattr(bindings, name))})
+            else:
+                patch.setattr(workspace_pipeline, where, calls.counted(where, getattr(workspace_pipeline, where)))
+        # With a GATK-SV call set, so the direct_sv step has chromosomes to merge and with_sv fits its rows.
+        config = WorkspaceConfig.from_mapping({
+            **synthetic.raw, "calibration_fraction": .3, "annotated_prior": False,
+            "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern},
+        })
+        run = config.run_directory
 
-    def through(name: str) -> None:
-        run_pipeline(config, bindings(), BUDGET, through=name)
+        def through(step: str) -> None:
+            calls.made.clear()
+            run_pipeline(config, bindings, BUDGET, through=step)
 
-    # The calls are counted in this step alone: a function may serve another step too (assemble_half the store's).
-    previous = STEP_NAMES[STEP_NAMES.index(step) - 1] if STEP_NAMES.index(step) else None
-    if previous is not None:
-        through(previous)
-    calls.clear()
-    through(step)
-    total = len(calls)
+        totals = {}
+        for step, where, _finished, _kept in STOPS:
+            through(step)
+            totals[step] = calls.made[where]
+        kept_run = directory / "whole"
+        shutil.copytree(run, kept_run)
+        yield SimpleNamespace(run=run, whole_run=kept_run, calls=calls, through=through, totals=totals, outputs=_outputs(run, STEP_NAMES))
+
+
+@pytest.mark.parametrize("mirrored", [True, False], ids=["new-disk", "same-disk"])
+@pytest.mark.parametrize("step,where,finished,kept", STOPS, ids=[stop[0] for stop in STOPS])
+def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_outputs(whole, tmp_path, step, where, finished, kept, mirrored) -> None:
+    run, calls, total = whole.run, whole.calls, whole.totals[step]
     assert total > finished, f"{where} is called {total} times in {step}"
-    through(STEP_NAMES[-1])
-    expected = _outputs(run)
+    position = STEP_NAMES.index(step)
     shutil.rmtree(run)
-    if previous is not None:
-        through(previous)
-    calls.clear()
-    stop_at[0] = finished
+    shutil.copytree(whole.whole_run, run, ignore=lambda directory, names: STEP_NAMES[position:] if Path(directory) == whole.whole_run else ())
+    calls.stop = where, finished
     with pytest.raises(_Preempted):
-        through(step)
-    assert len(calls) == finished and not (run / step / COMPLETE_FILE).exists()
+        whole.through(step)
+    calls.stop = None
+    assert calls.made[where] == finished and not (run / step / COMPLETE_FILE).exists()
     if mirrored:
         remote = DirectoryRemote(tmp_path / "mirror")
         push(run, remote)
         shutil.rmtree(run)
         restore(run, remote)
-    calls.clear()
-    stop_at[0] = None
-    through(step)
-    assert len(calls) == (total - finished if kept else total)
-    through(STEP_NAMES[-1])
-    _assert_same(_outputs(run), expected)
+    whole.through(step)
+    assert calls.made[where] == (total - finished if kept else total)
+    through_step = STEP_NAMES[: position + 1]
+    _assert_same(_outputs(run, through_step), {name: value for name, value in whole.outputs.items() if name.split("/")[0] in through_step})

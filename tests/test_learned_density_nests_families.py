@@ -167,6 +167,7 @@ def _bayesr_fit(estimate):
     return variances, np.log(np.maximum(weights, 1e-300))
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("truth", ["bayesr", "tpb"])
 def test_the_learned_density_is_within_its_akaike_allowance_of_every_nested_fit(truth):
     estimate, replicate = _normal_means(truth, seed=20260919)
@@ -181,6 +182,7 @@ def test_the_learned_density_is_within_its_akaike_allowance_of_every_nested_fit(
         assert learned >= score - allowance, f"{name}: learned {learned:.3f} vs {score:.3f}, allowance {allowance:.1f}"
 
 
+@pytest.mark.slow
 def test_the_engine_certifies_a_start_on_a_tpb_truth():
     estimate, _replicate = _normal_means("tpb", seed=20260921)
     _learned(estimate)

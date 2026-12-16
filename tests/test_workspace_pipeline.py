@@ -553,11 +553,15 @@ def _bindings(recorder: _Recorder, client: _FakeBigQuery) -> WorkspaceBindings:
 
 @pytest.fixture
 def workspace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    return make_workspace(tmp_path, monkeypatch)
+
+
+def make_workspace(directory: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[_Synthetic, _FakeBigQuery]:
     monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
     monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
     # The occasion model at the identity transform in a small budget; its exponent search is tested in test_all_of_us_phenotypes.
     monkeypatch.setattr("sv_pgs.all_of_us.fit_occasion_model", lambda occasions, working_bytes: fit_at_exponent(occasions, 1.0, min(working_bytes, 1 << 28)))
-    return _write_inputs(tmp_path / "inputs"), _FakeBigQuery(*_omop_rows(_persons()))
+    return _write_inputs(directory / "inputs"), _FakeBigQuery(*_omop_rows(_persons()))
 
 
 def _completed_at(run: Path, step: str) -> float:
