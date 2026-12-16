@@ -21,8 +21,11 @@ the evidence at each one's own fixed point beside the loop's own test, the mean 
 is repeated was refused for its order; one whose evidence rises while the test is negative was refused by the test.
 """
 import argparse
+import cProfile
 import json
 import os
+import pstats
+import sys
 import time
 import traceback
 from pathlib import Path
@@ -230,6 +233,48 @@ def refused_steps(oracle_call, count):
     return call, told, gradient
 
 
+def searches(oracle_call, folder: Path, last: int, states: int):
+    """Each of the fit's searches announced, a planning round of a minute or more profiled by function, and the ``last`` search's first ``states`` states
+    judged (``verdict``) and saved in ``folder``: x, the weights and the mean-field state's arrays."""
+    search, planned, stated, count, solved = full_data_fit.fit_hyperparameters, ep.hyper_step, ep._outer_state, [0, 0], []
+
+    def call(oracle, hyperparameters):
+        points = oracle_call(oracle, hyperparameters)
+        solved[:] = [oracle]
+        return points
+
+    def begun(prior, starts, *rest):
+        count[0] += 1
+        say("search", number=count[0], blocks=len(prior.smoothing_blocks), size=prior.coefficient_size, annotations=len(prior.annotation_groups))
+        return search(prior, starts, *rest)
+
+    def profiled(*arguments, **named):
+        profile, began = cProfile.Profile(), time.time()
+        try:
+            return profile.runcall(planned, *arguments, **named)
+        finally:
+            if time.time() - began > 60.0:
+                say("planning", seconds=time.time() - began)
+                for order in ("tottime", "cumulative"):
+                    pstats.Stats(profile, stream=sys.stdout).strip_dirs().sort_stats(order).print_stats(28)
+                sys.stdout.flush()
+
+    def judged(prior, hyperparameters, point, *rest):
+        state = stated(prior, hyperparameters, point, *rest)
+        if count[0] < last:
+            return state
+        count[1] += 1
+        say("state", number=count[1], certified=int(state is not None), **verdict(prior, hyperparameters, point, *rest))
+        arrays = {name: value for name, value in vars(solved[0]._at[0]).items() if isinstance(value, np.ndarray)}
+        np.savez(folder / f"search{last}-state{count[1]}.npz", x=hyperparameters.coefficients, log_smoothing=hyperparameters.log_smoothing, noise_variance=solved[0].noise, **arrays)
+        if count[1] == states:
+            print("PROBE finished", flush=True)
+            os._exit(0)
+        return state
+
+    return call, begun, profiled, judged
+
+
 def promises():
     """``hyper_step`` watched: each plan's promised evidence by its parts, against the parts at the state it leaves."""
     corrected, planned, found = ep._corrected, ep.hyper_step, []
@@ -337,7 +382,10 @@ def verdict(prior, hyperparameters, point, correction, bytes_, tolerance) -> dic
     figures = {
         "weights": [str(w) for w in weights], "free": int(allowed.shape[1]), "size": np.linalg.norm(x), "x": np.round(place[:8], 4).tolist(),
         "evidence": data.value + float(point.evidence_offset) - 0.5 * float(place @ penalty @ place), "effective": float(point.effective_effects),
-        "B_plus_S": values[:4].tolist(), "A_plus_S": np.linalg.eigvalsh(penalty - view.coefficient_map.T @ data.hessian @ view.coefficient_map)[:4].tolist(),
+        "B_plus_S": values[:4].tolist(), "negative": int(np.sum(values <= 0.0)), "directions": values.size,
+        # Where in x the lowest direction lies: its squared length in each block's coordinates.
+        "lowest_in": {block.name: round(float(np.sum(np.square((allowed @ vectors[:, 0])[block.coordinates]))), 3) for block in prior.smoothing_blocks},
+        "A_plus_S": np.linalg.eigvalsh(penalty - view.coefficient_map.T @ data.hessian @ view.coefficient_map)[:4].tolist(),
         "gradient_along": (vectors.T @ gradient)[:4].tolist(), "anchor_term": abs(ep._anchor_value(view, place)[0]), "ceiling_left": ep._data_ceiling(point.cavity) - data.value, **widths(prior, x),
     }
     try:
@@ -360,6 +408,7 @@ def main() -> None:
     parser.add_argument("--refusals", type=int)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--path", action="store_true")
+    parser.add_argument("--searches", type=Path, help="the folder for the last search's saved states")
     given = parser.parse_args()
     call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
 
@@ -403,6 +452,9 @@ def main() -> None:
 
     if given.steps:
         full_data_fit._FullDataMeanField.__call__, ep._predicted_gain, ep._penalized_gradient = refused_steps(call, given.steps)
+    elif given.searches:
+        given.searches.mkdir(parents=True, exist_ok=True)
+        full_data_fit._FullDataMeanField.__call__, full_data_fit.fit_hyperparameters, ep.hyper_step, ep._outer_state = searches(call, given.searches, 3, 6)
     elif given.path:
         cohort = given.folder / "cohort"
         genetic = np.load(cohort / "traits.npz")["genetic"][np.flatnonzero(np.load(cohort / "people.npz")["training"])[: given.people]]
