@@ -394,7 +394,7 @@ def test_the_table_refuses_two_commits_of_svpgs(tmp_path):
 
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
-def test_svpgs_gets_a_score_in_the_contest(tmp_path):
+def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
     pytest.importorskip("msprime")
     cohort, name = tmp_path / "cohort", "sparse_h0.5_s0"
     simulate.simulate(simulate.SIZES["tiny"], 1, cohort)
@@ -402,6 +402,7 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
         np.savez(cohort / "renamed.npz", **{name: traits["quantitative"], f"genetic_{name}": traits["genetic"]})
     (cohort / "renamed.npz").replace(cohort / "traits.npz")
     contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, 900.0, "HEAD", tmp_path / "out")
+    assert capsys.readouterr().out.endswith("2 of 2 fits have a score\n")
     for method in ("svpgs", "ridge"):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))
@@ -538,6 +539,19 @@ def test_a_fits_time_is_split_over_its_finished_rounds():
     }
     empty = speed.timed("nothing was logged")
     assert empty["seconds_stage0"] == empty["seconds_after"] == empty["seconds_whole"] == empty["peak_gb"] == ""
+
+
+def test_the_slope_of_a_yes_no_trait_is_the_genetic_scores_and_not_the_covariates(tmp_path):
+    rng = np.random.default_rng(6)
+    covariates, genetic = rng.standard_normal((40000, 1)), 0.5 * rng.standard_normal(40000)
+    outcome = (rng.random(40000) < 1 / (1 + np.exp(1 - covariates[:, 0] - genetic))).astype(float)
+    np.savez(tmp_path / "people.npz", training=np.zeros(40000, dtype=bool), covariates=covariates)
+    np.savez(tmp_path / "traits.npz", trait=outcome, genetic_trait=genetic)
+    (tmp_path / "out/trait").mkdir(parents=True)
+    for score, slope in ((genetic / 4, 4.0), (np.zeros(40000), None)):
+        np.savez(tmp_path / "out/trait/ridge.npz", genetic_mean=score, predictive_mean=1 / (1 + np.exp(1 - covariates[:, 0] - score)))
+        found = contest.measures(tmp_path, tmp_path / "out/trait/ridge.json")
+        assert "calibration_slope" not in found if slope is None else found["calibration_slope"] == pytest.approx(slope, rel=0.1)
 
 
 def test_the_versions_in_the_rows_are_those_the_installers_pin():

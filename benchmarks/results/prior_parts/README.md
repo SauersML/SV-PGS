@@ -1,6 +1,6 @@
 # Which part of the learned prior costs accuracy on yes/no traits?
 
-*The fits are running. Everything on this page was written before any of their results was seen.*
+*Everything on this page was written before any result of its fits was seen.*
 
 **Question.** With the true prior given, SV-PGS predicts traits with 20% cases at an r2 of .306. With the prior it learns, it reaches .252. Which part of
 the learned prior loses the difference, and does the fit miss a better prior or prefer a worse one?
@@ -10,6 +10,10 @@ the learned prior loses the difference, and does the fit miss a better prior or 
 *Parts.* After each fit its prior is taken apart into the records' scales (what frequency, length and annotations say about each record) and the
 shape of the density of effects. Each part is replaced by the true one while the other stays. Every version gets its own overall level, such that the
 summed posterior mean of the squared effects is the same as under the true prior. All versions are judged by Gibbs sweeps on the same data.
+
+*The true prior's scale.* The traits are drawn on the liability scale and SV-PGS works in log odds. The true variances are multiplied by the squared slope
+of a logistic regression of the outcome on the true genetic value and the covariates, about 3.2 times for 20% cases and 4.8 times for 5%. That holds for
+the .306 as well. For a few minutes this page said by mistake that this step was missing.
 
 *Starts.* The same traits are fitted from two more starts: a density of a few large effects, and a place beside the true prior. V, the whole criterion
 that a fit maximizes, is compared at the ends.
