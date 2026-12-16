@@ -1046,11 +1046,15 @@ class _FullDataFixedPoints:
         if remaining is not None and remaining < 0.0:
             return within, np.inf, np.nan, np.nan
         relative = np.sqrt(1.0 / self.draw_count)
-        # The first bound's scale: Sigma_groups <= D_groups^-1 (the data only add precision), so r_g' D_g^-1 r_g bounds
-        # the norm from above where the groups' sites are proper; later bounds follow the solve's own lower bound.
-        group_precision = np.abs(split.group_precision)
-        scale = float(np.sqrt(np.sum(np.square(grouped) / group_precision)))
-        bound = np.array([0.5 * np.sqrt(remaining) if remaining is not None else relative * scale])
+
+        def prior_norm(values: F64Array) -> float:
+            """||values||_(D_g^-1), infinite where they load on a flat site: at least the norm in Sigma_groups <= D_groups^-1
+            (the data only add precision) where the groups' sites are proper."""
+            loaded = values != 0.0
+            with np.errstate(divide="ignore"):
+                return float(np.sqrt(np.sum(np.square(values[loaded]) / np.abs(split.group_precision[loaded]))))
+
+        bound = np.array([0.5 * np.sqrt(remaining) if remaining is not None else relative * prior_norm(grouped)])
         while True:
             solved, certified = self.gaussian.posterior_solve(grouped[:, None], model, bound)
             solved, certified = np.asarray(_host(solved), dtype=np.float64), np.asarray(_host(certified), dtype=np.float64)
@@ -1067,9 +1071,10 @@ class _FullDataFixedPoints:
                 cross, cross_error = np.nan, np.nan
                 if other is not None:
                     cross = within_cross + float(other_grouped @ solved[:, 0])
-                    cross_error = float(np.sqrt(np.sum(np.square(other_grouped) / group_precision))) * float(certified[0])
+                    cross_error = prior_norm(other_grouped) * float(certified[0])
                 return within + float(lower[0] * lower[0]), within + float(upper[0] * upper[0]), cross, cross_error
-            bound = 0.5 * bound if remaining is not None or not lower[0] > 0.0 else np.array([relative * float(lower[0])])
+            # Halved from the certificate reached, since the first bound can be infinite.
+            bound = 0.5 * np.minimum(bound, certified) if remaining is not None or not lower[0] > 0.0 else relative * lower
 
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         """Each model's certified EP fixed point, or None for every model when EP has none at these hyperparameters

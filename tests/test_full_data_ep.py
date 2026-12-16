@@ -280,3 +280,41 @@ def test_warm_start_gives_a_tied_members_negative_site_a_positive_one() -> None:
     assert not np.isfinite(kept[3, 0]) and not np.isfinite(kept[4, 0])
     assert kept[0, 0] == 2.0 and kept[5, 0] == 1.5
     group_sites(ties, np.where(np.isfinite(kept), kept, 1.0), kept_shift)
+
+
+@pytest.mark.parametrize("threshold_share", [None, 0.5, 2.0])
+def test_a_moves_norm_is_bounded_where_a_flat_tied_site_leaves_the_first_bound_infinite(threshold_share) -> None:
+    """One flat site makes its group's site flat, so the prior's norm of the move is infinite. A solver that uses all the error
+    it is allowed then starts far off, and each next solve must ask for less until the dense norm is resolved."""
+    from types import SimpleNamespace
+
+    from sv_pgs.full_data_fit import _FullDataFixedPoints
+    from sv_pgs.tie_members import TieGroups
+
+    generator = np.random.default_rng(3)
+    ties = TieGroups(group=np.array([0, 0, 1, 2]), sign=np.array([1.0, -1.0, 1.0, 1.0]), group_count=3)
+    sites = np.array([0.0, 2.0, 1.5, 0.7])
+    columns = generator.standard_normal((30, 3))
+    members = columns[:, ties.group] * ties.sign
+    right = generator.standard_normal(4)
+    exact = float(right @ np.linalg.solve(np.diag(sites) + members.T @ members, right))
+    group_covariance = np.linalg.inv(np.diag([0.0, 1.5, 0.7]) + columns.T @ columns)
+    asked: list[float] = []
+
+    def posterior_solve(values, model, bound):
+        asked.append(float(bound[0]))
+        assert len(asked) < 2 or asked[-1] < asked[-2]
+        solution = group_covariance @ values
+        norm = float(np.sqrt(values[:, 0] @ solution[:, 0]))
+        error = min(float(bound[0]), 3.0 * norm)
+        return solution * (1.0 - error / norm), np.array([error])
+
+    oracle = SimpleNamespace(ties=ties, site_precision=sites[:, None], draw_count=64, gaussian=SimpleNamespace(posterior_solve=posterior_solve))
+    threshold = None if threshold_share is None else threshold_share * exact
+    lower, upper, _cross, _error = _FullDataFixedPoints._move_bounds(oracle, 0, right, threshold)
+    assert lower <= exact * (1 + 1e-12) and exact <= upper * (1 + 1e-12)
+    if threshold is None:
+        assert not np.isfinite(asked[0])
+        assert np.sqrt(upper) - np.sqrt(lower) <= np.sqrt(exact / 64)
+    else:
+        assert upper <= threshold or lower > threshold
