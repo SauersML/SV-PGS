@@ -850,6 +850,22 @@ def test_the_stop_at_an_older_fit_says_which_why_and_what_a_refit_costs(workspac
     assert "fits 2 arms of 2 traits again, 12 models" in str(stop.value) and "nothing here is changed" in str(stop.value)
 
 
+def test_the_cost_of_a_refit_counts_every_region(workspace, tmp_path) -> None:
+    """A stop before the fit names all regions' models; one at a region's own fit names its own and says that others may follow."""
+    synthetic, _client = workspace
+    regions = [{"name": name, "chromosome": 21, "start": 1, "end": 1_000_000} for name in ("apoe", "lpa")]
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / "older"), "fit_regions": regions})
+    (_apoe, region), _lpa = config.region_runs()
+    (region.run_directory / "fit").mkdir(parents=True)
+    (region.run_directory / "fit" / COMPLETE_FILE).write_text(json.dumps({"versions": {"fit": 0}}))
+    steps = {step.name: step for step in workspace_pipeline._STEPS}
+    for whose, name, cost in ((config, "cohort", "again in each of 2 regions, 24 models, hours on a GPU. "),
+                              (region, "fit", "again, 12 models, hours on a GPU, and as many in each other region ")):
+        with pytest.raises(RuntimeError, match=re.escape("regions/apoe/fit holds a finished fit (of version 0)")) as stop:
+            workspace_pipeline._stop_before_repeating(workspace_pipeline._Run(whose, None, BUDGET, {}), steps[name])
+        assert cost in str(stop.value)
+
+
 def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     """A model that misses certification must not withhold its trait: held-out accuracy measures it whatever its
     convergence, so the trait is scored and in every table, and uncertified.tsv names it with its arm and codes."""
