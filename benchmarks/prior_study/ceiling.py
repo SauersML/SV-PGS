@@ -67,11 +67,14 @@ def _change(field, column, step):
 
 
 @numba.njit(cache=True, nogil=True)
-def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed):
-    """The mean of each effect (its exact conditional mean, averaged over the sweeps) and its probability of not being zero."""
+def posterior_mean(gram, score, noise, causal, variance, starts, partners, burn, sweeps, seed, beta):
+    """The mean of each effect (its exact conditional mean, averaged over the sweeps) and its probability of not being zero.
+    The chain goes on from the effects ``beta`` and leaves its last ones there."""
     np.random.seed(seed)
     records = score.size
-    beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
+    field, mean, present = score.copy(), np.zeros(records), np.zeros(records)
+    for j in np.flatnonzero(beta):
+        _change(field, gram[j], beta[j])
     conditional, offset = np.zeros(records), np.full(records, -np.inf)
     for j in range(records):
         if variance[j] > 0.0 and causal[j] > 0.0:
@@ -280,7 +283,7 @@ def main() -> None:
                 score[rows] = transform @ score
             if arm == "without":
                 causal[rows] = 0.0
-            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain) for chain in range(args.chains)]
+            found = [posterior_mean(matrix, score, noise, causal, variance, bounds, partners, args.sweeps // 5, args.sweeps, 1000 * index + chain, np.zeros(score.size)) for chain in range(args.chains)]
             chains, present = np.array([mean for mean, _present in found]), np.mean([present for _mean, present in found], axis=0)
             predicted = []
             for effects in (*chains, chains.mean(axis=0)):
