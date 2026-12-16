@@ -35,13 +35,13 @@ from typing import Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
 from sv_pgs.fit_checkpoint import load_checkpoint, save_checkpoint
 from sv_pgs.binary_likelihood import POLYA_GAMMA_MEAN_AT_ZERO, BernoulliSites, calibrated_shift, fit_binary_covariates
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import ModelConfig, TraitType, VariantClass
+from sv_pgs.config import ModelConfig, TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
@@ -973,9 +973,8 @@ def _fit_group(
                 fit_band.release()
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
-                    start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
-                    warm_start=WarmStart(restart, group, request_key), mixture_start=fit.mixture_start(), mode_orders=mode_orders,
+                    inference=inference, sites=fit_sites, null_scale=kappa, monitor=watched, warm_start=WarmStart(restart, group, request_key),
+                    mode_orders=mode_orders, **fit.continuation(),
                 )
             return fit
 
@@ -1021,14 +1020,8 @@ def _fit_group(
                 if any(checks[model].refine for model in moving):
                     moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice)
                 try:
-                    # Continued from the fit on the checked lattice (its hyperparameters carried to the moved lattice, its
-                    # noise, its members' means and its mode mixture's components), not from the prior: on bench-sim chr22
-                    # [sim] the refit from the prior repeated the whole nested search, 50 minutes of the fit, to reach the
-                    # state the first fit had.
-                    refit = solve(
-                        moved, starts=moved_hyperparameters, start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean,
-                        mixture_start=fit.mixture_start(),
-                    )
+                    # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
+                    refit = solve(moved, **(fit.continuation() | {"starts": moved_hyperparameters}))
                 except (FloatingPointError, np.linalg.LinAlgError) as error:
                     # No fit on the checked lattice: these models keep the fit they have, and each certificate says the
                     # quadrature check that fit failed was never resolved, so the artifact never reads as a passed check.

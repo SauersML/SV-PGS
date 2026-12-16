@@ -398,6 +398,30 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
     assert len(driver.calls) == 1
 
 
+def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
+    command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
+    completed = _StubDriver.__call__
+
+    def stopped(self: _StubDriver, **arguments: Any) -> _StubFit:
+        arguments["restart"].mutable("checkpoints", arguments["checkpoint_key"], group="request", named={})
+        raise RuntimeError("stopped")
+
+    def resumed(self: _StubDriver, **arguments: Any) -> _StubFit:
+        assert arguments["restart"].unit("checkpoints", arguments["checkpoint_key"]) is not None
+        return completed(self, **arguments)
+
+    monkeypatch.setattr(_StubDriver, "__call__", stopped)
+    with pytest.raises(RuntimeError, match="stopped"):
+        main(command)
+    assert not (tmp_path / "model").exists()
+    monkeypatch.setattr(_StubDriver, "__call__", resumed)
+    assert main(command) == 0
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
+
+
 def test_the_fit_command_refuses_a_cohort_file_with_other_arrays(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(6))
     _save_cohort(tmp_path / "cohort.npz", cohort)

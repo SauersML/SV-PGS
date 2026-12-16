@@ -18,7 +18,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.scale_mixture_ep import scale_mixture_prior
+from sv_pgs.scale_mixture_ep import AnnotationGroup, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.stage0_support import mosaic_codes
 from tests.test_dosage_store import _write_store
@@ -199,9 +199,10 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
     assert np.all(scores.variances[held_out, 0] > 0.0)
 
-def _mean_field_fit(tmp_path: Path):
+def _mean_field_fit(tmp_path: Path, annotated: bool = False):
     """``test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples``'s problem: a function fitting it by the
-    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own."""
+    mean-field route with ``fit_full_data``'s keywords, each fit on a dual solver of its own. ``annotated`` gives its
+    prior a group of one noise annotation, so its search is nested."""
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
     statistics = compute_genotype_statistics(
@@ -216,8 +217,9 @@ def _mean_field_fit(tmp_path: Path):
     start_noise = float(covariate_residual_variance(targets[:, None], mask, store_covariates)[0])
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, offsets, 0.5 / _DRAWS)
     prior = scale_mixture_prior(
-        class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets, annotation_design=np.zeros((member_count, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
+        class_index=(np.arange(member_count) % 5 == 0).astype(np.int64), log_variance_offset=offsets,
+        annotation_design=np.random.default_rng(17).standard_normal((member_count, int(annotated))),
+        annotation_groups=(AnnotationGroup(np.array([0]), np.eye(1), "noise"),) if annotated else (), nodes=nodes, floor=floor, top=top,
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
 
@@ -275,10 +277,13 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     sweeps.update(eb=0, mixture=0)
     searches[0] = 0
     warm = fit(
-        starts=list(cold.hyperparameters), start_noise=np.asarray(cold.noise_variance, dtype=np.float64), start_mean=cold.component_means[0],
-        mixture_start=cold.mixture_start(),
+        **cold.continuation(),
     )
     components = int(cold.certificate.mixture_components[0])
+    # The residual variance returned with the mixture's mean and draws is the mixture's, E[sigma^2] over its components.
+    noises = np.array([noise[0] for noise in cold.component_noises])
+    assert components > 1 and np.ptp(noises) > 0.0
+    np.testing.assert_allclose(cold.noise_variance[0], cold.component_weights[:, 0] @ noises, rtol=1e-12)
     print(
         f"warm start: cold fit {cold_sweeps} sweeps ({cold_searches} searches); continued from its own fixed point and its {components} "
         f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
@@ -293,6 +298,27 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         np.testing.assert_allclose(hyperparameters.coefficients, earlier.coefficients, rtol=1e-10, atol=1e-12)
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
     assert np.corrcoef(warm.member_mean[:, 0], cold.member_mean[:, 0])[0, 1] > 0.999
+
+
+def test_a_solve_the_base_stage_left_unresolved_reaches_the_certificate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A solve that ends at its work budget in the nested search's first stage, the prior without annotations, counts in
+    the fit's certificate as one of the annotated stage does."""
+    from sv_pgs import full_data_fit
+
+    loop = full_data_fit._timed_hyperparameters
+    stages: list[int] = []
+
+    def unresolved_base(model_prior, starts, oracle, *arguments):
+        fits = loop(model_prior, starts, oracle, *arguments)
+        stages.append(len(model_prior.annotation_groups))
+        if stages == [0]:
+            oracle.unresolved[0] += 1
+        return fits
+
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", unresolved_base)
+    certificate = _mean_field_fit(tmp_path, annotated=True)().certificate
+    assert stages == [0, 1]
+    assert certificate.budget_unresolved[0] >= 1 and not certificate.outer_criterion_met[0]
 
 
 def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertified(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -733,7 +759,8 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
 
 def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
-    each model's weights remain a probability vector over its own modes."""
+    each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
+    store: comparing quantitative modes reads none."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -754,6 +781,7 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     assert all(point is not None for point in main(list(starts)))
     monkeypatch.setattr(_FullDataMeanField, "__init__", recording)
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
+    monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
     assert orders == list(range(1, _DRAWS + 1)) and solving == [[0, 1]] * _DRAWS
     for model in range(2):
@@ -787,6 +815,7 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
         def __init__(self, *arguments, order_seed=None, **keywords):
             self.order_seed = order_seed
             self.mean = np.zeros((1, self.model_count))
+            self.residual = list(-self.mean.T)
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
@@ -806,13 +835,12 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
                 return None
             self.mean[0] = means
             self.shift = self.mean.copy()
+            self.residual = list(-self.mean.T)
             return self
 
-        def _fitted_square(self, move, model):
+        def _move_square(self, move, residual_move, model):
+            np.testing.assert_array_equal(residual_move, -move)
             return float(move @ move)
-
-        def _iterate(self, *arguments):
-            pass
 
     mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
     assert calls == [(order, [0, 1]) for order in range(1, len(orders) + 1)]
@@ -856,6 +884,7 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
         def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
             self.order_seed = order_seed
             self.mean = np.zeros((1, self.model_count)) if start_mean is None else start_mean.copy()
+            self.residual = self._cold_residual = list(-self.mean.T)
             self.shift = self.mean.copy()
             self.member_squares = np.ones_like(self.mean)
             self.noise = np.ones(self.model_count)
@@ -876,13 +905,12 @@ def test_a_continuation_keeps_its_search_where_its_main_fixed_point_comes_back(c
                     return None
                 self.mean[0, 0], self.elbo[0] = mean, elbo
             self.shift = self.mean.copy()
+            self.residual = list(-self.mean.T)
             return self
 
-        def _fitted_square(self, move, model):
+        def _move_square(self, move, residual_move, model):
+            np.testing.assert_array_equal(residual_move, -move)
             return float(move @ move)
-
-        def _iterate(self, *arguments):
-            pass
 
     start = MixtureStart(
         means=tuple(np.array([[entry, 0.0]]) for entry, _mean, _elbo in components),
@@ -936,8 +964,7 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
 def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The mode mixture's ridge start and orders are solved and never factored by the dual solver
     (``_FullDataMeanField._solved``), since nothing of the mixture reads a factor: factoring the dual solver at an order's
-    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit, and the only factor the
-    mixture makes is the main fixed point's own, put back at its end."""
+    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -957,12 +984,11 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts))
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
-    main, plain = mixture()
-    assert factored == [main]
+    _main, plain = mixture()
+    assert not factored
 
     def factoring(self, hyperparameters, solving):
-        # The ridge start and an order every model joins, factored as an oracle's call factors it (the main fixed
-        # point's own call is factored once, as before).
+        # An order every model joins, factored as an oracle's call factors it.
         entry = solved(self, hyperparameters, solving)
         if entry is not None and self is not mains[-1] and len(solving) == self.model_count:
             iterate(self, self.site_precision, self.noise)
