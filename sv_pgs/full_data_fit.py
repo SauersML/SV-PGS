@@ -1622,7 +1622,7 @@ class _ModelState:
 class Stage:
     """What a finished stage of the empirical Bayes hands on: per model its state, hyperparameters and outer fit, whether it
     went back to its best state (``restore_best``), its mean's error, the sweeps it has left and whether it spent them;
-    and the stage's refusals."""
+    and the stage's refusals, sweeps and refreshes."""
 
     states: tuple[_ModelState, ...]
     hyperparameters: tuple[MixtureHyperparameters, ...]
@@ -1632,6 +1632,8 @@ class Stage:
     allowance: I64Array
     allowance_spent: BoolArray
     refusals: tuple[str, ...]
+    passes: int
+    refreshes: int
 
 
 _MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual")
@@ -3220,6 +3222,7 @@ def fit_empirical_bayes(
                 states=tuple(oracle._state(model) for model in range(len(fits))), hyperparameters=chosen,
                 fits=tuple(replace(fit, step=replace(fit.step, tighten=None, resolve=None)) for fit in fits), restored=restored,
                 mean_error=np.array(oracle.mean_error), allowance=allowance.copy(), allowance_spent=allowance_spent.copy(), refusals=tuple(oracle.refusals),
+                passes=oracle.passes, refreshes=oracle.refreshes,
             )
 
         left = run() if keep is None else keep(f"stage {name}", (stage_prior, *(tuple(part) if isinstance(part, list) else part for part in start), allowance), run)
@@ -3230,6 +3233,7 @@ def fit_empirical_bayes(
             for model, state in enumerate(left.states):
                 made[0]._restore_state(made[0]._charged(replace(state, version=made[0].version)), model)
             made[0].mean_error, made[0].refusals = left.mean_error, list(left.refusals)
+            made[0].passes, made[0].refreshes = left.passes, left.refreshes
         return made[0], left
 
     # A binary model's noise is known: 1 in its whitened coordinates.
