@@ -346,7 +346,7 @@ def state_key(**parts: Any) -> str:
 def _save_checked(path: Path, form: str, key: str, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
     """``metadata`` and ``arrays`` with the format ``form``, ``key`` and a checksum over all of them, replacing ``path``
     atomically."""
-    metadata = {**metadata, "format": form, "key": key}
+    metadata = {"format": form, "key": key, **metadata}
     metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
     save_archive(path, metadata, arrays)
 
