@@ -25,6 +25,8 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from sv_pgs.units import Unit
+from tests.oracles import normal_law
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60
@@ -50,7 +52,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
     for field in dataclasses.fields(FitCertificate):
         kind = str(field.type)
         if kind == "tuple[str, ...]":
-            values[field.name] = ("model 1: no damped EP pass keeps the full-data precision positive definite",)
+            values[field.name] = ("model 1: the test refuses it",)
         elif kind.startswith("tuple["):
             values[field.name] = tuple(generator.normal(size=model + 1) for model in range(model_count))
         elif kind == "int":
@@ -61,9 +63,9 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
             values[field.name] = generator.uniform(size=model_count) < 0.5
         else:
             values[field.name] = generator.uniform(size=model_count)
-    values.update(outer_criterion_met=np.ones(model_count, dtype=bool), unresolved=np.zeros(model_count, dtype=np.int64),
+    values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
                   budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
-                  far_field=np.zeros(model_count), far_field_scale=np.zeros(model_count), far_field_scale_error=np.zeros(model_count))
+                  far_field=np.zeros(model_count))
     return FitCertificate(**values)
 
 
@@ -111,7 +113,7 @@ class _StubDriver:
                     signed_means=means,
                     signed_scales=scales,
                     coefficients=coefficients,
-                    posterior_draws=coefficients[:, None] + generator.normal(scale=np.abs(coefficients).mean(), size=(store.n_variants, _DRAWS)),
+                    posterior_draws=normal_law(coefficients, np.full(store.n_variants, np.abs(coefficients).mean()), _DRAWS),
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
                     covariate_covariance=np.zeros((alpha.size, alpha.size)),
@@ -235,7 +237,7 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
     assert model.provenance.offset_digest == offset_digest(None)
 
 
-def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
     """M04: ``OuterFit.fixed_point_term_measured`` is False for every fit this package produces, and its docstring
     says a caller must then treat the fit as uncertified. So the status the artifact carries is named for what the
     outer loop did establish, and no public surface carries a ``certified`` flag to be misread."""
@@ -246,8 +248,10 @@ def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_pa
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 7))
     assert "certified" not in model.certificate and "certified" not in model.fit_counts
     np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
+    warned = [record.getMessage().split(" DID NOT CONVERGE")[0] for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
+    assert warned == [cohort.model_names[1]]
     save_model(tmp_path / "model", model)
-    assert "certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["certificate_terms"]
+    assert "certificate/certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["arrays"]
 
 
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
@@ -406,11 +410,12 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     completed = _StubDriver.__call__
 
     def stopped(self: _StubDriver, **arguments: Any) -> _StubFit:
-        arguments["restart"].mutable("checkpoints", arguments["checkpoint_key"], group="request", named={})
+        with Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).make():
+            pass
         raise RuntimeError("stopped")
 
     def resumed(self: _StubDriver, **arguments: Any) -> _StubFit:
-        assert arguments["restart"].unit("checkpoints", arguments["checkpoint_key"]) is not None
+        assert arguments["restart"] is None and Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).record() is not None
         return completed(self, **arguments)
 
     monkeypatch.setattr(_StubDriver, "__call__", stopped)
@@ -453,8 +458,8 @@ def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
     assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]
 
 
-def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    # The 2 x 2 comparison's simpler prior (annotated_prior False) is passed through to the fit, and its checkpoints
+def test_the_prior_form_reaches_the_driver_and_names_the_fit(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+    # The 2 x 2 comparison's simpler prior (annotated_prior False) is passed through to the fit, and its models
     # never stand in for the annotation-aware prior's.
     cohort = _cohort(np.random.default_rng(1))
     fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "annotated", 11))
@@ -462,6 +467,6 @@ def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, s
     fit_model.fit(request)
     annotated, simpler = driver.calls
     assert annotated["annotated_prior"] is True and simpler["annotated_prior"] is False
-    assert annotated["checkpoint_key"] != simpler["checkpoint_key"]
+    assert annotated["identity"] != simpler["identity"]
     with pytest.raises(ValueError, match="annotated_prior"):
         dataclasses.replace(request, annotated_prior=1)

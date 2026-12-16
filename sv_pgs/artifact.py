@@ -29,11 +29,11 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.content_identity import tree_digest
+from sv_pgs.content_identity import named_digest, tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
     BatchReducer,
@@ -43,22 +43,18 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v3"
+MODEL_FORMAT = "svpgs-model v5"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``draw_laws.DrawLaw.arrays``) under this name, its kind in
-model.json: a product mixture's O(components x rows) parameters, never its rows x K draws."""
-CERTIFICATE_STATUS = "outer_criterion_met"
-"""The certificate term every fit records (``full_data_fit.FitCertificate``): per model, whether the outer loop's own
-stopping criterion was met. It is not certification (M04), and a model whose certificate lacks it says nothing at all
-about how its fit ended, so it is not a model this package wrote."""
+"""Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
+x rows) numbers, never its rows x K draws."""
 
 
 @dataclass(frozen=True)
@@ -122,22 +118,6 @@ def offset_digest(log_variance_offset: np.ndarray | None) -> str:
     """SHA-256 of the records' little-endian float64 log reliabilities; of no bytes when the store's own were used."""
     values = b"" if log_variance_offset is None else np.asarray(log_variance_offset, dtype="<f8").tobytes()
     return hashlib.sha256(values).hexdigest()
-
-
-def named_digest(parts: Mapping[str, Any]) -> str:
-    """SHA-256 over named parts in name order: each name, then either a string's bytes or an array's dtype, shape and
-    contiguous bytes. Naming the dtype and shape keeps two different arrays with the same bytes apart."""
-    hasher = hashlib.sha256()
-    for name in sorted(parts):
-        value = parts[name]
-        hasher.update(name.encode())
-        if isinstance(value, str):
-            hasher.update(value.encode())
-            continue
-        array = np.ascontiguousarray(value)
-        hasher.update(f"{array.dtype.str}{array.shape}".encode())
-        hasher.update(array.tobytes())
-    return hasher.hexdigest()
 
 
 def problem_digest(
@@ -221,8 +201,6 @@ class FittedModel:
                 raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
             if np.any(model.alpha[1:][~adjusted] != 0.0):
                 raise ValueError("a model's alpha must be 0 on the covariates it did not adjust for.")
-        if CERTIFICATE_STATUS not in self.certificate:
-            raise ValueError(f"the certificate must carry {CERTIFICATE_STATUS!r}; a model that says nothing about its fit is not one.")
         for name, values in self.certificate.items():
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
@@ -239,16 +217,21 @@ class FittedModel:
     def converged(self) -> BoolArray:
         """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
         model is the best state it reached."""
-        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+        return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
-    def warn_unconverged(self) -> None:
-        """One warning for each model that did not converge, with the fit's own reasons."""
-        for index in np.flatnonzero(~self.converged):
-            own = f"model {index}: "
-            LOGGER.warning(
-                "%s DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution%s",
-                self.model_names[index], "".join(f"; {reason.removeprefix(own)}" for reason in self.refusals if reason.startswith(own)),
-            )
+    def warn_endings(self) -> None:
+        """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
+        left to say (``ending_notes``)."""
+        for index, converged in enumerate(self.converged):
+            own, notes = f"model {index}: ", ending_notes(self.certificate, index)
+            if not converged:
+                notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
+            elif not notes:
+                continue
+            LOGGER.warning("%s %s", self.model_names[index], "; ".join((
+                "converged at the place it reached" if converged
+                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
+            )))
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
@@ -278,7 +261,7 @@ def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name
     """Model ``name`` of ``model`` restricted to the store records ``kept_records`` marks (one entry per store record),
     as a fitted model of its own named ``part_name``.
 
-    The part keeps the model's posterior means, scales, coefficients and draw law (``DrawLaw.subset``, which draws for
+    The part keeps the model's posterior means, scales, coefficients and draw law (``ProductMixtureDraws.subset``, which draws for
     each kept record the numbers the whole law draws for it) on the kept records, and its covariates, noise variance,
     hyperparameters, certificate terms and refusals (``model_subset``) and the provenance unchanged. A genetic score is a
     sum over its records (``fast_scoring``), so the part's genetic score is exactly the share of ``name``'s that the kept
@@ -327,14 +310,12 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
-        "acceptance": acceptance(model),
+        "acceptance": acceptance(model.certificate, model.refusals),
         "format": MODEL_FORMAT,
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
-        "draw_laws": [scoring.posterior_draws.kind for scoring in model.scoring],
-        "certificate_terms": sorted(model.certificate),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -390,16 +371,14 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=law_from_arrays(law, {
+            posterior_draws=ProductMixtureDraws.from_arrays({
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),
             trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
         )
-        for index, (trait_type, shift, law) in enumerate(
-            zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["draw_laws"], strict=True)
-        )
+        for index, (trait_type, shift) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], strict=True))
     )
     return FittedModel(
         model_names=tuple(metadata["model_names"]),
@@ -414,7 +393,7 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             )
             for index in range(len(scoring))
         ),
-        certificate={name: arrays[f"certificate/{name}"] for name in metadata["certificate_terms"]},
+        certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
         fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),
         provenance=Provenance(**metadata["provenance"]),
@@ -433,9 +412,8 @@ class MeanScores:
 class Prediction:
     """Predictions [samples, models] for the scored samples.
 
-    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's drawing law
-    (``fast_scoring``: the posterior's on the full-data route, the fitted product approximation's on the mean-field
-    route, so a spread reported here is the posterior's only in the first case);
+    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's draw law
+    (``fast_scoring``: the fitted approximation's spread, not the exact posterior's);
     ``linear_predictor`` adds the intercept and covariate effects. ``predictive_mean`` is the linear predictor for a
     quantitative trait and P(y = 1) for a binary one; ``predictive_variance`` is the joint linear-predictor variance plus the noise
     variance for a quantitative trait and p(1 - p) for a binary one.
@@ -522,7 +500,8 @@ def predict_models(
 
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
-    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store."""
+    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
+    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution."""
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -550,6 +529,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
+    genetic.variances[:, ~model.converged] = predictive_variance[:, ~model.converged] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
@@ -560,13 +540,14 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's
-    arrays [n, models], the people in the order given. An existing output is never overwritten."""
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
+    ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
+    existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
-    model.warn_unconverged()
+    model.warn_endings()
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -586,6 +567,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
                 handle,
                 model_names=np.array(model.model_names),
                 converged=model.converged,
+                penalty_weights=model.certificate["penalty_weights"],
+                never_tried=model.certificate["never_tried"],
                 sample_indices=people["sample_indices"],
                 genetic_mean=prediction.genetic.means,
                 genetic_variance=prediction.genetic.variances,

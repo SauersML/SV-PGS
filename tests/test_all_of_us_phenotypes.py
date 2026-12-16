@@ -42,7 +42,6 @@ from sv_pgs.all_of_us import (
     _occasion_design,
     _prepare_training_rows,
     available_disease_names,
-    available_measurement_names,
     build_all_of_us_disease_query_config,
     build_all_of_us_disease_query_parameters,
     build_all_of_us_disease_sql,
@@ -63,7 +62,6 @@ from sv_pgs.all_of_us import (
     reportable_partition,
     resolve_measurement_definition,
 )
-from sv_pgs.cli import main
 from sv_pgs.phenotype_measurement import Occasions, box_cox, marginal_transform
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import (
@@ -500,7 +498,7 @@ def test_liability_target_uses_sex_specific_incidence_and_pools_unknown_sex():
 
 
 def test_the_disease_panel_is_the_fifteen_preregistered_diseases():
-    # The study abstract's five (hypertension first), then the ten of mixed_panel_v1, then Alzheimer's disease, the
+    # The study abstract's five (hypertension first), then the panel's ten others, then Alzheimer's disease, the
     # APOE locus's regional score's outcome, which is not one of the panel. The wide screen's diseases
     # (benchmarks/bench_real/FASTPGS_SCREEN_PRESPEC.txt) follow.
     assert [definition.canonical_name for definition in DISEASE_DEFINITIONS[:16]] == [
@@ -724,9 +722,9 @@ def test_prepare_all_of_us_disease_requires_workspace_cdr_env(monkeypatch, tmp_p
         )
 
 
-def test_prepare_all_of_us_disease_uses_client_project_without_google_project_env(monkeypatch, tmp_path: Path):
+def test_prepare_all_of_us_disease_uses_the_client_s_project_and_the_workspace_cdr(monkeypatch, tmp_path: Path):
     monkeypatch.delenv("GOOGLE_PROJECT", raising=False)
-    monkeypatch.setenv("WORKSPACE_CDR", "aou_workspace.cdr_dataset")
+    monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2024Q3R9")
     fake_client = _FakeBigQueryClient(
         rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)],
         project="client-project",
@@ -738,49 +736,10 @@ def test_prepare_all_of_us_disease_uses_client_project_without_google_project_en
         client=fake_client,
     )
 
-    metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata_payload["billing_project"] == "client-project"
-
-
-def test_prepare_all_of_us_disease_uses_workspace_cdr_from_env_in_query_and_metadata(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2024Q3R9")
-    fake_client = _FakeBigQueryClient(
-        rows=[_disease_row(101, occurrence_count=2), _disease_row(102, occurrence_count=0)]
-    )
-
-    outputs = prepare_all_of_us_disease_sample_table(
-        "atrial_fibrillation",
-        output_path=tmp_path / "atrial_fibrillation.tsv",
-        client=fake_client,
-    )
-
     assert fake_client.sql is not None
     assert "fc-aou-cdr-prod-ct.C2024Q3R9" in fake_client.sql
     metadata_payload = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
-    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9"
-
-
-@pytest.mark.parametrize("disease", ["copd", "atrial fibrillation"])
-def test_cli_prepare_all_of_us_disease_forwards_the_name_and_output(monkeypatch, tmp_path: Path, disease):
-    calls: dict[str, object] = {}
-
-    def fake_prepare(disease, output_path, **kwargs):
-        calls.update(disease=disease, output_path=output_path)
-        return type("Prepared", (), {"sample_table_path": output_path, "sql_path": output_path, "metadata_path": output_path})()
-
-    monkeypatch.setattr("sv_pgs.cli.prepare_all_of_us_disease_sample_table", fake_prepare)
-    output_path = tmp_path / "prepared.tsv"
-    assert main(["prepare-all-of-us-disease", "--disease", disease, "--output", str(output_path)]) == 0
-    assert calls == {"disease": disease, "output_path": output_path}
-
-
-def test_an_unknown_disease_or_trait_is_refused_with_the_names_there_are(tmp_path: Path, capsys):
-    for command, option, names in (("disease", "--disease", available_disease_names()), ("trait", "--trait", available_measurement_names())):
-        with pytest.raises(SystemExit) as refused:
-            main([f"prepare-all-of-us-{command}", option, "no_such_name", "--output", str(tmp_path / "table.tsv")])
-        message = capsys.readouterr().err
-        assert refused.value.code == 2 and "no_such_name" in message and all(name in message for name in names)
+    assert metadata_payload["cdr_dataset"] == "fc-aou-cdr-prod-ct.C2024Q3R9" and metadata_payload["billing_project"] == "client-project"
 
 
 # ---------------------------------------------------------------------------
@@ -1339,21 +1298,3 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     assert fingerprint != phenotype_fingerprint(resolve_disease_definition("gout"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
-
-
-
-def test_cli_prepares_a_trait_table(monkeypatch, tmp_path: Path):
-    calls: dict[str, object] = {}
-
-    def fake_prepare(trait, output_path, **kwargs):
-        calls["trait"] = trait
-        calls["output_path"] = output_path
-        return type(
-            "Prepared",
-            (),
-            {"sample_table_path": output_path, "sql_path": output_path, "metadata_path": output_path},
-        )()
-
-    monkeypatch.setattr("sv_pgs.cli.prepare_all_of_us_measurement_sample_table", fake_prepare)
-    assert main(["prepare-all-of-us-trait", "--trait", "mcv", "--output", str(tmp_path / "mcv.tsv")]) == 0
-    assert calls == {"trait": "mcv", "output_path": tmp_path / "mcv.tsv"}

@@ -52,7 +52,8 @@ from scipy.linalg import solve_triangular
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F64Array
-from sv_pgs.marginal_variances import BlockGrams, _positive_cholesky, _to_host, refined_grams
+from sv_pgs.dual_solve import _host
+from sv_pgs.marginal_variances import BlockGrams, refined_grams
 from sv_pgs.progress import log
 from sv_pgs.tie_members import TieGroups
 
@@ -173,7 +174,12 @@ def _factored(gram: Any, prior: Any, scale: float, array_module: Any) -> tuple[A
     coupled[on, on] -= share
     correlation = coupled.copy()
     correlation[on, on] += 1.0
-    return share, coupled, _positive_cholesky(correlation, array_module)
+    try:
+        lower = array_module.linalg.cholesky(correlation)
+    except np.linalg.LinAlgError:
+        return share, coupled, None
+    # A device factorization leaves a pivot that is not positive on the diagonal instead.
+    return share, coupled, lower if bool(array_module.all(array_module.diagonal(lower) > 0.0)) else None
 
 
 def _solve_lower(lower: Any, right: Any, array_module: Any) -> Any:
@@ -211,19 +217,16 @@ def _side_by_side(held: _Windows, working_bytes: int, function: Callable[..., An
             return list(pool.map(function, range(count), *arguments))
 
 
-def narrowed(
-    grams: BlockGrams, excess: F64Array, pairs: F64Array, sample_count: int, share: float, working_bytes: int, null_scale: float = 1.0
-) -> BlockGrams:
+def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, share: float, working_bytes: int) -> BlockGrams:
     """``grams`` cut into parts so narrow that at most ``share`` of the blocks' LD lies between effects more than a part apart.
-    ``excess`` and ``pairs`` are the blocks' lag profiles [blocks, lags] (``lag_profiles``): the pairs' r^2 less 1/n, and their number.
-    Of r^2 the unlinked pairs' own mean ``null_scale`` / n is no LD.
+    ``excess`` [blocks, lags] is the sum of the pairs' r^2 less 1/n at each lag (``LdGramStore.lag_profiles``).
 
     To second order C = 1/4 sum_(i != j) v_i P_i v_j P_j r_ij^2 and the evidence's curvature in the log prior variance is at least
     twice that, so leaving out this share of the r^2 moves the learned log variance by at most ``share``.
 
     Windows of 2 w effects each cost (2 w)^3, 8 p w^2 in all: below w = sqrt(n / 8) that is less than one reading of the n p
     genotypes, and narrower parts save nothing."""
-    linked = (excess - (null_scale - 1.0) * pairs / sample_count).sum(axis=0)
+    linked = excess.sum(axis=0)
     beyond = np.append(np.cumsum(linked[::-1])[-2::-1], 0.0)
     width = int(np.argmax(beyond <= share * max(float(linked.sum()), 0.0)))
     widest = math.isqrt(working_bytes // (len(_WINDOW_ARRAYS) * np.dtype(np.float64).itemsize)) // 2
@@ -242,7 +245,7 @@ def evidence_correction(
     A window finds its own l at a given a_b: l_j -> 1 + b_j e_j / (l_j t_j) is a descent direction, halved until the value
     falls. The d_b are found by substitution, all scaled to a secant step in their sum d. Each stops where its second-order
     distance from the stationary value is within the tolerance; until then the windows are solved no closer than d is known, and at
-    least four times closer in each round. All is taken in correlation form (``_factored``): e_j = -E_jj + |L^-1 E_j|^2.
+    least twice closer in each round. All is taken in correlation form (``_factored``): e_j = -E_jj + |L^-1 E_j|^2.
 
     ``start``, the correction at an earlier point, saves rounds and does not change the answer: a window has one stationary l. With
     r = b / (l t) < 1 the second derivative in log l is at least (1 - r) [(1 + r) / 2 + e r] on the diagonal plus a positive
@@ -286,7 +289,7 @@ def evidence_correction(
                 level = 0.5 * (level + at)
             if float(array_module.sum((0.5 * (level - at)) ** 2 / at)) <= allowed / count:
                 levels[position] = at if allowed <= tolerance else level
-                return best, own, _to_host(excess), _to_host(relative)
+                return best, own, _host(excess), _host(relative)
 
     rows_left = _Rows(residual_dimension, weights)
     before: tuple[float, float] | None = None
@@ -302,7 +305,7 @@ def evidence_correction(
         left = residual_dimension * (0.5 * float(np.sum(np.abs(updated - effective))) * fall) ** 2
         if max(left, allowed) <= tolerance:
             break
-        allowed = max(tolerance, min(left, 0.25 * allowed))
+        allowed = max(tolerance, min(left, 0.5 * allowed))
         # As a function of d the sum of the new d_b falls, by at most -d dlog A / dd: what is left of d - sum has a slope between 1
         # and 1 more than that, the secant's within it. Never more than half the way to n', which d stays below.
         slope = 1.0 if before is None or total == before[0] else (before[1] - moved) / (total - before[0])
@@ -311,7 +314,7 @@ def evidence_correction(
         effective = updated * (aim / (total + moved)) if total + moved > 0.0 else updated
     remaining = -shared - residual_dimension * float(counted @ np.log1p(-effective / residual_dimension))
     by_within, by_between, by_log_precision = (np.zeros(order.shape[0]) for _slope in ("w", "b", "log P"))
-    kept = tuple(_to_host(level) for level in levels)
+    kept = tuple(_host(level) for level in levels)
     for position, (times, relative, level, excess) in enumerate(zip(counted, relatives, kept, excesses)):
         rows = order[held.rows(position)]
         by_within[rows] += 0.5 * times * relative
@@ -374,7 +377,7 @@ def correction_curvature(
             on = xp.arange(k.shape[0])
             own[on, on] += 2.0 * level - 1.0
             result = result - slope.T @ xp.linalg.solve(own, slope)
-        return 0.5 * _to_host(result)
+        return 0.5 * _host(result)
 
     found = np.array(_side_by_side(held, working_bytes, second, correction.levels, math.exp(open_share) / (1.0 - correction.shares / residual_dimension)))
     # d_b = -2 dC_b / dlog a_b moves by A_b at a fixed a_b and by kappa_b dlog a_b, dlog a_b = dd_b / (n' - d_b) + (dlog A / dd) dd.

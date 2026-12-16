@@ -4,8 +4,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from all_of_us.held_out import partial_r2
 from benchmarks.bench_real import aou_fastpgs, fastpgs_meta
-from sv_pgs.workspace_pipeline import _partial_r2
 
 
 def _write(root: Path, run: str, trait: str, binary: bool, ids: np.ndarray, generator: np.random.Generator, failed: bool = False) -> None:
@@ -69,8 +69,8 @@ def test_a_cell_reads_the_arms_partial_r2_on_its_rows() -> None:
     weights = np.ones((5, people))
     rows = np.arange(0, people, 2)
     found = fastpgs_meta.cell(trait, rows, weights, clusters)
-    assert found["snv_indel"] == pytest.approx(_partial_r2(target[rows], baseline[rows], covariates[rows]))
-    assert found["with_sv"] == pytest.approx(_partial_r2(target[rows], candidate[rows], covariates[rows]))
+    assert found["snv_indel"] == pytest.approx(partial_r2(target[rows], baseline[rows], covariates[rows]))
+    assert found["with_sv"] == pytest.approx(partial_r2(target[rows], candidate[rows], covariates[rows]))
     assert found["n"] == rows.shape[0]
 
 

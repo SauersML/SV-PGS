@@ -186,8 +186,7 @@ def test_narrow_parts_leave_out_no_more_than_their_share_of_the_correction():
     squares = np.sum(design**2, axis=0)
     linked = (design.T @ design) ** 2 / np.outer(squares, squares) - 1.0 / people
     excess = np.array([[0.0] + [2.0 * np.trace(linked, lag) for lag in range(1, count)]])
-    pairs = np.array([[0.0] + [2.0 * (count - lag) for lag in range(1, count)]])
-    parts = narrowed(grams, excess, pairs, people, share, 1 << 30)
+    parts = narrowed(grams, excess, people, share, 1 << 30)
     width = max(block.size for block in parts.blocks)
     assert excess[0, width + 1:].sum() <= share * excess.sum() < excess[0, width // 2:].sum()
     variance = 0.05 / squares

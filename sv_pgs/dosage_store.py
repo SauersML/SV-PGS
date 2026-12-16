@@ -19,15 +19,10 @@ number, so its value is CN - modal CN and every integer copy number is exact (``
 The Stage 0 kernels (``genotype_buffers``) work on ``s = code - 127`` in [-127, 127];
 standardization is affine in s, so (DS - mean_DS) / sd_DS = (s - mean_s) / sd_s exactly.
 
-Three inner-chunk codec chains exist, and each array's ``zarr.json`` says which one it uses:
+Two inner-chunk codec chains exist, and each array's ``zarr.json`` says which one it uses:
 
 - ``[bytes, zstd(3), crc32c]``, the bucket store.  Each 64-record chunk is an independent zstd
   frame whose crc32c is verified whenever it is decoded.
-- ``[bytes, svpgs_rowdict, crc32c]``, the GPU-decoded cache (``rowdict_codec``).  An inner chunk
-  holds one frame per record (a dictionary of the record's most frequent codes, bit-packed slots
-  and exceptions), which a GPU decodes at memory speed; the host reads the bytes and checks the
-  chunk's crc32c.  ``CodeArray.read_rows_to_device`` is that path; the CPU decoder is the
-  reference.
 - ``[bytes]``, the local NVMe/RAM cache.  A shard's records are one contiguous byte range, so a
   range inside a shard is a zero-copy view of the page cache.  Any range can also be read with
   ``preadv`` straight into a caller buffer, such as pinned host memory for GPU staging.
@@ -39,7 +34,7 @@ object is built per variant.
 from __future__ import annotations
 
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 import hashlib
 import json
@@ -48,13 +43,13 @@ import os
 from pathlib import Path
 import resource
 import threading
-from typing import Any, Iterable, Iterator, Literal, Mapping, Sequence, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 import google_crc32c
+import numba
 import numpy as np
 import zstandard
 
-from sv_pgs import rowdict_codec
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.config import VariantClass
@@ -150,10 +145,8 @@ VARIANT_CLASSES = tuple(VariantClass)
 VARIANT_CLASS_LEGEND = [variant_class.value for variant_class in VARIANT_CLASSES]
 # On-disk variant columns every store carries; any other column is a prior annotation.
 REQUIRED_VARIANT_COLUMNS = ("pos", "ref_len", "alt_len", "cm", "variant_class", "group_first", "codes_per_unit", "value_origin")
-# Written by every current store; a store from before them holds only ALT-count records, decoded as code / 127.
-_VALUE_DECODE_COLUMNS = ("codes_per_unit", "value_origin")
 _COPY_NUMBER_CODE = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
-Codec = Literal["raw", "zstd", "rowdict"]
+Codec = Literal["raw", "zstd"]
 
 _ZARR_METADATA_FILE = "zarr.json"
 _UNWRITTEN_CHUNK = np.uint64(2**64 - 1)
@@ -179,13 +172,10 @@ _NUMPY_DATA_TYPES = {name: dtype for dtype, name in _ZARR_DATA_TYPES.items()}
 _BYTES_CODEC = {"name": "bytes"}
 _LITTLE_ENDIAN_BYTES_CODEC = {"name": "bytes", "configuration": {"endian": "little"}}
 _CRC32C_CODEC = {"name": "crc32c"}
-_INNER_CODECS: dict[str, list[dict[str, Any]]] = {
+_INNER_CODECS: dict[Codec, list[dict[str, Any]]] = {
     "raw": [_BYTES_CODEC],
     "zstd": [_BYTES_CODEC, {"name": "zstd", "configuration": {"level": ZSTD_LEVEL, "checksum": False}}, _CRC32C_CODEC],
-    "rowdict": [_BYTES_CODEC, {"name": "svpgs_rowdict"}, _CRC32C_CODEC],
 }
-# Chains whose inner chunks are variable-size frames stored back to back, each crc32c-checked.
-_FRAMED_CODECS = frozenset({"zstd", "rowdict"})
 
 
 def encode_dosage_milli(dosage_milli: NDArray) -> U8Array:
@@ -274,59 +264,26 @@ def _code_array_metadata(layout: CodeArrayLayout) -> dict[str, Any]:
     }
 
 
-def _without_zstd_level(chain: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A codec chain with any zstd level dropped: a frame decodes the same at every level."""
-    return [
-        {**codec, "configuration": {key: value for key, value in codec["configuration"].items() if key != "level"}}
-        if codec["name"] == "zstd"
-        else codec
-        for codec in chain
-    ]
+def _read_metadata(directory: Path, written: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """The description of the array in ``directory``, refused unless this version writes the same one for such an array
+    (``written``)."""
+    metadata = json.loads((directory / _ZARR_METADATA_FILE).read_text())
+    try:
+        current = written(metadata) == metadata
+    except (KeyError, IndexError, TypeError, ValueError):
+        current = False
+    if not current:
+        raise ValueError(f"{directory} is not in the form that this version writes; convert the store again.")
+    return metadata
 
 
-def _require(condition: bool, directory: Path, detail: str) -> None:
-    if not condition:
-        raise ValueError(f"unsupported Zarr array at {directory}: {detail}")
-
-
-def _read_metadata(directory: Path) -> dict[str, Any]:
-    return json.loads((directory / _ZARR_METADATA_FILE).read_text())
-
-
-def _layout_from_metadata(metadata: Mapping[str, Any], directory: Path) -> CodeArrayLayout:
-    _require(metadata.get("zarr_format") == 3 and metadata.get("node_type") == "array", directory, "not a Zarr v3 array")
-    _require(metadata.get("data_type") == "uint8", directory, "data_type must be uint8")
-    shape = metadata["shape"]
-    _require(len(shape) == 2, directory, "shape must be [records, samples]")
-    grid = metadata["chunk_grid"]
-    _require(grid["name"] == "regular", directory, "chunk_grid must be regular")
-    shard_shape = grid["configuration"]["chunk_shape"]
-    _require(shard_shape[1] == shape[1], directory, "a shard must span every sample")
-    key_encoding = metadata["chunk_key_encoding"]
-    _require(
-        key_encoding["name"] == "default" and key_encoding["configuration"]["separator"] == "/",
-        directory,
-        "chunk keys must use the default encoding with '/'",
-    )
-    codecs = metadata["codecs"]
-    _require(len(codecs) == 1 and codecs[0]["name"] == "sharding_indexed", directory, "codecs must be one sharding_indexed")
-    sharding = codecs[0]["configuration"]
-    inner_shape = sharding["chunk_shape"]
-    _require(inner_shape[1] == shape[1], directory, "an inner chunk must span every sample")
-    matching = [name for name, chain in _INNER_CODECS.items() if _without_zstd_level(sharding["codecs"]) == _without_zstd_level(chain)]
-    _require(len(matching) == 1, directory, f"inner codecs must be one of {list(_INNER_CODECS.values())}")
-    _require(
-        sharding["index_codecs"] == [_LITTLE_ENDIAN_BYTES_CODEC, _CRC32C_CODEC],
-        directory,
-        "shard index must be little-endian bytes + crc32c",
-    )
-    _require(sharding["index_location"] == "end", directory, "shard index must sit at the end of the shard")
+def _layout_of(metadata: Mapping[str, Any]) -> CodeArrayLayout:
+    sharding = metadata["codecs"][0]["configuration"]
+    (codec,) = [codec for codec, chain in _INNER_CODECS.items() if chain == sharding["codecs"]]
+    row_count, sample_count = metadata["shape"]
     return CodeArrayLayout(
-        row_count=int(shape[0]),
-        sample_count=int(shape[1]),
-        shard_rows=int(shard_shape[0]),
-        inner_rows=int(inner_shape[0]),
-        codec=next(codec for codec in get_args(Codec) if codec == matching[0]),
+        row_count=row_count, sample_count=sample_count, shard_rows=metadata["chunk_grid"]["configuration"]["chunk_shape"][0],
+        inner_rows=sharding["chunk_shape"][0], codec=codec,
     )
 
 
@@ -409,41 +366,43 @@ def _shard_path(directory: Path, shard_index: int) -> Path:
     return directory / "c" / str(shard_index) / "0"
 
 
-_COMPRESSION_POOL: list[ThreadPoolExecutor] = []
-_COMPRESSION_POOL_LOCK = threading.Lock()
+_ENCODING_POOL: list[ThreadPoolExecutor] = []
+_ENCODING_POOL_LOCK = threading.Lock()
 # A forked child inherits the pool object but not its threads; it builds its own on first use.
-os.register_at_fork(after_in_child=_COMPRESSION_POOL.clear)
+os.register_at_fork(after_in_child=_ENCODING_POOL.clear)
 
 
-def _compression_pool() -> ThreadPoolExecutor:
-    """The process's zstd worker threads (zstd releases the GIL), one per usable CPU."""
-    with _COMPRESSION_POOL_LOCK:
-        if not _COMPRESSION_POOL:
-            _COMPRESSION_POOL.append(
-                ThreadPoolExecutor(max_workers=len(os.sched_getaffinity(0)), thread_name_prefix="dosage-store-zstd")
+def _encoding_pool() -> ThreadPoolExecutor:
+    """The process's chunk-encoding threads (zstd releases the GIL), one per usable CPU."""
+    with _ENCODING_POOL_LOCK:
+        if not _ENCODING_POOL:
+            _ENCODING_POOL.append(
+                ThreadPoolExecutor(max_workers=len(os.sched_getaffinity(0)), thread_name_prefix="dosage-store-encode")
             )
-        return _COMPRESSION_POOL[0]
+        return _ENCODING_POOL[0]
 
 
-def _checksummed(frame: bytes) -> bytes:
-    return frame + google_crc32c.value(frame).to_bytes(_CRC32C_BYTES, "little")
-
-
-def _compressed_chunk(payload: bytes) -> bytes:
-    return _checksummed(zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(payload))
-
-
-def _rowdict_chunk(codes: U8Array) -> bytes:
-    return _checksummed(rowdict_codec.encode_chunk(codes))
+def _encoded_chunk(pieces: Sequence[U8Array], layout: CodeArrayLayout) -> tuple[bytes | memoryview, I64Array, I64Array]:
+    """The stored bytes of the inner chunk of these rows, padded with the fill value, and the rows' code sums."""
+    rows = pieces[0] if len(pieces) == 1 else np.concatenate(pieces)
+    _reject_missing_codes(rows)
+    sums, squares = code_sums(rows)
+    if rows.shape[0] < layout.inner_rows:
+        rows = np.pad(rows, ((0, layout.inner_rows - rows.shape[0]), (0, 0)), constant_values=MISSING_CODE)
+    payload = rows.reshape(-1).data
+    if layout.codec == "zstd":
+        frame = zstandard.ZstdCompressor(level=ZSTD_LEVEL).compress(payload)
+        payload = frame + google_crc32c.value(frame).to_bytes(_CRC32C_BYTES, "little")
+    return payload, sums, squares
 
 
 class CodeShardWriter:
     """Stream the rows of one shard of a code array into its shard file.
 
-    Rows arrive in order and are cut into inner chunks; the last one is padded with the fill
-    value.  zstd and rowdict chunks are encoded on the process's worker threads, a bounded number
-    in flight, and written in order.  The file is written under a temporary name and renamed into
-    place by ``close`` only after every chunk and the checksummed index are on disk.  Shards are
+    Rows arrive in order and are cut into inner chunks, which are encoded on the process's worker threads, a bounded
+    number in flight, and written in order; an array given to ``write_rows`` must not change until the writer closes.
+    ``sums`` and ``squares`` are then the rows' sums of code and code**2. The file is written under a temporary name
+    and renamed into place by ``close`` only after every chunk and the checksummed index are on disk.  Shards are
     independent files, so separate processes may write separate shards of one array concurrently.
     """
 
@@ -457,61 +416,55 @@ class CodeShardWriter:
         self._partial_path = self._final_path.with_name(self._final_path.name + ".partial")
         self._handle = open(self._partial_path, "wb")
         self._rows_expected = layout.shard_row_count(shard_index)
-        self._rows_written = 0
-        self._chunk = np.full((layout.inner_rows, layout.sample_count), MISSING_CODE, dtype=np.uint8)
-        self._chunk_rows = 0
+        self._rows_given = 0
+        self._pieces: list[U8Array] = []
+        self.sums = np.empty(self._rows_expected, dtype=np.int64)
+        self.squares = np.empty(self._rows_expected, dtype=np.int64)
         self._index = np.full((layout.inner_chunks_per_shard, 2), _UNWRITTEN_CHUNK, dtype="<u8")
         self._chunks_written = 0
-        self._bytes_written = 0
-        self._compressing: deque[Future[bytes]] = deque()
+        self._encoding: deque[Future[tuple[bytes | memoryview, I64Array, I64Array]]] = deque()
         # One queued chunk per worker keeps every worker busy while the oldest is written.
-        self._compressing_limit = len(os.sched_getaffinity(0))
+        self._encoding_limit = len(os.sched_getaffinity(0))
 
-    def _write_payload(self, payload: bytes) -> None:
+    def _start_chunk(self) -> None:
+        self._encoding.append(_encoding_pool().submit(_encoded_chunk, self._pieces, self._layout))
+        self._pieces = []
+        while len(self._encoding) > self._encoding_limit:
+            self._write_chunk()
+
+    def _write_chunk(self) -> None:
+        payload, sums, squares = self._encoding.popleft().result()
+        self._index[self._chunks_written] = (self._handle.tell(), len(payload))
         self._handle.write(payload)
-        self._index[self._chunks_written] = (self._bytes_written, len(payload))
-        self._bytes_written += len(payload)
+        first = self._chunks_written * self._layout.inner_rows
+        self.sums[first : first + sums.shape[0]] = sums
+        self.squares[first : first + sums.shape[0]] = squares
         self._chunks_written += 1
-
-    def _emit_chunk(self) -> None:
-        if self._layout.codec == "raw":
-            self._write_payload(self._chunk.tobytes())
-        else:
-            if self._layout.codec == "zstd":
-                encoded = _compression_pool().submit(_compressed_chunk, self._chunk.tobytes())
-            else:
-                encoded = _compression_pool().submit(_rowdict_chunk, self._chunk.copy())
-            self._compressing.append(encoded)
-            while len(self._compressing) > self._compressing_limit:
-                self._write_payload(self._compressing.popleft().result())
-        self._chunk.fill(MISSING_CODE)
-        self._chunk_rows = 0
 
     def write_rows(self, codes: U8Array) -> None:
         if codes.dtype != np.uint8 or codes.ndim != 2 or codes.shape[1] != self._layout.sample_count:
             raise ValueError(f"rows must be uint8 [rows, {self._layout.sample_count}]; got {codes.dtype} {codes.shape}.")
-        if self._rows_written + codes.shape[0] > self._rows_expected:
+        if self._rows_given + codes.shape[0] > self._rows_expected:
             raise ValueError(f"shard {self._shard_index} holds {self._rows_expected} rows; too many written.")
-        _reject_missing_codes(codes)
         cursor = 0
         while cursor < codes.shape[0]:
-            take = min(self._layout.inner_rows - self._chunk_rows, codes.shape[0] - cursor)
-            self._chunk[self._chunk_rows : self._chunk_rows + take] = codes[cursor : cursor + take]
-            self._chunk_rows += take
-            cursor += take
-            if self._chunk_rows == self._layout.inner_rows:
-                self._emit_chunk()
-        self._rows_written += codes.shape[0]
+            wanted = self._layout.inner_rows - self._rows_given % self._layout.inner_rows
+            piece = codes[cursor : cursor + wanted]
+            self._pieces.append(piece)
+            self._rows_given += piece.shape[0]
+            cursor += piece.shape[0]
+            if piece.shape[0] == wanted:
+                self._start_chunk()
 
     def close(self) -> None:
-        if self._rows_written != self._rows_expected:
+        if self._rows_given != self._rows_expected:
             raise ValueError(
-                f"shard {self._shard_index} received {self._rows_written} of its {self._rows_expected} rows."
+                f"shard {self._shard_index} received {self._rows_given} of its {self._rows_expected} rows."
             )
-        if self._chunk_rows:
-            self._emit_chunk()
-        while self._compressing:
-            self._write_payload(self._compressing.popleft().result())
+        if self._pieces:
+            self._start_chunk()
+        while self._encoding:
+            self._write_chunk()
         index_bytes = self._index.tobytes()
         self._handle.write(index_bytes)
         self._handle.write(google_crc32c.value(index_bytes).to_bytes(_CRC32C_BYTES, "little"))
@@ -524,11 +477,12 @@ class CodeShardWriter:
         return self
 
     def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        if exc_type is None:
-            self.close()
-            return
-        self._handle.close()
-        self._partial_path.unlink()
+        try:
+            if exc_type is None:
+                self.close()
+        finally:
+            self._handle.close()
+            self._partial_path.unlink(missing_ok=True)
 
 
 @dataclass(slots=True)
@@ -564,18 +518,6 @@ def _row_buffers(target: U8Array) -> list[memoryview]:
     return [memoryview(target.reshape(-1))] if target.flags.c_contiguous else [memoryview(row) for row in target]
 
 
-def _selected_rows(row_start: int, row_stop: int, rows: NDArray | None) -> I64Array:
-    """Rows [row_start, row_stop), or ``rows`` checked to be ascending, distinct and inside that range."""
-    if row_start < 0 or row_stop < row_start:
-        raise IndexError(f"rows [{row_start}, {row_stop}) are not a range of rows.")
-    if rows is None:
-        return np.arange(row_start, row_stop, dtype=np.int64)
-    wanted = np.asarray(rows, dtype=np.int64)
-    if wanted.ndim != 1 or np.any(np.diff(wanted) <= 0) or (wanted.size and (wanted[0] < row_start or wanted[-1] >= row_stop)):
-        raise ValueError(f"rows must be ascending, distinct and inside [{row_start}, {row_stop}).")
-    return wanted
-
-
 _THREAD_STATE = threading.local()
 
 
@@ -599,7 +541,7 @@ class CodeArray:
 
     def __init__(self, directory: Path) -> None:
         self.directory = Path(directory)
-        self.layout = _layout_from_metadata(_read_metadata(self.directory), self.directory)
+        self.layout = _layout_of(_read_metadata(self.directory, lambda found: _code_array_metadata(_layout_of(found))))
         self._open_shards: dict[int, _OpenShard] = {}
         self._lock = threading.Lock()
 
@@ -610,9 +552,11 @@ class CodeArray:
         try:
             file_bytes = os.fstat(descriptor).st_size
             data_bytes = file_bytes - layout.shard_index_bytes
+            if data_bytes < 0:
+                raise ValueError(f"{path}: {file_bytes} bytes are fewer than its shard index has; the file is cut short.")
             index_bytes = os.pread(descriptor, layout.shard_index_bytes, data_bytes)
             index_body = index_bytes[:-_CRC32C_BYTES]
-            if data_bytes < 0 or google_crc32c.value(index_body) != int.from_bytes(index_bytes[-_CRC32C_BYTES:], "little"):
+            if google_crc32c.value(index_body) != int.from_bytes(index_bytes[-_CRC32C_BYTES:], "little"):
                 raise ValueError(f"{path}: shard index fails its crc32c check.")
             index = np.frombuffer(index_body, dtype="<u8").reshape(layout.inner_chunks_per_shard, 2)
             written = layout.shard_written_chunks(shard_index)
@@ -627,13 +571,13 @@ class CodeArray:
                 and data_bytes == written * layout.inner_chunk_bytes
             ):
                 raise ValueError(f"{path}: raw inner chunks are not whole and in row order.")
-            if layout.codec in _FRAMED_CODECS and not (
+            if layout.codec == "zstd" and not (
                 int(offsets[0]) == 0
                 and np.array_equal(offsets[1:], offsets[:-1] + sizes[:-1])
                 and data_bytes == int(offsets[-1] + sizes[-1])
                 and bool(np.all(sizes > _CRC32C_BYTES))
             ):
-                raise ValueError(f"{path}: {layout.codec} inner chunks are not stored back to back in row order.")
+                raise ValueError(f"{path}: zstd inner chunks are not stored back to back in row order.")
         except BaseException:
             os.close(descriptor)
             raise
@@ -694,7 +638,8 @@ class CodeArray:
         return flat.reshape(local_stop - local_start, sample_count)
 
     def _decode_frame(self, frame: memoryview, destination: memoryview, chunk: int) -> None:
-        """Decode one inner-chunk frame into ``destination``, which it must fill exactly."""
+        """Decode the head of one inner chunk's frame, as many bytes as ``destination`` holds; a whole chunk's must end
+        there."""
         reader = _decompressor().stream_reader(frame)
         filled = 0
         while filled < destination.nbytes:
@@ -702,15 +647,15 @@ class CodeArray:
             if got == 0:
                 raise ValueError(f"{self.directory}: inner chunk {chunk} decodes to {filled} bytes.")
             filled += got
-        if reader.read(1):
+        if filled == self.layout.inner_chunk_bytes and reader.read(1):
             raise ValueError(f"{self.directory}: inner chunk {chunk} decodes to more than {filled} bytes.")
 
     def _decode_rows_into(self, shard: _OpenShard, local_start: int, local_stop: int, target: U8Array) -> None:
         """Decode zstd rows [local_start, local_stop) of one shard into ``target``.
 
         The frames covering the rows sit back to back, so one preadv reads them all into this
-        thread's buffer; each frame's crc32c is checked, and a frame whose rows are all wanted
-        decodes straight into ``target``'s rows instead of through the chunk scratch.
+        thread's buffer. Each frame's crc32c is checked. A frame is decoded no further than its last
+        wanted row, and straight into ``target`` where its first rows are wanted too.
         """
         layout = self.layout
         first_chunk = local_start // layout.inner_rows
@@ -729,46 +674,12 @@ class CodeArray:
             chunk_start = chunk * layout.inner_rows
             first, last = max(local_start, chunk_start), min(local_stop, chunk_start + layout.inner_rows)
             rows = target[first - local_start : last - local_start]
-            if last - first == layout.inner_rows and rows.flags.c_contiguous:
+            if first == chunk_start and rows.flags.c_contiguous:
                 self._decode_frame(frame, memoryview(rows.reshape(-1)), chunk)
                 continue
-            decoded = _scratch("decoded_chunk", layout.inner_chunk_bytes)
+            decoded = _scratch("decoded_chunk", (last - chunk_start) * layout.sample_count)
             self._decode_frame(frame, memoryview(decoded), chunk)
-            rows[...] = decoded.reshape(layout.inner_rows, layout.sample_count)[first - chunk_start : last - chunk_start]
-
-    def _stage_rowdict(
-        self, shard: _OpenShard, local_rows: I64Array, chunks: I64Array, buffer: U8Array
-    ) -> rowdict_codec.RowFrames:
-        """Read rowdict ``chunks`` (ascending local chunk indices) of one shard into ``buffer``, back to back.
-
-        Each run of consecutive chunks is one read, every chunk's crc32c is checked, and the frames
-        of the ``local_rows`` (ascending shard rows) that fall in these chunks are located.
-        """
-        layout = self.layout
-        positions, payload_sizes = self._read_chunks(shard, chunks, buffer)
-        for chunk, offset, size in zip(chunks.tolist(), positions.tolist(), payload_sizes.tolist()):
-            # google_crc32c takes read-only bytes only, so the chunk is copied once.
-            stored = int.from_bytes(buffer[offset + size : offset + size + _CRC32C_BYTES].tobytes(), "little")
-            if google_crc32c.value(buffer[offset : offset + size].tobytes()) != stored:
-                raise ValueError(f"{self.directory}: inner chunk {chunk} fails its crc32c check.")
-        lower, upper = np.searchsorted(local_rows, [int(chunks[0]) * layout.inner_rows, (int(chunks[-1]) + 1) * layout.inner_rows])
-        rows = local_rows[lower:upper]
-        chunk_rows = np.searchsorted(chunks, rows // layout.inner_rows) * layout.inner_rows + rows % layout.inner_rows
-        try:
-            return rowdict_codec.row_frames(buffer, positions, payload_sizes, layout.inner_rows, layout.sample_count, chunk_rows)
-        except ValueError as error:
-            raise ValueError(f"{self.directory}: {error}") from error
-
-    def _read_chunks(self, shard: _OpenShard, chunks: I64Array, buffer: U8Array) -> tuple[I64Array, I64Array]:
-        """Read ``chunks`` (ascending local chunk indices) of one shard into ``buffer``, back to back,
-        one read per run of consecutive chunks; return each chunk's position there and its payload size."""
-        sizes = shard.chunk_sizes[chunks]
-        positions = np.cumsum(sizes) - sizes
-        breaks = np.flatnonzero(np.diff(chunks) != 1) + 1
-        for first, last in zip([0, *breaks.tolist()], [*breaks.tolist(), chunks.shape[0]]):
-            begin, end = int(positions[first]), int(positions[last - 1] + sizes[last - 1])
-            _pread_exact(shard.descriptor, [memoryview(buffer[begin:end])], int(shard.chunk_offsets[chunks[first]]))
-        return positions, sizes - _CRC32C_BYTES
+            rows[...] = decoded.reshape(-1, layout.sample_count)[first - chunk_start :]
 
     def read_rows_into(self, row_start: int, row_stop: int, out: U8Array) -> None:
         """Fill ``out`` [rows, samples] (each row contiguous, e.g. a column slice of a wider array)."""
@@ -781,104 +692,9 @@ class CodeArray:
             target = out[out_row : out_row + local_stop - local_start]
             if layout.codec == "raw":
                 _pread_exact(shard.descriptor, _row_buffers(target), local_start * layout.sample_count)
-            elif layout.codec == "zstd":
-                self._decode_rows_into(shard, local_start, local_stop, target)
             else:
-                chunks = np.arange(local_start // layout.inner_rows, -(-local_stop // layout.inner_rows), dtype=np.int64)
-                encoded = _scratch("encoded_frames", int(shard.chunk_sizes[chunks].sum()))
-                frames = self._stage_rowdict(shard, np.arange(local_start, local_stop, dtype=np.int64), chunks, encoded)
-                rowdict_codec.decode_rows(encoded, frames, layout.sample_count, target)
+                self._decode_rows_into(shard, local_start, local_stop, target)
             out_row += local_stop - local_start
-
-    def read_rows_to_device(
-        self, row_start: int, row_stop: int, out: Any, decoder: rowdict_codec.GpuRowDecoder, rows: NDArray | None = None
-    ) -> None:
-        """Decode rows [row_start, row_stop) of a rowdict array, or only ``rows`` of them, into the
-        CuPy array ``out`` [rows, samples] (contiguous rows) on the device.
-
-        ``rows`` are ascending, distinct and inside the range; ``out`` holds just those rows, in
-        order.  Only the inner chunks that hold a wanted row are read.  They move host -> device
-        still encoded, in windows of whole chunks through one pinned buffer and one device buffer
-        of min(the chunks' encoded bytes, ``out``'s bytes), and at least the largest chunk: the
-        staging never exceeds the decoded rows it serves.  The host only reads the bytes; on the
-        current stream, ``decoder`` checks each chunk's crc32c and size table, locates the wanted
-        frames and decodes only those (``GpuRowDecoder.decode_chunks``).  The call returns once
-        the stream has run the checks, and raises as the host path does if a chunk fails.
-        """
-        layout = self.layout
-        if layout.codec != "rowdict":
-            raise ValueError(f"{self.directory}: only a rowdict array decodes on the device; this one is {layout.codec}.")
-        wanted = _selected_rows(row_start, row_stop, rows)
-        if not row_stop <= layout.row_count:
-            raise IndexError(f"rows [{row_start}, {row_stop}) fall outside [0, {layout.row_count}).")
-        cupy = decoder.cupy
-        if out.shape != (wanted.shape[0], layout.sample_count) or out.dtype != cupy.uint8 or out.strides[1] != 1:
-            raise ValueError(f"out must be uint8 [{wanted.shape[0]}, {layout.sample_count}] with contiguous rows.")
-        if wanted.shape[0] == 0:
-            return
-        shard_of_row = wanted // layout.shard_rows
-        plans = []
-        for shard_index in np.unique(shard_of_row).tolist():
-            local = wanted[shard_of_row == shard_index] - shard_index * layout.shard_rows
-            plans.append((self._shard(shard_index), local, np.unique(local // layout.inner_rows)))
-        largest = max(int(shard.chunk_sizes[chunks].max()) for shard, _, chunks in plans)
-        encoded = sum(int(shard.chunk_sizes[chunks].sum()) for shard, _, chunks in plans)
-        window_bytes = max(largest, min(encoded, wanted.shape[0] * layout.sample_count))
-        stream = cupy.cuda.get_current_stream()
-        # The pinned window is charged to the scope's ledger (``memory_broker``) while it is in use; the device window is
-        # a CuPy allocation, metered there by the ledger's allocator.
-        broker = current_broker()
-        window_lease = None if broker is None else broker.reserve(PINNED, window_bytes, "the rowdict read's pinned window")
-        owner, pinned = _PINNED_POOL.acquire(cupy, window_bytes)
-        copied = None
-        checks = []
-        try:
-            window = cupy.empty(window_bytes, dtype=cupy.uint8)
-            out_row = 0
-            for shard, local, chunks in plans:
-                sizes = shard.chunk_sizes[chunks].tolist()
-                first = 0
-                while first < len(sizes):
-                    last, filled = first + 1, sizes[first]
-                    while last < len(sizes) and filled + sizes[last] <= window_bytes:
-                        filled += sizes[last]
-                        last += 1
-                    if copied is not None:
-                        # The pinned buffer is refilled only once the device has its last window.
-                        copied.synchronize()
-                    window_chunks = chunks[first:last]
-                    positions, payload_sizes = self._read_chunks(shard, window_chunks, pinned)
-                    window[:filled].set(pinned[:filled], stream=stream)
-                    copied = cupy.cuda.Event()
-                    copied.record(stream)
-                    lower, upper = np.searchsorted(
-                        local, [int(window_chunks[0]) * layout.inner_rows, (int(window_chunks[-1]) + 1) * layout.inner_rows]
-                    )
-                    wanted_rows = local[lower:upper]
-                    chunk_rows = np.searchsorted(window_chunks, wanted_rows // layout.inner_rows) * layout.inner_rows
-                    chunk_rows += wanted_rows % layout.inner_rows
-                    # The next window's copy is queued behind this decode on the same stream.
-                    count = int(wanted_rows.shape[0])
-                    with stream:
-                        error, first_bad = decoder.decode_chunks(
-                            window, positions, payload_sizes, layout.inner_rows, chunk_rows, layout.sample_count,
-                            out[out_row : out_row + count],
-                        )
-                    checks.append((error, first_bad, window_chunks))
-                    out_row += count
-                    first = last
-        finally:
-            if copied is not None:
-                copied.synchronize()
-            if window_lease is not None:
-                window_lease.release()
-            _PINNED_POOL.release(owner)
-        for error, first_bad, window_chunks in checks:
-            failure = int(error.get(stream=stream)[0])
-            if failure:
-                reasons = "; ".join(text for bit, text in rowdict_codec.CHUNK_FAILURES.items() if failure & bit)
-                where = f"inner chunk {int(window_chunks[int(first_bad.get(stream=stream)[0])])}" if failure & rowdict_codec.CHUNK_LEVEL_FAILURES else "a row"
-                raise ValueError(f"{self.directory}: {where} {reasons}.")
 
     @property
     def shard_count(self) -> int:
@@ -940,16 +756,15 @@ def write_column(directory: Path, values: NDArray, attributes: Mapping[str, Any]
 
 def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
     """Memory-map a column written by :func:`create_column`; return (values, attributes)."""
-    metadata = _read_metadata(directory)
-    _require(metadata.get("zarr_format") == 3 and len(metadata["shape"]) == 1, directory, "not a 1-D Zarr v3 column")
-    _require(metadata["codecs"] == [_LITTLE_ENDIAN_BYTES_CODEC], directory, "column must be raw little-endian")
-    length = int(metadata["shape"][0])
-    _require(metadata["chunk_grid"]["configuration"]["chunk_shape"] == [max(length, 1)], directory, "column must be one chunk")
+    metadata = _read_metadata(
+        directory, lambda found: _column_metadata(_NUMPY_DATA_TYPES[found["data_type"]], found["shape"][0], found["attributes"])
+    )
+    length = metadata["shape"][0]
     dtype = _NUMPY_DATA_TYPES[metadata["data_type"]].newbyteorder("<")
     if length == 0:
-        return np.zeros(0, dtype=dtype), dict(metadata.get("attributes", {}))
+        return np.zeros(0, dtype=dtype), metadata["attributes"]
     values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r+" if writable else "r", shape=(length,))
-    return values, dict(metadata.get("attributes", {}))
+    return values, metadata["attributes"]
 
 
 # ---------------------------------------------------------------------------
@@ -1138,16 +953,15 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
     for chromosome, record_count in zip(chromosomes, record_counts):
         present = sorted(path.name for path in (root / "variants" / chromosome).iterdir())
         missing = sorted(reserved - set(present))
-        legacy = sorted(_VALUE_DECODE_COLUMNS) == [name for name in missing if name in _VALUE_DECODE_COLUMNS]
-        if missing and not (legacy and set(missing) <= set(_VALUE_DECODE_COLUMNS)):
-            raise ValueError(f"variant table of {chromosome} lacks required columns {missing}.")
+        if missing:
+            raise ValueError(f"variant table of {chromosome} lacks the columns {missing}; convert the store again.")
         names = [name for name in present if name not in reserved]
         if annotation_names is None:
             annotation_names = names
         elif names != annotation_names:
             raise ValueError(f"annotation columns of {chromosome} differ from those of {chromosomes[0]}.")
         columns: dict[str, NDArray] = {}
-        for name in [*(column for column in REQUIRED_VARIANT_COLUMNS if column in present), *names]:
+        for name in [*REQUIRED_VARIANT_COLUMNS, *names]:
             values, attributes = open_column(variant_column_directory(root, chromosome, name))
             if values.shape[0] != record_count:
                 raise ValueError(f"variant column {chromosome}/{name} has {values.shape[0]} rows, not {record_count}.")
@@ -1166,12 +980,6 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
         if int(columns["variant_class"].max()) >= len(VARIANT_CLASSES):
             raise ValueError(f"{chromosome} has variant_class codes outside tuple(VariantClass).")
         copy_number = columns["variant_class"] == _COPY_NUMBER_CODE
-        if legacy:
-            # Written before the value decode: every record must be an ALT count, stored as code / 127.
-            if np.any(copy_number):
-                raise ValueError(f"{chromosome} holds copy-number records without their value decode; convert the store again.")
-            columns["codes_per_unit"] = np.full(record_count, CODES_PER_DOSAGE, dtype=np.uint8)
-            columns["value_origin"] = np.zeros(record_count, dtype=np.int16)
         codes_per_unit = columns["codes_per_unit"].astype(np.uint8)
         value_origin = columns["value_origin"].astype(np.int64)
         if np.any(codes_per_unit == 0):
@@ -1399,8 +1207,7 @@ class DosageStore:
         if half_columns[-1] - half_columns[0] + 1 == half_columns.size:
             destination[...] = full[:, half_columns[0] : half_columns[-1] + 1]
         else:
-            # The columns were validated by _SampleSelection, so "clip" never clips; it only
-            # lets take write straight into the strided destination without buffering.
+            # _SampleSelection validated the columns, so "clip" never clips; "raise" would buffer the output twice.
             np.take(full, half_columns, axis=1, out=destination, mode="clip")
 
     def _read_into(self, start: int, stop: int, selection: _SampleSelection, out: U8Array) -> None:
@@ -1425,6 +1232,8 @@ class DosageStore:
                     tasks.append(
                         self._pool.submit(self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
                     )
+        # Every piece is done with ``out`` before a failure is raised.
+        wait(tasks)
         for task in tasks:
             task.result()
 
@@ -1451,30 +1260,6 @@ class DosageStore:
         if out.dtype != np.uint8 or out.shape != (rows, selection.indices.size) or not out.flags.c_contiguous:
             raise ValueError(f"out must be C-contiguous uint8 [{rows}, {selection.indices.size}].")
         self._read_into(start, stop, selection, out)
-        return out
-
-    def read_codes_to_device(
-        self, start: int, stop: int, out: Any, decoder: rowdict_codec.GpuRowDecoder, rows: NDArray | None = None
-    ) -> Any:
-        """Codes of rows [start, stop), or of only ``rows`` (ascending, distinct, inside the range),
-        decoded on the device into the CuPy array ``out`` [rows, all samples].
-
-        Every half must be rowdict-encoded; each half's rows land in its columns of ``out``, and
-        only the inner chunks holding a wanted row are read (``CodeArray.read_rows_to_device``).
-        """
-        cupy = decoder.cupy
-        wanted = _selected_rows(start, stop, rows)
-        if out.dtype != cupy.uint8 or out.shape != (wanted.shape[0], self.n_samples) or not out.flags.c_contiguous:
-            raise ValueError(f"out must be C-contiguous uint8 [{wanted.shape[0]}, {self.n_samples}].")
-        for half_position, arrays in enumerate(self._arrays):
-            columns = slice(int(self.half_sample_starts[half_position]), int(self.half_sample_starts[half_position + 1]))
-            for chromosome, local_start, local_stop, _ in self._chromosome_pieces(start, stop):
-                offset = int(self.chromosome_starts[chromosome])
-                lower, upper = np.searchsorted(wanted, [offset + local_start, offset + local_stop])
-                if lower < upper:
-                    arrays[chromosome].read_rows_to_device(
-                        local_start, local_stop, out[lower:upper, columns], decoder, wanted[lower:upper] - offset
-                    )
         return out
 
     def advise(self, start: int, stop: int) -> None:
@@ -1625,7 +1410,8 @@ def write_half_codes(
 ) -> tuple[I64Array, I64Array]:
     """Write one half's codes [records, samples] of one chromosome from row blocks in store order.
 
-    ``code_blocks`` must hold exactly ``record_count`` rows, in blocks of any size. Returns the
+    ``code_blocks`` must hold exactly ``record_count`` rows, in blocks of any size, each a new array: a block is still
+    read after the next one is asked for, so a reused buffer would store wrong codes without an error. Returns the
     exact per-record sums of code and code**2 it wrote, which are also stored as the half's
     statistics.
     """
@@ -1634,18 +1420,12 @@ def write_half_codes(
     feed = _RowFeed(code_blocks)
     sums = np.zeros(record_count, dtype=np.int64)
     squares = np.zeros(record_count, dtype=np.int64)
-    written = 0
     for shard_index in range(layout.shard_count):
-        shard_record_count = layout.shard_row_count(shard_index)
+        rows = slice(shard_index * layout.shard_rows, shard_index * layout.shard_rows + layout.shard_row_count(shard_index))
         with CodeShardWriter(directory, layout, shard_index) as writer:
-            for piece in feed.take(shard_record_count):
-                if piece.shape[1] != sample_count:
-                    raise ValueError(f"code blocks need {sample_count} samples; got {piece.shape[1]}.")
+            for piece in feed.take(rows.stop - rows.start):
                 writer.write_rows(piece)
-                sums[written : written + piece.shape[0]], squares[written : written + piece.shape[0]] = code_sums(piece)
-                written += piece.shape[0]
-        if written != layout.shard_row_count(0) * shard_index + shard_record_count:
-            raise ValueError("code_blocks hold fewer rows than the variant table.")
+        sums[rows], squares[rows] = writer.sums, writer.squares
     if not feed.exhausted():
         raise ValueError("code_blocks hold more rows than the variant table.")
     write_column(statistic_column_directory(root, half_index, chromosome, "sum_code"), sums.astype(np.uint64))
@@ -1696,7 +1476,8 @@ def write_dosage_store(
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> None:
-    """Write a one-half store from code blocks [rows, n_samples] that arrive in store order.
+    """Write a one-half store from code blocks [rows, n_samples] that arrive in store order, each a new array
+    (``write_half_codes``).
 
     The sidecar code sums are computed from the blocks and must equal the table's
     ``sum_code``/``sum_code2``.
@@ -1737,8 +1518,26 @@ def write_dosage_store(
     )
 
 
+# Samples whose code**2 a 32-bit sum holds; it takes twice the vector lanes of a 64-bit one.
+_CODE_SUM_SAMPLES = int(np.iinfo(np.uint32).max) // MISSING_CODE**2
+
+
 def code_sums(codes: U8Array) -> tuple[I64Array, I64Array]:
-    """Exact per-row sums of code and code**2 (code**2 <= 64516 fits uint16)."""
-    squares = codes.astype(np.uint16)
-    np.multiply(squares, squares, out=squares)
-    return np.add.reduce(codes, axis=1, dtype=np.int64), np.add.reduce(squares, axis=1, dtype=np.int64)
+    """Exact per-row sums of code and code**2."""
+    sums = np.zeros(codes.shape[0], dtype=np.int64)
+    squares = np.zeros(codes.shape[0], dtype=np.int64)
+    _add_code_sums(codes, sums, squares)
+    return sums, squares
+
+
+@numba.njit(cache=True, nogil=True)
+def _add_code_sums(codes, sums, squares):
+    for row in range(codes.shape[0]):
+        for start in range(0, codes.shape[1], _CODE_SUM_SAMPLES):
+            total = square = np.uint32(0)
+            for sample in range(start, min(start + _CODE_SUM_SAMPLES, codes.shape[1])):
+                code = np.uint32(codes[row, sample])
+                total = np.uint32(total + code)
+                square = np.uint32(square + code * code)
+            sums[row] += total
+            squares[row] += square

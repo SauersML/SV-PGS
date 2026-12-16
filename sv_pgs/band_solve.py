@@ -14,10 +14,12 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
+import numba
 import numpy as np
 from scipy.linalg import blas, lapack
 
 from sv_pgs._typing import F64Array
+from sv_pgs.host_kernels import _blas
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -29,7 +31,9 @@ class BandFactor:
     one symmetric matrix to float64's rounding, which conjugate gradients need, where solves in float32 are not.
 
     Leaving out the LD beyond the band can cost positive definiteness. The off-diagonal part is then halved
-    until the factor exists, which it does once the part's most negative eigenvalue is above -1."""
+    until the factor exists, which it does once the part's most negative eigenvalue is above -1.
+
+    The factor and its solves are BLAS calls on whole parts, on the fit's cores whatever the threads BLAS has elsewhere."""
 
     def __init__(self, band: Any, diagonal: F64Array, omega: F64Array) -> None:
         if not np.all(diagonal > 0.0):
@@ -38,8 +42,9 @@ class BandFactor:
         self.scale = np.sqrt(1.0 / diagonal)
         share = np.sqrt(np.where(band.squares > 0.0, omega / np.where(band.squares > 0.0, band.squares, 1.0), 0.0)) * self.scale
         self.coupling = 1.0
-        while not self._factored((share * np.sqrt(self.coupling)).astype(np.float32)):
-            self.coupling *= 0.5
+        with _blas().limit(limits=numba.get_num_threads(), user_api="blas"):
+            while not self._factored((share * np.sqrt(self.coupling)).astype(np.float32)):
+                self.coupling *= 0.5
 
     @staticmethod
     def nbytes(band: Any) -> int:
@@ -69,6 +74,10 @@ class BandFactor:
 
     def solve(self, right: F64Array) -> F64Array:
         """R_band^-1 right (groups x r)."""
+        with _blas().limit(limits=numba.get_num_threads(), user_api="blas"):
+            return self._solved(right)
+
+    def _solved(self, right: F64Array) -> F64Array:
         values = self.scale[:, None] * right
         spans = [self.band.span(block) for block in range(self.band.block_count)]
         for block, own in enumerate(spans):
@@ -89,7 +98,8 @@ def inverse_form(
     """T'R^-1 T for ``right`` = T (groups x k) and a symmetric nonsingular R, T's rank, the products it took and, if asked,
     X = R^-1 T, for which it keeps its blocks. ``product`` is P -> R P and ``solve`` a positive definite preconditioner M^-1.
     It stops where the error is estimated at ``tolerance`` relative to T'|R|^-1 T (|R| in M's metric: the form itself where R
-    is positive definite) in every direction, or where a step changes less than float64 resolves.
+    is positive definite) in every direction, or where a step changes less than float64 resolves: its rounding times the
+    spread of M^-1 R's eigenvalues, which over five orders of magnitude can be all there is to have.
 
     Block Lanczos: blocks Q_i with Q_i'M^-1 Q_j = I or 0, T = Q_1 C, on which M^-1 R is the block tridiagonal H, so the form
     is C'(H^-1)_11 C and X is sum_i M^-1 Q_i (H^-1)_i1 C. The form's error is the square of X's in |R|'s norm, so X has the
@@ -142,7 +152,7 @@ def inverse_form(
             # The share of T'|R|^-1 T, whose factor is ``size``, that a part is in the direction where it is largest.
             size = np.linalg.cholesky((first / sizes) @ first.T)
             error, change = (np.linalg.solve(size, np.linalg.solve(size, part).T) for part in (left.T @ left, form - earlier))
-            if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank:
+            if np.linalg.norm(error, 2) <= tolerance * np.min(sizes) or np.linalg.norm(change, 2) <= _EPSILON * rank * np.max(sizes) / np.min(sizes):
                 columns = None
                 if columns_too:
                     along = np.split((vectors / values) @ first.T @ scale, np.cumsum([held.shape[1] for held in kept])[:-1])
