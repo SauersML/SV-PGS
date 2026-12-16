@@ -15,6 +15,14 @@ def test_the_auc_counts_ties_as_half():
     assert result["auc"] == 0.875
 
 
+def test_the_auc_gives_no_credit_for_the_covariates():
+    rng = np.random.default_rng(7)
+    ancestry, genetic = rng.normal(size=20_000), rng.normal(size=20_000)
+    outcome = (ancestry + genetic + rng.normal(size=20_000) > 1).astype(float)
+    alone, both, own = (compare_commits.accuracy("binary", outcome, genetic, ancestry[:, None], score, None)["auc"] for score in (ancestry, ancestry + genetic, genetic))
+    assert alone == 0.5 and both == pytest.approx(own)
+
+
 def test_the_logistic_calibration_is_of_the_outcome_on_the_predictor_and_nan_where_there_is_none():
     rng = np.random.default_rng(5)
     predictor = rng.normal(size=200_000)
