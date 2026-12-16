@@ -70,7 +70,7 @@ from sv_pgs.device_plan import block_devices, native_blocks
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
-from sv_pgs.dual_solve import DualGaussian, DualModels, _WindowLayout, _host, column_squares
+from sv_pgs.dual_solve import DualGaussian, DualModels, _WindowLayout, _host, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
@@ -3366,23 +3366,27 @@ def _ridge_mean(
     gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
     noise: F64Array | None = None,
 ) -> F64Array:
-    """Each model's members' posterior means under the prior family's Gaussian member, beta_j ~ N(0, v u_j) with v the
-    moment start's mean variance (``moment_starts``, the heritability's moment estimate) and u_j = e^(o_j): the dense
-    end of the architectures, solved by the dual solver at uniform Gaussian sites, in the dual solver's current metric
-    at ``noise`` (the moment start's, or a binary model's known 1). Tied members split their group's mean by their prior
-    variances (the Gaussian posterior's split between identical columns)."""
+    """The members' posterior means under the prior's Gaussian member, beta_j ~ N(0, v u_j) with v ``moment_starts``' mean variance: one column of conjugate
+    gradients per model, D Xt' (I + Xt D Xt')^-1 y, off by at most 1 / sqrt(``draw_count``) in the posterior precision's norm. Tied members split their
+    group's mean by their prior variances. ``noise`` replaces the moment start's (a binary model's known 1)."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
     offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
     variances = np.array([float(moment.mean_variance) for moment in moments])
     precision = 1.0 / (offsets[:, None] * variances[None, :])
     shift = np.zeros_like(precision)
-    group_precision, group_shift = group_sites(ties, precision, shift)
-    gaussian.iterate(
-        site_precision=group_precision, site_shift=group_shift,
-        noise_variance=np.array([float(moment.noise) for moment in moments]) if noise is None else np.asarray(noise, dtype=np.float64),
-        error_bound=np.full(len(moments), np.sqrt(1.0 / draw_count)), probe_residual_ratio=_HALF_PRECISION,
-    )
-    group_mean = np.asarray(_host(gaussian.mean), dtype=np.float64)
+    xp, columns = gaussian.array_module, len(moments)
+    group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
+    noises = xp.asarray([float(moment.noise) for moment in moments] if noise is None else noise, dtype=xp.float64)
+    models = DualModels(gaussian.sample_weights / noises[None, :], group_variance, gaussian.covariates, xp)
+    right = mean_right_hand_side(models, gaussian.targets - gaussian.offsets, 0.0)
+    dual = certified_block_cg(
+        gaussian.source, models, right, xp.zeros_like(right), xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, label="ridge",
+    ).solution
+    left = models.sample_to_design(dual, xp.arange(columns))
+    group_mean = np.zeros((ties.group_count, columns))
+    for start, stop, tile in gaussian.source.blocks():
+        group_mean[start:stop] = _host(group_variance[start:stop] * tile.rmatmat(left))
+    gaussian.count.note(columns, 0.0, "ridge-mean")
     mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
     return mean
 
