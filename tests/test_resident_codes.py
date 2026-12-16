@@ -107,7 +107,7 @@ def test_cuda_resident_codes_with_relaxed_digits_keep_the_certificate() -> None:
     count = dual_solve.PassCount()
     host_right = cupy.asnumpy(right)
     bound = cupy.asarray(_solve_bound(host_right))
-    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+    result = dual_solve.certified_block_cg(source, models, right, cupy.zeros_like(right), cupy.arange(MODEL_COUNT), bound, count, relaxed=True)
     assert bool(cupy.all(result.residual_norm <= bound))
     assert any(relative_error > 0.0 for relative_error in result.relative_errors)
     exact = host_right - np.column_stack([

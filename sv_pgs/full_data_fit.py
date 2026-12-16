@@ -81,7 +81,7 @@ from sv_pgs.restart_store import (
     MODE_INDEX, MODE_SOURCE, WarmStart, load_mode_search, load_warm_start, save_mode_search, save_mode_source, save_warm_start, state_key,
 )
 from sv_pgs.krylov_recycle import local_response
-from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, member_weights, tied_groups, tied_weights
+from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_draws, member_moments
 from sv_pgs.tie_map import _compact_identity_tie_map
 from sv_pgs.marginal_variances import (
     BlockCertificate,
@@ -648,21 +648,13 @@ def _relative_solve(
 def _member_posterior(
     reduced: GaussianPosterior, ties: TieGroups, member_precision: F64Array, group_marginals: F64Array, algebraic: bool = False
 ) -> GaussianPosterior:
-    """q's responses over the tie members from the solver's over the groups (``tie_members``): with w_j = s_j D_j / D_g
-    and the within-group conditional covariance C_w = diag(D) - D s s' D / D_g (block diagonal over the tied groups,
-    zero for a singleton), Sigma_members = C_w + W Sigma_groups W', so Sigma R = C_w R + W Sigma_groups (W' R), and
-    (Sigma o Sigma) V = w^2 o [(Sigma_g o Sigma_g) group_sum(w^2 V)] + (C_w o C_w + 2 C_w o (w w' Sigma_gg)) V within
-    each tied group. The block-local preconditioner is the groups' own, carried over where every group is a single
-    member (a permutation); a tied model's Krylov solve runs without it."""
-    precision = np.asarray(member_precision, dtype=np.float64)
-    weight = member_weights(ties, precision, algebraic)
-    tied = tied_groups(ties)
-    conditionals = []
-    for members in tied:
-        shares, _group_precision, _total = tied_weights(precision[members], algebraic)
-        variance = 1.0 / precision[members]
-        signs = ties.sign[members]
-        conditionals.append(np.diag(variance) - np.outer(signs * shares, signs * variance))
+    """q's responses over the tie members from the solver's over the groups (``tie_members``): Sigma_members =
+    C + W Sigma_groups W', with W the members' signed shares and C their covariance given their groups' sums, so
+    Sigma R = C R + W Sigma_groups (W' R), and (Sigma o Sigma) V = w^2 o [(Sigma_g o Sigma_g) group_sum(w^2 V)] +
+    (C o C + 2 C o (w w' Sigma_gg)) V within each tied group. The block-local preconditioner is the groups' own, carried
+    over where every group is a single member (a permutation); a tied model's Krylov solve runs without it."""
+    split = MemberSplit(ties, member_precision, algebraic)
+    weight = split.weight[:, None]
 
     def group_sum(values: F64Array) -> F64Array:
         total = np.zeros((ties.group_count,) + values.shape[1:])
@@ -671,23 +663,15 @@ def _member_posterior(
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
         values = np.asarray(right, dtype=np.float64)
-        result = weight[:, None] * reduced.solve(group_sum(weight[:, None] * values), relative_tolerance)[ties.group]
-        for members, conditional in zip(tied, conditionals):
-            result[members] += conditional @ values[members]
-        return result
+        return split.conditional(values) + weight * reduced.solve(group_sum(weight * values), relative_tolerance)[ties.group]
 
     def variance_jvp(values: F64Array) -> F64Array:
         values = np.asarray(values, dtype=np.float64)
-        squared = np.square(weight)[:, None]
-        result = squared * reduced.variance_jvp(group_sum(squared * values))[ties.group]
-        for members, conditional in zip(tied, conditionals):
-            # Var(beta_g) enters through w w' Sigma_gg, the groups' own marginal (the reduced diagonal).
-            spread = np.outer(weight[members], weight[members]) * float(group_marginals[ties.group[members[0]]])
-            result[members] -= (np.square(conditional) + 2.0 * conditional * spread) @ values[members]
-        return result
+        squared = np.square(weight)
+        return squared * reduced.variance_jvp(group_sum(squared * values))[ties.group] - split.squared_covariance(values, group_marginals)
 
     local = None
-    if not tied and reduced.local_response is not None:
+    if ties.group_count == ties.member_count and reduced.local_response is not None:
         member_of_group = np.empty(ties.group_count, dtype=np.int64)
         member_of_group[ties.group] = np.arange(ties.member_count)
 
@@ -733,7 +717,7 @@ def warm_start_sites(
 ) -> tuple[F64Array, F64Array]:
     """EP's start from mean-field sites: each negative site (tau_j < 0: a scale-mixture member's variance past 1/omega)
     is set to zero with its shift, and every other site kept. A tie member's site cannot be zero (its group's members
-    split their sum by their sites' precisions, and a flat one leaves their difference improper: ``tied_weights``), so a
+    split their sum by their sites' precisions, and two flat ones leave their difference improper: ``MemberSplit``), so a
     negative site in a tied group is set to its group's smallest positive member site instead, with shift 0; a group with no
     positive site is left infinite, which the caller reads as unusable and gives the prior's moment-matched sites. With every tau >= 0 the precision
     A = Xp'Xp / sigma^2 + diag(tau) dominates diag(tau), so A^-1 <= diag(tau)^-1 on the positive sites and
@@ -743,24 +727,15 @@ def warm_start_sites(
     precision = np.asarray(site_precision, dtype=np.float64)
     shift = np.asarray(site_shift, dtype=np.float64)
     negative = precision < 0.0
-    new_precision = np.where(negative, 0.0, precision)
-    new_shift = np.where(negative, 0.0, shift)
+    replacement = np.zeros_like(precision)
     if ties is not None:
-        for members in tied_groups(ties):
-            for column in range(new_precision.shape[1] if new_precision.ndim > 1 else 1):
-                values = new_precision[members, column] if new_precision.ndim > 1 else new_precision[members]
-                flat = values <= 0.0
-                if not flat.any():
-                    continue
-                positive = values[~flat]
-                # A positive site no larger than the group's smallest one: A still dominates diag(tau), so the cavity
-                # stays proper, and the group's split is defined.
-                replacement = float(positive.min()) if positive.size else np.inf
-                if new_precision.ndim > 1:
-                    new_precision[members[flat], column] = replacement
-                else:
-                    new_precision[members[flat]] = replacement
-    return new_precision, new_shift
+        # A positive site no larger than the group's smallest one: A still dominates diag(tau), so the cavity stays proper,
+        # and the group's split is defined.
+        smallest = np.full((ties.group_count,) + precision.shape[1:], np.inf)
+        np.minimum.at(smallest, ties.group, np.where(precision > 0.0, precision, np.inf))
+        replacement[ties.tied] = smallest[ties.group[ties.tied]]
+        negative |= (precision == 0.0) & (replacement > 0.0)
+    return np.where(negative, replacement, precision), np.where(precision < 0.0, 0.0, shift)
 
 
 class _NoDefinitePass(NoFixedPoint):
@@ -974,10 +949,8 @@ class _FullDataFixedPoints:
         tolerance = cavity_tolerance(
             self.site_precision[:, model], member_variances, response, skewness, self.member_blocks, self.draw_count, float(self.effective[model])
         )
-        spread = np.ones(self.ties.group_count)
-        for members in tied_groups(self.ties):
-            shares, _group_precision, _total = tied_weights(self.site_precision[members, model])
-            spread[self.ties.group[members[0]]] = min(1.0 / float(np.sum(np.square(shares))), 1.0)
+        shares = MemberSplit(self.ties, self.site_precision[:, model]).weight
+        spread = np.minimum(1.0 / np.bincount(self.ties.group, weights=np.square(shares), minlength=self.ties.group_count), 1.0)
         tolerance = tolerance * np.array([float(np.min(spread[block])) if block.shape[0] else 1.0 for block in blocks])
         column_square_norms = np.asarray(_host(gaussian.unit_squares), dtype=np.float64)[:, model] / float(self.noise[model])
         level = certificate_level(self.draw_count)
@@ -1058,29 +1031,23 @@ class _FullDataFixedPoints:
 
         With ``other``, it also returns other' Sigma right from the same solve and that value's error bound
         (||W'other||_Sigma_groups <= ||W'other||_(D_groups^-1) times the solve's certificate); nan otherwise."""
-        precision = self.site_precision[:, model]
-        weight = member_weights(self.ties, precision)
-        grouped = np.zeros(self.ties.group_count)
-        np.add.at(grouped, self.ties.group, weight * right)
-        other_grouped = np.zeros(self.ties.group_count)
+        split = MemberSplit(self.ties, self.site_precision[:, model])
+
+        def group_sum(values: F64Array) -> F64Array:
+            return np.bincount(self.ties.group, weights=split.weight * values, minlength=self.ties.group_count)
+
+        grouped = group_sum(right)
+        conditional = split.conditional(right[:, None])[:, 0]
+        within = float(right @ conditional)
         if other is not None:
-            np.add.at(other_grouped, self.ties.group, weight * other)
-        within, within_cross = 0.0, 0.0
-        for members in tied_groups(self.ties):
-            shares, _group_precision, _total = tied_weights(precision[members])
-            variance = 1.0 / precision[members]
-            signs = self.ties.sign[members]
-            conditional = np.diag(variance) - np.outer(signs * shares, signs * variance)
-            within += float(right[members] @ conditional @ right[members])
-            if other is not None:
-                within_cross += float(other[members] @ conditional @ right[members])
+            other_grouped, within_cross = group_sum(other), float(other @ conditional)
         remaining = None if threshold is None else threshold - within
         if remaining is not None and remaining < 0.0:
             return within, np.inf, np.nan, np.nan
         relative = np.sqrt(1.0 / self.draw_count)
         # The first bound's scale: Sigma_groups <= D_groups^-1 (the data only add precision), so r_g' D_g^-1 r_g bounds
         # the norm from above where the groups' sites are proper; later bounds follow the solve's own lower bound.
-        group_precision = np.abs(np.bincount(self.ties.group, weights=precision, minlength=grouped.size))
+        group_precision = np.abs(split.group_precision)
         scale = float(np.sqrt(np.sum(np.square(grouped) / group_precision)))
         bound = np.array([0.5 * np.sqrt(remaining) if remaining is not None else relative * scale])
         while True:
@@ -2044,14 +2011,13 @@ class _FullDataMeanField:
         if moved:
             self.sites[model] = state.sites
             self._install_metric()
-        precision, shift, noise = self.site_precision.copy(), self.site_shift.copy(), self.noise.copy()
+        precision, noise = self.site_precision.copy(), self.noise.copy()
         omega = self.member_squares[:, model] / state.noise
         live = state.variance > 0.0
         with np.errstate(divide="ignore"):
             precision[:, model] = np.where(live, 1.0 / np.where(live, state.variance, 1.0), np.inf) - omega
-            shift[:, model] = np.where(live, state.mean / np.where(live, state.variance, 1.0) - state.shift, 0.0)
         noise[model] = state.noise
-        self._iterate(precision, shift, noise)
+        self._iterate(precision, noise)
         self._solver_version[model] = state.version
         if moved:
             self.sites[model] = current
@@ -2512,29 +2478,25 @@ class _FullDataMeanField:
                     "extrapolated to go: unresolved"
                 )
 
-    def _iterate(self, site_precision: F64Array, site_shift: F64Array, noise: F64Array) -> None:
-        """The dual solver at q's precision and mean: sites tau = 1/v - omega and nu = m/v - h per member (identity
-        ties), whose Gaussian has precision diag(tau) + Xp'Xp / sigma^2 = R and mean m. Only its factor is read (the
-        fixed points' responses, ``posterior_solve``), so the solve stops there (``DualGaussian.iterate``'s ``finish``):
-        the dual solver's own mean, its image and its refresh's variance pieces were two more reads at every call,
-        one of them as wide as the resolved sites, that nothing of the route reads (q's mean is the oracle's)."""
-        # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (tied_weights).
-        group_precision, group_shift = group_sites(self.ties, site_precision, site_shift, algebraic=True)
+    def _iterate(self, site_precision: F64Array, noise: F64Array) -> None:
+        """The dual solver's factor at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian
+        has precision diag(tau) + Xp'Xp / sigma^2 = R. The fixed points' responses read it (``posterior_solve``); q's
+        mean is the oracle's, so the solver is given no shift and solves for none."""
+        # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (``MemberSplit``).
+        group_precision = np.column_stack([MemberSplit(self.ties, column, algebraic=True).group_precision for column in site_precision.T])
         self._sync()
         started, passes = time.perf_counter(), self.gaussian.count.passes
         certificate = self.gaussian.iterate(
-            site_precision=group_precision, site_shift=group_shift, noise_variance=noise,
-            error_bound=np.full(self.model_count, np.sqrt(1.0 / self.draw_count)), probe_residual_ratio=_HALF_PRECISION,
+            site_precision=group_precision, noise_variance=noise, probe_residual_ratio=_HALF_PRECISION,
             # q's sites: a scale-mixture member's variance can exceed 1 / omega (its tau is then negative), so R is a
             # linear response's precision, symmetric and nonsingular, and not always a Gaussian's (``mean_field``'s
             # dense route solves the same system by a symmetric indefinite factorization).
-            indefinite_core=True, finish=False,
+            indefinite_core=True,
         )
-        # The factor's own line (no other names it): its reads, and the solve's width, the models' mean columns and the
-        # resolved sites', which sets each read's cost.
+        # The factor's own line (no other names it): its reads, and the resolved sites, whose number sets each read's cost.
         timing(
             "dual_iterate", time.perf_counter() - started, iterations=certificate.iterations, restarts=certificate.restarts,
-            passes=self.gaussian.count.passes - passes, columns=self.model_count + self.gaussian.resolved_count,
+            passes=self.gaussian.count.passes - passes, columns=self.gaussian.resolved_count,
         )
         self.version += 1
         self._solver_version[:] = self.version
@@ -2599,7 +2561,7 @@ class _FullDataMeanField:
         if entry is None:
             return [None] * self.model_count
         try:
-            self._iterate(self.site_precision, self.site_shift, self.noise)
+            self._iterate(self.site_precision, self.noise)
         except (np.linalg.LinAlgError, MemoryError) as error:
             # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
             # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
@@ -2720,7 +2682,7 @@ class _FullDataMeanField:
             self._restore_state(self.best_state[model], int(model))  # type: ignore[arg-type]
             chosen[model] = self.best_hyperparameters[model]  # type: ignore[assignment]
         if np.any(restored):
-            self._iterate(self.site_precision, self.site_shift, self.noise)
+            self._iterate(self.site_precision, self.noise)
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -3302,7 +3264,7 @@ def fit_full_data(
                 # Put back here, not by ``restore_best``, which compares ELBOs and the state the loop left can have none.
                 for model, state in enumerate(oracle.best_state):
                     oracle._restore_state(state, model)
-                oracle._iterate(oracle.site_precision, oracle.site_shift, oracle.noise)
+                oracle._iterate(oracle.site_precision, oracle.noise)
                 return oracle, _ended_fits(oracle, 0.5 / draw_count)
             # The oracle's refusals say why it had no fixed point; they belong with the failure.
             raise FloatingPointError(f"{error}; mean_field refusals: {oracle.refusals}") from error
@@ -3843,7 +3805,7 @@ def _mode_mixture(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
                 f"without settling: {len(means[model])} components, unresolved"
             )
-    main._iterate(main.site_precision, main.site_shift, main.noise)
+    main._iterate(main.site_precision, main.noise)
     main._panel_grams.clear()
     counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))

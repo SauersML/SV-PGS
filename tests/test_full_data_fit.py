@@ -965,7 +965,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
         # point's own call is factored once, as before).
         entry = solved(self, hyperparameters, solving)
         if entry is not None and self is not mains[-1] and len(solving) == self.model_count:
-            iterate(self, self.site_precision, self.site_shift, self.noise)
+            iterate(self, self.site_precision, self.noise)
         return entry
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", factoring)
