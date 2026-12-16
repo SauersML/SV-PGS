@@ -9,14 +9,16 @@ people. ``--start`` multiplies the moment start's prior variance and ``--width``
 the lattice, for a second starting point. ``--route`` says where a
 quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``--cap`` is
 the widest LD block, in variants, where the machine would allow a wider one. ``--blas-threads`` is for the few
-large BLAS calls, the products with the genotypes and the band's factor: the fit's many small ones are fastest on one. ``compare`` says how far
+large BLAS calls, the band's factor and its solves: the fit's many small ones are fastest on one. ``compare`` says how far
 two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
 the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
-genotypes. The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
+genotypes. ``--rounds`` keeps each search's place at every round, prints V, what is left and the memory there, and goes on from the places it
+finds in that folder, so that a time limit costs one round (``keep_rounds``). The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
 """
 import argparse
 import functools
 import json
+import os
 import pickle
 import resource
 import time
@@ -40,15 +42,88 @@ def cohort(folder: Path, arguments) -> None:
     print(f"store written in {time.time() - started:.0f} s", flush=True)
 
 
+def keep_rounds(folder: Path) -> None:
+    """Every search of the fits that follow writes its accepted place to ``folder`` at each call of its oracle, one file a
+    search, in the order the fit runs them ("base1" before the annotations, "annotated1" with them, "annotated2" the band
+    fit's closing pass), and begins at that file's place where there is one. A search that goes on so has the place alone: which
+    moves were refused before, its trust radius and its budget of trials begin anew, and its end is judged as any other's."""
+    from sv_pgs import full_data_fit, scale_mixture_ep
+
+    folder.mkdir(parents=True, exist_ok=True)
+    counts: dict[str, int] = {}
+    current: dict = {}
+    begun = time.time()
+    loop, make = full_data_fit._timed_hyperparameters, scale_mixture_ep._Search.__init__
+
+    def made(search, *given, **named) -> None:
+        make(search, *given, **named)
+        current["search"] = search
+
+    def write(timed) -> None:
+        search = current.get("search")
+        if search is None:
+            return
+        place, state, oracle = search.place, search.place.state, timed._oracle
+        pages = int(Path("/proc/self/statm").read_text().split()[1])
+        line = json.dumps({
+            "search": current["name"], "round": timed.rounds, "seconds": round(time.time() - begun), "plans": len(search.history),
+            "V": None if state is None else state.value + state.offset, "error": None if state is None else state.error,
+            "decrement": None if state is None else state.decrement, "polished": state is not None and state.polished,
+            "remaining": float(search.history[-1]) if search.history else None, "tolerance": search.tolerance, "accepted": search.accepted,
+            "halvings": search.halvings, "sweeps": int(oracle.model_passes[0]),
+            "log_smoothing": np.round(place.hyperparameters.log_smoothing, 3).tolist(),
+            "peak_gib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20, 1), "now_gib": round(pages * os.sysconf("SC_PAGE_SIZE") / 2**30, 1),
+        })
+        print("ROUND", line, flush=True)
+        with (folder / "rounds.jsonl").open("a") as file:
+            file.write(line + "\n")
+        if current.get("saved") is place:
+            return
+        noise = float(np.median(oracle.member_squares[:, 0] / place.point.cavity.precision))
+        partial = folder / f"{current['name']}.partial"
+        partial.write_bytes(pickle.dumps({"hyperparameters": place.hyperparameters, "mean": np.array(place.point.mean), "noise": noise}))
+        partial.replace(folder / f"{current['name']}.pickle")
+        current["saved"] = place
+
+    class Kept(full_data_fit.TimedOracle):
+        def __call__(self, hyperparameters):
+            write(self)
+            return super().__call__(hyperparameters)
+
+        def close(self) -> None:
+            write(self)
+            super().close()
+
+    def resumed(prior, starts, oracle, *given):
+        kind = "annotated" if prior.annotation_groups else "base"
+        counts[kind] = counts.get(kind, 0) + 1
+        current.clear()
+        current["name"] = f"{kind}{counts[kind]}"
+        file = folder / f"{current['name']}.pickle"
+        if file.exists():
+            place = pickle.loads(file.read_bytes())
+            starts = [place["hyperparameters"]]
+            # The oracle as its constructor leaves it when it is given this mean and this noise.
+            oracle.noise[:] = place["noise"]
+            oracle.mean[:, 0] = place["mean"]
+            oracle.residual[0] = oracle._residual_of(0)
+            oracle._cold_noise, oracle._cold_mean, oracle._cold_residual = oracle.noise.copy(), oracle.mean.copy(), [oracle.residual[0].copy()]
+            print("RESUMED", current["name"], json.dumps({"noise": place["noise"]}), flush=True)
+        return loop(prior, starts, oracle, *given)
+
+    scale_mixture_ep._Search.__init__ = made
+    full_data_fit.TimedOracle = Kept
+    full_data_fit._timed_hyperparameters = resumed
+
+
 def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
-        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None) -> None:
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None, rounds: Path | None = None) -> None:
     from threadpoolctl import ThreadpoolController
 
     from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
     from sv_pgs.artifact import load_model
     from sv_pgs.band_solve import BandFactor
     from sv_pgs.cli import main
-    from sv_pgs.code_products import CodeBlockTile
     from sv_pgs.progress import sample_quiet_stacks
 
     out.mkdir(parents=True)
@@ -107,12 +182,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
                     return work(*given, **named)
             return run
 
-        for owner, names in (
-            (BandFactor, ("__init__", "solve")),
-            (CodeBlockTile, ("matmat", "accumulate_matmat", "rmatmat", "weighted_column_squares")),
-        ):
-            for name in names:
-                setattr(owner, name, threaded(getattr(owner, name)))
+        for name in ("__init__", "solve"):
+            setattr(BandFactor, name, threaded(getattr(BandFactor, name)))
     if dual:
         full_data_fit._FullDataMeanField.factor_band = lambda oracle, band: None
     if plans is not None:
@@ -126,6 +197,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
             return plan(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named)
 
         scale_mixture_ep.hyper_step = kept
+    if rounds is not None:
+        keep_rounds(rounds)
     spent: dict[str, list] = {}
 
     def clocked(name, work):
@@ -212,6 +285,7 @@ if __name__ == "__main__":
     fitting.add_argument("--blas-threads", type=int)
     fitting.add_argument("--dual", action="store_true")
     fitting.add_argument("--save-plans", type=Path)
+    fitting.add_argument("--rounds", type=Path)
     comparing = commands.add_parser("compare")
     comparing.add_argument("left", type=Path)
     comparing.add_argument("right", type=Path)
@@ -219,6 +293,6 @@ if __name__ == "__main__":
     if given.command == "cohort":
         cohort(given.folder, given)
     elif given.command == "fit":
-        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans)
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans, given.rounds)
     else:
         compare(given.left, given.right)
