@@ -23,7 +23,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60
@@ -236,10 +236,8 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
 
 
 def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    """M04: ``OuterFit.fixed_point_term_measured`` is False for every fit this package produces, and its docstring
-    says a caller must then treat the fit as uncertified. So the status the artifact carries is named for what the
-    outer loop did establish, and no public surface carries a ``certified`` flag to be misread."""
-    assert OuterFit.fixed_point_term_measured is False
+    """The outer loop's check leaves out the fixed points' own error along a step, so it certifies no fit. The status the
+    artifact carries is named for what the loop did establish, and no public surface has a ``certified`` flag."""
     names = {field.name for field in dataclasses.fields(FitCertificate)}
     assert "certified" not in names and "outer_criterion_met" in names
     cohort = _cohort(np.random.default_rng(7))

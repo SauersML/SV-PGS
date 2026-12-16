@@ -313,14 +313,9 @@ class FitCertificate:
     outer_history: tuple[tuple[float, ...], ...]
     refreshes: int
     passes: int
-    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``): its remaining gain is within the
-    # tolerance and its certifying step's prediction move within its own.
-    #
-    # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
-    # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
-    # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
-    # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming. None where a route does not record it.
+    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``): its remaining gain and its certifying
+    # step's move of the prediction are within their tolerances. It is no certification of the fit, and nothing may report
+    # it as one: the loop charges the fixed points' own error along a step as zero. None where a route has no such loop.
     outer_criterion_met: BoolArray | None = None
     # The certificate's binding to the state the fit returns (``fit_full_data``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton

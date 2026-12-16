@@ -118,6 +118,8 @@ def _defined(node: ast.stmt) -> list[str] | None:
         return None if any(names is None for names in found) else [name for names in found for name in names or ()]
     if isinstance(node, ast.AnnAssign):
         return _target_names(node.target)
+    if isinstance(node, ast.TypeAlias):
+        return _target_names(node.name)
     return None
 
 
