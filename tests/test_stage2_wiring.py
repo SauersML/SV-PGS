@@ -539,15 +539,15 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
-    events: list[tuple[str, int]] = []
+    events: list[tuple[str, stage2_wiring.GramBand]] = []
 
     class RecordedBand(stage2_wiring.GramBand):
         def __init__(self, *arguments, **keywords):
             super().__init__(*arguments, **keywords)
-            events.append(("built", id(self)))
+            events.append(("built", self))
 
         def release(self):
-            events.append(("released", id(self)))
+            events.append(("released", self))
             super().release()
 
     monkeypatch.setattr(stage2_wiring, "GramBand", RecordedBand)
@@ -559,7 +559,8 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
     assert calls[: len(expected)] == expected
     # The group's band is released before any model's own is built: two caches of the working share are never live.
     group_band = events[0][1]
-    assert events[1] == ("released", group_band) and all(event != ("built", group_band) for event in events[1:])
+    assert events[1][0] == "released" and events[1][1] is group_band
+    assert not any(what == "built" and band is group_band for what, band in events[1:])
     for model in range(2):
         reasons = [reason for reason in fitted.certificate.refusals if reason.startswith(f"model {model}: ")]
         assert any("joint fit of models 0, 1 had no certified start, so each was fitted on its own" in reason for reason in reasons)
