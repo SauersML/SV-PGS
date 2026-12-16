@@ -46,6 +46,8 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     log = capsys.readouterr().err
     assert f"run on CUDA devices {', '.join(map(str, range(devices)))}\n" in log
     assert ("band-accelerated full-data route" in log) == (route == "band")
+    # The codes fit in the devices' memory, so no pass after the first may read the store.
+    assert "resident genotype codes are held on every device" in log and "store_read" not in log and "evicted" not in log
     assert np.all(host.means.std(axis=0) > 0.0)
     # A difference counts against what the fit itself leaves open: the posterior standard deviation of a person's score.
     assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 1e-3
