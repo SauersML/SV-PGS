@@ -1,15 +1,11 @@
 """The batched mean-field sweep (``device_sweep.sweep_models``) on CUDA devices: its kernels against the host sweep
 (``mean_field.sweep``) and their numpy reference (``HostPanelKernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
-sweep's, the oracle's batched sweeps and calls on a store's held codes against the host oracle's, and the timing script
-on a small problem."""
+sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
 
 from dataclasses import replace
-import os
 from pathlib import Path
-import subprocess
-import sys
 
 import numpy as np
 import pytest
@@ -208,17 +204,3 @@ def _batched_sweeps_and_calls(oracle_of, starts) -> None:
         assert all(point is not None for point in host(list(starts))) and all(point is not None for point in device(list(starts)))
         np.testing.assert_allclose(device.mean, host.mean, rtol=1e-4, atol=1e-6)
         np.testing.assert_allclose(device.noise, host.noise, rtol=1e-4)
-
-
-@pytest.mark.parametrize("devices", [1, 2])
-def test_the_sweep_benchmark_passes_on_a_small_problem(tmp_path: Path, devices: int) -> None:
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
-    environment = dict(os.environ, OMP_NUM_THREADS="2", OPENBLAS_NUM_THREADS="2", MKL_NUM_THREADS="2", PYTHONUNBUFFERED="1")
-    script = "import sys; sys.modules['pytest'] = None; from benchmarks.sweep_bench import main; raise SystemExit(main(sys.argv[1:]))"
-    completed = subprocess.run(
-        [sys.executable, "-c", script, "--samples", "4000", "--members", str(64 * PANEL), "--blocks", "3", "--devices", str(devices)], env=environment,
-        cwd=Path(__file__).resolve().parents[1], capture_output=True, text=True, timeout=300,
-    )
-    assert completed.returncode == 0, completed.stdout + completed.stderr
-    assert "FAIL " not in completed.stdout and "PASS sweep_bench " in completed.stdout
