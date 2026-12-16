@@ -74,6 +74,8 @@ class BandFactor:
 
     def solve(self, right: F64Array) -> F64Array:
         """R_band^-1 right (groups x r)."""
+        if not right.shape[1]:  # BLAS takes no operand without columns
+            return np.zeros(right.shape)
         values = self.scale[:, None] * right
         spans = [self.band.span(block) for block in range(self.band.block_count)]
         for block, own in enumerate(spans):
@@ -110,12 +112,14 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
         """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to ``blocks``.
         Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence takes both for
-        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
-        solved, scale = solve(columns), np.eye(columns.shape[1])
+        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended. M^-1 Q is solved in both passes:
+        carried along from the first it keeps that rounding, and forms over five orders of magnitude missed their bound by up to 27
+        times."""
+        scale = np.eye(columns.shape[1])
         for _pass in range(2):
             for held, held_solved in blocks:
-                along = cross(held_solved, columns)
-                columns, solved = columns - dense_product(held, along), solved - dense_product(held_solved, along)
+                columns = columns - dense_product(held, cross(held_solved, columns))
+            solved = solve(columns)
             square = cross(columns, solved)
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
             seen = lengths > _EPSILON * lengths.shape[0] * max(float(np.max(lengths, initial=0.0)), 0.0)

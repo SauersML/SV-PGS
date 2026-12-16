@@ -29,8 +29,11 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 |---|---|---|
 | How much can structural variants add at most, and how close does the fit come? | Not known yet. | [`ceilings`](results/ceilings) |
 | Do structural variants help to predict gene expression? | Not known yet. | [`expression`](results/expression) |
+| Why does the fit lose structural variants of medium strength? | Not known yet. | [`medium_svs`](results/medium_svs) |
 | Which part of the learned prior costs accuracy on yes/no traits? | Not known yet. | [`prior_parts`](results/prior_parts) |
 | Does the fit miss a better prior because of where its search starts? | Not known yet. | [`prior_starts`](results/prior_starts) |
+| Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
+| What do structural variants add when every variant is there and the signal is as weak as in a real trait? | Not known yet. | [`sv_gain_all_records`](results/sv_gain_all_records) |
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
 <!-- /results -->
 
