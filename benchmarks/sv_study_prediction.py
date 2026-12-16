@@ -15,7 +15,10 @@ variant can stand for an SV here, as an SV that arose once is a mutation like an
 Not in it: South Asians and admixed Americans (the published history has neither), SVs that arose more than once, errors
 in the SV's genotype, causal neighbours, and everything a fit loses against the exact posterior.
 
+With ``--measured`` it puts the study's own R2 of its SVs (``prior_study/tagging.py``) beside the first step's.
+
     uv run --with stdpopsim python -m benchmarks.sv_study_prediction --out <folder> --workers 16
+    ... --measured <tagging>/tagging.tsv
 """
 from __future__ import annotations
 
@@ -204,6 +207,62 @@ def report(rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def average(values: np.ndarray) -> str:
+    """The mean and its standard error over variants, as if they were unlinked, and their number."""
+    return f"{values.mean():.2f} ({values.std(ddof=1) / np.sqrt(values.size):.2f}), {values.size}" if values.size > 2 else f"-, {values.size}"
+
+
+def beside(rows: list[dict], measured: Path) -> str:
+    """The calculated R2 of the stand-ins and the measured R2 of the study's SVs, both with weights learned in Europeans."""
+    with open(measured) as handle:
+        lines = list(csv.DictReader(handle, delimiter="\t"))
+    kinds = np.array([line["svtype"] or "none" for line in lines])
+    real = {group: (np.array([float(line[f"frequency_{group}"]) for line in lines]), np.array([float(line[f"cohort_european_{group}"]) for line in lines])) for group in (*SCORED, "SAS", "AMR_admixed")}
+    drawn = {group: (np.array([row[f"frequency_{group}"] for row in rows]), np.array([row[f"r2_{group}"] for row in rows])) for group in SCORED}
+    total = np.array([float(line["frequency"]) for line in lines])
+    everywhere = {"measured": total, "calculated": sum(weight * drawn[group][0] for group, weight in COHORT_WEIGHTS.items())}
+    sides = {"calculated": drawn, "measured": real}
+
+    def common(side: str, group: str, least: float) -> np.ndarray:
+        frequency, fit = sides[side][group]
+        return (np.minimum(frequency, 1.0 - frequency) >= least) & np.isfinite(fit)
+
+    out = ["", "R2 at home, in Europeans, by frequency there: mean (standard error), number of variants; share above 0.8; share below 0.5", "", "| | calculated | measured |", "|---|---|---|"]
+    for low, high in ((0.0025, 0.01), (0.01, 0.05), (0.05, 0.5001)):
+        cells = []
+        for side in sides:
+            frequency, fit = sides[side]["EUR"]
+            values = fit[common(side, "EUR", low) & (np.minimum(frequency, 1.0 - frequency) < high)]
+            cells.append(f"{average(values)}; {(values > 0.8).mean():.2f}; {(values < 0.5).mean():.2f}")
+        out.append(f"| {100 * low:g} to {100 * min(high, 0.5):g}% | " + " | ".join(cells) + " |")
+    out += ["", "The same for measured SVs of at least 5% by kind:", ""]
+    for kind in np.unique(kinds):
+        out.append(f"{kind}: {average(real['EUR'][1][common('measured', 'EUR', 0.05) & (kinds == kind)])}")
+    out += ["", "What the same weights leave open, 1 - R2, by R2 at home, for variants of at least 1% in both groups: mean with R2 cut at -1 (standard error), number; median", "",
+            "| R2 at home | group | calculated | measured |", "|---|---|---|---|"]
+    for low, high in zip(TAGGED, TAGGED[1:]):
+        for group in ("EUR", *(name for name in real if name != "EUR")):
+            cells = []
+            for side in sides:
+                if group not in sides[side]:
+                    cells.append("not calculated")
+                    continue
+                home = sides[side]["EUR"][1]
+                values = 1.0 - np.maximum(sides[side][group][1][common(side, "EUR", 0.01) & common(side, group, 0.01) & (home > low) & (home <= high)], -1.0)
+                cells.append(f"{average(values)}; {np.median(values):.2f}" if values.size else "none")
+            out.append(f"| {max(low, 0):g} to {high:g} | {group} | " + " | ".join(cells) + " |")
+    out += ["", "Share of the SVs' genetic variance in a group that belongs to SVs the Europeans don't carry:", ""]
+    for group in real:
+        cells = []
+        for side in sides:
+            if group in sides[side]:
+                frequency, home = sides[side][group][0], sides[side]["EUR"][0]
+                variance = np.maximum(2.0 * everywhere[side] * (1.0 - everywhere[side]), 1e-6) ** ALPHA * 2.0 * frequency * (1.0 - frequency)
+                cells.append(f"{side} {variance[home * (1.0 - home) == 0.0].sum() / variance.sum():.2f}")
+        out.append(f"{group}: " + ", ".join(cells))
+    return "\n".join(out)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--out", type=Path, required=True)
@@ -211,6 +270,7 @@ def main() -> None:
     parser.add_argument("--people", type=int, default=10_000)
     parser.add_argument("--average", type=float, default=2e-8, help="mean recombination per base pair; chromosome 22 has about 2 cM per Mb")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--measured", type=Path, help="the study's tagging.tsv: print only the comparison of R2")
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
     with ProcessPoolExecutor(args.workers) as pool:
@@ -219,7 +279,7 @@ def main() -> None:
         writer = csv.DictWriter(handle, rows[0])
         writer.writeheader()
         writer.writerows(rows)
-    text = report(rows)
+    text = beside(rows, args.measured) if args.measured else report(rows)
     (args.out / "sv_study_prediction.md").write_text(text + "\n")
     print(text)
 

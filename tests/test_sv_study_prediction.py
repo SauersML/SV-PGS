@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 
 from benchmarks.sv_abroad import explained, mixture_mean, posterior
-from benchmarks.sv_study_prediction import CAUSAL, SCORED, SMALL, SVS, arms
+from benchmarks.sv_study_prediction import CAUSAL, SCORED, SMALL, SVS, arms, beside
 
 
 def test_one_normal_part_is_the_posterior_of_one_record_and_two_equal_parts_are_one():
@@ -47,3 +47,15 @@ def test_no_people_teach_nothing_and_a_tag_known_to_stand_for_an_sv_teaches_most
     assert abs(explained(0.01, 0.5, 1.0, 0.1, True)) < 0.01
     _parts, found = arms(stand_ins(0.5), 10_000, 0.05, 0.1, 10.0)
     assert 0.0 < found["EUR"]["over_guess"] < found["EUR"]["per_share"]
+
+
+def test_the_comparison_reads_the_studys_table(tmp_path):
+    groups = (*SCORED, "SAS", "AMR_admixed")
+    names = ["frequency", *(f"frequency_{group}" for group in groups), *(f"cohort_european_{group}" for group in groups), "svtype"]
+    lines = [["0.3", *["0.3"] * 5, "0.9", *["0.4"] * 4, "DEL"]] * 3 + [["0.1", "0.0", *["0.3"] * 4, *["nan"] * 5, ""]]
+    table = tmp_path / "tagging.tsv"
+    table.write_text("\n".join("\t".join(line) for line in [names, *lines]) + "\n")
+    text = beside(stand_ins(0.4), table)
+    assert "| 5 to 50% | 0.50 (0.00), 4; 0.00; 0.00 | 0.90 (0.00), 3; 1.00; 0.00 |" in text
+    assert "| 0.8 to 1 | AFR_admixed | none | 0.60 (0.00), 3; 0.60 |" in text
+    assert "EUR: calculated 0.00, measured 0.00" in text
