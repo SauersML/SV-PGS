@@ -146,7 +146,7 @@ def main() -> None:
     parser.add_argument("--heritability", type=float, nargs="+", default=[0.2, 0.5])
     parser.add_argument("--causal", type=float, nargs="+", default=[1.0, 0.1, 0.01])
     parser.add_argument("--seeds", type=int, nargs="+", default=list(range(8)))
-    parser.add_argument("--sweeps", type=int, default=1_000)
+    parser.add_argument("--sweeps", type=int, default=500)
     parser.add_argument("--steps", type=int, default=40)
     parser.add_argument("--arms", nargs="+", default=list(ARMS), choices=ARMS, help="bound, corrected and by_part are always needed")
     parser.add_argument("--learn-noise", action="store_true")
