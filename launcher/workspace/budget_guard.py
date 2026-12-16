@@ -21,6 +21,7 @@ from NON_JOB_USD of the cap. PROJECT_ID, REGION and OPS_BUCKET come from the env
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import math
@@ -84,31 +85,47 @@ def most_usd(hourly_usd: float, hours: float, retries: int, tasks: int = 1) -> f
     return hourly_usd * tasks * (retries + 1) * (hours + STARTUP_HOURS)
 
 
-def _hourly(job: dict) -> float:
-    rate, unpriced = spend.usd_per_hour(*spend.shape_of(job))
-    if rate is None or unpriced:
+def hourly(machine: str, model: str, disks: list) -> float:
+    """A VM's price an hour with its disks (spend.usd_per_hour), never one that leaves something out."""
+    rate, unpriced = spend.usd_per_hour(machine, model, disks)
+    if unpriced:
         raise BudgetError(f"spend.py has {'; '.join(unpriced)}")
     return rate
 
 
+@contextlib.contextmanager
+def _named(job: dict):
+    """A spec or a record in Batch that a cost cannot be read from is a BudgetError that names the job."""
+    try:
+        yield
+    except (AttributeError, LookupError, TypeError, ValueError) as error:
+        raise BudgetError(f"what {job.get('name', 'this job')} costs is unknown ({error!r}): once it has ended, type it with budget_guard.py settle") from None
+
+
 def most(job: dict) -> float:
     """The most a job can cost, from its spec or its record in Batch."""
-    try:
+    with _named(job):
         (group,), (instance,) = job["taskGroups"], job["allocationPolicy"]["instances"]
         if "policy" not in instance:
             raise BudgetError("it names an instance template, not a machine")
         task = group["taskSpec"]
-        return most_usd(_hourly(job), float(task["maxRunDuration"].rstrip("s")) / 3600, int(task.get("maxRetryCount", 0)), int(group.get("taskCount", 1)))
-    except (AttributeError, KeyError, TypeError, ValueError) as error:
-        raise BudgetError(f"what {job.get('name', 'this job')} can cost is unknown ({error!r}): type it with budget_guard.py settle") from None
+        return most_usd(hourly(*spend.shape_of(job)), float(task["maxRunDuration"].rstrip("s")) / 3600, int(task.get("maxRetryCount", 0)), int(group.get("taskCount", 1)))
 
 
 def cost(job: dict, tasks: list):
     """What an ended job's VMs cost, or None where Batch's record of its tasks is not whole."""
-    if len(tasks) != int(job["taskGroups"][0].get("taskCount", 1)) or not all(task.get("status", {}).get("statusEvents") for task in tasks):
-        return None
-    now = datetime.datetime.now(datetime.timezone.utc)
-    return _hourly(job) * max(spend.task_hours(tasks, now), spend.job_hours(job, now)[0])
+    with _named(job):
+        if len(tasks) != int(job["taskGroups"][0].get("taskCount", 1)) or not all(task.get("status", {}).get("statusEvents") for task in tasks):
+            return None
+        now = datetime.datetime.now(datetime.timezone.utc)
+        return hourly(*spend.shape_of(job)) * max(spend.task_hours(tasks, now), spend.job_hours(job, now)[0])
+
+
+def so_far(job: dict) -> float:
+    """What a job's VMs have cost by the hours Batch reports it RUNNING, at most: each task is counted for all of them."""
+    with _named(job):
+        hours, _note = spend.job_hours(job, datetime.datetime.now(datetime.timezone.utc))
+        return hourly(*spend.shape_of(job)) * int(job["taskGroups"][0].get("taskCount", 1)) * hours
 
 
 def read() -> tuple:
@@ -222,7 +239,7 @@ def set_cap() -> dict:
             raise
         generation, ledger = 0, {"opened_at": time.time(), "jobs": {}, "before_usd": typed(
             "What the study has cost so far, in dollars (Cloud Billing's total, and what spend.py shows for the days it still lacks): ")}
-    ledger["cap_usd"] = typed(f"The most the whole study may cost, in dollars (now {ledger.get('cap_usd', 'not set')}): ")
+    ledger["cap_usd"] = typed(f"The most the whole study may cost, in dollars, ${NON_JOB_USD} of it kept for storage and queries (now {ledger.get('cap_usd', 'not set')}): ")
     bring_up_to_date(ledger)
     if not write(ledger, generation):
         raise BudgetError("another launcher changed the ledger meanwhile: type the cap again")
@@ -230,6 +247,16 @@ def set_cap() -> dict:
 
 
 def settle(name: str) -> dict:
+    """What a job that is over cost, typed by a person: one whose cost Batch's record does not give, or no longer."""
+    name = name.rsplit("/", 1)[-1]
+    try:
+        state = json.loads(gcloud("batch", "jobs", "describe", name, *_in_region(), "--format=json"))["status"]["state"]
+    except GcloudError as error:
+        if not ABSENT.search(str(error)):
+            raise
+    else:
+        if state not in ENDED:
+            raise BudgetError(f"{name} is {state} in Batch: what it cost is known once it has ended")
     usd = typed(f"What {name} cost, in dollars: ")
 
     def change(ledger: dict) -> None:
