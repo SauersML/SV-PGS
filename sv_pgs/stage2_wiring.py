@@ -10,7 +10,7 @@ frequency function from the store's units and reliabilities (``imputation_reliab
 annotation groups (``annotation_design``), the dual Gaussian with a column per model, ``fit_empirical_bayes`` by the
 mean-field fixed points (``full_data_fit._FullDataMeanField``) and ``scoring_models``. Stage 0's pass keeps the training
 codes of every record it reads (``training_codes``): Stage 2's resident codes are filled from them, every device at once,
-before the band's costs are measured, and the far field's columns are read from them, so no step after Stage 0 reads
+before the fit's first pass, and the far field's columns are read from them, so no step after Stage 0 reads
 the store while they are held (a restarted fit's Stage 0, far field and codes are its restart units', which read none).
 Each model keeps its own hyperparameters, noise, lattice check, certificate and prior digest, as when fitted alone: a
 group shares the store's reads, never a hyperparameter, so there is no cross-trait pooling of the prior. A group's
@@ -531,15 +531,12 @@ def _stage0(
 
 
 def _band(
-    ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str, make: bool,
-) -> BandStore | None:
-    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none and
-    ``make`` asks (else None): keyed by the Stage 0 unit's build it is cut from (whose lag profiles set its extents),
-    the samples, the test's level, kappa and the source of the band's builder and of the definitions it reaches, never
-    of the sweeps beside it in ``gram_space``. Only the band route makes one (``_fit_group``). The sample route prices
-    a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
-    so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
-    the Stage 0 unit."""
+    ld: LdGramStore, sample_count: int, level: float, kappa: float, restart: RestartStore, group: str, stage0: str,
+) -> BandStore:
+    """The summary band's restart unit (``gram_space.summary_band``, written whole), made where there is none: keyed by
+    the Stage 0 unit's build it is cut from (whose lag profiles set its extents), the samples, the test's level, kappa and
+    the source of the band's builder and of the definitions it reaches, never of the sweeps beside it in ``gram_space``.
+    Only the band route makes one (``_fit_group``)."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
         "source": unit_digests()["band"],
@@ -547,8 +544,6 @@ def _band(
     key = unit_key(named)
     found = restart.unit("band", key)
     if found is None:
-        if not make:
-            return None
         restart.explain("band", group, named)
         with restart.build("band", key, group=group, named=named) as directory:
             summary_band(ld, sample_count, directory, level, kappa).complete()
@@ -587,7 +582,7 @@ def _fit_group(
     scoring, noise, hyperparameters, certificate and prior digest. A model is the null genetic model where its training
     set has no genetic column to fit.
 
-    On the band route (``gram_space``, where a pass over the band measures cheaper) no model's fit is lost to the route: a
+    On the band route (``gram_space``; ``pass_costs`` never takes it, a caller can) no model's fit is lost to the route: a
     group whose joint fit has no certified start is fitted model by model on the same Stage 0, and a model whose band-route
     fit has no certified start, or would be quarantined (``model_acceptance``: its outer criterion unmet, a returned state
     unresolved, a quadrature check left open, ...), is fitted again alone on the sample route, the reference route both
@@ -744,14 +739,13 @@ def _fit_group(
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(restart, group, store_key), training_codes)
     # The devices' resident codes filled now, from their restart units or Stage 0's kept codes where there are: the
-    # fit's first pass, the band's pass costs among them, is then a device pass.
+    # fit's first pass is then a device pass.
     _fill_resident(source)
-    # Timing may select a band accelerator, never a different likelihood. Every route
+    # The band is an accelerator, never a different likelihood. Every route
     # retains DualGaussian and recomputes the omitted fields from the full sample operator.
     band = None
     kappa = 1.0
     if not binary:
-        started = time.perf_counter()
         # kappa first, on Stage 0's blocks (pairs beyond a block's neighbours): the extent test reads each block's LD
         # against kappa / n, and the band's far field is scaled by it.
         ld = statistics.ld
@@ -777,28 +771,15 @@ def _fit_group(
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
     if not binary and inference == "mean_field":
         # The summary band is the mean-field route's; EP runs over the samples, its windows cut at the LD extent read
-        # against the same kappa (``null_scale``). The band route's band is read from its restart unit where an earlier
-        # run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
-        # pass_costs reads written, and made whole, as its restart unit, only where the band route wins.
-        band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=False)
-        laid_out = band_store is None
-        if band_store is None:
-            band_store = summary_band(ld, statistics.sample_count, work_dir / "band", certificate_level(draw_count), kappa)
-        band = GramBand(statistics, share, store=band_store)
-        band.far_scale = kappa
-        sample_seconds, gram_seconds = pass_costs(band, source, source.array_module)
+        # against the same kappa (``null_scale``).
+        sample_cost, gram_cost = pass_costs(None, source, source.array_module)
+        on_samples = sample_cost <= gram_cost
         log(
-            f"stage2 wiring: a pass costs {sample_seconds:.3g} s over the samples and {gram_seconds:.3g} s over the summary band "
-            f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
-            f"{'band-accelerated full-data' if gram_seconds < sample_seconds else 'full-data'} route"
+            f"stage2 wiring: a pass costs {sample_cost:g} over the samples and {gram_cost:g} over the summary band, by the fixed rule: "
+            f"{'full-data' if on_samples else 'band-accelerated full-data'} route"
         )
-        if not gram_seconds < sample_seconds:
-            band.release()
-            band = None
-        elif laid_out:
-            band.release()
-            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
-            discard(work_dir / "band")
+        if not on_samples:
+            band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"])
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
