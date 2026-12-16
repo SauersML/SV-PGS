@@ -50,9 +50,10 @@ GVAMP_VARIANCES = ("0,0.0000001,0.0000002238,0.0000005,0.00000112,0.00000251,0.0
 
 
 def run(folder: Path, *command: object) -> subprocess.Popen:
-    """Start a program in ``folder`` on one thread a process. MPI must not see the batch system: it would ask it for places."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("SLURM_")}
-    return subprocess.Popen([str(part) for part in command], cwd=folder, env={**environment, "OMP_NUM_THREADS": "1"})
+    """Start a program in ``folder`` on one thread a process. MPI must not see the batch system, which it would ask for
+    places, and PRS-CS's Python must not see packages outside its own environment."""
+    environment = {name: value for name, value in os.environ.items() if not name.startswith(("SLURM_", "PYTHON"))}
+    return subprocess.Popen([str(part) for part in command], cwd=folder, env={**environment, "OMP_NUM_THREADS": "1", "PYTHONNOUSERSITE": "1"})
 
 
 def finish(*processes: subprocess.Popen) -> None:
@@ -79,13 +80,13 @@ def write_plink(prefix: Path, codes, records: dict[str, np.ndarray], people: int
     with open(f"{prefix}.bim", "w") as bim:
         bim.writelines(f"{chromosome}\tv{row}\t{centimorgans:.6f}\t{position}\tA\tC\n" for row, (chromosome, centimorgans, position) in enumerate(zip(records["chromosome"], records["centimorgans"], records["position"])))
     with open(f"{prefix}.fam", "w") as fam:
-        fam.writelines(f"{person} {person} 0 0 0 -9\n" for person in range(people))
+        fam.writelines(f"p{person} p{person} 0 0 0 -9\n" for person in range(people))
     return deviations
 
 
 def write_people(path: Path, values: np.ndarray) -> None:
     with open(path, "w") as handle:
-        handle.writelines(f"{person} {person} " + " ".join(f"{value:.10g}" for value in row) + "\n" for person, row in enumerate(values.reshape(values.shape[0], -1)))
+        handle.writelines(f"p{person} p{person} " + " ".join(f"{value:.10g}" for value in row) + "\n" for person, row in enumerate(values.reshape(values.shape[0], -1)))
 
 
 def residual(covariates: np.ndarray, outcome: np.ndarray) -> np.ndarray:

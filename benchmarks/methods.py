@@ -92,7 +92,7 @@ def genetic_blocks(records: dict[str, np.ndarray]) -> np.ndarray:
 
 def annotation_table(records: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
     """The annotations SV-PGS reads, as columns of numbers; a constant one says nothing and some methods refuse it."""
-    table = {"log_length": np.log10(records["sv_length"]), **{str(name): records[str(name)].astype(float) for name in records["annotation_names"]}}
+    table = {"log_length": np.log10(records["sv_length"]), **{str(name): records[str(name)].astype(float) for name in records.get("annotation_names", ("log_tss_distance", "in_gene", "in_exon"))}}
     table |= {str(name): (records["kind"] == kind).astype(float) for kind, name in enumerate(records["class_names"]) if name != "snv"}
     return {name: values for name, values in table.items() if np.ptp(values) > 0}
 
