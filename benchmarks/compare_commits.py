@@ -17,7 +17,12 @@ The table gives, for each commit and their difference:
   correlation with the simulated genetic value;
 - calibration: the slope of the outcome on the score (1 is right), the share of outcomes inside the 90% predictive
   interval, and for a binary trait the logistic slope and intercept (1 and 0 are right); the mean log predictive density;
-- the difference of the two commits' scores, in standard deviations of the score.
+- the difference of the two commits' scores, and of one commit's repeats, in standard deviations of the score. Accuracy
+  is the first repeat's.
+
+A fit times one pass over the samples and one over the summary band and takes the cheaper route, so repeats can take
+different ones: each repeat's line names its route. The caller's thread settings (OPENBLAS_NUM_THREADS and others) hold
+for every fit.
 
 An accuracy difference comes with its standard error from a paired bootstrap over the test people.
 """
@@ -43,6 +48,7 @@ from benchmarks.simulate import SIZES, simulate
 BASELINE = "58517c3"
 RUNNER = "benchmarks/run_commit.py"
 TIMING = re.compile(r"timing: (\S+) ([0-9.]+) s")
+ROUTE = re.compile(r"a pass costs .*: (.*) route")
 REPOSITORY = Path(__file__).resolve().parents[1]
 BOOTSTRAPS = 200
 INTERVAL = 0.90
@@ -103,13 +109,14 @@ class Commit:
             self.python = str(environment / "bin" / "python")
 
     def run(self, step: str, cohort: Path, work: Path, *trait: str, limit: float | None = None) -> dict:
-        """Run one step in a process of its own: its seconds, its peak resident GB and its logged phases' seconds."""
+        """Run one step in a process of its own: its seconds, its peak resident GB, its logged phases' seconds and the
+        routes a fit took."""
         environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
         result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, environment, limit)
         phases: dict[str, float] = {}
         for phase, value in TIMING.findall(text):
             phases[phase] = phases.get(phase, 0.0) + float(value)
-        return {**result, "phases": phases}
+        return {**result, "phases": phases, "routes": ROUTE.findall(text)}
 
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
@@ -199,7 +206,7 @@ def compare(commits: list[Commit], cohort: Path, trait: str, repeats: int, root:
     """Fit and score ``trait`` with every commit ``repeats`` times, in turns, and collect what the table shows. A fit that
     reaches ``limit`` seconds is reported and left out."""
     runs: dict[str, list[dict]] = {commit.name: [] for commit in commits}
-    scores: dict[str, dict] = {}
+    scores: dict[str, list[dict]] = {commit.name: [] for commit in commits}
     for repeat in range(repeats):
         for commit in commits if repeat % 2 == 0 else commits[::-1]:
             work = Path(tempfile.mkdtemp(prefix=f"{commit.name}.{trait}.", dir=root))
@@ -210,12 +217,15 @@ def compare(commits: list[Commit], cohort: Path, trait: str, repeats: int, root:
                 print(f"{commit.name} {trait} repeat {repeat + 1}: {error}", flush=True)
                 continue
             runs[commit.name].append(steps)
-            scores[commit.name] = {name: values[:, 0] for name, values in np.load(work / "scores.npz").items() if values.ndim == 2}
-            print(f"{commit.name} {trait} repeat {repeat + 1}: fit {steps['fit']['seconds']:.1f} s, {steps['fit']['peak_gb']:.2f} GB", flush=True)
+            scores[commit.name].append({name: values[:, 0] for name, values in np.load(work / "scores.npz").items() if values.ndim == 2})
+            print(f"{commit.name} {trait} repeat {repeat + 1}: fit {steps['fit']['seconds']:.1f} s, {steps['fit']['peak_gb']:.2f} GB, route {steps['fit']['routes']}", flush=True)
     names = [name for name, finished in runs.items() if finished]
-    result = {"trait": trait, "runs": runs, "accuracy": {name: evaluate(cohort, trait, scores[name]) for name in names}}
+    result = {"trait": trait, "runs": runs, "accuracy": {name: evaluate(cohort, trait, scores[name][0]) for name in names}}
+    for name in names:
+        means = [score["genetic_mean"] for score in scores[name]]
+        result["accuracy"][name]["repeats_differ_by_sd"] = float(max(np.sqrt(((mean - means[0]) ** 2).mean()) for mean in means) / means[0].std())
     if len(names) == 2:
-        result["difference"] = difference(cohort, trait, scores[names[0]], scores[names[1]])
+        result["difference"] = difference(cohort, trait, scores[names[0]][0], scores[names[1]][0])
     return result
 
 
