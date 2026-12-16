@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import contextlib
 import time
-import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Protocol
 
@@ -1011,7 +1010,7 @@ class DualGaussian:
                     + len(_DUAL_MEMBER_ARRAYS) * source.variant_count * model_count
                 ), "the dual Gaussian's arrays",
             )
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         self.source = source
         self.windows = _WindowLayout(grams, source)
         self.array_module = array_module

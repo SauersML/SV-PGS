@@ -39,7 +39,7 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}
         # all_of_us.run.each's line for each input identity it times, named after the identity function.
-        named |= {identity.lstrip("_") for identity in re.findall(r"_each\(\s*(\w+)\s*,", text)}
+        named |= {identity.lstrip("_") for identity in re.findall(r"\beach\(\s*(\w+)\s*,", text)}
     named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # all_of_us.pipeline._run_step
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
     assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named

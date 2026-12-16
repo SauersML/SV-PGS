@@ -41,7 +41,6 @@ import json
 import os
 import threading
 import time
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -52,7 +51,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.host_kernels import promoted_product
 from sv_pgs.mean_field import tilted_law
-from sv_pgs.memory_broker import HOST, current_broker, device_pool, grantable, to_host, transient_device_arrays
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -165,8 +164,8 @@ class GramBand:
     (float64, groups x targets), y'Py and C'y for the covariate coefficients.
 
     ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
-    charged to the shared ledger for as long as its array lives, and kept for later passes only as a ledger cache
-    (the device's when the fit runs on one, else the host's), admitted from what the ledger has left."""
+    charged to the shared ledger once, for as long as its array lives, and kept on the host for later passes until the ledger evicts
+    it; where the fit runs on a device, also there, if the ledger admits it."""
 
     def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
         # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
@@ -225,6 +224,17 @@ class GramBand:
             return None
         return self._block(("cross", block), array_module)
 
+    def _read(self, key: tuple) -> np.ndarray:
+        values, lease = _charged_block(self.ld, *key)
+        self.read_bytes += int(values.nbytes)
+        if lease is not None:
+            # Kept on the host as well where the fit runs on a device: a block the device cannot hold is then uploaded
+            # from memory at the next pass, not read from the disk again.
+            place = (key, "host")
+            self._cache[place] = (values, None)
+            lease.keep(lambda: self._cache.pop(place, None))
+        return values
+
     def _block(self, key: tuple, array_module: Any) -> Any:
         on_device = array_module is not np
         place = (key, "device" if on_device else "host")
@@ -232,32 +242,24 @@ class GramBand:
         if held is not None:
             return held[0]
         host = self._cache.get((key, "host"))
-        if host is not None:
-            values = host[0]
-        else:
-            values = read_block(self.ld, *key)
-            self.read_bytes += int(values.nbytes)
-            # Kept on the host as well where the fit runs on a device: a block the device cannot hold is then uploaded
-            # from memory at the next pass, not read from the disk again.
-            self._keep((key, "host"), values, HOST)
+        values = host[0] if host is not None else self._read(key)
         if not on_device:
             return values
         device = array_module.asarray(values)
         pool = device_pool(int(array_module.cuda.runtime.getDevice()))
         if self._broker is not None and pool in self._broker.meters:
-            self._keep(place, device, pool, allocated=True)
+            self._keep(place, device, pool)
         return device
 
-    def _keep(self, place: tuple, values: Any, pool: str, allocated: bool = False) -> None:
-        if self._broker is None:
-            return
-        lease = self._broker.admit(pool, int(values.nbytes), "a cached Stage 0 Gram block", lambda place=place: self._cache.pop(place, None), allocated=allocated)
+    def _keep(self, place: tuple, device: Any, pool: str) -> None:
+        lease = self._broker.admit(pool, int(device.nbytes), "a cached Stage 0 Gram block", lambda: self._cache.pop(place, None), allocated=True)
         if lease is not None:
-            self._cache[place] = (values, lease)
+            self._cache[place] = (device, lease)
 
     def release(self) -> None:
         for _values, lease in self._cache.values():
-            lease.release()
+            if lease is not None:
+                lease.release()
         self._cache.clear()
 
     # products
@@ -490,13 +492,23 @@ class GramBand:
 def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
     """A stored Gram read from Stage 0's files (``LdGramStore.read_gram``, not mapped): "within", R_b, or "cross",
     R_{b,b+1}; its bytes charged to the current ledger for as long as the array lives."""
+    return _charged_block(ld, kind, block)[0]
+
+
+def _charged_block(ld: Any, kind: str, block: int) -> tuple[np.ndarray, Lease | None]:
+    """``read_block``'s array and its lease, None outside a ledger's scope."""
     shape = (ld.block_width(block),) * 2 if kind == "within" else (ld.block_width(block), ld.block_width(block + 1))
     broker = current_broker()
     values = np.empty(shape, dtype=np.float32)
+    lease = None
     if broker is not None:
         lease = broker.reserve(HOST, int(values.nbytes), "a Stage 0 Gram block")
-        weakref.finalize(values, lease.release)
-    return ld.read_gram(block, values) if kind == "within" else ld.read_adjacent(block + 1, values)
+        lease.release_with(values)
+    if kind == "within":
+        ld.read_gram(block, values)
+    else:
+        ld.read_adjacent(block + 1, values)
+    return values, lease
 
 
 def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, float]:

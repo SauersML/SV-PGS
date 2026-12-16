@@ -45,6 +45,32 @@ def test_kernel_chunks_retry_and_keep_the_smaller_size_for_later_classes(monkeyp
         np.testing.assert_array_equal(actual.kernel, expected.kernel)
 
 
+def test_kernel_rows_too_large_to_hold_together_are_formed_one_class_at_a_time(monkeypatch):
+    classes = tuple(np.arange(group * 100, (group + 1) * 100) for group in range(10))
+    prior = SimpleNamespace(class_rows=classes, grid_size=4, log_variance_grid=np.linspace(-2, 2, 4))
+    original = engine._KernelRows
+    references = []
+
+    def tracked(*arguments):
+        value = original(*arguments)
+        references.append(weakref.ref(value))
+        return value
+
+    monkeypatch.setattr(engine, "_KernelRows", tracked)
+    token = engine._STEP_CACHE.set({})
+    try:
+        # Each class fits the budget; the ten together don't.
+        iterator = engine._kernel_chunks(prior, np.zeros(1000), engine.Cavity(np.ones(1000), np.ones(1000)), 64000)
+        for _ in classes:
+            item = next(iterator)
+            assert sum(reference() is not None for reference in references) <= 1
+            del item
+        assert "rows" not in engine._STEP_CACHE.get()
+        iterator.close()
+    finally:
+        engine._STEP_CACHE.reset(token)
+
+
 def test_kernel_chunks_propagate_a_one_row_refusal(monkeypatch):
     prior, cavity = _problem(variant_count=6, seed=51, node_count=12)
     scales = engine.log_scale(prior, _hyperparameters(prior, 52).coefficients)

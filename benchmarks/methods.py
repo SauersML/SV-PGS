@@ -269,12 +269,14 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
 
 
 def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root: pathlib.Path, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
-    """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, and its scores."""
+    """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, whether its fit converged, and its scores."""
     work = pathlib.Path(tempfile.mkdtemp(prefix="work.", dir=root))
     steps = {"store": commit.run("store", cohort, work, limit=limit), **{step: commit.run(step, cohort, work, trait, limit=limit) for step in ("fit", "score")}}
     people = int((~np.load(cohort / "people.npz")["training"]).sum())
-    return ({"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "steps": steps},
-            compare_commits.read_scores(work / "scores.npz", people))
+    scores = compare_commits.read_scores(work / "scores.npz", people)
+    with np.load(work / "scores.npz") as written:
+        converged = bool(written["converged"].all())
+    return {"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "converged": converged, "steps": steps}, scores
 
 
 def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
