@@ -1,11 +1,15 @@
-"""The mean-field oracle on ELBO + C (``evidence``): its value's slope and curvature in the prior's coefficients, the noise solved again."""
+"""The mean-field oracle on ELBO + C (``evidence``): its value's slope and curvature in the prior's coefficients, the noise or a binary
+trait's sites solved again, and a binary trait's value under a Gaussian prior."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction
+from sv_pgs.binary_likelihood import BernoulliSites, covariate_evidence
+from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
+from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
 
 
@@ -51,3 +55,59 @@ def test_the_oracle_reports_the_slope_and_the_curvature_of_the_corrected_elbo(tm
         print(f"curvature {np.round(directions.T @ whole @ direction, 5)} against {np.round(-directions.T @ bend, 5)}, without C {np.round(directions.T @ bare @ direction, 5)}")
         np.testing.assert_allclose(slope @ direction, difference, rtol=2e-3, atol=2e-4)
         np.testing.assert_allclose(directions.T @ whole @ direction, -directions.T @ bend, rtol=1e-2, atol=1e-3)
+
+
+def _joint_bound(design: np.ndarray, covariates: np.ndarray, sites: BernoulliSites, variance: float) -> tuple[float, BernoulliSites]:
+    """The binary objective's maximum over one Gaussian for all effects, each N(0, ``variance``) a priori, by dense algebra."""
+    rows, bound, before = sites.training, 0.0, np.inf
+    while abs(bound - before) > 1e-9:
+        before, weights = bound, sites.weights[rows]
+        root = np.sqrt(weights)
+        basis = np.linalg.qr(root[:, None] * covariates)[0]
+        columns, target = (values - basis @ (basis.T @ values) for values in (root[:, None] * design, root * sites.response[rows]))
+        response = columns.T @ columns + np.eye(design.shape[1]) / variance
+        fitted = columns @ np.linalg.solve(response, columns.T @ target)
+        value = sites.constant() + covariate_evidence(sites.weights, np.pad(covariates, ((0, rows.size - rows.sum()), (0, 0))))
+        value -= 0.5 * (target @ (target - fitted) + np.linalg.slogdet(variance * response)[1])
+        moments = np.zeros((2, rows.size))
+        moments[0, rows] = sites.response[rows] - (target - fitted) / root
+        moments[1, rows] = (np.sum(columns * np.linalg.solve(response, columns.T).T, axis=1) + np.sum(basis**2, axis=1)) / weights
+        sites, correction, _gain = sites.updated(*moments)
+        bound = value + float(np.sum(correction))
+    return bound, sites
+
+
+def test_a_binary_trait_has_the_joint_gaussians_value_and_its_own_slope(tmp_path: Path) -> None:
+    """With C the product form's value is that of one Gaussian for all effects, where the prior is Gaussian; its slope in any prior is its
+    own central difference, the sites' moves included."""
+    _store, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start, mapping, rows = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior.coefficient_map, sites.training
+    grid = np.exp(np.asarray(prior.log_variance_grid))
+    node = int(np.argmin(np.abs(np.log(grid * standardized.shape[1]))))
+    spike = np.zeros(prior.coefficient_size)
+    spike[: prior.pooled_size] = 40.0 * mapping[node, : prior.pooled_size]
+
+    def oracle_of(draws: int) -> _FullDataMeanField:
+        return _FullDataMeanField(gaussian, statistics, prior, draws, 1 << 22, 13, np.ones(1), sites=[sites])
+
+    oracle = oracle_of(2**14)
+    (point,) = oracle([MixtureHyperparameters(coefficients=spike, log_smoothing=start.log_smoothing)])
+    assert point is not None and oracle.corrections[0].value > 5.0, oracle.refusals
+    joint, at_joint = _joint_bound(standardized[rows], covariates[rows], sites, float(grid[node]))
+    np.testing.assert_allclose(float(oracle.elbo[0]), joint, atol=0.02 * oracle.corrections[0].value)
+    np.testing.assert_allclose(oracle.sites[0].weights[rows], at_joint.weights[rows], rtol=0.05)
+
+    oracle = oracle_of(2**40)
+
+    def at(coefficients: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        (point,) = oracle([MixtureHyperparameters(coefficients=coefficients, log_smoothing=start.log_smoothing)])
+        assert point is not None and point.evidence_term is not None, oracle.refusals
+        own = mapping.T @ _data_objective(prior, coefficients, point.cavity, 1 << 22).gradient
+        return float(oracle.elbo[0]), own + mapping.T @ point.evidence_term.slope(), own
+
+    _value, slope, without = at(start.coefficients)
+    for direction in np.random.default_rng(0).standard_normal((2, prior.coefficient_size)) / np.sqrt(prior.coefficient_size):
+        near, far = (at(start.coefficients + step * direction)[0] - at(start.coefficients - step * direction)[0] for step in (0.1, 0.2))
+        difference = (8.0 * near - far) / 1.2
+        assert abs(without @ direction - difference) > 0.01
+        np.testing.assert_allclose(slope @ direction, difference, atol=1e-5)

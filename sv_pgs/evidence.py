@@ -58,17 +58,22 @@ from sv_pgs.tie_members import TieGroups
 
 @dataclass(frozen=True)
 class EvidenceCorrection:
-    """C in nats and its slopes: per effect in w_j and in b_j, and in log sigma^2 at fixed w and b. ``levels`` holds l per window
-    and ``shares`` the windows' d_b, both where C is stationary. ``one_solution`` says whether I + diag(v) O is positive
-    definite, without which ELBO + C is no evidence."""
+    """C in nats and its slopes: per effect in w_j, in b_j and in log P_j, and in the rows' weights at fixed P where they were given. ``levels`` holds l per window and ``shares`` the windows' d_b, both where C is stationary.
+    ``one_solution`` says whether I + diag(v) O is positive definite, without which ELBO + C is no evidence."""
 
     value: float
     by_within: F64Array
     by_between: F64Array
-    by_log_noise: float
+    by_log_precision: F64Array
+    by_weight: F64Array | None
     one_solution: bool
     levels: tuple[F64Array, ...]
     shares: F64Array
+
+    @property
+    def by_log_noise(self) -> float:
+        """C's slope in log sigma^2 at fixed w and b."""
+        return -float(np.sum(self.by_log_precision))
 
 
 @dataclass(frozen=True)
@@ -78,23 +83,41 @@ class _Rows:
     dimension: float
     weights: F64Array | None
 
-    def at(self, taken: float) -> tuple[float, float, float]:
-        """(log of A = the weight left over all of it, -dlog A / dd, sum_i log(1 + omega_i q)) at d = ``taken``."""
-        left = self.dimension - taken
+    def reach(self, taken: float) -> float:
+        """q at d = ``taken``."""
+        reach = taken / (self.dimension - taken)
         if self.weights is None or not taken > 0.0:
-            return math.log(left / self.dimension), 1.0 / left, -self.dimension * math.log(left / self.dimension)
+            return reach
+        if not taken < np.count_nonzero(self.weights) * self.dimension / self.weights.shape[0]:
+            raise FloatingPointError("the effects take more dimensions than the rows with weight have: C has no value here")
         # d(q) is concave and at most its value for equal weights, so Newton from their q rises to the root.
-        reach, step, each = taken / left, math.inf, self.dimension / self.weights.shape[0]
+        step, each = math.inf, self.dimension / self.weights.shape[0]
         while step > np.finfo(np.float64).eps * reach * self.weights.shape[0]:
             open_ = 1.0 / (1.0 + self.weights * reach)
             slope = each * float(np.sum(self.weights * open_ * open_))
             step = (taken - each * reach * float(self.weights @ open_)) / slope
             reach += step
+        return reach
+
+    def at(self, taken: float) -> tuple[float, float, float]:
+        """(log of A = the weight left over all of it, -dlog A / dd, sum_i log(1 + omega_i q)) at d = ``taken``."""
+        left = self.dimension - taken
+        if self.weights is None or not taken > 0.0:
+            return math.log(left / self.dimension), 1.0 / left, -self.dimension * math.log(left / self.dimension)
+        reach, each = self.reach(taken), self.dimension / self.weights.shape[0]
         open_ = 1.0 / (1.0 + self.weights * reach)
         free = each * float(self.weights @ open_)
         falls = each * float(np.sum(np.square(self.weights * open_)))
         rises = each * float(np.sum(self.weights * open_ * open_))
         return math.log(free / self.dimension), falls / (free * rises), each * float(np.sum(np.log1p(self.weights * reach)))
+
+    def slope(self, taken: float) -> F64Array | None:
+        """C's slope in each weight at fixed P: -1/2 q / (1 + omega_i q), less what the weights' mean, which P holds, takes back."""
+        if self.weights is None:
+            return None
+        reach = self.reach(taken)
+        open_ = reach / (1.0 + self.weights * reach)
+        return -0.5 * self.dimension / self.weights.shape[0] * (open_ - float(np.mean(self.weights * open_)))
 
 
 def _variance_parts(mean: F64Array, variance: F64Array, shift: F64Array) -> tuple[F64Array, F64Array]:
@@ -108,9 +131,10 @@ class _Windows:
     """The pairs of neighbouring blocks, counted once, and the blocks alone, counted once less than the pairs they are in: each
     window's effects, in ``order``, and their Gram over sigma^2. Neighbours whose cross Gram is absent or zero make no pair.
 
-    A Gram's diagonal is ``precision``, the P of q's own update, before tied effects share its columns: stored Grams are in single
-    precision, and under a wide prior 1 - t_j P_j is below their rounding. Between distinct columns that rounding stays: with more
-    effects than people a Gram stored so is indefinite, and C is refused where t P / (1 - t P) times the rounding passes 1."""
+    A Gram is scaled to the diagonal ``precision``, the P of q's own update: stored Grams are in single precision, and under a wide
+    prior 1 - t_j P_j is below their rounding; under unequal rows P is not the stored diagonal at all. Between distinct columns that
+    rounding stays: with more effects than people a Gram stored so is indefinite, and C is refused where t P / (1 - t P) times the
+    rounding passes 1."""
 
     def __init__(self, grams: BlockGrams, ties: TieGroups, precision: F64Array, array_module: Any) -> None:
         self.grams, self.ties, self.precision, self.array_module = grams, ties, precision, array_module
@@ -134,10 +158,10 @@ class _Windows:
             gram = np.block([[gram, cross], [cross.T, self.grams.within_block(window[1])]])
         members = self.order[self.rows(position)]
         column = xp.asarray(self.ties.group[members] - self.grams.blocks[window[0]][0])
-        sign = xp.asarray(self.ties.sign[members])
         square = xp.asarray(gram)
-        square[column, column] = xp.asarray(self.precision[members])
-        return square[column[:, None], column] * sign * sign[:, None]
+        stored = square[column, column]
+        scale = xp.asarray(self.ties.sign[members]) * xp.sqrt(xp.asarray(self.precision[members]) / xp.where(stored > 0.0, stored, 1.0))
+        return square[column[:, None], column] * scale * scale[:, None]
 
 
 def _factored(gram: Any, prior: Any, scale: float, array_module: Any) -> tuple[Any, Any, Any]:
@@ -192,8 +216,7 @@ def evidence_correction(
     working_bytes: int, array_module: Any = np, start: EvidenceCorrection | None = None, weights: F64Array | None = None,
 ) -> EvidenceCorrection:
     """C to ``tolerance`` nats at q's moments and the ``precision`` P they were formed with, one of each per effect; tied effects
-    share a column of ``grams``, whose scale is 1 / sigma^2. ``weights`` are the rows' where they differ, relative to their mean, which
-    the Grams' scale holds.
+    share a column of ``grams``, whose scale is P's. ``weights`` are the rows' where they differ, over their mean, which P holds.
 
     A window finds its own l at a given a_b: l_j -> 1 + b_j e_j / (l_j t_j) is a descent direction, halved until the value
     falls. The d_b are found by substitution, all scaled to a secant step in their sum d. Each stops where its second-order
@@ -211,8 +234,8 @@ def evidence_correction(
     else:
         levels, effective = [array_module.asarray(level) for level in start.levels], start.shares.copy()
 
-    def solved(position: int, scale: float) -> tuple[float, float, float, F64Array]:
-        """(1/2 [sum_j (l_j - 1 - log l_j) - log|I + E|], d_b, sum_j e_j, e / t) of one window at a_b = ``scale``, its l in ``levels``."""
+    def solved(position: int, scale: float) -> tuple[float, float, F64Array, F64Array]:
+        """(1/2 [sum_j (l_j - 1 - log l_j) - log|I + E|], d_b, e, e / t) of one window at a_b = ``scale``, its l in ``levels``."""
         rows, gram = held.rows(position), held.gram(position)
         on = array_module.arange(gram.shape[0])
         # To half precision: 1 / P itself is the limit of a flat prior.
@@ -235,13 +258,13 @@ def evidence_correction(
                 excess = array_module.sum(_solve_lower(lower, coupled, array_module) ** 2, axis=0) - coupled[on, on]
                 relative = excess / array_module.where(prior > 0.0, prior, 1.0)
                 own = float(array_module.sum(share * (1.0 + excess) - excess))
-                total, best, at = float(array_module.sum(excess)), value, level
+                best, at = value, level
                 level = 1.0 + between[rows] * relative / level
             else:
                 level = 0.5 * (level + at)
             if float(array_module.sum((0.5 * (level - at)) ** 2 / at)) <= tolerance / count:
                 levels[position] = at
-                return best, own, total, _to_host(relative)
+                return best, own, _to_host(excess), _to_host(relative)
 
     def single(position: int, scale: float) -> bool:
         rows = held.rows(position)
@@ -267,14 +290,16 @@ def evidence_correction(
         aim = total + min(moved / min(max(slope, 1.0), 1.0 + total * fall), 0.5 * (residual_dimension - total))
         effective = updated * (aim / (total + moved)) if total + moved > 0.0 else updated
     remaining = -shared - residual_dimension * float(counted @ np.log1p(-effective / residual_dimension))
-    by_within, by_between, kept = np.zeros(order.shape[0]), np.zeros(order.shape[0]), tuple(_to_host(level) for level in levels)
-    for position, (times, relative, level) in enumerate(zip(counted, relatives, kept)):
+    by_within, by_between, by_log_precision = (np.zeros(order.shape[0]) for _slope in ("w", "b", "log P"))
+    kept = tuple(_to_host(level) for level in levels)
+    for position, (times, relative, level, excess) in enumerate(zip(counted, relatives, kept, excesses)):
         rows = order[held.rows(position)]
         by_within[rows] += 0.5 * times * relative
         by_between[rows] += 0.5 * times * relative / level
+        by_log_precision[rows] += 0.5 * times * excess
     return EvidenceCorrection(
         value=float(counted @ np.array(values)) + 0.5 * remaining, by_within=by_within, by_between=by_between,
-        by_log_noise=-0.5 * float(counted @ np.array(excesses)), one_solution=all(_side_by_side(held, working_bytes, single, scales)),
+        by_log_precision=by_log_precision, by_weight=rows_left.slope(total), one_solution=all(_side_by_side(held, working_bytes, single, scales)),
         levels=kept, shares=effective,
     )
 

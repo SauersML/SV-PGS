@@ -69,7 +69,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.evidence import EvidenceCorrection, correction_curvature, correction_slope, evidence_correction
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
+from sv_pgs.binary_likelihood import BernoulliSites, Beyond, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
@@ -1744,6 +1744,8 @@ class _FullDataMeanField:
         self.noise_dimension = self.residual_dimension.astype(np.float64)
         self.corrections: list[EvidenceCorrection | None] = [None] * model_count
         self.wanted_dimension = self.noise_dimension.copy()
+        # C's slopes at a binary model's last fixed point: per effect in h_j and in P_j, per training row in its weight at fixed P.
+        self.site_slopes: list[tuple[F64Array, F64Array, F64Array] | None] = [None] * model_count
         self.class_index = np.asarray(prior.class_index, dtype=np.int64)
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
@@ -1937,35 +1939,53 @@ class _FullDataMeanField:
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
         """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
-        z_i - r_i / sqrt(omega_i) and (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the group's column's effect variance (its
-        members' sum: each member is its own independent factor) and H_ii = omega_i ||F'c_i||^2 the weighted covariate
-        leverage (F F' = (C'WC)^+). One read of the store, the projected columns formed piece by piece."""
+        z_i - r_i / sqrt(omega_i) and sum_g x_ig^2 V_g + ||F'c_i||^2, x_g the columns less their fit on the covariates in the
+        metric, V_g the group's column's effect variance (its members' sum: each member is its own independent factor) and
+        F F' = (C'WC)^+."""
         rows = self.training[:, model] > 0.0
-        root = self.root[:, model]
-        safe = np.where(rows, root, 1.0)
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / safe, 0.0)
-        group_variance = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, self.root[:, model], 1.0), 0.0)
+        explained, _image = self._predictor_products(model, self.variance[:, model], None)
+        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
+        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
+        return mean, np.where(rows, explained + np.sum(np.square(covariates @ factor), axis=1), 0.0)
+
+    def _beyond(self, model: int, mean: F64Array, variance: F64Array) -> Beyond:
+        """Where C puts a binary model's sites beside q's predictor moments (``binary_likelihood``), from its slopes at the last fixed
+        point (``site_slopes``): a = x xi and e = -a^2 - 2 x^2 p - 2 dC / d omega at fixed P. One read. A row's variance stays
+        above 0, which the sum over the effects, right on average, doesn't promise for every row."""
+        by_shift, by_precision, by_weight = self.site_slopes[model]
+        rows = self.training[:, model] > 0.0
+        squares, ahead = self._predictor_products(model, by_precision, by_shift)
+        wider = np.where(rows, -np.square(ahead) - 2.0 * squares, 0.0)
+        wider[rows] -= 2.0 * by_weight
+        return Beyond(mean=ahead, variance=np.maximum(wider, _HALF_PRECISION * variance - variance), pull=self.weights[:, model] * ahead)
+
+    def _predictor_products(self, model: int, by_square: F64Array, by_value: F64Array | None) -> tuple[F64Array, F64Array]:
+        """sum_j x_ij^2 ``by_square``_j and sum_j x_ij ``by_value``_j on the training rows of a binary model (0 elsewhere), the columns
+        less their fit on the covariates in its metric. One read of the store, the projected columns formed piece by piece."""
+        rows = self.training[:, model] > 0.0
+        safe = np.where(rows, self.root[:, model], 1.0)
         xp = self.gaussian.array_module
+        by_square = xp.asarray(np.bincount(self.ties.group, weights=by_square, minlength=self.ties.group_count))
+        if by_value is not None:
+            by_value = xp.asarray(self._group_values(by_value[:, None])[:, 0])
         models = self.models
         root = xp.asarray(self.root[:, model])
-        explained = xp.zeros(self.sample_count)
+        explained, image = xp.zeros(self.sample_count), xp.zeros(self.sample_count)
         for start, stop, tile in self.gaussian.source.blocks():
             for first, last in self._moment_pieces(stop - start):
                 local = xp.arange(first, last, dtype=xp.int64)
                 masked = xp.asarray(tile.columns(local), dtype=xp.float64) * root[:, None]
                 projected = models.complement(masked, xp.full(last - first, model, dtype=xp.int64))
                 del masked
-                explained += xp.square(projected) @ xp.asarray(group_variance[start + first:start + last])
+                if by_value is not None:
+                    image += projected @ by_value[start + first:start + last]
+                explained += xp.square(projected) @ by_square[start + first:start + last]
                 del projected
-        explained = np.asarray(_host(explained), dtype=np.float64)
         self.passes += 1
         self.model_passes[model] += 1
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
-        whitened = covariates @ factor
-        leverage = self.weights[:, model] * np.sum(whitened * whitened, axis=1)
-        variance = np.where(rows, (explained + leverage) / (safe * safe), 0.0)
-        return mean, variance
+        explained, image = (np.asarray(_host(values), dtype=np.float64) for values in (explained, image))
+        return np.where(rows, explained / (safe * safe), 0.0), np.where(rows, image / safe, 0.0)
 
     # state
 
@@ -2365,16 +2385,26 @@ class _FullDataMeanField:
 
     def _correct(self, model: int) -> None:
         """C at the sweeps' end, and the ELBO with it: the true ELBO, without the sweeps' tilt, plus C."""
-        noise, started = float(self.noise[model]), time.perf_counter()
+        noise, started, model_sites = float(self.noise[model]), time.perf_counter(), self.sites[model]
         correction = evidence_correction(
-            replace(self.windows, scale=1.0 / noise), self.ties, self.member_squares[:, model] / noise, self.mean[:, model], self.variance[:, model],
-            self.shift[:, model],
+            self.windows, self.ties, self.member_squares[:, model] / noise, self.mean[:, model], self.variance[:, model], self.shift[:, model],
             float(self.residual_dimension[model]), max((0.5 / self.draw_count) ** 2, _EPSILON), self.working_bytes, start=self.corrections[model],
+            weights=self._relative_weights(model),
         )
         timing("evidence_correction", time.perf_counter() - started, model=model, nats=correction.value, windows=len(correction.levels))
         tilt = 0.5 * (self.noise_dimension[model] - self.residual_dimension[model]) * float(np.log(2.0 * np.pi * noise))
+        if model_sites is not None:
+            tilt = model_sites.outside
         self.corrections[model] = correction
         self.elbo[model] += tilt + correction.value
+
+    def _relative_weights(self, model: int) -> F64Array | None:
+        """A binary model's weights on its training rows over their mean, for C; None where every row weighs the same."""
+        model_sites = self.sites[model]
+        if model_sites is None:
+            return None
+        weights = model_sites.weights[model_sites.training]
+        return weights / float(np.mean(weights))
 
     def _sweep_budget(self, model: int, hyperparameters: MixtureHyperparameters) -> SweepBudget:
         """This solve's work budget (``SweepBudget``): the ELBO ceiling at the noise floor from the prior's smallest
@@ -2445,10 +2475,8 @@ class _FullDataMeanField:
         """``_solve_model``'s solve as a generator: it yields where it needs its model's next sweep at the current noise
         and is sent the sweep's (divergence, weighted variance, residual square, sizes), so that one round's sweeps of
         several models can run as one (``_solve_models``)."""
-        tolerance = 0.5 / self.draw_count
-        if self.sites[model] is None:
-            # C is of first order in what the sweeps leave of q, where the ELBO is of second: tau nats left move C by about sqrt(tau).
-            tolerance = min(tolerance, max(tolerance**2, _HALF_PRECISION))
+        # C is of first order in what the sweeps leave of q, where the ELBO is of second: tau nats left move C by about sqrt(tau).
+        tolerance = min(0.5 / self.draw_count, max((0.5 / self.draw_count) ** 2, _HALF_PRECISION))
         elbo: float | None = None
         gain: float | None = None
         previous_gain: float | None = None
@@ -2514,6 +2542,7 @@ class _FullDataMeanField:
                 if following is None:
                     self.noise_gain[model] = ascent.pending
                     self.elbo[model] = ascent.bound
+                    self._correct(model)
                     done("solved")
                     return
                 self._reweight(model, following)
@@ -2640,9 +2669,10 @@ class _FullDataMeanField:
         ]
 
     def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> None:
-        """The noise's divisor and the fixed point solved in turn, until what the divisor's last change can gain is within the
-        tolerance: 1/4 n' (dn / n)^2 nats, half the curvature n / 2 of the evidence in log sigma^2 times (dn / n)^2. A change that
-        does not shrink has no such end, and the point is refused."""
+        """The noise's divisor, or where a binary model's sites are built, and the fixed point solved in turn, until what the
+        last change can gain is within the tolerance: for the divisor 1/4 n' (dn / n)^2 nats, half the curvature n / 2 of the
+        evidence in log sigma^2 times (dn / n)^2, for the sites their own bound (``BernoulliSites.updated``). A change that does not
+        shrink has no such end, and the point is refused."""
         change = np.full(self.model_count, np.inf)
         while True:
             stale = []
@@ -2651,6 +2681,17 @@ class _FullDataMeanField:
                     continue
                 self._fixed_point(model, hyperparameters[model])
                 held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
+                model_sites = self.sites[model]
+                if model_sites is not None:
+                    moments = self._predictor_moments(model)
+                    following, _correction, gain = replace(model_sites, beyond=self._beyond(model, *moments)).updated(*moments)
+                    if gain > 0.5 / self.draw_count:
+                        if not gain < change[model]:
+                            raise FloatingPointError(f"model {model}: the sites do not settle on the objective with C")
+                        change[model] = gain
+                        self._reweight(model, following)
+                        stale.append(model)
+                    continue
                 if not wanted > 0.0:
                     raise FloatingPointError(f"model {model}: ELBO + C has no maximum in the noise here")
                 if 0.5 * (0.5 * held) * ((wanted - held) / held) ** 2 > 0.5 / self.draw_count:
@@ -2856,13 +2897,18 @@ class _FullDataMeanField:
         cavity = Cavity(precision=omega, shift=shift)
         evidence_term = None
         if state.correction is not None:
-            correction = state.correction
+            correction, relative_weights = state.correction, self._relative_weights(model)
             slope = correction_slope(
                 correction, mean, variance, shift, third, lambda right: solve(right[:, None], max((0.5 / self.draw_count) ** 2, _HALF_PRECISION))[:, 0]
             )
             by_log_noise = slope.by_log_noise - float(slope.by_variance @ (omega * variance_by_omega + shift * variance_by_shift))
             by_log_noise -= float(slope.by_mean @ (omega * mean_by_omega + shift * variance))
             self.wanted_dimension[model] = float(self.residual_dimension[model]) - 2.0 * by_log_noise
+            if binary:
+                by_precision = slope.adjoint * mean + slope.by_mean * mean_by_omega + slope.by_variance * variance_by_omega
+                by_precision += correction.by_log_precision / np.where(omega > 0.0, omega, 1.0)
+                weights = self.sites[model].weights[self.sites[model].training]
+                self.site_slopes[model] = slope.adjoint, by_precision, correction.by_weight / float(np.mean(weights))
 
             def weighted(coefficients: F64Array, held: Cavity) -> tuple[F64Array, F64Array, F64Array]:
                 """The gradient of sum_j (by_mean_j m_j + by_variance_j v_j), those weights held, in the prior's values, h and P."""
@@ -2887,13 +2933,17 @@ class _FullDataMeanField:
                     sum_j [by_mean d2 m + by_variance d2 v - kappa (dw dh' + dh dw') - xi (dh ds' + ds dh' + h ds ds')],
 
                 and P_j ds ds' in the place of d2 P_j. The d2 are central differences of ``weighted`` along each direction."""
-                assert noise_solve is not None
-                shift_one, scalar = noise_solve
-                largest = int(np.argmax(omega))
-                relative = -precision_step[largest] / omega[largest]
-                log_noise = np.append(np.zeros_like(relative), 1.0)
-                moves = np.column_stack([moves, np.zeros(moves.shape[0])])
-                shift_moves = np.column_stack([shift_step - shift_one * relative, shift_one])
+                if binary:
+                    # Known noise, the sites held as in ``cavity_response``.
+                    shift_moves, log_noise = shift_step, np.zeros(moves.shape[1])
+                else:
+                    assert noise_solve is not None
+                    shift_one, scalar = noise_solve
+                    largest = int(np.argmax(omega))
+                    relative = -precision_step[largest] / omega[largest]
+                    log_noise = np.append(np.zeros_like(relative), 1.0)
+                    moves = np.column_stack([moves, np.zeros(moves.shape[0])])
+                    shift_moves = np.column_stack([shift_step - shift_one * relative, shift_one])
                 precision_moves = -omega[:, None] * log_noise
                 directions = self.prior.coefficient_map @ moves
                 formed = _variant_derivatives(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
@@ -2906,9 +2956,8 @@ class _FullDataMeanField:
                 ratio = np.where(moved, mean / np.where(moved, shift, 1.0), 0.0)[:, None]
                 within_moves = np.where(moved[:, None], (mean_moves - ratio * shift_moves) / np.where(moved, shift, 1.0)[:, None], variance_moves)
                 result = correction_curvature(
-                    correction, replace(self.windows, scale=1.0 / noise), self.ties, omega, mean, variance, shift, float(self.residual_dimension[model]), within_moves,
-                    variance_moves - within_moves,
-                    log_noise, self.working_bytes,
+                    correction, self.windows, self.ties, omega, mean, variance, shift, float(self.residual_dimension[model]), within_moves,
+                    variance_moves - within_moves, log_noise, self.working_bytes, weights=relative_weights,
                 )
                 second = np.empty_like(result)
                 for column in range(result.shape[0]):
@@ -2924,6 +2973,8 @@ class _FullDataMeanField:
                     ) / (2.0 * step)
                 crossed = within_moves.T @ (slope.by_ratio[:, None] * shift_moves) + np.outer(shift_moves.T @ slope.adjoint, log_noise)
                 result += 0.5 * (second + second.T) - crossed - crossed.T
+                if binary:
+                    return result
                 result[-1, -1] += float(omega @ (slope.by_mean * mean_by_omega + slope.by_variance * variance_by_omega)) - float(slope.adjoint @ shift)
                 bend, by_noise = 0.5 * scalar - result[-1, -1], 0.5 * scalar * relative
                 if not bend > 0.0:
@@ -3351,7 +3402,7 @@ def fit_full_data(
         raise ValueError("the Gram-space route (``gram_space``) is the mean-field fit of a quantitative model")
     oracle_class = _GramMeanField if gram_route else _FullDataMeanField
     extra_oracle: dict[str, Any] = {} if band is None else {"band": band}
-    if inference == "mean_field" and not binary.all():
+    if inference == "mean_field":
         extra_oracle["windows"] = block_grams(statistics, working_bytes=working_bytes, level=certificate_level(draw_count), null_scale=null_scale)
     # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
     # them.
