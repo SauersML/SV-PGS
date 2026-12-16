@@ -12,7 +12,7 @@ from sv_pgs.binary_likelihood import BernoulliSites, GaussianPriorStep, bernoull
 from sv_pgs.config import ModelConfig
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import _FullDataMeanField, block_grams
+from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -89,9 +89,8 @@ def _solved(problem):
     """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
     statistics = problem.statistics
     gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, _budget(), 1 << 26)), training=np.ones((320, 1)),
-        targets=problem.phenotype[:, None], offsets=np.zeros((320, 1)), covariates=problem.covariates, grams=block_grams(statistics, 1.0),
-        probe_count=16, seed=11,
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(problem.store, statistics, _budget(), 1 << 26)),
+        training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
     )
     oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
     (point,) = oracle([problem.hyperparameters])

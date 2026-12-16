@@ -36,8 +36,7 @@ def _cohort(rng: np.random.Generator, n_var: int, n_samples: int):
     return observed, variants
 
 
-@pytest.mark.parametrize("annotated_prior", [True, False])
-def test_the_submission_certifies_its_synthetic_fits(tmp_path: Path, monkeypatch, annotated_prior) -> None:
+def test_the_submission_certifies_its_synthetic_fit(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("TMPDIR", str(tmp_path))
     rng = np.random.default_rng(3)
     n_var, n_train, n_test = 60, 240, 80
@@ -59,16 +58,13 @@ def test_the_submission_certifies_its_synthetic_fits(tmp_path: Path, monkeypatch
         _observed=observed, _columns=columns[n_train:], _records=records,
     )
     module = harness.load_method(SUBMISSION)
-    model = module.fit_with(train, annotated_prior=annotated_prior)
-    # The annotated prior once walked its annotations' unpenalized linear terms to no maximum here and was quarantined
-    # uncertified; with their null-space ridge (scale_mixture_prior) it certifies.
-    assert model.profile["outer_criterion_met"] and model.profile["acceptance"]["accepted"]
-    assert model.profile["annotated_prior"] is annotated_prior
+    model = module.fit(train)
+    assert model.acceptance["accepted"]
     prediction = model.score(test)
     assert set(prediction) == {"total", "structural"}
     assert prediction["total"].shape == (n_test,) and np.all(np.isfinite(prediction["total"]))
     assert np.all(np.isfinite(prediction["structural"]))
-    assert model.profile["rows"] > 0 and model.profile["fit_seconds"] > 0
+    assert model.scoring.store_rows.size > 0
     # the store came and went under TMPDIR
     assert not any(path.name.startswith("svpgs_full_") for path in tmp_path.iterdir())
     # the structural part is the score of the TR and SV records alone: on an SNV-only submission it is zero
@@ -105,8 +101,7 @@ def test_scenarios_fitted_together_match_their_separate_fits(tmp_path: Path, mon
     )
     module = harness.load_method(SUBMISSION)
     together = module.fit_phenotypes(train_view(phenotypes[:, 0]), phenotypes[:n_train])
-    assert len(together) == 3 and all(model.profile["acceptance"]["accepted"] for model in together)
-    assert all(model.profile["models_fitted_together"] == 3 for model in together)
+    assert len(together) == 3 and all(model.acceptance["accepted"] for model in together)
     for index, model in enumerate(together):
         alone = module.fit(train_view(phenotypes[:, index])).score(test)["total"]
         joint = model.score(test)["total"]
@@ -114,7 +109,7 @@ def test_scenarios_fitted_together_match_their_separate_fits(tmp_path: Path, mon
         assert np.allclose(joint, alone, rtol=0.05, atol=0.05 * np.std(alone))
 
     # One model's fatal note leaves its peers certified: an uncertified model is scored with its codes, a failed one refused.
-    original_fit = module.fit_models
+    original_fit = module.fit_model.fit_models
 
     def noted_models(**kwargs):
         fitted = original_fit(**kwargs)
@@ -122,13 +117,13 @@ def test_scenarios_fitted_together_match_their_separate_fits(tmp_path: Path, mon
                                                             "model 2: the fit failed: regression fixture"))
         return replace(fitted, certificate=certificate)
 
-    monkeypatch.setattr(module, "fit_models", noted_models)
+    monkeypatch.setattr(module.fit_model, "fit_models", noted_models)
     outcomes = module.fit_phenotypes(train_view(phenotypes[:, 0]), phenotypes[:n_train])
-    verdict = outcomes[1].profile["acceptance"]
+    verdict = outcomes[1].acceptance
     assert not verdict["accepted"] and "quadrature_unresolved" in {issue["code"] for issue in verdict["issues"]}
     assert np.all(np.isfinite(outcomes[1].score(test)["total"]))
     assert isinstance(outcomes[2], ValueError) and "fit_failed" in str(outcomes[2])
-    assert outcomes[0].profile["acceptance"]["accepted"] and outcomes[0].profile["refusals"] == 0
+    assert outcomes[0].acceptance["accepted"]
 
 
 def test_the_truth_arm_is_the_true_genotypes_in_code_units(tmp_path: Path) -> None:
@@ -143,51 +138,6 @@ def test_the_truth_arm_is_the_true_genotypes_in_code_units(tmp_path: Path) -> No
     assert harness.ARMS["truth"] == ("observed_truth.npy", "imputation_truth.npz", "true genotypes")
 
 
-def test_the_store_cache_builds_once_and_is_reused(tmp_path: Path, monkeypatch) -> None:
-    rng = np.random.default_rng(9)
-    observed, variants = _cohort(rng, 40, 60)
-    np.save(tmp_path / "observed.npy", observed)
-    observed = np.load(tmp_path / "observed.npy", mmap_mode="r")
-    columns = np.arange(60)
-    train = harness.TrainData(
-        variants=variants, covariates=np.zeros((60, 1)), covariate_names=("a",), phenotype=np.zeros(60), trait_type="quantitative",
-        prevalence=None, cores=1, _observed=observed, _columns=columns, _records=np.arange(40),
-    )
-    module = harness.load_method(SUBMISSION)
-    monkeypatch.setenv(module.STORE_CACHE_VARIABLE, str(tmp_path / "cache"))
-    (tmp_path / "cache").mkdir()
-    built = []
-    original = module.build_store
-    monkeypatch.setattr(module, "build_store", lambda train, work: built.append(1) or original(train, work))
-    for attempt in range(2):
-        work = tmp_path / f"work{attempt}"
-        work.mkdir()
-        path, order = module.cached_store(train, work)
-        with module.DosageStore.open(path) as store:
-            assert np.array_equal(store.read_codes(0, store.n_variants), np.asarray(observed)[order])
-    assert built == [1]
-    # another arm's codes are another store
-    other = np.array(observed)
-    other[7] = 254 - other[7]  # An interior row absent from the former sampled cache key.
-    np.save(tmp_path / "observed_other.npy", other)
-    other = np.load(tmp_path / "observed_other.npy", mmap_mode="r")
-    train_other = harness.TrainData(**{**{name: getattr(train, name) for name in train.__dataclass_fields__}, "_observed": other})
-    work = tmp_path / "work_other"
-    work.mkdir()
-    module.cached_store(train_other, work)
-    assert len(list((tmp_path / "cache").iterdir())) == 2
-
-
-def test_cache_identity_binds_annotation_values(tmp_path):
-    from benchmarks.bench_sim.submissions.svpgs_full import _store_key
-    codes, variants = _cohort(np.random.default_rng(12), 100, 10)
-    train = SimpleNamespace(n_samples=10, n_variants=100, variants=variants, codes=lambda rows: codes[rows],
-                            codes_identity=lambda: "the same codes")
-    before = _store_key(train)
-    variants['in_gene'][17] = 1 - variants['in_gene'][17]
-    assert _store_key(train) != before
-
-
 def test_store_statistics_preserve_maximum_codes_and_totals_above_uint32(tmp_path):
     codes, variants = _cohort(np.random.default_rng(31), 4, 70_000)
     codes[0] = 254
@@ -196,8 +146,8 @@ def test_store_statistics_preserve_maximum_codes_and_totals_above_uint32(tmp_pat
     train = SimpleNamespace(n_samples=codes.shape[1], n_variants=codes.shape[0], variants=variants,
                             codes=lambda rows: codes[rows])
     module = harness.load_method(SUBMISSION)
-    path, order = module.build_store(train, tmp_path)
-    with module.DosageStore.open(path) as store:
+    order = module.build_store(train, tmp_path / "store")
+    with module.DosageStore.open(tmp_path / "store") as store:
         exact = codes[order].astype(np.uint64)
         np.testing.assert_array_equal(store.variant_table.sum_code, exact.sum(axis=1))
         np.testing.assert_array_equal(store.variant_table.sum_code2, (exact * exact).sum(axis=1))
