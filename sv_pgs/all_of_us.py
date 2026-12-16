@@ -1976,7 +1976,7 @@ def person_occasions(rows: Iterable[Mapping[str, Any]]) -> list[PersonOccasions]
             sex_at_birth_concept_id=row["sex_at_birth_concept_id"],
             sex_at_birth_name=row["sex_at_birth_name"],
             dates=dates,
-            ages=(dates - np.datetime64(_birthday(int(row["year_of_birth"])))).astype(np.int64) / 365.25,
+            ages=_age_on(dates, int(row["year_of_birth"])),
             values=np.array(row["occasion_values"] or (), dtype=np.float64),
             treated=np.zeros(dates.shape, dtype=bool) if first_treatment is None else dates >= np.datetime64(_as_date(first_treatment)),
             row_count=int(row["row_count"]),
@@ -2611,14 +2611,10 @@ def _as_date(value: Any) -> datetime.date:
     return value if isinstance(value, datetime.date) else datetime.date.fromisoformat(str(value))
 
 
-def _age_on(date: datetime.date, year_of_birth: int) -> float:
-    """Age in years, as the queries take it."""
-    return (date - _birthday(year_of_birth)).days / 365.25
-
-
-def _birthday(year_of_birth: int) -> datetime.date:
-    """The mid-year birthday the queries take, year_of_birth being the only birth field OMOP requires."""
-    return datetime.date(year_of_birth, 7, 1)
+def _age_on(date: datetime.date | np.ndarray, year_of_birth: int) -> Any:
+    """Age in years at a date, or at each of an array's, from the mid-year birthday the queries take."""
+    days = np.asarray(date, dtype="datetime64[D]") - np.datetime64(datetime.date(year_of_birth, 7, 1))
+    return days.astype(np.int64) / 365.25
 
 
 def _normalize_name(value: str) -> str:
