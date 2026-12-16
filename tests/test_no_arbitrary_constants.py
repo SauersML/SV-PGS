@@ -21,11 +21,11 @@ value no longer occurs does fail, so the citations never outlive the code.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
-PACKAGE = Path(__file__).resolve().parents[1] / "sv_pgs"
+from tests.sources import SOURCES
+
 
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
@@ -59,7 +59,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('cli.py', 'main'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
     ('phenotype_measurement.py', 'READING_ROUNDINGS'): ('derived', frozenset({8}), "a recorded value's rounded float64 operations before the model (unit conversion, a same-day mean's sum and division), each at most half an ulp, with margin; Higham 2002 section 2.2"),
     ('workspace_pipeline.py', '_fit_step'): ('unit', frozenset({3600.0}), 'seconds per hour'),
-    ('scale_mixture_ep.py', '_SECONDS_PER_HOUR'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('workspace_pipeline.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),
     ('run_mirror.py', '_push_step'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('run_mirror.py', 'restore'): ('unit', frozenset({1e9}), 'bytes per GB'),
@@ -228,7 +227,6 @@ PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_ascend_evidence'): ('e2e', frozenset({0.25, 0.75}), 'the trust-region gain-ratio thresholds and radius factors are the illustrative defaults of Algorithm 4.1 (any eta in [0, 1/4) converges): set the radius from the accuracy of the model itself (the cubic-term bound) instead'),
     ('full_data_fit.py', 'EB_PASSES'): ('eb-budget', frozenset({3_000}), "a work allowance for an empirical Bayes that never certifies (chr22 T2D's walk spent 10,252 sweeps [real]), sized from the round's 75 minutes of EB at ~1 s a sweep less the mode mixture (lead ruling): derive it from the run's own time budget and measured seconds per sweep, or replace the walk's cause in scale_mixture_ep"),
     ('scale_mixture_ep.py', 'EB_STALL_TRIALS'): ('eb-budget', frozenset({8}), "a no-progress budget for an empirical Bayes that walks outside every basin (the whole-genome arms reached plans 2-5 after 2-4 h of EB without a certified rise, about 45 minutes a trial [real]), twice the longest run of trials without a certified rise in a CPU fixture fit that certified (4 [sim]): derive it from the run's time budget, or replace the walk's cause in scale_mixture_ep"),
-    ('scale_mixture_ep.py', 'EB_STALL_HOURS'): ('eb-budget', frozenset({6.0}), "EB_STALL_TRIALS trials at the whole-genome arms' 45 minutes a trial [real], bounding the walk where trials are slower: derive it from the run's time budget"),
     ('fit_model.py', 'DRAW_COUNT'): ('e2e', frozenset({64}), 'the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the scorer needs'),
     ('all_of_us.py', 'EHR_DEPTH_LANDMARK_DAYS'): ('phenotypes', frozenset({365}), 'latent-class EHR evidence model'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_control_age_years'): ('phenotypes', frozenset({40.0, 50.0, 65.0}), 'latent-class EHR evidence model'),
@@ -370,14 +368,10 @@ class _LiteralFinder(ast.NodeVisitor):
             self._record(node)
 
 
-def _scanned_modules() -> list[Path]:
-    return sorted(PACKAGE.rglob("*.py"))
-
-
 def _literals() -> list[tuple[str, int, str, object]]:
     """Each literal under its module's file name: the tables above do not depend on the module's folder."""
     rows = []
-    for path in _scanned_modules():
+    for path in SOURCES:
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
         shared = finder.found and any(module == path.name for module, *_ in rows)

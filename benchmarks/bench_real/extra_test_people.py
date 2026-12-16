@@ -50,8 +50,8 @@ CHUNK_ROWS = 4000
 
 
 MINIMUM_SHOWN = 40
-"""No count below this is printed or read from All of Us: anything smaller is masked at the source (the user's rule of
-2026-10-22, which tightens the program's own small-cell rule of 20)."""
+"""No count below this is printed or read from All of Us: anything smaller is masked at the source (stricter than the
+program's own small-cell rule of 20)."""
 
 
 def shown(count: int) -> str:

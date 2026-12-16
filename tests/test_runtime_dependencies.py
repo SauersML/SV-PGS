@@ -11,12 +11,14 @@ import pathlib
 import re
 import sys
 import tomllib
+from fnmatch import fnmatchcase
 from importlib import metadata
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
-# Modules no runtime dependency provides: the package itself, and the GPU backend, which every caller loads behind a
+from tests.sources import PACKAGES, ROOT, SOURCES
+
+# Modules no runtime dependency provides: our own packages, and the GPU backend, which every caller loads behind a
 # guard and pyproject declares as the optional "gpu" extra.
-NOT_REQUIRED = {"sv_pgs", "cupy", "cupyx"}
+NOT_REQUIRED = {*PACKAGES, "cupy", "cupyx"}
 REQUIREMENT_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*")
 
 
@@ -43,11 +45,16 @@ def module_scope_imports(path: pathlib.Path):
             yield node.module.split(".")[0]
 
 
+def test_every_package_a_run_imports_is_installed():
+    include = manifest()["tool"]["setuptools"]["packages"]["find"]["include"]
+    assert [package for package in PACKAGES if not any(fnmatchcase(package, pattern) for pattern in include)] == []
+
+
 def test_every_module_sv_pgs_imports_unconditionally_is_a_runtime_dependency():
     runtime = declared(manifest()["project"]["dependencies"])
     provided = metadata.packages_distributions()
     outside = {}
-    for path in sorted((ROOT / "sv_pgs").rglob("*.py")):
+    for path in SOURCES:
         for module in module_scope_imports(path):
             if module in sys.stdlib_module_names or module in NOT_REQUIRED:
                 continue

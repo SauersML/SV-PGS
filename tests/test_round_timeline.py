@@ -17,6 +17,7 @@ import pytest
 from benchmarks import profile_log, round_timeline
 from sv_pgs import workspace_pipeline
 from sv_pgs.workspace_pipeline import STEP_NAMES, WorkspaceConfig, run_pipeline
+from tests.sources import SOURCES
 from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
     _bindings,
@@ -24,7 +25,6 @@ from tests.test_workspace_pipeline import (  # noqa: F401
     workspace,
 )
 
-PACKAGE = Path(__file__).resolve().parents[1] / "sv_pgs"
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 
 
@@ -33,7 +33,7 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     assert round_timeline.STEP_NAMES == STEP_NAMES
     assert round_timeline.ARM_PARTS == workspace_pipeline.ARM_PARTS
     named = set()
-    for path in PACKAGE.rglob("*.py"):
+    for path in SOURCES:
         text = path.read_text(encoding="utf-8")
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}

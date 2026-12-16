@@ -177,7 +177,7 @@ def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
     assert np.corrcoef(sample, exact)[0, 1] > 0.99
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path) -> None:
     # One block per chromosome, and the chromosomes' cross-Gram is chance LD only: the band is G but for the chance
     # coupling of the two chromosomes and float32's rounding of the stored Gram, which the refinement corrects.
@@ -187,7 +187,7 @@ def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path
     assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> None:
     (sample_fit, exact_fit), statistics, store, genetic = _fits(tmp_path, _BLOCK_CAP)
     assert statistics.ld.block_count > 2
@@ -199,7 +199,7 @@ def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> N
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.9
 
 
-@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on acl42
+@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on one cluster node
 def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # One chromosome in one Stage 0 block: the band route re-cuts it by its measured LD extent and sweeps the band, its
     # far field corrected from the samples, and the sample route sweeps the samples; both are the one full-data

@@ -340,8 +340,8 @@ def weighted_partial_r2(weights: NDArray, covariates: NDArray, target: NDArray, 
     with one every score's residual is a multiple of the target's, so its r^2 is 1 whatever the score. The partial
     r^2 is therefore NaN where the rows drawn exceed A's rank by fewer than two, or where the target's or the score's
     residual variance is rounding. Such resamples are common in a small cell with many covariates: with 43 people and
-    21 covariates, 1.5-2% of resamples drew 22 people or fewer, and before this rule they gave 1 or values far outside
-    [0, 1] (up to 240) and bootstrap standard errors up to 5 [sim]. Where the partial r^2 is defined, Cauchy-Schwarz
+    21 covariates, 1.5-2% of resamples draw 22 people or fewer, and without this rule they give 1 or values far outside
+    [0, 1] (up to 240) and bootstrap standard errors up to 5. Where the partial r^2 is defined, Cauchy-Schwarz
     bounds S_0m^2 by S_00 S_mm up to S's rounding, so a value can pass 1 only by that rounding, which no table's six
     digits show. It is not clipped, since a clip would also hide an excess that is not rounding."""
     basis = column_basis(covariates)
