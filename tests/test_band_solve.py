@@ -112,9 +112,11 @@ def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Pa
 
 
 def test_a_quantitative_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
+    """On every coefficient, at a fixed point solved to rounding: the two formulas are equal only where it is exact."""
     oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
     dual, banded = oracle([0]), oracle([0])
     banded.solver_band = GramBand(statistics, 1 << 22)
+    dual.draw_count = banded.draw_count = 2**60
     expected = _curvature(dual, starts[0], prior)
     np.testing.assert_allclose(_curvature(banded, starts[0], prior), expected, atol=1e-6 * np.linalg.norm(expected))
 
