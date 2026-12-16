@@ -271,4 +271,7 @@ def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path
 
 if __name__ == "__main__":
     method, trait, cohort, out, cores = sys.argv[1:]
-    np.savez(out, **fit_and_score(method, trait, pathlib.Path(cohort), int(cores)))
+    try:
+        np.savez(out, **fit_and_score(method, trait, pathlib.Path(cohort), int(cores)))
+    except subprocess.CalledProcessError as error:  # its own message is the last thing above
+        raise SystemExit(f"{error.cmd[0]} stopped with {error.returncode}") from None
