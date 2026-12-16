@@ -68,7 +68,6 @@ from sv_pgs.marginal_variances import (
 )
 from sv_pgs.mean_field import sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
-    solve_key,
     Cavity,
     _data_value,
     class_log_density,
@@ -422,70 +421,6 @@ def _norm_bounds(products: F64Array, bound: F64Array) -> tuple[F64Array, F64Arra
     return lower, upper
 
 
-class _SolveStarts(dict):
-    """An oracle's warm starts (``_hold_start``: (model, directions' digest, columns) -> (duals, cache lease)), each
-    stamped with the oracle call it was last stored after; ``age``, at each call, releases every start not stored
-    again over the last two calls, and ``close``, when the oracle's outer loop ends (``_timed_hyperparameters``), every
-    start, keeping none until the oracle is called again. A key digests the directions solved for, which move with the
-    state, so a start is asked for again only at the next fixed point, or at its anchor's after one refused trial,
-    never later, and never by another oracle (each stage of a fit has its own). The ledger drops a cache only when a
-    mandatory lease needs its bytes, and the cache's evict callback kept the dict alive in the ledger after its oracle
-    was gone: on the whole-genome canary's two-arm fixture every solve's start held a lease of its own to the end of
-    the fit (none of the first 33 asked for again), which kept the next caches from being admitted."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.calls = 0
-        self.stored: dict = {}
-        self.closed = False
-
-    def age(self) -> None:
-        self.calls += 1
-        self.closed = False
-        for key in [key for key, call in self.stored.items() if key not in self or self.calls - call > 2]:
-            self._drop(key)
-
-    def close(self) -> None:
-        self.closed = True
-        for key in list(self.stored) + list(self):
-            self._drop(key)
-
-    def _drop(self, key: tuple) -> None:
-        held = self.pop(key, None)
-        self.stored.pop(key, None)
-        if held is not None and held[1] is not None:
-            held[1].release()
-
-
-def _hold_start(starts: dict, key: tuple, duals: Any) -> None:
-    """Keep ``duals`` as the warm start for ``key``: a cache lease of the current ledger (its device's pool, or the
-    host's), dropped when a mandatory lease needs the bytes or, in an oracle's ``_SolveStarts``, when no later solve
-    asks for it; outside a ledger's scope only the latest per model."""
-    previous = starts.pop(key, None)
-    if previous is not None and previous[1] is not None:
-        previous[1].release()
-    if isinstance(starts, _SolveStarts):
-        if starts.closed:
-            return
-        starts.stored[key] = starts.calls
-    broker = current_broker()
-    if broker is None:
-        for held in [held for held in starts if held[0] == key[0]]:
-            del starts[held]
-        starts[key] = (duals, None)
-        return
-    pool = device_pool(int(duals.device.id)) if hasattr(duals, "device") and hasattr(duals.device, "id") else HOST
-    if pool not in broker.capacities:
-        pool = HOST
-
-    def evict() -> None:
-        starts.pop(key, None)
-
-    lease = broker.admit(pool, int(duals.nbytes), "curvature solve warm start", evict, allocated=pool != HOST)
-    if lease is not None:
-        starts[key] = (duals, lease)
-
-
 def _release_held_squares(cache: dict) -> None:
     """Release the cache leases of an oracle's held column squares (``_FullDataMeanField._group_squares``): its
     finalizer, the oracle being gone."""
@@ -514,18 +449,15 @@ def _collect_cycles() -> None:
 
 
 def _posterior(
-    gaussian: DualGaussian, model: int, grams: BlockGrams, variances: F64Array, ensure: Callable[[], None], starts: dict | None = None
+    gaussian: DualGaussian, model: int, grams: BlockGrams, variances: F64Array, ensure: Callable[[], None]
 ) -> GaussianPosterior:
     """q's responses at this refresh for the total curvature: Sigma R by the dual solver, each column to a relative
     error in the posterior metric, and -(Sigma o Sigma) W by the leave-block-out map. ``ensure`` puts the dual
-    solver back at this refresh's sites before it is asked (a later trial may have moved it). ``starts`` (held across
-    fixed points by the oracle) warm-starts each solve from the last solve's duals for the same directions
-    (``scale_mixture_ep.solve_key``): the certified CG stops on its own certificate from any start, so this is exact,
-    and at nearby fixed points it starts close to the answer."""
+    solver back at this refresh's sites before it is asked (a later trial may have moved it)."""
     solve = gaussian.bulk_solves[model]
     reached: list[float] = []
     return GaussianPosterior(
-        solve=_relative_solve(gaussian, model, variances, ensure, starts, reached),
+        solve=_relative_solve(gaussian, model, variances, ensure, reached),
         variance_jvp=lambda weights: variance_jvp(solve, grams, weights, gaussian.array_module).values,
         local_response=local_response(solve, grams),
         reached=lambda: max(reached, default=0.0),
@@ -533,12 +465,11 @@ def _posterior(
 
 
 def _relative_solve(
-    gaussian: Any, model: int, variances: F64Array, ensure: Callable[[], None], starts: dict | None = None, reached: list[float] | None = None,
+    gaussian: Any, model: int, variances: F64Array, ensure: Callable[[], None], reached: list[float] | None = None,
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R, each column to relative error e in the posterior metric, from any solver with the dual solver's
-    ``posterior_solve`` contract (``dual_solve.DualGaussian``), warm-started from
-    ``starts`` (``_posterior``). ``reached`` receives each solve's largest relative error over its columns
-    (``GaussianPosterior.reached``): e, or above it where a column stopped at float64's floor."""
+    ``posterior_solve`` contract (``dual_solve.DualGaussian``). ``reached`` receives each solve's largest
+    relative error over its columns (``GaussianPosterior.reached``): e, or above it where a column stopped at float64's floor."""
 
     def relative_solve(right: F64Array, relative_tolerance: float) -> F64Array:
         # A column is done when its certified error b is at most e times the lower bound on ||x||_A. The first b
@@ -562,19 +493,10 @@ def _relative_solve(
         worst = 0.0
         ensure()
         started, solves = time.perf_counter(), 0
-        key = solve_key.get()
-        memory = None if starts is None or key is None else (model, key, values.shape[1])
-        held = None if memory is None or memory not in starts else starts[memory][0]
-        duals = None
-        start = None if held is None else held[:, live]
+        start = None
         while live.size:
             solved, certified = gaussian.posterior_solve(values[:, live], model, bound, start)
             solves += 1
-            if memory is not None:
-                last = gaussian.last_posterior_duals
-                if duals is None:
-                    duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
-                duals[:, live] = last
             solved, certified = np.asarray(_host(solved), dtype=np.float64), np.asarray(_host(certified), dtype=np.float64)
             if not np.all(np.isfinite(certified)):
                 raise ValueError("a posterior solve has no certificate at float64's accuracy")
@@ -590,14 +512,11 @@ def _relative_solve(
             bound = np.where(lower > 0.0, relative_tolerance * lower, 0.5 * bound)[~done]
             estimate = estimate[~done]
             live = live[~done]
-            # A tighter certificate continues the solve just made, including where no cross-call cache is open.
-            # ``held`` belongs to the preceding fixed point; retrying it discarded this call's Krylov progress.
+            # A tighter certificate continues the solve just made.
             start = gaussian.last_posterior_duals[:, np.flatnonzero(~done)] if live.size else None
-        if memory is not None and duals is not None:
-            _hold_start(starts, memory, duals)
         # Each posterior solve logs its CG; this line is the response's whole (with each solve's image and solution
         # reads), after ``ensure``, whose refactoring, if any, is the dual iterate's own line.
-        timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves, warm=int(held is not None))
+        timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves)
         if reached is not None:
             reached.append(worst)
         return solution
@@ -1677,8 +1596,6 @@ class _FullDataMeanField:
         # where the source's tiles hold no codes (the decoded route).
         self._layout: SweepLayout | bool | None = None
         self.version = 0
-        # The curvature's posterior solves' last duals per (model, directions), their warm starts (``_posterior``).
-        self._solve_starts = _SolveStarts()
         # Which state each model's column of the dual solver was last factored at (``_ensure``).
         self._solver_version = np.full(model_count, -1, dtype=np.int64)
         self.undecided_blocks = 0
@@ -2079,7 +1996,7 @@ class _FullDataMeanField:
         return products
 
     def _reduced_posterior(self, model: int, grams: BlockGrams, group_variance: F64Array, state: "_ModelState") -> GaussianPosterior:
-        """The groups' mean responses at this fixed point, warm-started across fixed points. Mean field never asks
+        """The groups' mean responses at this fixed point. Mean field never asks
         for the leave-block-out variance map: constructing it with ``_posterior`` captured the refresh's BulkSolve,
         including its device window cross-products, for every point kept by an outer state, anchor or hyper step.
         The mean solve needs only the oracle and its host snapshot; ``_ensure`` refactors the shared solver when
@@ -2092,7 +2009,7 @@ class _FullDataMeanField:
 
         reached: list[float] = []
         return GaussianPosterior(
-            solve=_relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached),
+            solve=_relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), reached),
             variance_jvp=unread_variance_map, reached=lambda: max(reached, default=0.0),
         )
 
@@ -2468,7 +2385,6 @@ class _FullDataMeanField:
         loop ends it uncertified by its own rules, and the fit returns its best-ELBO state (``restore_best``). The first
         refusal counts in ``unresolved`` and is marked in ``allowance_spent``."""
         _collect_cycles()
-        self._solve_starts.age()
         at_held = [
             model for model, (point, state) in enumerate(zip(self._held, self._at))
             if point is not None and state is point[1]
@@ -2958,15 +2874,12 @@ def _timed_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float,
 ) -> list:
     """``fit_hyperparameters`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
-    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's. The oracle's
-    curvature warm starts are released when the loop ends (``_SolveStarts``)."""
+    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's."""
     timed = TimedOracle(oracle)
     try:
         return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance)
     finally:
         timed.close()
-        if isinstance(getattr(oracle, "_solve_starts", None), _SolveStarts):
-            oracle._solve_starts.close()
 
 
 def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit]:
