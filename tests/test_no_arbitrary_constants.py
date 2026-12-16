@@ -142,7 +142,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('fast_scoring.py', '_WORKER_ROWS'): ('derived', frozenset({1024}), 'measured: 8 workers scored faster with more rows each from 64 to 1,024, and no faster at 2,048, 4,096 and 7,500; no result depends on it'),
     ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
     ('fast_scoring.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('logistic_ep.py', '_LOG_SIGMOID_CURVATURE_BOUND'): ('math', frozenset({0.25}), 'max of sigmoid(w) sigmoid(-w), the curvature of -log sigmoid, attained at w = 0'),
+    ('binary_likelihood.py', 'BernoulliSites.updated'): ('math', frozenset({0.25}), 'second-order gain of a precision change D in a Gaussian: (tr(D S) - log det(I + D S)) / 2 = tr((D S)^2) / 4'),
     ('genotype_buffers.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127}), '8-bit store code offset'),
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),

@@ -40,14 +40,14 @@ genetic variance never exceeds the phenotypic. ``scale_mixture_ep.fit_hyperparam
    maximum to move to where A + S is indefinite.
 The fit ends when every model's Newton-B decrement plus its weights' remaining gain is at most 1/(2K).
 
-A binary model (``binary_likelihood``) runs on the mean-field route only: its likelihood is the Polya-Gamma bound,
-which at fixed sites is the weighted Gaussian problem with W = diag(omega), working response z = kappa / omega and unit
-noise, known. The dual solver carries its weights as sample weights (``DualGaussian.reweight``), the oracle holds its
-sites and rebuilds every metric-bound array from them (the projector, the column squares, the projected targets and
-the device panels' Grams, all keyed by the sites), the ELBO it reports is the Bernoulli bound, and the sites' update
-xi^2 = E eta^2 stands where the noise's does, its exact gain the certificate's ``noise_gain``. Each mixture component
-keeps its own sites, and the scoring model's covariate terms and predictive intercept shift come from each
-component's own metric (``BinaryComponent``).
+A binary model (``binary_likelihood``) runs on the mean-field route only: its likelihood is a quadratic per sample, the
+weighted Gaussian problem with W = diag(omega), working response z = b / omega and unit noise, known. The dual solver
+carries its weights as sample weights (``DualGaussian.reweight``), the oracle holds its sites and rebuilds every
+metric-bound array from them (the projector, the column squares, the projected targets and the device panels' Grams, all
+keyed by the sites), a fixed point's ELBO is the Bernoulli objective, and the sites' update stands where the noise's
+does, the gain it could still bring the certificate's ``noise_gain``. Each mixture component keeps its own sites, and
+the scoring model's covariate terms and predictive intercept shift come from each component's own metric
+(``BinaryComponent``).
 """
 
 from __future__ import annotations
@@ -67,7 +67,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
-from sv_pgs.binary_likelihood import BernoulliSites, calibrated_shift, covariate_evidence
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
@@ -388,7 +388,7 @@ class FullDataFit:
     def mixture_start(self) -> MixtureStart | None:
         """This fit's mode mixture as the start of a continuation's (``MixtureStart``: the band fit's continuation on the
         samples, a lattice check's refit), or None where it has none: the EP route, and a binary model, whose components
-        each hold their own Polya-Gamma sites, which no start carries."""
+        each hold their own sites, which no start carries."""
         if not self.component_means or len(self.component_noises) != len(self.component_means) or self.mixture_settled is None:
             return None
         if self.certificate.mixture_components is None or any(part is not None for component in self.binary_components for part in component):
@@ -423,25 +423,6 @@ class MixtureStart:
             np.asarray(noise).shape != counts.shape or not np.all(np.asarray(noise) > 0.0) for noise in self.noises
         ):
             raise ValueError("a mixture start's components each need a positive noise variance per model")
-
-
-@dataclass(frozen=True)
-class BinaryComponent:
-    """A binary model's mixture component in its own metric W (its final Polya-Gamma sites): the covariates'
-    conditional mean at the component's effects, alpha = (C'WC)^+ C'W (z - X m), their conditional loading
-    (C'WC)^+ C'W X over the reduced columns (k x groups: a draw b moves them by -loading (b - m) in the group sums), their
-    conditional covariance (C'WC)^+, and E eta, Var eta on the training rows (``_FullDataMeanField._predictor_moments``)
-    with the rows' labels, for the predictive's calibration."""
-
-    alpha: F64Array
-    loading: F64Array
-    covariance: F64Array
-    # alpha + loading m_g, m_g the component's mean effects summed per reduced column (signed): a draw b's covariates'
-    # conditional mean is anchor - loading b_g.
-    anchor: F64Array
-    predictor_mean: F64Array
-    predictor_variance: F64Array
-    labels: F64Array
 
 
 def _norm_bounds(products: F64Array, bound: F64Array) -> tuple[F64Array, F64Array]:
@@ -1611,7 +1592,7 @@ class SweepBudget:
 @dataclass(eq=False)
 class _ModelState:
     """One model's q and its scalars: the snapshot the oracle keeps of a model (a candidate fixed point, the best state,
-    a fixed point's restore point), and nothing of any other model. ``sites`` are a binary model's Polya-Gamma sites
+    a fixed point's restore point), and nothing of any other model. ``sites`` are a binary model's sites
     (immutable, held by reference; None for a quantitative model), which name the metric its residual and moments
     belong to. Its arrays are charged to the shared ledger for as long as it lives (``_FullDataMeanField._charged``)."""
 
@@ -1717,7 +1698,7 @@ class _FullDataMeanField:
             )
             lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
             weakref.finalize(self, lease.release)
-        # A binary model's Polya-Gamma sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
+        # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
         # update. Every metric-bound array (the projector, the column squares, the projected targets, the panel Grams)
         # is keyed by the sites.
@@ -1903,7 +1884,7 @@ class _FullDataMeanField:
             self.version += 1
 
     def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's xi update with q held (``binary_likelihood``): the metric moves, the residual is q's in it, and
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves, the residual is q's in it, and
         the panel Grams of the old metric are released."""
         self.sites[model] = sites
         self._install_metric()
@@ -2022,6 +2003,11 @@ class _FullDataMeanField:
         _omega, tau, nu, _live = self._sites(model)
         self.site_precision[:, model], self.site_shift[:, model] = tau, nu
         self._at[model] = state
+
+    def _rewind(self, state: _ModelState, model: int) -> None:
+        """Model ``model`` back at an earlier state of the solve it is in, which goes on from there."""
+        self._restore_state(state, model)
+        self._at[model] = None
 
     def _ensure(self, state: _ModelState, model: int) -> None:
         """The dual solver's column of ``model`` back at this fixed point's sites and metric before it answers for it (a
@@ -2340,7 +2326,7 @@ class _FullDataMeanField:
         return outcomes
 
     def _elbo(self, model: int, divergence: float, weighted_variance: float, residual_square: float, sizes: float) -> tuple[float, float]:
-        """This model's ELBO after a sweep and its rounding bound: a binary model's Bernoulli bound L at unit
+        """This model's ELBO after a sweep and its rounding bound: a binary model's quadratic objective at unit
         noise, its sites' constant and covariate evidence added."""
         if self.sites[model] is not None:
             fit_term = 0.5 * (residual_square + weighted_variance)
@@ -2356,10 +2342,10 @@ class _FullDataMeanField:
 
     def _sweep_budget(self, model: int, hyperparameters: MixtureHyperparameters) -> SweepBudget:
         """This solve's work budget (``SweepBudget``): the ELBO ceiling at the noise floor from the prior's smallest
-        lattice variance per member at these hyperparameters; a binary model's ELBO bounds the Bernoulli log likelihood
-        of its labels, a log probability, so its ceiling is 0."""
+        lattice variance per member at these hyperparameters; a binary model's has no ceiling, since its
+        covariates' flat prior has no total mass."""
         if self.sites[model] is not None:
-            return SweepBudget(ceiling=0.0, tolerance=0.5 / self.draw_count)
+            return SweepBudget(ceiling=np.inf, tolerance=0.5 / self.draw_count)
         smallest = np.exp(log_scale(self.prior, hyperparameters.coefficients) + float(np.min(self.prior.log_variance_grid)))
         floor = noise_floor(self.member_squares[:, model], smallest, float(self.residual_dimension[model]), float(self.noise[model]))
         return SweepBudget(ceiling=elbo_ceiling(float(self.residual_dimension[model]), floor), tolerance=0.5 / self.draw_count)
@@ -2432,6 +2418,7 @@ class _FullDataMeanField:
         budget = self._sweep_budget(model, hyperparameters)
         started = time.perf_counter()
         sweeps = 0
+        ascent = SiteAscent(tolerance)
 
         def done(outcome: str) -> None:
             seconds = time.perf_counter() - started
@@ -2478,17 +2465,19 @@ class _FullDataMeanField:
                 if model_sites is None:
                     done("solved")
                     return
-                # A binary model at its fixed point for these sites: the xi
-                # update's exact gain at q, one read for the predictor variances. Within what is left of the tolerance
-                # this is the joint fixed point of (q, xi), its gain reported as the likelihood's pending one; otherwise
-                # xi moves with q held, L rises by the gain, and the sweeps continue in the new metric from there.
-                updated, site_gain = model_sites.updated(*self._predictor_moments(model))
-                if remaining + site_gain <= tolerance:
-                    self.noise_gain[model] = site_gain
+                # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
+                # read for the predictor variances.
+                following = ascent.advance(
+                    model_sites, value, rounding, self._predictor_moments(model), remaining,
+                    lambda: self._state(model), lambda state: self._rewind(state, model),
+                )
+                if following is None:
+                    self.noise_gain[model] = ascent.pending
+                    self.elbo[model] = ascent.bound
                     done("solved")
                     return
-                self._reweight(model, updated)
-                elbo = value + site_gain
+                self._reweight(model, following)
+                elbo = ascent.bound
                 gain = previous_gain = None
             if budget.exhausted(value, rounding):
                 self.unresolved[model] += 1
@@ -2813,8 +2802,8 @@ class _FullDataMeanField:
         return point
 
     def binary_component(self, model: int) -> BinaryComponent:
-        """A binary model's ``BinaryComponent`` at this oracle's state and metric: three reads of the store (the
-        covariates' coefficients, their cross-products C'W X, the predictor variances)."""
+        """A binary model's ``BinaryComponent`` at this oracle's state and metric: two reads of the store (the
+        covariates' cross-products C'W X and the predictor variances)."""
         model_sites = self.sites[model]
         assert model_sites is not None
         xp = self.gaussian.array_module
@@ -2827,10 +2816,9 @@ class _FullDataMeanField:
         covariance = factor @ factor.T
         mean, variance = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
-        alpha = self.covariate_coefficients(model)
-        loading = covariance @ cross.T
+        anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
         return BinaryComponent(
-            alpha=alpha, loading=loading, covariance=covariance, anchor=alpha + loading @ self._group_values(self.mean[:, model]),
+            alpha=anchor - loading @ self._group_values(self.mean[:, model]), anchor=anchor, loading=loading, covariance=covariance,
             predictor_mean=mean[rows], predictor_variance=variance[rows], labels=model_sites.labels[rows],
         )
 
@@ -3153,11 +3141,11 @@ def fit_full_data(
     ``inference`` names the fixed point: "mean_field" (``_FullDataMeanField``: the product q of ``mean_field`` on the
     streamed design) or "ep" (this module's EP, started from the mean-field fixed point).
 
-    ``sites`` gives each binary model's starting Polya-Gamma sites (None for a quantitative model;
+    ``sites`` gives each binary model's starting sites (None for a quantitative model;
     ``binary_likelihood``), with the dual solver already in their metric (its sample weights the sites' weights, its
-    targets their working responses): such a model is fitted on its Bernoulli bound at unit noise, known, by the
+    targets their working responses): such a model is fitted on its Bernoulli objective at unit noise, known, by the
     mean-field route only, and its fixed points move their own sites. Stage 0's statistics for it are those of its
-    start's equal-weight problem (response 4 kappa at noise 4, ``stage2_wiring``), exact at xi = 0.
+    start's equal-weight problem (``BernoulliSites.start``).
 
     The certificate is bound to the returned state. On the mean-field route a model whose best-ELBO state is returned
     in place of where the outer loop ended (``restore_best``) has its outer-loop terms (remaining gain, Newton
@@ -3193,7 +3181,7 @@ def fit_full_data(
     model_sites = list(sites) if sites is not None else [None] * gaussian.model_count
     binary = np.array([entry is not None for entry in model_sites])
     if binary.any() and inference != "mean_field":
-        raise ValueError("a binary model is fitted by the mean-field route (its Polya-Gamma bound); EP has no binary likelihood")
+        raise ValueError("a binary model is fitted by the mean-field route (its quadratic sites); EP has no binary likelihood")
     # ``band``: the Gram-space route (``_GramMeanField``: the band's sweeps, the far field refined from the samples, the
     # dual solver's solves).
     gram_route = band is not None
@@ -3464,8 +3452,8 @@ def _mode_mixture(
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
     effect, while the posterior mean averages them. Fixed points are solved at the fitted hyperparameters from zero in
-    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (``small_n._mixture_weights``:
-    a poor fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
+    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (a poor
+    fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
     orders, with order seeds 1..K in sequence, before reading its settling test: its last admitted order moved its
     weighted fitted genetic values by at most the draws' resolution, ||Xp d||^2 / sigma^2 <= 1/K. A refused order leaves
     the last admitted move standing; with no admitted order the search is unresolved. The main fixed point is the
@@ -3792,7 +3780,7 @@ def scoring_models(
                     else:
                         loaded += loadings[0][:, first:last] @ (tile - mean[first:last, model, None])
             if binary:
-                model_alpha, covariate_draws, covariate_covariance, shift_value = _binary_covariates(binary, weights, chosen, loaded)
+                model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
             else:
                 covariate_draws = alpha[:, model, None] - loaded
         else:
@@ -3813,22 +3801,3 @@ def scoring_models(
             covariate_covariance=covariate_covariance,
         ))
     return models
-
-
-def _binary_covariates(
-    components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
-) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary model's covariate terms and predictive shift over its mixture, each
-    component in its own metric: alpha = sum_c w_c alpha_c, each draw k's covariates anchor_c - loading_c b_k for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b_k, summed over tiles of members), the
-    within-component covariance sum_c w_c (C'W_c C)^+, and the intercept shift that puts the mean predictive over the
-    training rows at their prevalence under the mixture's predictor moments (``binary_likelihood.calibrated_shift``)."""
-    alpha = np.einsum("c,ck->k", weights, np.array([component.alpha for component in components]))
-    covariance = np.einsum("c,ckl->kl", weights, np.array([component.covariance for component in components]))
-    anchors = np.array([component.anchor for component in components])
-    covariate_draws = anchors[chosen].T - loaded
-    means = np.array([component.predictor_mean for component in components])
-    mixture_mean = np.einsum("c,ci->i", weights, means)
-    mixture_variance = np.einsum("c,ci->i", weights, np.array([component.predictor_variance for component in components]) + (means - mixture_mean[None, :]) ** 2)
-    shift = calibrated_shift(mixture_mean, mixture_variance, components[0].labels)
-    return alpha, covariate_draws, covariance, shift
