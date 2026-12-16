@@ -959,8 +959,9 @@ class _Model:
 
         def point(values: F64Array) -> _State:
             size = state.fixed_effects.shape[0]
-            levels = _State(values[:size], float(np.exp(values[size])), state.prior, state.hyperparameters)
-            return self._with_density(levels, allowed @ values[size + 1 :], log_smoothing)
+            with np.errstate(over="ignore"):  # an infinite level variance is refused (``trial``)
+                level_variance = float(np.exp(values[size]))
+            return self._with_density(_State(values[:size], level_variance, state.prior, state.hyperparameters), allowed @ values[size + 1 :], log_smoothing)
 
         first = self.em_map(state, expectation, log_smoothing)
         first_expectation = self.expectation(first, False, expectation.grid)
