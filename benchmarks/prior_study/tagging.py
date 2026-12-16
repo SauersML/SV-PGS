@@ -56,10 +56,12 @@ def beyond(values: np.ndarray, covariates: np.ndarray) -> np.ndarray:
 def products(counts: np.ndarray, others: np.ndarray, covariates: np.ndarray, storage: type = np.float64) -> tuple[np.ndarray, np.ndarray]:
     """``counts`` times themselves and times ``others`` [rows, people], both beyond the covariates. Genotypes are 0, 1 and 2,
     which single precision adds without error up to 16 million; the covariates' part comes off in double precision. Records
-    in full linkage make the first matrix singular, so its digits matter."""
+    in full linkage make the first matrix singular, so its digits matter. A record that is the same in everybody, or that the
+    covariates give, leaves nothing but rounding, whose correlations can be anything: its products are zero."""
     root, others, values = np.linalg.qr(covariates)[0], others.astype(np.float64), counts.astype(np.float32)
     whole = values @ values.T
     del values
+    own = np.diag(whole).astype(np.float64)
     square = whole if storage is np.float32 else np.empty(whole.shape)
     shares, cross = [], []
     for block in blocks(len(counts)):
@@ -69,7 +71,10 @@ def products(counts: np.ndarray, others: np.ndarray, covariates: np.ndarray, sto
     share = np.concatenate(shares)
     for block in blocks(len(counts)):
         square[block] = whole[block].astype(np.float64) - share[block] @ share.T
-    return square, np.concatenate(cross) - share @ (others @ root).T
+    cross = np.concatenate(cross) - share @ (others @ root).T
+    constant = np.diag(square) <= 1e-9 * own
+    square[constant] = square[:, constant] = cross[constant] = 0.0
+    return square, cross
 
 
 def ridge(gram: np.ndarray, cross: np.ndarray, penalty: float) -> np.ndarray:

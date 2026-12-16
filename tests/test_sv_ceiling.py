@@ -4,7 +4,7 @@ import itertools
 import numpy as np
 
 from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
-from benchmarks.prior_study.tagging import products
+from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
 
 
@@ -61,3 +61,15 @@ def test_the_products_are_those_of_the_residuals():
     square, cross = products(genotypes, traits, covariates)
     np.testing.assert_allclose(square, genotypes @ left @ genotypes.T, atol=1e-10)
     np.testing.assert_allclose(cross, genotypes @ left @ traits.T, atol=1e-10)
+
+
+def test_records_that_are_the_same_in_everybody_get_no_weight():
+    rng = np.random.default_rng(7)
+    genotypes, covariates = rng.binomial(2, 0.3, size=(40, 3_000)), np.column_stack([np.ones(3_000), rng.normal(size=(3_000, 4))])
+    constant = np.arange(5, 25)
+    genotypes[constant] = 2
+    square, cross = products(genotypes, genotypes[:2], covariates)
+    assert not square[constant].any() and not square[:, constant].any() and not cross[constant].any()
+    weights = ridge(square, cross, 1e-4)
+    assert not weights[constant].any()
+    np.testing.assert_allclose(weights[:2, :2], np.eye(2), atol=0.01)
