@@ -450,15 +450,6 @@ def _hold_start(starts: dict, key: tuple, duals: Any) -> None:
         starts[key] = (duals, lease)
 
 
-def _release_held_squares(cache: dict) -> None:
-    """Release the cache leases of an oracle's held column squares (``_FullDataMeanField._group_squares``): its
-    finalizer, the oracle being gone."""
-    for _sites, _values, lease in list(cache.values()):
-        if lease is not None:
-            lease.release()
-    cache.clear()
-
-
 def _collect_cycles() -> None:
     """Free the outer loop's unreachable reference cycles before the next fixed point, and log each device's ledger.
 
@@ -776,7 +767,7 @@ class _FullDataMeanField:
                 + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * self.sample_count
             )
             lease = self._broker.reserve(HOST, state_bytes, "the mean-field oracle's state")
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
         # update. Every metric-bound array (the projector, the column squares, the projected targets, the panel Grams)
@@ -789,7 +780,6 @@ class _FullDataMeanField:
         # A binary model's column squares per sites key: (its sites, weakly, the squares, their cache lease or None outside
         # a ledger's scope); ``_group_squares``. Their leases go with the oracle.
         self._square_cache: dict[bytes, tuple] = {}
-        weakref.finalize(self, _release_held_squares, self._square_cache)
         if gaussian.metric_key is not None:
             # The dual solver is in another oracle's binary metric: a quantitative model's squares are the mask's, which a
             # reweight never moves, and every binary model's come from its own sites below.
@@ -918,6 +908,7 @@ class _FullDataMeanField:
             lease = self._broker.admit(HOST, int(held.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
                 return held
+            lease.release_with(self)
         self._square_cache[key] = (weakref.ref(model_sites), held, lease)
         return held
 
@@ -1038,7 +1029,7 @@ class _FullDataMeanField:
         """``state``'s arrays charged to the ledger for as long as the state lives."""
         if self._broker is not None:
             lease = self._broker.reserve(HOST, state.nbytes, "a mean-field model snapshot")
-            weakref.finalize(state, lease.release)
+            lease.release_with(state)
         return state
 
     def _state(self, model: int) -> _ModelState:

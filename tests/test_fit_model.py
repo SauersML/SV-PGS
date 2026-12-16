@@ -63,7 +63,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
             values[field.name] = generator.uniform(size=model_count) < 0.5
         else:
             values[field.name] = generator.uniform(size=model_count)
-    values.update(outer_criterion_met=np.ones(model_count, dtype=bool), unresolved=np.zeros(model_count, dtype=np.int64),
+    values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
                   budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
                   far_field=np.zeros(model_count))
     return FitCertificate(**values)
@@ -237,7 +237,7 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
     assert model.provenance.offset_digest == offset_digest(None)
 
 
-def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
     """M04: ``OuterFit.fixed_point_term_measured`` is False for every fit this package produces, and its docstring
     says a caller must then treat the fit as uncertified. So the status the artifact carries is named for what the
     outer loop did establish, and no public surface carries a ``certified`` flag to be misread."""
@@ -248,6 +248,8 @@ def test_the_artifact_reports_the_outer_criterion_and_never_certification(tmp_pa
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 7))
     assert "certified" not in model.certificate and "certified" not in model.fit_counts
     np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
+    warned = [record.getMessage().split(" DID NOT CONVERGE")[0] for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
+    assert warned == [cohort.model_names[1]]
     save_model(tmp_path / "model", model)
     assert "certificate/certified" not in json.loads((tmp_path / "model" / "model.json").read_text())["arrays"]
 
