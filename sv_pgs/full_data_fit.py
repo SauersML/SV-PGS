@@ -1498,6 +1498,25 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
+    def raised_from_zero(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> list[int]:
+        """Each model solved again at ``hyperparameters`` from zero means, and left there where its ELBO rose by more than
+        ``tolerance``, else where it was; returns the models that rose. ``_solved`` ends its solve from the start where the carried
+        one took fewer passes, so the solution a fit carries along can be a poorer one that its path led to."""
+        entry = [self._at[model] or self._state(model) for model in range(self.model_count)]
+        solving = [model for model in range(self.model_count) if not self.allowance_spent[model]]
+        for model in solving:
+            self._cold_state(model)
+            self._move_sites(model, entry[model].sites)
+            self.mean[:, model], self.noise[model], self._at[model] = 0.0, entry[model].noise, None
+            self.residual[model] = self._start_residual(model)
+        outcomes = self._solve_models(solving, hyperparameters, [None] * len(solving))
+        rose = [model for model, outcome in zip(solving, outcomes) if outcome is None and self.elbo[model] > entry[model].elbo + tolerance]
+        for model in solving:
+            if model in rose:
+                log(f"mean-field oracle: model {model} rises by {self.elbo[model] - entry[model].elbo:.4g} nats when solved from zero, and goes on from there")
+            self._restore_state(self._state(model) if model in rose else entry[model], model)
+        return rose
+
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
         ``tolerance``; returns each model's hyperparameters and which models were restored (their outer-loop diagnostics
@@ -1904,11 +1923,19 @@ def _timed_hyperparameters(
     prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], oracle: Callable, working_bytes: int, tolerance: float, courses: Sequence[Course],
 ) -> list:
     """``fit_hyperparameters`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
-    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's. The oracle's
-    curvature warm starts are released when the loop ends (``_SolveStarts``)."""
+    each round's solve and the rest, written as the loop runs); the fits are the unwrapped oracle's. Where the loop ends, each
+    model is solved from zero, and the loop goes on from a better solution (``raised_from_zero``) for as long as its end rises.
+    The oracle's curvature warm starts are released when the loop ends (``_SolveStarts``)."""
     timed = TimedOracle(oracle)
     try:
-        return fit_hyperparameters(prior, starts, timed, working_bytes, tolerance, courses)
+        fits = fit_hyperparameters(prior, starts, timed, working_bytes, tolerance, courses)
+        ends = oracle.elbo.copy()
+        while rose := oracle.raised_from_zero([fit.hyperparameters for fit in fits], tolerance):
+            fits = fit_hyperparameters(prior, [fit.hyperparameters for fit in fits], timed, working_bytes, tolerance, courses)
+            if not np.any(oracle.elbo[rose] > ends[rose] + tolerance):
+                break
+            ends = oracle.elbo.copy()
+        return fits
     finally:
         timed.close()
         if isinstance(getattr(oracle, "_solve_starts", None), _SolveStarts):
