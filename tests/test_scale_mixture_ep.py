@@ -674,6 +674,7 @@ def test_the_global_log_normal_start_reaches_the_null_models_maximum():
     assert objective.value >= brute - 1e-6
 
 
+@pytest.mark.slow
 def test_the_hyper_steps_evidence_is_at_least_the_exact_infinity_edges():
     prior, cavity = _log_normal_problem(33)
     step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
@@ -943,6 +944,23 @@ def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     with pytest.raises(FloatingPointError, match="settled against an earlier total"):
         engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+
+
+def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
+    # Every node's integrand is finite and their weighted sum is not: the error was nan, no interval ever settled, and
+    # the open intervals doubled until they filled the working budget, which is the machine's memory in a real fit.
+    from types import SimpleNamespace
+
+    rounds = []
+
+    def lines(steps: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+        rounds.append(len(steps))
+        return {column: np.log(1.5e308) - 2.0 * np.log1p(np.abs(step)) for column, step in steps.items()}
+
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
+    with pytest.raises(FloatingPointError, match="rises past its value at x"):
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+    assert rounds == [1]
 
 
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
@@ -1652,7 +1670,7 @@ def test_the_trust_region_step_takes_the_hard_case_exactly():
 
 
 def test_offset_group_levels_shift_every_variant_of_a_group_by_its_level_whatever_its_class():
-    """review-mathbugs P2 (lead ruling): levels are gene-owned offsets, sum-to-zero over groups, never class-centred."""
+    """Levels are gene-owned offsets, sum-to-zero over groups, never class-centred."""
     class_index = np.array([0, 1, 0, 1, 1, 0, 0, 1])
     groups = np.array([0, 0, 0, 1, 1, 1, 1, 0])
     nodes = np.linspace(np.log(1e-5), np.log(0.5), 8)
@@ -2175,7 +2193,7 @@ def test_derivative_chunk_reclaims_idle_memory_or_refuses_a_tiny_chunk(monkeypat
 
 def test_the_device_kernels_set_their_error_flag_atomically():
     """Every thread that finds an improper cavity sets its launch's one error flag; plain stores of the same value from
-    many threads race in CUDA's memory model, so each is an atomic exchange (Codex EB review 14). Read from the
+    many threads race in CUDA's memory model, so each is an atomic exchange. Read from the
     kernels' source here: they run only on a device (``test_engine_kernels_cuda``)."""
     source = engine.engine_kernels._SOURCE
     assert "*improper = 1" not in source

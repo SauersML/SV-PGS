@@ -29,13 +29,12 @@ standardized columns. The 1/127 of ``DS = (s + 127) / 127`` cancels.
 from __future__ import annotations
 
 import contextvars
-import itertools
 import json
 import os
-import queue
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -47,7 +46,6 @@ from numpy.typing import NDArray
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.config import ModelConfig
 from sv_pgs.data import TieMap
-from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.genotype_buffers import (
     SIGNED_CODE_OFFSET,
     CudaGenotypeBuffer,
@@ -61,6 +59,7 @@ from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_a
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
+from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.tie_map import tie_map_from_representatives
 
 LAG_BLOCKS = 2
@@ -126,25 +125,6 @@ class DosageStoreTileSource:
     Every sample is read (the sample layout selects and groups the training columns on the
     device). Adjacent candidates with the same ``group_first`` (bubble, same-POS set,
     duplicate group or repeat locus) are never cut apart.
-
-    A tile is read as its reads (``tile_reads``): each contiguous run of candidates is one
-    ``read_codes`` into its rows of the tile, and the runs inside one inner chunk of the store
-    (``dosage_store.DEFAULT_INNER_CHUNK_ROWS`` rows, the unit a zstd store decodes whole) are one
-    read of the rows from the first to the last, whose candidate rows are then copied into the
-    tile. A tile's reads run on ``store.reader_threads`` threads at once, each ``read_codes``
-    spreading its halves over the store's own reader pool. The whole-genome store's candidates
-    are ~1 record in 127 (~1.0e6 fitted columns of 126.7M records [real]), so nearly every
-    candidate was its own run, and the runs were read one after another: each read decodes its
-    whole chunk in each half (2 of the store's reader threads busy) and waits on the disk, 4-6 ms a
-    candidate on the live round's pd-balanced disk (0.30 of the candidates in 14-21 minutes, ~1.5
-    chromosomes at once [real]), and Stage 0 was projected at 65-73 minutes an arm [real] while
-    its devices waited. Read at once, the reads keep every reader thread and the disk's queue
-    busy; a chunk holding several candidates is decoded once, not once for each (scattered at
-    random at 1 in 127, 1 - (126/127)^64 = 0.397 of the chunks hold one, 0.79 decodes a candidate
-    against 1); and a chunk-wide read's buffer (one chunk of every sample per reader thread, 77 MB
-    at 24 threads and 50,000 samples) is all the host memory added. The tile's codes are the same
-    bytes whichever way they are read: a store whose chunks are not ``DEFAULT_INNER_CHUNK_ROWS``
-    rows only shares fewer decodes.
     """
 
     def __init__(self, store: DosageCodeStore, candidate_rows: NDArray[np.int64]) -> None:
@@ -153,17 +133,12 @@ class DosageStoreTileSource:
             raise ValueError("candidate_rows must be sorted, distinct store rows")
         chromosome_of_row = np.searchsorted(store.chromosome_starts, rows, side="right") - 1
         self._store = store
+        self._reader = StoreRowReader(store)
         self._rows = {
             name: rows[chromosome_of_row == index]
             for index, name in enumerate(store.chromosomes)
             if np.any(chromosome_of_row == index)
         }
-        self._chromosome_starts = {name: int(store.chromosome_starts[index]) for index, name in enumerate(store.chromosomes)}
-        # The tile's reads run on this pool (each blocks on the store's own reader pool) and each reader thread keeps
-        # one chunk-wide buffer for the reads with gaps. Both go with the source.
-        self._reader_count = max(1, int(store.reader_threads))
-        self._readers = ThreadPoolExecutor(max_workers=self._reader_count, thread_name_prefix="stage0-tile-read")
-        self._buffers = threading.local()
 
     @property
     def sample_count(self) -> int:
@@ -182,50 +157,7 @@ class DosageStoreTileSource:
         return self._rows[chromosome]
 
     def read_rows(self, chromosome: str, start: int, stop: int, out: NDArray[np.uint8]) -> None:
-        rows = self._rows[chromosome][start:stop]
-        reads = tile_reads(rows - self._chromosome_starts[chromosome], DEFAULT_INNER_CHUNK_ROWS)
-        following = itertools.count()
-
-        def reader() -> None:
-            # Each thread takes the next read until none is left, so a slow read holds only its own thread.
-            while (read := next(following)) < reads.shape[0] - 1:
-                first, last = int(reads[read]), int(reads[read + 1])
-                low, high = int(rows[first]), int(rows[last - 1]) + 1
-                if high - low == last - first:
-                    self._store.read_codes(low, high, None, out=out[first:last])
-                    continue
-                span = self._span(high - low, out.shape[1])
-                self._store.read_codes(low, high, None, out=span)
-                # The rows are inside the span, so "clip" never clips; it only lets take write straight into the tile.
-                np.take(span, rows[first:last] - low, axis=0, out=out[first:last], mode="clip")
-
-        # Every thread is done with the tile before a failure is raised, so none writes into it afterwards.
-        tasks = [self._readers.submit(contextvars.copy_context().run, reader) for _ in range(min(self._reader_count, reads.shape[0] - 1))]
-        wait(tasks)
-        for task in tasks:
-            task.result()
-
-    def _span(self, rows: int, samples: int) -> NDArray[np.uint8]:
-        """This reader thread's buffer for a read with gaps, ``rows`` (at most a chunk's) by ``samples``."""
-        held = getattr(self._buffers, "codes", None)
-        if held is None or held.size < rows * samples:
-            held = self._buffers.codes = np.empty(max(rows, DEFAULT_INNER_CHUNK_ROWS) * samples, dtype=np.uint8)
-        return held[: rows * samples].reshape(rows, samples)
-
-
-def tile_reads(rows: NDArray[np.int64], chunk_rows: int) -> NDArray[np.int64]:
-    """The reads of a tile's candidates, ``rows`` (ascending rows of one chromosome's arrays), as the bounds of their
-    positions: read ``k`` takes the candidates ``[reads[k], reads[k + 1])``. Each contiguous run of rows is a read, and
-    consecutive runs inside one chunk of ``chunk_rows`` rows (``row // chunk_rows``) are one, so no read with a gap
-    spans more than a chunk (``DosageStoreTileSource``)."""
-    if rows.shape[0] == 0:
-        return np.zeros(1, dtype=np.int64)
-    runs = np.concatenate(([0], np.flatnonzero(np.diff(rows) > 1) + 1, [rows.shape[0]])).astype(np.int64)
-    first_chunk = rows[runs[:-1]] // chunk_rows
-    last_chunk = rows[runs[1:] - 1] // chunk_rows
-    inside = first_chunk == last_chunk
-    joined = inside[1:] & inside[:-1] & (first_chunk[1:] == first_chunk[:-1])
-    return np.concatenate((runs[:-1][np.concatenate(([True], ~joined))], runs[-1:]))
+        finish(self._reader.start(self._rows[chromosome][start:stop], out))
 
 
 class GenotypeBuffer(Protocol):
@@ -419,51 +351,41 @@ class _TileStream:
     """
 
     def __init__(self, source: GenotypeTileSource, chromosome: str, buffer: GenotypeBuffer, tile_rows: int) -> None:
+        self._source = source
+        self._chromosome = chromosome
         self._buffer = buffer
-        self._free: queue.Queue = queue.Queue()
+        count = source.variant_count(chromosome)
+        self._bounds = ((start, min(start + tile_rows, count)) for start in range(0, count, tile_rows))
+        self._reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix=f"stage0-read-{chromosome}")
+        self._reads: deque[tuple[int, int, NDArray[np.uint8], Future[None]]] = deque()
         for _ in range(_HOST_TILES):
-            self._free.put(buffer.host_tile(tile_rows))
-        self._filled: queue.Queue = queue.Queue()
-        self._reader = threading.Thread(
-            target=contextvars.copy_context().run,
-            args=(self._read_ahead, source, chromosome, source.variant_count(chromosome), tile_rows),
-            name=f"stage0-read-{chromosome}",
-            daemon=True,
-        )
-        self._reader.start()
+            self._read_next(buffer.host_tile(tile_rows))
         self._staging = 0
-        self._host: NDArray[np.uint8] | None = None
-        self.current: tuple[int, int, int] | None = None
         self._stage_next()
 
-    def _read_ahead(self, source: GenotypeTileSource, chromosome: str, variant_count: int, tile_rows: int) -> None:
-        try:
-            for start in range(0, variant_count, tile_rows):
-                stop = min(start + tile_rows, variant_count)
-                host = self._free.get()
-                source.read_rows(chromosome, start, stop, host[: stop - start])
-                self._filled.put((start, stop, host))
-            self._filled.put(None)
-        except BaseException as error:
-            self._filled.put(error)
+    def _read_next(self, host: NDArray[np.uint8]) -> None:
+        bounds = next(self._bounds, None)
+        if bounds is not None:
+            start, stop = bounds
+            read = self._reader.submit(
+                contextvars.copy_context().run, self._source.read_rows, self._chromosome, start, stop, host[: stop - start]
+            )
+            self._reads.append((start, stop, host, read))
 
     def _stage_next(self) -> None:
-        item = self._filled.get()
-        if isinstance(item, BaseException):
-            raise item
-        if item is None:
-            self.current = None
-            self._reader.join()
+        self.current: tuple[int, int, int] | None = None
+        if not self._reads:
+            self._reader.shutdown()
             return
-        start, stop, host = item
-        self._buffer.stage_tile(host[: stop - start], self._staging)
-        self._host = host
+        start, stop, self._host, read = self._reads.popleft()
+        read.result()
+        self._buffer.stage_tile(self._host[: stop - start], self._staging)
         self.current = (start, stop, self._staging)
 
     def advance(self) -> None:
         """Call once the current tile is loaded."""
         self._buffer.release_staged_tile(self._staging)
-        self._free.put(self._host)
+        self._read_next(self._host)
         self._staging = 1 - self._staging
         self._stage_next()
 
@@ -689,7 +611,7 @@ class LdGramStore:
 
     def block(self, block_index: int) -> ProjectedLdBlock:
         entry = self._blocks[block_index]
-        width = int(entry["reduced_stop"]) - int(entry["reduced_start"])
+        width = self.block_width(block_index)
 
         def view(name: str, columns: int) -> NDArray:
             if width * columns == 0:
@@ -708,14 +630,12 @@ class LdGramStore:
     def adjacent_block(self, block_index: int) -> NDArray[np.float32] | None:
         """``X~_{b-1}^T X~_b`` (float32) between block ``b`` and its chromosome's previous block, in
         the units of ``projected_gram``; None for a chromosome's first block."""
-        if block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]:
+        if not self.has_adjacent(block_index):
             return None
-        previous, entry = self._blocks[block_index - 1], self._blocks[block_index]
-        rows = int(previous["reduced_stop"]) - int(previous["reduced_start"])
-        columns = int(entry["reduced_stop"]) - int(entry["reduced_start"])
+        rows, columns = self.block_width(block_index - 1), self.block_width(block_index)
         if rows * columns == 0:
             return np.zeros((rows, columns), dtype=np.float32)
-        offset = int(entry["adjacent_offset"])
+        offset = int(self._blocks[block_index]["adjacent_offset"])
         return np.asarray(self._arrays["adjacent"][offset : offset + rows * columns]).reshape(rows, columns)
 
     def block_width(self, block_index: int) -> int:
@@ -791,11 +711,6 @@ class LdGramStore:
         offset = int(self._blocks[block_index][f"{name}_offset"])
         return np.array(self._arrays[name][offset : offset + length], dtype=np.float64)
 
-    def _concatenated(self, name: str) -> NDArray[np.float64]:
-        if name not in self._arrays:
-            return np.zeros(0, dtype=np.float64)
-        return np.asarray(self._arrays[name], dtype=np.float64)
-
     def ld_diagonal(self) -> NDArray[np.float64]:
         """``R_jj`` for every reduced column, in reduced order."""
         return self._in_reduced_order("diagonal")
@@ -805,12 +720,7 @@ class LdGramStore:
         return self._in_reduced_order("ld_score")
 
     def _in_reduced_order(self, name: str) -> NDArray[np.float64]:
-        values = self._concatenated(name)
-        pieces = [
-            values[int(entry[f"{name}_offset"]) : int(entry[f"{name}_offset"]) + int(entry["reduced_stop"]) - int(entry["reduced_start"])]
-            for entry in self._blocks
-        ]
-        return np.concatenate(pieces) if pieces else np.zeros(0, dtype=np.float64)
+        return np.concatenate([self._vector(name, block, self.block_width(block)) for block in range(self.block_count)])
 
 
 class _LdGramWriter:
@@ -830,48 +740,33 @@ class _LdGramWriter:
         self._offsets = {name: 0 for name in _LD_ARRAYS}
         self._target_count = target_count
         self._covariate_count = covariate_count
-        self._pending: queue.Queue = queue.Queue()
-        self._in_flight = threading.Semaphore()
-        self._failures: list[BaseException] = []
-        self._thread = threading.Thread(target=self._write_all, name="stage0-ld-writer", daemon=True)
-        self._thread.start()
+        self._lock = threading.Lock()
+        self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stage0-ld-writer")
+        self._writing: Future[None] | None = None
         self.entries: dict[tuple[str, int], dict[str, Any]] = {}
 
     def append(self, chromosome: str, start: int, arrays: dict[str, NDArray], sums: dict[str, float]) -> None:
         """Queue one block (the arrays must stay unchanged until written) and its scalar sums, which its index entry
         holds."""
-        if self._failures:
-            raise self._failures[0]
-        self._in_flight.acquire()
-        self._pending.put((chromosome, start, arrays, sums))
+        with self._lock:
+            if self._writing is not None:
+                self._writing.result()
+            self._writing = self._writer.submit(self._write, chromosome, start, arrays, sums)
 
-    def _write_all(self) -> None:
-        while True:
-            item = self._pending.get()
-            if item is None:
-                return
-            chromosome, start, arrays, sums = item
-            try:
-                entry: dict[str, Any] = {"chromosome": chromosome, **sums}
-                for name, values in arrays.items():
-                    entry[f"{name}_offset"] = self._offsets[name]
-                    # The array is written through its own buffer, not a byte-cast memoryview: a block with no active
-                    # row has a zero in its shape, which memoryview.cast refuses, and an empty block is a valid block
-                    # (every candidate of that block monomorphic on these training rows). Both write the same bytes.
-                    self._files[name].write(np.ascontiguousarray(values, dtype=_LD_ARRAYS[name][1]))
-                    self._offsets[name] += int(values.size)
-                self.entries[(chromosome, start)] = entry
-            except BaseException as error:
-                self._failures.append(error)
-            finally:
-                self._in_flight.release()
+    def _write(self, chromosome: str, start: int, arrays: dict[str, NDArray], sums: dict[str, float]) -> None:
+        entry: dict[str, Any] = {"chromosome": chromosome, **sums}
+        for name, values in arrays.items():
+            entry[f"{name}_offset"] = self._offsets[name]
+            # Written through its own buffer: memoryview.cast refuses the zero in the shape of a block with no active row.
+            self._files[name].write(np.ascontiguousarray(values, dtype=_LD_ARRAYS[name][1]))
+            self._offsets[name] += int(values.size)
+        self.entries[(chromosome, start)] = entry
 
     def finish(self, ordered_blocks: list[tuple[str, int, int, int]]) -> LdGramStore:
         """Write the index for ``(chromosome, start, reduced_start, reduced_stop)`` in store order."""
-        self._pending.put(None)
-        self._thread.join()
-        if self._failures:
-            raise self._failures[0]
+        if self._writing is not None:
+            self._writing.result()
+        self._writer.shutdown()
         for handle in self._files.values():
             handle.close()
         blocks = []
@@ -897,7 +792,6 @@ class GenotypeSufficientStatistics:
     active_rows: NDArray[np.int64]
     means: NDArray[np.float64]
     scales: NDArray[np.float64]
-    allele_frequency: NDArray[np.float64]
     tie_map: TieMap
     block_of_reduced: NDArray[np.int32]
     covariate_gram: NDArray[np.float64]
@@ -926,7 +820,6 @@ class _BlockSummary:
     active: NDArray[np.bool_]
     means: NDArray[np.float64]
     scales: NDArray[np.float64]
-    frequency: NDArray[np.float64]
     representative: NDArray[np.int64]
     sign: NDArray[np.float32]
     reduced_count: int
@@ -1131,7 +1024,6 @@ def _project_block(
         active=active_host,
         means=buffer.to_host(means),
         scales=buffer.to_host(scales),
-        frequency=buffer.to_host(frequency),
         representative=representative,
         sign=sign,
         reduced_count=int(kept.shape[0]),
@@ -1288,7 +1180,7 @@ def _assemble_statistics(
 ) -> GenotypeSufficientStatistics:
     """Put the per-block results in store order and index the reduced space."""
     chromosomes = tuple(source.chromosomes())
-    active_rows, means, scales, frequency = [], [], [], []
+    active_rows, means, scales = [], [], []
     representatives: list[NDArray[np.int64]] = []
     signs: list[NDArray[np.float32]] = []
     ordered_blocks, block_of_reduced = [], []
@@ -1303,7 +1195,6 @@ def _assemble_statistics(
             active_rows.append(store_rows[start + local_active])
             means.append(block_summary.means[local_active])
             scales.append(block_summary.scales[local_active])
-            frequency.append(block_summary.frequency[local_active])
             representatives.append(active_cursor + block_summary.representative)
             signs.append(block_summary.sign)
             ordered_blocks.append((chromosome, start, reduced_cursor, reduced_cursor + block_summary.reduced_count))
@@ -1334,7 +1225,6 @@ def _assemble_statistics(
         active_rows=np.concatenate(active_rows),
         means=np.concatenate(means),
         scales=np.concatenate(scales),
-        allele_frequency=np.concatenate(frequency),
         tie_map=tie_map,
         block_of_reduced=np.concatenate(block_of_reduced),
         covariate_gram=covariate_gram,

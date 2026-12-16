@@ -6,10 +6,9 @@ content digest intact. A half-written payload, an interrupted mirror upload or a
 do again, never a result to assemble. These are workspace results, with the same access rules as the final scores
 and per-record effects, and are not exportable tables.
 
-A score batch's store read is itself kept part way through (``BatchReads``, ``fast_scoring.ReadCheckpoint``): one
-read of every scored row, tens of minutes to over an hour at the All of Us whole-genome workload [real], is the one
-piece of the post-fit steps a preemption could otherwise lose whole. Its kept reads are batches of their own beside
-it, published and mirrored the same way, and removed once the batch is committed.
+A score batch's one read of the store can take an hour, so its partial sums are kept part way through (``BatchReads``,
+``fast_scoring.ReadCheckpoint``). They are batches of their own beside it, published and mirrored the same way, and
+removed once the batch is committed.
 """
 from __future__ import annotations
 
@@ -31,7 +30,7 @@ RECORD = "complete.json"
 FORMAT = "score-effects-batches-v1"
 READ_SECONDS = "SVPGS_SCORE_READ_CHECKPOINT_SECONDS"
 """The environment variable giving the seconds between a score batch's kept reads (launcher/workspace sets it). Unset,
-a batch's read is not kept part way through, as before."""
+a batch's read is not kept part way through."""
 READS = ".read-"
 """Between a batch's directory name and its kept read's key: <batch>.read-<key>."""
 

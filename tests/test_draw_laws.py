@@ -8,8 +8,18 @@ from __future__ import annotations
 import numpy as np
 from scipy import stats
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, DenseDraws, ProductMixtureDraws, philox4x32, tile_rows
+from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, DenseDraws, ProductMixtureDraws, _uniforms, tile_rows
 from sv_pgs.scale_mixture_ep import _components
+
+
+def _philox4x32(counter, key):
+    """Philox4x32-10 of four counter words in Python integers (Salmon, Moraes, Dror and Shaw 2011)."""
+    (c0, c1, c2, c3), (k0, k1) = counter, key
+    for _round in range(10):
+        first, second = 0xD2511F53 * c0, 0xCD9E8D57 * c2
+        c0, c1, c2, c3 = (second >> 32) ^ c1 ^ k0, second & 0xFFFFFFFF, (first >> 32) ^ c3 ^ k1, first & 0xFFFFFFFF
+        k0, k1 = (k0 + 0x9E3779B9) & 0xFFFFFFFF, (k1 + 0xBB67AE85) & 0xFFFFFFFF
+    return c0, c1, c2, c3
 
 
 def test_philox_matches_the_random123_known_answers():
@@ -20,51 +30,24 @@ def test_philox_matches_the_random123_known_answers():
         ((0x243F6A88, 0x85A308D3, 0x13198A2E, 0x03707344), (0xA4093822, 0x299F31D0), (0xD16CFE09, 0x94FDCCEB, 0x5001E420, 0x24126EA1)),
     ]
     for counter, key, expected in cases:
-        words = philox4x32(tuple(np.array([value], dtype=np.uint64) for value in counter), key)
-        assert tuple(int(word[0]) for word in words) == expected
+        assert _philox4x32(counter, key) == expected
 
 
-def test_fused_member_uniforms_are_bitwise_equal_to_vector_philox():
-    from sv_pgs.draw_laws import MEMBER_STREAM, _member_uniforms, _uniform
-
+def test_the_uniforms_are_philoxs_words_at_their_counters():
     generator = np.random.default_rng(921)
-    ids = np.r_[np.array([0, 1, 2**32 - 1, 2**32, 2**64 - 1], dtype=np.uint64),
-                generator.integers(0, 2**64 - 1, size=100, dtype=np.uint64)]
-    draws = np.array([0, 1, 63, 2**32 - 1, 2**32 + 3], dtype=np.uint64)
+    ids = np.r_[np.array([0, 1, 2**32 - 1, 2**32, 2**64 - 1], dtype=np.uint64), generator.integers(0, 2**64 - 1, size=100, dtype=np.uint64)]
+    draws = np.array([0, 1, 63, 2**32 - 1], dtype=np.uint64)
     for key in ((0, 0), (17, 29), (0xFFFFFFFF, 0xFFFFFFFF)):
-        words = philox4x32((ids[:, None] & np.uint64(0xFFFFFFFF), ids[:, None] >> np.uint64(32),
-                          draws[None, :], np.full((1, draws.size), MEMBER_STREAM, dtype=np.uint64)), key)
-        actual = _member_uniforms(ids, draws, key)
-        np.testing.assert_array_equal(actual[0], _uniform(words[0], words[1], False))
-        np.testing.assert_array_equal(actual[1], _uniform(words[2], words[3], True))
-    assert _member_uniforms(ids[:0], draws, (0, 0))[0].shape == (0, draws.size)
-    assert _member_uniforms(ids, draws[:0], (0, 0))[0].shape == (ids.size, 0)
-
-
-def test_normal_uniform_endpoints_stay_open_after_float64_rounding():
-    from scipy.special import ndtri
-    from sv_pgs.draw_laws import _uniform
-
-    words = np.array([0, 0xFFFFFFFF], dtype=np.uint64)
-    uniforms = _uniform(words, words, True)
-    assert np.all((uniforms > 0.) & (uniforms < 1.))
-    assert np.all(np.isfinite(ndtri(uniforms)))
-    np.testing.assert_array_equal(_uniform(words, words, False), [0., 1. - 2.**-53])
-
-
-def test_fused_draw_tiles_equal_the_previous_generator(monkeypatch):
-    from sv_pgs import draw_laws
-
-    law = _law(np.random.default_rng(892), rows=127, draws=67)
-    actual = law.tile(0, 127)
-
-    def reference(ids, draws, key):
-        words = philox4x32((ids[:, None] & np.uint64(0xFFFFFFFF), ids[:, None] >> np.uint64(32),
-                          draws[None, :], np.zeros((1, draws.size), dtype=np.uint64)), key)
-        return draw_laws._uniform(words[0], words[1], False), draw_laws._uniform(words[2], words[3], True)
-
-    monkeypatch.setattr(draw_laws, "_member_uniforms", reference)
-    np.testing.assert_array_equal(actual, law.tile(0, 127))
+        for stream in (MEMBER_STREAM, COMPONENT_STREAM):
+            closed, opened = _uniforms(ids, draws, stream, key)
+            for row, member in enumerate(ids.tolist()):
+                for column, draw in enumerate(draws.tolist()):
+                    a, b, c, d = _philox4x32((member & 0xFFFFFFFF, member >> 32, draw, stream), key)
+                    # genrand_res53: 27 bits of one word and 26 of the next.
+                    assert closed[row, column] == ((a >> 5) * 2**26 + (b >> 6)) / 2**53
+                    assert opened[row, column] == min(((c >> 5) * 2**26 + (d >> 6) + 0.5) / 2**53, np.nextafter(1.0, 0.0))
+    assert np.all((opened > 0.0) & (opened < 1.0))
+    assert _uniforms(ids[:0], draws, 0, (0, 0))[0].shape == (0, draws.size) and _uniforms(ids, draws[:0], 0, (0, 0))[0].shape == (ids.size, 0)
 
 
 def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, weights=(0.6, 0.4)) -> ProductMixtureDraws:
