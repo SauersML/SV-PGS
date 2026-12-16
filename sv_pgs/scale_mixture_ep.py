@@ -169,6 +169,7 @@ _GAUSSIAN_INTEGRAL = float(np.sqrt(2.0 * np.pi))
 _FIRST_STEPS = np.concatenate([1.0 + _KRONROD_NODES[:-1], 1.0 - _KRONROD_NODES[::-1]]) / np.concatenate([1.0 - _KRONROD_NODES[:-1], 1.0 + _KRONROD_NODES[::-1]])
 _FIRST_LOG_MASSES = log_ndtr(-np.append(_FIRST_STEPS[1:], 0.0))
 _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSES))
+_FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -3085,10 +3086,12 @@ def _line_log_integrals(
 
     Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
     difference from it is integrated, and the error to settle is the difference's. The first round is judged on both
-    half-lines at once, whose nodes are the same: the integrand's ratio to the Gaussian at t plus that at -t, in which a
-    line's skew cancels, lies between two neighbouring nodes' values over the cell between them, which bounds the integral
-    by the Gaussian's mass in each cell. A cliff in a cell shows in that bound wherever in the cell it is, where the
-    rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at two cliffs [sim-only]).
+    half-lines at once, whose nodes are the same. It assumes that the integrand at t plus that at -t, in which a line's
+    skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
+    cell between them, by the cell's width and by the Gaussian's mass in it, and the tighter bound counts (the ratio's is
+    useless in the outermost cell, from 38 to 233, where a skew of .001 makes it exp(2000)). A cliff in a cell shows
+    wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
+    two cliffs [sim-only]); so a first round that fails settles no interval by that estimate either.
 
     QUADPACK's rule for a half-infinite range on each half-line, vectorized: QAGI maps t in [0, inf) onto u in (0, 1]
     by t = (1 - u) / u (and t in (-inf, 0] by its mirror), and each interval takes QK15I's 15-point Kronrod rule with
@@ -3162,15 +3165,21 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             if first_round:
                 with np.errstate(over="ignore", invalid="ignore"):
-                    log_ratios = (evaluated[column] - value).reshape(points.shape) + 0.5 * np.square(_FIRST_STEPS)
+                    heights = (evaluated[column] - value).reshape(points.shape)
+                    log_ratios = heights + 0.5 * np.square(_FIRST_STEPS)
                     far = np.exp(log_ratios + _FIRST_LOG_MASSES).sum(axis=0)
                     near = np.append(np.exp(log_ratios[:, 1:] + _FIRST_LOG_MASSES[:-1]).sum(axis=0), 2.0 * np.exp(_FIRST_LOG_MASSES[-1]))
+                    sums = np.append(np.exp(heights).sum(axis=0), 2.0)
+                    far_height, near_height = (_FIRST_WIDTHS * ends / _GAUSSIAN_INTEGRAL for ends in (sums[:-1], sums[1:]))
+                    # Also where the ratio's bound is not a number.
+                    by_height = ~(np.abs(far - near) <= np.abs(far_height - near_height))
+                    far, near = np.where(by_height, far_height, far), np.where(by_height, near_height, near)
                     total_error = abs(total - 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(far + near))) + 0.5 * _GAUSSIAN_INTEGRAL * float(np.sum(np.abs(far - near)))
             target = tolerance * total
             if total_error <= target:
                 logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
                 continue
-            settled = error <= 0.5 * target * (highs - lows)
+            settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
                 # Every open interval is within its share, yet the sum is over the target: the intervals settled in
                 # earlier rounds were held to an earlier, larger total (resolving a cliff lowers it), and their errors
