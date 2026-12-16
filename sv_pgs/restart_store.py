@@ -148,9 +148,9 @@ class RestartStore:
         target = self.directory / record["kind"] / record["key"]
         if target.exists():
             if self._record(target) is not None:
-                _remove(staging)
+                discard(staging)
                 return target
-            _remove(target)
+            discard(target)
         os.rename(staging, target)
         return target
 
@@ -175,7 +175,7 @@ class RestartStore:
             })
         finally:
             if staging.exists():
-                _remove(staging)
+                discard(staging)
         if supersede:
             self._supersede(kind, key, group)
 
@@ -202,7 +202,7 @@ class RestartStore:
         for path, record in self.units(kind):
             if record["group"] == group and path.name != key:
                 log(f"restart store: {kind} {path.name[:16]} of {group} superseded by {key[:16]}")
-                _remove(path)
+                discard(path)
 
     def release(self, group: str | None = None) -> None:
         """Remove ``group``'s units of every kind (None: every group's but ``REQUEST``'s): its models are
@@ -210,7 +210,7 @@ class RestartStore:
         for kind in KINDS:
             for path, record in self.units(kind):
                 if record["group"] == group or (group is None and record["group"] != REQUEST):
-                    _remove(path)
+                    discard(path)
 
     def clean(self) -> None:
         """Remove work in progress a stopped process left (hidden entries: an unfinished unit, a released one, an
@@ -220,11 +220,11 @@ class RestartStore:
                 continue
             for path in parent.iterdir():
                 if path.name.startswith("."):
-                    _remove(path)
+                    discard(path)
                 elif path.is_dir():
                     for inner in path.iterdir():
                         if inner.name.startswith("."):
-                            _remove(inner)
+                            discard(inner)
 
 
 @dataclass(frozen=True)
@@ -249,14 +249,24 @@ class Kept:
         return value
 
 
-def _remove(path: Path) -> None:
-    """Hide ``path`` first (a rename: no reader sees it half removed), then remove it, after the cycles that can hold
-    memory maps of its files are collected (``stage2_wiring._remove_group_scratch``)."""
+def remove_tree(directory: Path) -> None:
+    """Remove ``directory``, after the reference cycles that can hold memory maps of its files are collected.
+
+    NFS keeps a removed file, and with it the directory, for as long as something maps it. Nothing needs the directory
+    any more, so what cannot be removed is named and left, and ends no fit."""
+    gc.collect()
+    left: list[str] = []
+    shutil.rmtree(directory, onexc=lambda _call, path, error: left.append(f"{path} ({error})"))
+    if left:
+        log(f"could not remove {directory}, which is no longer needed; still there: {left[0]}")
+
+
+def discard(path: Path) -> None:
+    """Hide ``path`` first (a rename: no reader sees it half removed, and its name is free at once), then remove it."""
     aside = path.with_name(f".released.{path.name.lstrip('.')}.{uuid.uuid4().hex}") if not path.name.startswith(".released.") else path
     os.rename(path, aside)
-    gc.collect()
     if aside.is_dir():
-        shutil.rmtree(aside)
+        remove_tree(aside)
     else:
         aside.unlink()
 

@@ -54,7 +54,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, Kept, RestartStore, facts, load_statistics, save_statistics, unit_key,
+    REQUEST, CodeCache, Kept, RestartStore, discard, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
 from sv_pgs.step_code import unit_digests
@@ -64,16 +64,6 @@ from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
 _EPSILON = float(np.finfo(np.float64).eps)
-
-
-def _remove_group_scratch(directory: Path) -> None:
-    """Release unreachable solver/ledger cycles before deleting their memory-mapped LD files.
-
-    NFS keeps an unlinked but mapped file as .nfs*, so rmtree otherwise fails with ENOTEMPTY after a successful fit.
-    Refcounting alone cannot release closures and cache-eviction callbacks that refer back to their owners.
-    """
-    gc.collect()
-    shutil.rmtree(directory)
 
 
 def _move_lattice(
@@ -796,7 +786,7 @@ def _fit_group(
         elif laid_out:
             band.release()
             band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
-            shutil.rmtree(work_dir / "band")
+            discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
@@ -1134,7 +1124,7 @@ def fit_models(
         else:
             # Incomplete scratch is disposable; completed models live outside this directory.
             if group_dir.exists():
-                _remove_group_scratch(group_dir)
+                discard(group_dir)
             group_dir.mkdir(parents=True)
             log(f"stage2 wiring: group {index + 1} of {len(groups)}: models {label} on {rows.shape[0]:,} training rows")
             started = time.perf_counter()
@@ -1188,7 +1178,7 @@ def fit_models(
         # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work
         # directory never holds more than one group's.
         if group_dir.exists():
-            _remove_group_scratch(group_dir)
+            discard(group_dir)
         for model, fit in zip(group.tolist(), group_fits):
             alpha = np.zeros(adjusted.shape[0])
             alpha[adjusted] = fit.scoring.alpha
