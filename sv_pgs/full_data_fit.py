@@ -1519,7 +1519,8 @@ class _FullDataMeanField:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best, self._best_factored, self._held, self._at = ([None] * self.model_count for _record in range(4))
+        nothing: list = [None] * self.model_count
+        self.best, self._best_factored, self._held, self._at = list(nothing), list(nothing), list(nothing), list(nothing)
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -1958,7 +1959,7 @@ def fit_empirical_bayes(
     courses: Sequence[Course] = (),
 ) -> EmpiricalBayesFit:
     """The prior of each model of ``gaussian``, learned from ``prior`` on (see the module docstring). ``seed`` draws the
-    certificate's probes.
+    orders of the mode search.
 
     - ``sites``: each binary model's starting sites (``binary_likelihood``), None for a quantitative model. The dual solver is
       already in their metric, and ``statistics`` are those of the start's equal-weight problem (``BernoulliSites.start``).
