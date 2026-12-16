@@ -5026,11 +5026,11 @@ class _Plan:
 
 
 class _Finished(Exception):
-    """A search has its answer."""
+    """A search has its answer, with the line that reports one it gave up on."""
 
-    def __init__(self, fit: OuterFit) -> None:
+    def __init__(self, fit: OuterFit, line: str = "") -> None:
         super().__init__()
-        self.fit = fit
+        self.fit, self.line = fit, line
 
 
 type _Trials[T] = Generator[MixtureHyperparameters, FixedPoint | None, T]
@@ -5080,11 +5080,17 @@ class _Search:
 
     def run(self) -> _Trials[None]:
         """The whole search; once ``fit`` is there it only keeps its place."""
-        try:
-            while True:
+        while self.fit is None:
+            try:
                 yield from self._advance()
-        except _Finished as finished:
-            self.fit = finished.fit
+                continue
+            except _Finished as finished:
+                # Not the exception itself: its traceback would keep the last plan's arrays while other models search on.
+                fit, line = finished.fit, finished.line
+            if not (yield from self._goes_on(fit)):
+                self.fit = fit
+                if line:
+                    log(line)
         while True:
             yield from self._stay()
 
@@ -5258,6 +5264,17 @@ class _Search:
         if point is not None:
             self.place = replace(self.place, point=point)
         self.displaced = False
+
+    def _goes_on(self, ending: OuterFit) -> _Trials[bool]:
+        """Whether a search that would give up goes on after all: its trials were refused against its place's value, which
+        says nothing where the place itself was not at its fixed point yet. A second solve there tells, unless one has."""
+        if self.place.state is None or np.isfinite(ending.prediction_move) or self.stalled >= EB_STALL_TRIALS:
+            return False
+        point = yield from self._solve(self.place.hyperparameters)
+        if point is None:
+            return False
+        self.displaced = False
+        return self._solved_further(self._placed(self.place.hyperparameters, point))
 
     def _enter(self, trial: MixtureHyperparameters) -> _Trials[None]:
         """From a place without a certified value: the hyper step is taken where it leads to one, whatever it gains."""
@@ -5645,7 +5662,8 @@ class _Search:
         ``decrement`` None means that place's own."""
         left = self.departure if self.anchor is None else self.anchor[0]
         if left is not None:
-            self.place, self.displaced = left, True
+            self.place, self.displaced, self.radius, self.gains = left, True, None, []
+            self.anchor = self.departure = None
         if self.last_step is None:
             self.last_step = HyperStep(
                 hyperparameters=self.place.hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),
@@ -5654,13 +5672,13 @@ class _Search:
         if decrement is None:
             decrement = np.inf if self.place.state is None else self.place.state.decrement
         remaining += sum(self.unjudged.values())
-        log(
+        line = (
             f"eb outer: model {self.model} returns uncertified ({reason}) after {self.accepted} accepted steps, {self.halvings} halvings, "
             f"{self.unresolved} unresolved; remaining gain {remaining:.4g}, decrement {decrement:.4g}; plans' remaining gains "
             f"[{', '.join(f'{value:.4g}' for value in self.history[-8:])}]"
         )
         refusal = f"model {self.model}: its empirical Bayes ended ({reason}); it returns where it stood, uncertified"
-        return _Finished(self._outer_fit(remaining, decrement, np.inf, refusal))
+        return _Finished(self._outer_fit(remaining, decrement, np.inf, refusal), line)
 
     def _outer_fit(self, remaining: float, decrement: float, move: float, refusal: str) -> OuterFit:
         assert self.last_step is not None

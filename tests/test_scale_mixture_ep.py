@@ -1476,6 +1476,25 @@ def test_a_place_that_was_not_at_its_fixed_point_is_solved_further(monkeypatch, 
     assert fit.certified == certified and len(solved) == (len(moves) + 1 if certified else 4)
 
 
+@pytest.mark.parametrize("moves, tried", [((0.0,), 1), ((1.0, 0.0), 2)], ids=["at its fixed point", "not yet"])
+def test_a_search_gives_up_only_at_a_place_at_its_fixed_point(monkeypatch, moves, tried):
+    """The joint step is refused from a polished place, which ends the search. Where one more solve of that place still moves
+    q's mean, the step was judged against a value the place does not have: it is planned and tried again."""
+    start = []
+
+    def value(hyperparameters):
+        start[:] = start or [hyperparameters.coefficients]
+        return 0.0 if np.array_equal(hyperparameters.coefficients, start[0]) else -1.0
+
+    def propose(place, *held):
+        return replace(place, coefficients=place.coefficients + 1.0), 3.0
+
+    _start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, propose, moves)
+    assert not fit.certified and fit.refusal
+    assert sum(not np.array_equal(asked.coefficients, start[0]) for asked in solved) == tried
+    np.testing.assert_array_equal(solved[-1].coefficients, start[0])
+
+
 def test_the_blocks_of_a_refused_release_are_then_freed_one_at_a_time(monkeypatch):
     """The first plan frees blocks 0 and 1 together and loses, because block 1 costs more than block 0 gains. That release
     must not hold block 0, whose own gain is 2 nats; block 1 is held once it lost alone."""
