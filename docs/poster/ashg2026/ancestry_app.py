@@ -5,7 +5,7 @@ LDpred2-auto's (relative to LDpred2-auto's r^2), each with the joint family boot
 (H1: the with_sv arm is more accurate); per group, the common relative gain g over its traits (sv_gain_meta's
 common_relative), and the one-sided test that AFR's or AMR's g exceeds EUR's, from their difference over the same
 joint resamples. A group-trait cell is analysed only with at least 100 held-out people and, for a disease, at least
-40 cases and 40 controls; any count under 40 is printed as <40 and its cell has no estimate.
+40 cases and 40 controls; every count but 0 is printed as sv_gain_meta's ``shown`` writes it.
 
 Runs inside the workspace (the app), where it reads each run's held-out scores; it prints aggregates only, as one JSON
 line.
@@ -33,6 +33,8 @@ def main() -> None:
     meta = importlib.util.module_from_spec(spec)
     sys.modules["sv_gain_meta"] = meta
     spec.loader.exec_module(meta)
+    if [meta.shown(count) for count in (5, 123)] != ["<40", "~100"]:
+        sys.exit(f"{sys.argv[1]} prints counts of people that are too exact: use the current sv_gain_meta.py from the repo")
     with open(sys.argv[2], encoding="utf-8") as handle:
         rows = [line.rstrip("\n").split("\t") for line in handle if line.strip()]
     column = rows[0].index("research_id") if "research_id" in rows[0] else None

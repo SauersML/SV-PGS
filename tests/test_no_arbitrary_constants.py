@@ -5,7 +5,8 @@ below with the reason it is not a choice:
 
 - exempt: 0, 1, -1, 2 and halves; indices and slices; square, cube and
   inverse exponents; ``axis=``-style arguments; values that only appear inside
-  a formatted string (display, never results);
+  a formatted string (display, never results); the version tables, whose numbers
+  name what a step or unit writes and enter no result;
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
@@ -30,6 +31,7 @@ from tests.sources import SOURCES
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
 EXEMPT_KEYWORDS = frozenset({"axis", "ndim", "ord", "stacklevel", "maxsplit", "indent"})
+VERSION_TABLES = frozenset({"STEP_VERSIONS", "UNIT_VERSIONS"})
 
 CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config", "unit"})
 
@@ -84,7 +86,11 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('host_kernels.py', '_combine'): ('definitional', frozenset({4}), 'rows its unrolled loop body names (v0 to v3); it orders the terms of a sum and changes nothing else'),
     ('host_kernels.py', '_back'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('host_kernels.py', '_forward'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
-    ('host_kernels.py', 'HostCodes.listed'): ('derived', frozenset({4}), 'about the break-even of a product with X transposed on an EPYC 7763: listing the variants with a quarter to a half of the samples as carriers too was slower up to 27 columns and level at 120; it changes the time alone'),
+    ('host_kernels.py', '_FEW'): ('definitional', frozenset({4}), 'columns that _dot4 names and variants that _add4 names; it orders the terms of a sum and changes nothing else'),
+    ('host_kernels.py', '_dot2'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', '_dot4'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', 'HostCodes.accumulate'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
+    ('host_kernels.py', 'HostCodes._listed'): ('derived', frozenset({90}), 'the break-even of a carrier list and a block, fitted to products with 8 to 256 columns, 99,999 samples and 0.05 to 50 percent carriers on an EPYC 7763 with 1 and 8 threads; it changes the time alone'),
     ('host_kernels.py', 'HostCodes.__init__'): ('definitional', frozenset({127.0}), 'signed code of a homozygote: a dosage of 0, 1, 2 is stored as -127, 0, 127'),
     ('code_products.py', 'DIGIT_BITS'): ('derived', frozenset({7}), 'the widest balanced digit that fits int8 with room for the sign'),
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),
@@ -146,9 +152,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('fast_scoring.py', '_TILE_SAMPLES'): ('derived', frozenset({64}), '32 rows x 64 samples of fp64 are 16 KB, half the L1 data cache of an x86-64 core; no result depends on it'),
     ('fast_scoring.py', '_ROWS_AT_ONCE'): ('derived', frozenset({4}), 'one load and one store of a running sum per 4 products; no result depends on it'),
     ('fast_scoring.py', '_WORKER_ROWS'): ('derived', frozenset({1024}), 'measured: 8 workers scored faster with more rows each from 64 to 1,024, and no faster at 2,048, 4,096 and 7,500; no result depends on it'),
-    ('fast_scoring.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('fast_scoring.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
-    ('logistic_ep.py', '_LOG_SIGMOID_CURVATURE_BOUND'): ('math', frozenset({0.25}), 'max of sigmoid(w) sigmoid(-w), the curvature of -log sigmoid, attained at w = 0'),
+    ('binary_likelihood.py', 'predictive_intercept_shift.xtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
+    ('binary_likelihood.py', 'predictive_intercept_shift.rtol'): ('derived', frozenset({4.0}), "rtol = 4 eps is scipy's minimum; xtol = 4 eps min(p, 1 - p) since the logistic slope is at most 1/4"),
+    ('binary_likelihood.py', 'BernoulliSites.updated'): ('math', frozenset({0.25}), 'second-order gain of a precision change D in a Gaussian: (tr(D S) - log det(I + D S)) / 2 = tr((D S)^2) / 4'),
     ('genotype_buffers.py', 'SIGNED_CODE_OFFSET'): ('spec', frozenset({127}), '8-bit store code offset'),
     ('genotype_buffers.py', 'build_sample_layout'): ('definitional', frozenset({3}), 'a sample correlation needs at least three samples to be non-degenerate'),
     ('device_sweep.py', 'PANEL'): ('spec', frozenset({32}), 'the CUDA warp width (CUDA C++ Programming Guide, warpSize = 32): one lane per panel member, and the shuffles reduce across it'),
@@ -187,6 +193,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', 'ROUGHNESS_ORDER'):('spec', frozenset({3}), 'third-difference roughness: its null space is a normal log-density, the proper lambda = infinity limit'),
     ('scale_mixture_ep.py', '_HELD_ARRAYS_PER_ROW_SET'): ('definitional', frozenset({10}), 'the p x K arrays one held _KernelRows set keeps: its six forms and the four derivatives once formed'),
     ('scale_mixture_ep.py', '_ROW_INTERMEDIATES'): ('derived', frozenset({20}), "byte accounting: the (rows x K) float64 arrays alive at once in a chunk"),
+    ('scale_mixture_ep.py', '_EXP_TAYLOR'): ('math', frozenset({14}), 'the Taylor terms of exp(r) to r^13 / 13!: for |r| <= log(2) / 2 the rest is below 1e-17, under half an fp64 rounding of the sum'),
+    ('scale_mixture_ep.py', '_FRACTION_BITS'): ('spec', frozenset({52}), 'IEEE 754 binary64: 52 fraction bits'),
+    ('scale_mixture_ep.py', '_EXPONENT_BIAS'): ('spec', frozenset({1023.0}), 'IEEE 754 binary64: the exponent field holds the exponent plus 1023'),
     ('scale_mixture_ep.py', '_KRONROD_NODES'): ('spec', frozenset({0.20778495500789848, 0.4058451513773972, 0.5860872354676911, 0.7415311855993945, 0.8648644233597691, 0.9491079123427585, 0.9914553711208126}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
     ('scale_mixture_ep.py', '_KRONROD_WEIGHTS'): ('spec', frozenset({0.022935322010529224, 0.06309209262997856, 0.10479001032225019, 0.14065325971552592, 0.1690047266392679, 0.19035057806478542, 0.20443294007529889, 0.20948214108472782}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
     ('scale_mixture_ep.py', '_GAUSS_WEIGHTS'): ('spec', frozenset({0.1294849661688697, 0.27970539148927664, 0.3818300505051189, 0.4179591836734694}), 'QUADPACK dqk15i (Piessens, de Doncker-Kapenga, Ueberhuber and Kahaner 1983): the 15-point Kronrod rule and its embedded 7-point Gauss rule'),
@@ -337,7 +346,8 @@ class _LiteralFinder(ast.NodeVisitor):
             self._visit_as(value, ".".join([*self.scope, ",".join(ast.unparse(target) for target in targets)]))
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        self._assigned(node.targets, node.value)
+        if self.function_depth or self.scope or ast.unparse(node.targets[0]) not in VERSION_TABLES:
+            self._assigned(node.targets, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value is not None:

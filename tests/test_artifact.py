@@ -30,12 +30,13 @@ from sv_pgs.artifact import (
     store_digest,
     write_predictions,
 )
+from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import main
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5
-from sv_pgs.fast_scoring import ScoringModel, posterior_predictive_probability
+from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters

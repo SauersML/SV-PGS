@@ -11,13 +11,15 @@ span, $X_P=(I-H)X$, $y_P=(I-H)y$, $s_j=\lVert x_{Pj}\rVert^2$. Columns of $X$ ar
 Quantitative: $y=C\alpha+X\beta+e$, $e\sim N(0,\sigma^2 I)$, $\alpha$ flat. Integrating $\alpha$ leaves
 $y_P\sim N(X_P\beta,\sigma^2 I)$ on $n-k$ dimensions, which is where the $n-k$ in every noise formula comes from.
 
-Binary: $y_i\sim\mathrm{Bernoulli}(\mathrm{logit}^{-1}\eta_i)$, $\eta=C\alpha+X\beta$, bounded below (Jaakkola and Jordan) with
-$\kappa_i=y_i-\tfrac12$, $\omega_i=\tanh(\xi_i/2)/2\xi_i$:
+Binary: $y_i\sim\mathrm{Bernoulli}(\mathrm{logit}^{-1}\eta_i)$, $\eta=C\alpha+X\beta$. The objective takes $\eta_i\sim N(m_i,s_i)$ with its
+mean and variance under $q$, an approximation where one non-Gaussian effect dominates $\eta$:
 
-$$\log p(y_i\mid\eta_i)\ \ge\ \kappa_i\eta_i-\tfrac12\omega_i\eta_i^2+\log\mathrm{logit}^{-1}(\xi_i)-\tfrac12\xi_i+\tfrac12\omega_i\xi_i^2 .$$
+$$\sum_iE\log p(y_i\mid\eta_i)-\mathrm{KL}(q(\beta)\,\Vert\,p(\beta))+H(q(\alpha\mid\beta)).$$
 
-At fixed $\xi$ this is the quantitative model for the response $\kappa/\omega$ with weights $\omega$ and noise 1, known; $\alpha$ adds
-$\tfrac k2\log2\pi-\tfrac12\log|C'WC|$. The best $\xi_i^2=E\eta_i^2$ (`binary_likelihood`).
+Its gradient in $(m_i,s_i)$ is that of $b_i\eta_i-\tfrac12\omega_i\eta_i^2$ with $\omega_i=E[\mathrm{logit}^{-1}{}'(\eta_i)]$,
+$b_i=y_i-E\,\mathrm{logit}^{-1}(\eta_i)+\omega_im_i$. At fixed $(\omega,b)$ this is the quantitative model for the response $b/\omega$ with
+weights $\omega$ and noise 1, known; $\alpha$ adds $\tfrac k2\log2\pi-\tfrac12\log|C'WC|$. $q$ and $(\omega,b)$ are solved to their joint
+fixed point (`binary_likelihood`).
 
 ## Prior
 
@@ -71,6 +73,13 @@ $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12
 
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
 $\lambda=0$ is not in the model (`scale_mixture_ep`).
+
+**The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
+is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
+correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2
+to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
+summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
+enrichment are read from the posterior.
 
 ## Score and its uncertainty
 

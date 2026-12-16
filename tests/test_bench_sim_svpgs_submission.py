@@ -49,14 +49,13 @@ def test_the_submission_certifies_its_synthetic_fits(tmp_path: Path, monkeypatch
     phenotype = genetic + covariates @ np.array([0.3, -0.2, 0.1]) + rng.normal(0.0, 1.0, n_train + n_test)
     columns = np.arange(n_train + n_test)
     records = np.arange(n_var)
-    reads = harness.ReadEvidence(rows=np.zeros(0, dtype=np.int64), _pl=np.zeros((0, 0, 3), dtype=np.uint8), _columns=columns)
     train = harness.TrainData(
         variants=variants, covariates=covariates[:n_train], covariate_names=("a", "b", "c"), phenotype=phenotype[:n_train],
-        trait_type="quantitative", prevalence=None, cores=1, truth_half=np.zeros(n_train, dtype=bool), reads=reads,
+        trait_type="quantitative", prevalence=None, cores=1,
         _observed=observed, _columns=columns[:n_train], _records=records,
     )
     test = harness.ScoreData(
-        variants=variants, covariates=covariates[n_train:], covariate_names=("a", "b", "c"), reads=reads,
+        variants=variants, covariates=covariates[n_train:], covariate_names=("a", "b", "c"),
         _observed=observed, _columns=columns[n_train:], _records=records,
     )
     module = harness.load_method(SUBMISSION)
@@ -92,17 +91,16 @@ def test_scenarios_fitted_together_match_their_separate_fits(tmp_path: Path, mon
         phenotypes.append(effects @ (observed / 127.0) + covariates @ np.array([0.3, -0.2, 0.1]) + rng.normal(0.0, 1.0, n_train + n_test))
     phenotypes = np.column_stack(phenotypes)
     columns, records = np.arange(n_train + n_test), np.arange(n_var)
-    reads = harness.ReadEvidence(rows=np.zeros(0, dtype=np.int64), _pl=np.zeros((0, 0, 3), dtype=np.uint8), _columns=columns)
 
     def train_view(phenotype):
         return harness.TrainData(
             variants=variants, covariates=covariates[:n_train], covariate_names=("a", "b", "c"), phenotype=phenotype[:n_train],
-            trait_type="quantitative", prevalence=None, cores=1, truth_half=np.zeros(n_train, dtype=bool), reads=reads,
+            trait_type="quantitative", prevalence=None, cores=1,
             _observed=observed, _columns=columns[:n_train], _records=records,
         )
 
     test = harness.ScoreData(
-        variants=variants, covariates=covariates[n_train:], covariate_names=("a", "b", "c"), reads=reads,
+        variants=variants, covariates=covariates[n_train:], covariate_names=("a", "b", "c"),
         _observed=observed, _columns=columns[n_train:], _records=records,
     )
     module = harness.load_method(SUBMISSION)
@@ -151,10 +149,9 @@ def test_the_store_cache_builds_once_and_is_reused(tmp_path: Path, monkeypatch) 
     np.save(tmp_path / "observed.npy", observed)
     observed = np.load(tmp_path / "observed.npy", mmap_mode="r")
     columns = np.arange(60)
-    reads = harness.ReadEvidence(rows=np.zeros(0, dtype=np.int64), _pl=np.zeros((0, 0, 3), dtype=np.uint8), _columns=columns)
     train = harness.TrainData(
         variants=variants, covariates=np.zeros((60, 1)), covariate_names=("a",), phenotype=np.zeros(60), trait_type="quantitative",
-        prevalence=None, cores=1, truth_half=np.zeros(60, dtype=bool), reads=reads, _observed=observed, _columns=columns, _records=np.arange(40),
+        prevalence=None, cores=1, _observed=observed, _columns=columns, _records=np.arange(40),
     )
     module = harness.load_method(SUBMISSION)
     monkeypatch.setenv(module.STORE_CACHE_VARIABLE, str(tmp_path / "cache"))

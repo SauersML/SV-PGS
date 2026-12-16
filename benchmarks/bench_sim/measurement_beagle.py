@@ -11,7 +11,7 @@ at 5,000 targets costs about 7 minutes per iteration and window. The arm therefo
 error, making its imputation slightly optimistic (PREREG amendment 4).
 
 Writes <dir>/observed_beagle.npy and <dir>/imputation_beagle.npz (per-record DR2 for TR/SV records,
-the call error rate for simple sites, and realized r2 of the observed value to truth).
+NaN for simple sites, and realized r2 of the observed value to truth).
 """
 
 from __future__ import annotations
