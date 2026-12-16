@@ -29,9 +29,9 @@ def test_every_sweep_reaches_a_phase_and_compare_reads_the_report(tmp_path: Path
     # The ledger puts the engine's methods back.
     assert _FullDataMeanField._sweep is sweep
     assert report["total_sweeps"] == sum(report["sweeps"].values()) > 0
-    assert set(report["sweeps"]) <= {f"eb:{stage}:{role}" for stage in ("prior", "base", "annotated", "continued") for role in ("first", "carried", "cold")} | {"mixture", "other"}
-    # The frequency annotation's groups give the nested EB both stages, and the three traits are one group.
-    assert [run["stage"] for run in report["eb_runs"]][:2] == ["base", "annotated"] and report["eb_runs"][0]["models"] == 3
+    assert set(report["sweeps"]) <= {f"eb:{stage}:{role}" for stage in (1, 2) for role in ("first", "carried", "cold")} | {"mixture", "other"}
+    # The frequency annotation gives the fit both searches, without and with annotations, and the three traits are one group.
+    assert [run["stage"] for run in report["eb_runs"]] == [1, 2] and report["eb_runs"][0]["models"] == 3
     assert sum(run["sweeps"] for run in report["eb_runs"]) == sum(count for phase, count in report["sweeps"].items() if phase.startswith("eb:"))
     assert report["sweeps"].get("mixture", 0) > 0 and report["sweeps"].get("other", 0) == 0
     assert len(report["models"]) == 3 and all(np.isfinite(model["held_out_partial_r2"]) for model in report["models"])
