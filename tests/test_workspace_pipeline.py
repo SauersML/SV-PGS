@@ -1303,17 +1303,16 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_the_prior_switches_reach_every_fit_call(fitting):
+def test_the_length_curves_per_class_reach_every_fit_call(fitting):
     synthetic, client = fitting
     default = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert not default.length_by_class and not default.ld_score_prior
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True, 'ld_score_prior': True})
+    assert not default.length_by_class
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True})
     recorder = _Recorder()
     run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
-    assert recorder.fit_calls and all(call.length_by_class and call.ld_score_prior for call in recorder.fit_calls)
-    for key in ('length_by_class', 'ld_score_prior'):
-        with pytest.raises(ValueError, match=key):
-            WorkspaceConfig.from_mapping({**synthetic.raw, key: 1})
+    assert recorder.fit_calls and all(call.length_by_class for call in recorder.fit_calls)
+    with pytest.raises(ValueError, match='length_by_class'):
+        WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': 1})
 
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
