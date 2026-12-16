@@ -5,7 +5,8 @@ below with the reason it is not a choice:
 
 - exempt: 0, 1, -1, 2 and halves; indices and slices; square, cube and
   inverse exponents; ``axis=``-style arguments; values that only appear inside
-  a formatted string (display, never results);
+  a formatted string (display, never results); the version tables, whose numbers
+  name what a step or unit writes and enter no result;
 - registered: a specification or file format, a mathematical constant, a
   definition, a derivation, the configuration of an external run whose output
   we must match, or a unit, each with its citation;
@@ -30,6 +31,7 @@ from tests.sources import SOURCES
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
 EXEMPT_KEYWORDS = frozenset({"axis", "ndim", "ord", "stacklevel", "maxsplit", "indent"})
+VERSION_TABLES = frozenset({"STEP_VERSIONS", "UNIT_VERSIONS"})
 
 CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config", "unit"})
 
@@ -335,7 +337,8 @@ class _LiteralFinder(ast.NodeVisitor):
             self._visit_as(value, ".".join([*self.scope, ",".join(ast.unparse(target) for target in targets)]))
 
     def visit_Assign(self, node: ast.Assign) -> None:
-        self._assigned(node.targets, node.value)
+        if self.function_depth or self.scope or ast.unparse(node.targets[0]) not in VERSION_TABLES:
+            self._assigned(node.targets, node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
         if node.value is not None:
