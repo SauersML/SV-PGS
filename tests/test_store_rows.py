@@ -53,6 +53,13 @@ def test_scattered_rows_are_their_own_codes_and_a_chunk_is_read_once(store_and_c
     assert sorted(int(chunk[0]) for chunk in chunks) == np.unique(row_chunks(store.chromosome_starts, rows)).tolist()
 
 
+def test_reading_no_rows_gives_no_codes(store_and_codes) -> None:
+    store, codes = store_and_codes
+    reader = StoreRowReader(store, np.arange(5))
+    assert reader.read(np.zeros(0, dtype=np.int64)).shape == (0, 5)
+    np.testing.assert_array_equal(reader.read(np.array([7, 9, 2399])), codes[[7, 9, 2399], :5])
+
+
 def test_chunks_start_again_at_each_chromosome() -> None:
     starts = np.array([0, 100, 164, 165])
     chunks = row_chunks(starts, np.array([0, 63, 64, 99, 100, 163, 164]))

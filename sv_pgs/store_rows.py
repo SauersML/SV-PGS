@@ -47,8 +47,14 @@ class StoreRowReader:
         """Begin filling ``out[k]`` with the codes of row ``rows[k]`` less ``shift``, modulo 256; ``finish`` the reads
         before using ``out``."""
         cuts = np.flatnonzero(np.diff(row_chunks(self._store.chromosome_starts, rows))) + 1
-        bounds = [0, *cuts.tolist(), rows.shape[0]]
+        bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
         return [self._pool.submit(self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
+
+    def read(self, rows: I64Array) -> U8Array:
+        """The codes of ``rows`` in a new array."""
+        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8)
+        finish(self.start(rows, codes))
+        return codes
 
     def _read(self, rows: I64Array, out: U8Array, shift: int) -> None:
         low, high = int(rows[0]), int(rows[-1]) + 1

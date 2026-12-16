@@ -54,7 +54,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.memory_broker import HOST, current_broker, device_pool, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.store_rows import StoreRowReader, finish
+from sv_pgs.store_rows import StoreRowReader
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -890,8 +890,7 @@ def far_field_scale(
     columns = np.asarray(training_columns, dtype=np.int64)
     read = codes.unsigned(rows) if codes is not None and codes.serves(columns) else None
     if read is None:
-        read = np.empty((count, columns.shape[0]), dtype=np.uint8)
-        finish(StoreRowReader(store, columns).start(rows, read))
+        read = StoreRowReader(store, columns).read(rows)
     values = np.array(read.T, dtype=np.float64, order="C")
     design = np.asarray(covariates, dtype=np.float64)
     left, singular, _ = np.linalg.svd(design, full_matrices=False)
