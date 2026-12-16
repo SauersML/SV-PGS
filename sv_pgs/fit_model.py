@@ -266,8 +266,8 @@ class FitRequest:
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the
-    package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again from
-    its last saved start, never taken from the older engine), the store's content (``store_key``), the records' offsets, the
+    package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again,
+    never taken from the older engine), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
