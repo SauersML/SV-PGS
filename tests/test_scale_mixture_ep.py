@@ -842,6 +842,35 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
         assert abs(found - (np.log(integral) - 0.5 * np.log(2.0 * np.pi))) <= share
 
 
+@pytest.mark.parametrize("other", [0.6, 0.99999, 1.5])
+def test_a_values_line_integrals_get_what_its_other_errors_leave_of_its_tolerance(monkeypatch, other):
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    model = _hyperparameters(prior, 40, log_smoothing=2.0)
+    evidence = _evidence(prior, model.log_smoothing, model.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    assert evidence is not None and evidence.correction_remainder == 0.0
+    evidence = replace(evidence, error=other * _EVIDENCE_TOLERANCE)
+    integrals = engine._line_log_integrals
+    shares = []
+
+    def counted(*arguments):
+        # The quadrature's own failure, at a share no working budget would carry here.
+        shares.append(arguments[-1])
+        if arguments[-1] < 1e-5 * _EVIDENCE_TOLERANCE:
+            raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
+        return integrals(*arguments)
+
+    monkeypatch.setattr(engine, "_line_log_integrals", counted)
+    plain, whole = (
+        _corrected(prior, model.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE, whole=whole) for whole in (False, True)
+    )
+    assert plain.error > _EVIDENCE_TOLERANCE and abs(whole.value - plain.value) <= plain.correction_remainder + whole.correction_remainder
+    if other == 0.6:
+        assert whole.error <= _EVIDENCE_TOLERANCE and len(shares) == 2
+    else:
+        # A rest no quadrature meets, or none at all: the integrals have the whole tolerance, as without ``whole``.
+        assert whole.error == plain.error and whole.value == plain.value and len(shares) == (3 if other < 1.0 else 2)
+
+
 def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the_handled_error(monkeypatch):
     # A spike on a first-round node inflates the first total; the rough left half-line settles against it, and the
     # second round misses the spike, so the total falls below what the settled error allows while every open interval
@@ -2487,7 +2516,7 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
             precision_norm=(lambda direction: 0.0) if ending == "unmoved" else (lambda direction: np.inf), effective_effects=0.0,
         )]
 
-    def outer_state(*arguments):
+    def outer_state(*arguments, **keywords):
         state_calls.append(True)
         return state if len(state_calls) == 1 else None
 

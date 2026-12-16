@@ -3433,7 +3433,8 @@ def _correction_slopes(
 
 
 def _corrected(
-    prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence | None, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence | None, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
+    whole: bool = False,
 ) -> _Evidence | None:
     """Directional approximation to the evidence, with selected Laplace terms replaced by one-dimensional
     integrals along every standardized direction whose Tierney-Kadane term exceeds the tolerance (for
@@ -3445,18 +3446,26 @@ def _corrected(
     The recorded error is a local numerical diagnostic, not a bound on the joint log normalizer.
     Higher-order tails and mixed-direction cumulants are not bounded by these line integrals.
     None when the evidence is None or a line quadrature cannot meet its numerical tolerance.
+
+    With ``whole`` the tolerance is for the value's whole error: the integrals get what its other errors (x's, the
+    determinant's, C's) leave of it, or all of it where those alone are over it or a quadrature cannot meet the rest.
     """
     if evidence is None:
         return None
-    try:
-        corrections, _terms, _directions = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, tolerance)
-    except FloatingPointError:
+    rest = tolerance - evidence.error
+    for budget in (rest, tolerance) if whole and rest > 0.0 else (tolerance,):
+        try:
+            corrections, _terms, _directions = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, budget)
+            break
+        except FloatingPointError:
+            continue
+    else:
         return None
     # The replaced set is _laplace_corrections' own: the largest terms until the rest sum to at most tolerance / 2.
     order = np.argsort(-np.abs(_terms))
     remaining = np.concatenate([np.cumsum(np.abs(_terms[order])[::-1])[::-1], [0.0]])
-    replaced = int(np.argmax(remaining <= 0.5 * tolerance))
-    share = 0.5 * tolerance / max(replaced, 1)
+    replaced = int(np.argmax(remaining <= 0.5 * budget))
+    share = 0.5 * budget / max(replaced, 1)
     remainder = float(remaining[replaced]) + replaced * max(share, _HALF_PRECISION)
     return replace(
         evidence, value=evidence.laplace_value + float(np.sum(corrections)), error=evidence.error - evidence.correction_remainder + remainder,
@@ -4482,7 +4491,7 @@ def _checked_hyper_step(
         assert final_view.anchor is not None
         view = _anchored(final_view, correction, final_view.anchor.center)
         refined = _evidence(view, weights, evidence.coefficients, cavity, correction, working_bytes, budget)
-        resolved = _corrected(view, weights, refined, cavity, correction, working_bytes, budget)
+        resolved = _corrected(view, weights, refined, cavity, correction, working_bytes, budget, whole=True)
         if resolved is None:
             return None
         return _checked_hyper_step(
@@ -4786,10 +4795,12 @@ class _State:
 
 
 def _outer_state(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, point: FixedPoint, correction: CurvatureCorrection, working_bytes: int, tolerance: float,
+    whole: bool = False,
 ) -> _State | None:
     """``_State`` at ``hyperparameters`` = (x_j, rho_j) and its fixed point, where ``correction`` was solved; None where
-    B_j + S has no certified determinant at x_j (x_j is not inside a basin of V's integrand)."""
+    B_j + S has no certified determinant at x_j (x_j is not inside a basin of V's integrand). ``whole`` as in
+    ``_corrected``."""
     data = _data_objective(prior, hyperparameters.coefficients, point.cavity, working_bytes)
     # As in ``hyper_step``: a -inf weight means its range's lower end.
     lowest = np.array([bound[0] for bound in _smoothing_bounds(prior, data)])
@@ -4803,7 +4814,7 @@ def _outer_state(
     view = _anchored(view, correction, prior.coefficient_map @ hyperparameters.coefficients)
     weights = log_smoothing[np.isfinite(log_smoothing)]
     evidence = _evidence(view, weights, allowed.T @ hyperparameters.coefficients, point.cavity, correction, working_bytes, tolerance, maximize=False)
-    corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance)
+    corrected = None if evidence is None else _corrected(view, weights, evidence, point.cavity, correction, working_bytes, tolerance, whole)
     if corrected is None:
         return None
     mapping = prior.coefficient_map
@@ -5201,7 +5212,7 @@ def fit_hyperparameters(
             corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
         if state.error > 0.0:
             share = theta * state.error
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
+            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share, whole=True)
             if resolved_state is not None:
                 # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
                 # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
