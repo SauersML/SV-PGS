@@ -307,17 +307,15 @@ class FitCertificate:
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
-    site_precision: F64Array
-    site_shift: F64Array
     hyperparameters: tuple[MixtureHyperparameters, ...]
     noise_variance: F64Array
     certificate: FitCertificate
     # Each member's q_j by its pseudo-likelihood (omega, shift) and its mean, and the covariate coefficients at the
     # fixed point.
-    member_mean: F64Array | None = None
-    member_shift: F64Array | None = None
-    member_omega: F64Array | None = None
-    covariate_coefficients: F64Array | None = None
+    member_mean: F64Array
+    member_shift: F64Array
+    member_omega: F64Array
+    covariate_coefficients: F64Array
     working_bytes: int = 0
     # The mean-field mixture's components (``fit_full_data``): each fixed point's (shift, omega), members x models, omega
     # in the component's own metric; each scorer's draw picks a component from the weights
@@ -565,11 +563,11 @@ def _relative_solve(
 
 
 def _member_solve(
-    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array, algebraic: bool = False
+    group_solve: Callable[[F64Array, float], F64Array], ties: TieGroups, member_precision: F64Array
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R over the tie members from the solver's over the groups (``tie_members``): Sigma_members = C + W Sigma_groups W',
     with W the members' signed shares and C their covariance given their groups' sums."""
-    split = MemberSplit(ties, member_precision, algebraic)
+    split = MemberSplit(ties, member_precision)
     weight = split.weight[:, None]
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
@@ -1573,9 +1571,8 @@ class _FullDataMeanField:
         columns = np.arange(self.model_count) if only is None else np.array([only])
         group_precision = np.full((self.ties.group_count, self.model_count), np.inf)
         group_shift = np.zeros_like(group_precision)
-        # A linear response's sites, not a Gaussian's: the members' elimination needs no sign (``MemberSplit``).
         group_precision[:, columns], group_shift[:, columns] = group_sites(
-            self.ties, site_precision[:, columns], site_shift[:, columns], algebraic=True,
+            self.ties, site_precision[:, columns], site_shift[:, columns],
         )
         self._sync()
         started, passes = time.perf_counter(), self.gaussian.count.passes
@@ -1793,7 +1790,7 @@ class _FullDataMeanField:
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
         reached: list[float] = []
         solve = _member_solve(
-            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau, algebraic=True,
+            _relative_solve(self.gaussian, model, group_variance, lambda: self._ensure(state, model), self._solve_starts, reached), self.ties, tau,
         )
         noise_solve: tuple[F64Array, float] | None = None
 
@@ -1844,7 +1841,7 @@ class _FullDataMeanField:
 
         posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
         if self.solver_band is not None:
-            split = MemberSplit(self.ties, tau, algebraic=True)
+            split = MemberSplit(self.ties, tau)
 
             def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
                 try:
@@ -2405,8 +2402,6 @@ def _searched_fit(
     ])
     return FullDataFit(
         gaussian=gaussian,
-        site_precision=fixed_points.site_precision,
-        site_shift=fixed_points.site_shift,
         member_mean=mixture.mean,
         member_components=mixture.components,
         binary_components=mixture.binaries,
@@ -2796,7 +2791,6 @@ def scoring_models(
     binary model's anchor_c - loading_c b_k in the metric of the draw's own component c (``BinaryComponent``), as
     loading_c S tile."""
     ties = TieGroups.from_tie_map(statistics.tie_map)
-    assert fit.member_mean is not None and fit.member_shift is not None and fit.member_omega is not None and fit.covariate_coefficients is not None
     mean, alpha = fit.member_mean, fit.covariate_coefficients
     class_index = np.asarray(prior.class_index, dtype=np.int64)
     models = []
