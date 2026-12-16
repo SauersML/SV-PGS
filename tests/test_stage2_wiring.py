@@ -6,6 +6,7 @@ store reproduces the fitted model's in-sample predictor. Accuracy comes from ben
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import errno
 import os
@@ -131,6 +132,40 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
         trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
     )
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ends", ["fitted", "raised"])
+def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, ends: str) -> None:
+    from threadpoolctl import threadpool_info, threadpool_limits
+
+    from sv_pgs import stage2_wiring
+
+    class _Stopped(Exception):
+        pass
+
+    def blas_threads() -> list[int]:
+        return [library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"]
+
+    design, inside = stage2_wiring.annotation_design, []
+
+    def watched(*arguments, **keywords):
+        inside.append(blas_threads())
+        if ends == "raised":
+            raise _Stopped
+        return design(*arguments, **keywords)
+
+    monkeypatch.setattr(stage2_wiring, "annotation_design", watched)
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    with threadpool_limits(3, user_api="blas"):
+        assert set(blas_threads()) == {3}
+        with contextlib.nullcontext() if ends == "fitted" else pytest.raises(_Stopped):
+            stage2_wiring.fit_models(
+                store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
+                covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
+                trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
+            )
+        assert inside and all(set(threads) == {1} for threads in inside)
+        assert set(blas_threads()) == {3}
 
 
 @pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
