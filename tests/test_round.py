@@ -540,6 +540,8 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     assert planner.effect_scale(planner.Gcloud(BUCKET, False), "aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol") == pytest.approx(1e-20)
     (folder / "arrays.npz").write_bytes(b"a")
     assert plan_of().runs[0]["start"][0] == "refused"
+    save("aou-wl1", "fit.partial", "snv_indel", scale=np.nan)
+    assert plan_of().runs[0]["start"][0] == "refused"
     save("aou-wl1", "fit.partial", "snv_indel")
     # Offline the patterns are named and the starts unchecked.
     plan = planner.build(planner.read_spec(raw), None, repository)
@@ -577,7 +579,16 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     shutil.copy(runs / "aou-wl4/run_config.json", runs / "aou-wl5/run_config.json")
     (runs / "aou-wl5/STAGED_SOURCE").write_text("_rounds/r6\n")
     shutil.copytree(runs / "aou-wl4/source", runs / "_rounds/r6/source")
-    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, False), repository)
+    (runs / "_rounds/r6/env.tar").write_bytes(b"the round's environment")
+    # The earlier round's mode seeds are its own; what else the fit takes from the base's config, the plan says.
+    config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), mode_seed_models=["/r6/{arm}/{trait}"], mode_orders=8)
+    (runs / "aou-wl5/run_config.json").write_text(json.dumps(config))
+    plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
+    assert [text for state, text in plan.checks if state == "FAIL"] == []
+    assert "mode_seed_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["mode_orders"] == 8
+    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8" in plan.notes
+    planner.stage(plan, planner.Gcloud(BUCKET, True))
+    assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]
     assert run["reuse"] == list(planner.PREPARED)
     assert run["config"]["accept_steps_from"] == "/mnt/disks/ops/svpgs/aou-wl4/source"

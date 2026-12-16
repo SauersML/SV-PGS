@@ -66,7 +66,7 @@ ROUND.json:
   max_run_hours       8: the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)
   max_resubmissions   4: the jobs --follow submits for one planned job after it
   through             report (or export)
-  env_from            the run whose env.tar is copied: the first trait's base run
+  env_from            the run whose env.tar is copied, or its round's: the first trait's base run
   config              CONFIG_OVERRIDES' keys, for every run
   warm_start          true: each arm from its own earlier model; false: every arm cold
 A trait may carry its own shape, as one whose codes outgrow one A100-40 does, and its "warm_from", the runs whose saved
@@ -131,6 +131,8 @@ WARM_PATTERN = "{run}/run/fit*/models/{{arm}}/{{trait}}"
 """A warm_from run's saved models under OPS_MOUNT as warm_start_models names them (``workspace_pipeline._warm_seeds``
 fills {arm} and {trait}): its completed fit's and its partial's (a FIT_ARMS run's own arm before its merge), each arm
 its own."""
+STARTS = ("warm_start_models", "mode_seed_models")
+"""The run config's keys that name saved models a fit starts from: a round's own, never taken from a base's config."""
 MEAN_FIELD = "product_mixture"
 """The draw law of a saved mean-field model, the only kind ``_warm_seeds`` starts a fit from (model.json's draw_laws)."""
 NULL_EFFECT = 1e-12
@@ -683,7 +685,8 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
             names = [name for name in archive.namelist() if re.fullmatch(r"scoring/\d+/coefficients\.npy", name)]
             if not names:
                 raise ValueError(f"{path} holds no scoring coefficients")
-            return max(_mean_absolute(archive.read(name)) for name in names)
+            # A NaN is the largest: ``max`` alone would pass over one that is not the first.
+            return max((_mean_absolute(archive.read(name)) for name in names), key=lambda scale: (math.isnan(scale), scale))
     except zipfile.BadZipFile as error:
         raise ValueError(f"{path}: {error}") from None
 
@@ -735,7 +738,7 @@ def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: d
                 scale = scales[folder]
                 if isinstance(scale, str):
                     refused.append(f"svpgs/{folder}: its coefficients were not read ({scale[-200:]})")
-                elif scale < NULL_EFFECT:
+                elif not scale >= NULL_EFFECT:  # nor is a NaN a fitted effect
                     refused.append(f"svpgs/{folder} is a collapsed null model (mean |b| {scale:.1e}, under {NULL_EFFECT:g})")
                 else:
                     found.append((folder, bool((shown.get("acceptance") or {}).get("accepted", False))))
@@ -757,9 +760,10 @@ def run_config(base: dict, run_id: str, trait: dict, spec: dict, accept_from) ->
     the base's source is known, and warm_start_models of its trait's warm_from runs (none where the spec's config names
     them)."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's accept_steps_from and warm starts, neither of them this run's.
+    # A base a round made carries that round's accept_steps_from and starts, neither of them this run's.
     config.pop("accept_steps_from", None)
-    config.pop("warm_start_models", None)
+    for key in STARTS:
+        config.pop(key, None)
     config.update(spec["config"])
     if accept_from is not None:
         config["accept_steps_from"] = accept_from
@@ -779,6 +783,7 @@ class Plan:
     def __init__(self, spec: dict) -> None:
         self.spec = spec
         self.staging = f"{ROUNDS}/{spec['round']}"
+        self.env_home = spec["env_from"]
         self.work = Path(tempfile.mkdtemp(prefix="round-"))
         self.files: dict = {}
         self.runs: list = []
@@ -856,7 +861,9 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         key = runtime_key(commit)
         published = any(name.endswith("COMPLETE") for name in cloud.listing(f"_runtime/{key}"))
         plan.check(published, f"runtime: a shared runtime is published for key {key}" + ("" if published else ": none; the first job of the round builds and publishes it"), failure="warn")
-        same = all(cloud.read(f"{spec['env_from']}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
+        # A run made by a round has no source and no env.tar of its own: both are in that round's staging.
+        plan.env_home = (cloud.read(f"{spec['env_from']}/STAGED_SOURCE") or spec["env_from"]).strip()
+        same = all(cloud.read(f"{plan.env_home}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
         plan.check(same, f"env.tar: {spec['env_from']}'s staged uv.lock and pyproject.toml are the commit's" + ("" if same else ": stage.sh a run at this commit and name it env_from"))
         staged = cloud.listing(f"{plan.staging}/source")
         recorded = cloud.read(f"{plan.staging}/source.sha256")
@@ -873,6 +880,11 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 bases[base] = json.loads(text)
         missing = sorted({trait["base_run"] for trait in spec["traits"]} - set(bases))
         plan.check(not missing, "bases: each has its run_config.json" + (f"; these have none: {', '.join(missing)}" if missing else ""))
+        for trait in spec["traits"]:
+            taken = bases.get(trait["base_run"], {})
+            shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key not in STARTS]
+            if shown:
+                plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
     trees: dict = {}
     downloaded: dict = {}
     found: dict = {}
@@ -1044,13 +1056,13 @@ def stage(plan: Plan, cloud: Gcloud) -> None:
         cloud.upload(plan.work / "source", plan.staging)
         if cloud.listing(f"{plan.staging}/source") != expected:
             raise RoundError(f"svpgs/{plan.staging}/source is not the commit's tree after the copy; nothing was submitted")
-    environment = cloud.size(f"{plan.spec['env_from']}/env.tar")
+    environment = cloud.size(f"{plan.env_home}/env.tar")
     if environment is None:
-        raise RoundError(f"{plan.spec['env_from']} has no env.tar")
+        raise RoundError(f"svpgs/{plan.env_home} has no env.tar")
     if cloud.size(f"{plan.staging}/env.tar") != environment:
-        cloud.copy(f"{plan.spec['env_from']}/env.tar", f"{plan.staging}/env.tar")
+        cloud.copy(f"{plan.env_home}/env.tar", f"{plan.staging}/env.tar")
         if cloud.size(f"{plan.staging}/env.tar") != environment:
-            raise RoundError(f"env.tar of {plan.spec['env_from']} did not copy whole")
+            raise RoundError(f"svpgs/{plan.env_home}/env.tar did not copy whole")
 
 
 JOB_ENVIRONMENT = (
@@ -1379,7 +1391,7 @@ class Follower:
                     self.signals[name] = None
                     self.say("signal not read", trait=name, why=str(error)[-300:])
                     continue
-                null = [arm for arm in arms if scales[arm] < NULL_EFFECT]
+                null = [arm for arm in arms if not scales[arm] >= NULL_EFFECT]
                 why = ("EB fitted no genetic signal: " + ", ".join(f"the {arm} arm's mean |b| is {scales[arm]:.1e}" for arm in null)
                        + f", under {NULL_EFFECT:g}; the pair is no SV test") if null else None
                 verdict = {"trait": name, "runs": [run["run_id"] for run in runs], "null_collapse": bool(null), "why": why,
