@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import tempfile
 from dataclasses import dataclass, replace
@@ -41,6 +42,8 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.model_acceptance import acceptance, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+
+LOGGER = logging.getLogger(__name__)
 
 MODEL_FORMAT = "svpgs-model v3"
 _METADATA = "model.json"
@@ -228,6 +231,21 @@ class FittedModel:
     @property
     def trait_types(self) -> tuple[TraitType, ...]:
         return tuple(model.trait_type for model in self.scoring)
+
+    @property
+    def converged(self) -> BoolArray:
+        """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
+        model is the best state it reached."""
+        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+
+    def warn_unconverged(self) -> None:
+        """One warning for each model that did not converge, with the fit's own reasons."""
+        for index in np.flatnonzero(~self.converged):
+            own = f"model {index}: "
+            LOGGER.warning(
+                "%s DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution%s",
+                self.model_names[index], "".join(f"; {reason.removeprefix(own)}" for reason in self.refusals if reason.startswith(own)),
+            )
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
@@ -548,11 +566,12 @@ def predict_models(
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """Score the people in ``people_path`` (an NPZ holding ``sample_indices`` [n], their store columns, and
     ``covariates`` [n, k] in the model's covariate order without the intercept) and write an NPZ of
-    ``model_names`` and the prediction's arrays [n, models]. An existing output is never overwritten."""
+    ``model_names``, whether each model ``converged``, and the prediction's arrays [n, models]. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
+    model.warn_unconverged()
     with np.load(people_path, allow_pickle=False) as people:
         if sorted(people.files) != ["covariates", "sample_indices"]:
             raise ValueError("the people file must hold exactly sample_indices and covariates.")
@@ -564,6 +583,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         np.savez(
             handle,
             model_names=np.array(model.model_names),
+            converged=model.converged,
             genetic_mean=prediction.genetic.means,
             genetic_variance=prediction.genetic.variances,
             draw_counts=np.array(prediction.genetic.draw_counts, dtype=np.int64),

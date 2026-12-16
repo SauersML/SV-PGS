@@ -316,9 +316,10 @@ def test_prediction_refuses_a_store_with_another_variant_layout(tmp_path: Path, 
         predict(model, DosageStore.open(other_root), np.arange(4), np.zeros((4, _COVARIATES)), _budget())
 
 
-def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path) -> None:
+def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog) -> None:
     generator = np.random.default_rng(9)
     model = _model(generator, store_root)
+    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array([True, False])}, refusals=("model 1: stopped at a limit",))
     save_model(tmp_path / "model", model)
     samples = np.arange(0, _SAMPLES, 3, dtype=np.int64)
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
@@ -327,8 +328,11 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     expected = predict(model, DosageStore.open(store_root), samples, covariates, _budget())
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names
+        np.testing.assert_array_equal(scores["converged"], [True, False])
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+    (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
+    assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", _budget())
 
