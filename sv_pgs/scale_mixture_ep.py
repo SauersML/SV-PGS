@@ -5282,8 +5282,9 @@ class _Search:
 
     def _joint(self, plan: _Plan) -> _Trials[None]:
         """The joint step to the weights' maximum and x's there. A refused one is halved while a shorter one can still
-        realize enough; then x is polished, or the place is planned again if the trial taught something. A refused step to
-        another hill of V's model is one that the next plans leave out: V was read there, at its own fixed point."""
+        realize enough; then x is polished, or the place is planned again if the trial taught something. A step to another
+        hill of V's model is tried once. The next plans leave it out, and its promise stays open where the trial has no
+        certified value: x is no maximum of the evidence there, so the hill's top may lie anywhere above it."""
         start, target, state = self.place.hyperparameters, plan.step.hyperparameters, self._state()
         segment = target.coefficients - start.coefficients
         slope = functools.cache(lambda: self._slope(segment))
@@ -5292,35 +5293,39 @@ class _Search:
         same_edges = np.array_equal(start.log_smoothing == np.inf, target.log_smoothing == np.inf)
         resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(start.coefficients))))
         remainder = self.remainder
-        trial, fraction, blended, highest, judged = target, 1.0, False, -np.inf, False
+        trial, fraction, blended, highest = target, 1.0, False, -np.inf
         while True:
             refused = self._judge_joint(plan, trial, (yield from self._solve(trial)), fraction, blended, slope)
             if refused is None:
                 return
             gain, valueless = refused
-            jumps = plan.step.jumps()
-            if fraction == 1.0:
-                judged = bool(np.isfinite(gain))
+            if plan.step.jumps():
+                # V falls between two hills, so no shorter step is worth its trial. How far the model erred there is no error
+                # of the next plan's.
+                self.own_hill, self.remainder = True, np.inf
+                if not np.isfinite(gain):
+                    self._leave_open(frozenset(), plan.predicted)
+                return
             edged = _freed(start.log_smoothing, target.log_smoothing)
             newly_refused, self.refused_edges = not edged <= self.refused_edges, self.refused_edges | edged
             if newly_refused and not np.isfinite(gain):
                 self._leave_open(edged, plan.predicted)
-            if state.polished and self.remainder < remainder and not jumps:
+            if state.polished and self.remainder < remainder:
                 # The whole trial measured a smaller error of the model than the certificate was read with.
                 return
             # Halvings at the target's weights tend to (x, rho-hat), which need not have a certified value. Once one has
             # none, the finite weights move by the same fraction, and the halvings tend to the place itself.
             was_blended, blended = blended, blended or (valueless and fraction < 1.0 and weights_move)
+            half = 0.5 * fraction
+            if not (same_edges and half * float(np.linalg.norm(segment)) > resolution):
+                break
             if np.isfinite(gain):
                 reach = _segment_reach(slope(), fraction, gain)
             else:
-                reach = np.inf if state.polished and not jumps else _halved_reach(slope(), plan.predicted, fraction)
-            promising = reach - state.error > self.tolerance or (
-                not jumps and bool(np.isfinite(gain) if blended else state.polished and self.whole_uncertifiable)
-            )
+                reach = np.inf if state.polished else _halved_reach(slope(), plan.predicted, fraction)
+            promising = reach - state.error > self.tolerance or bool(np.isfinite(gain) if blended else state.polished and self.whole_uncertifiable)
             rising = np.isneginf(gain) or gain > (max(highest, 0.0) if blended else highest)
-            half = 0.5 * fraction
-            if not (same_edges and half * float(np.linalg.norm(segment)) > resolution and rising and promising):
+            if not (rising and promising):
                 break
             highest = max(gain, highest) if blended == was_blended else -np.inf
             fraction, weights = half, np.array(target.log_smoothing, copy=True)
@@ -5328,12 +5333,6 @@ class _Search:
                 weights[finite] = start.log_smoothing[finite] + fraction * (target.log_smoothing[finite] - start.log_smoothing[finite])
             trial = MixtureHyperparameters(coefficients=start.coefficients + fraction * segment, log_smoothing=weights)
         if newly_refused or (state.polished and self.weight_tolerance < plan.weight_tolerance):
-            return
-        if jumps:
-            # How far the model erred on the other hill is no error of the next plan's.
-            self.own_hill, self.remainder = True, np.inf
-            if not judged:
-                self._leave_open(frozenset(), plan.predicted)
             return
         if not state.polished:
             yield from self._polish(plan.remaining)
@@ -5360,9 +5359,6 @@ class _Search:
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
-        elif reached is not None and plan.step.jumps():
-            ceiling = self._ceiling(reached)
-            gain = ceiling if ceiling <= self.tolerance else gain
         outcome = "no fixed point" if point is None else "no certified value" if end is None else "accepted" if accepted else "refused"
         log(
             f"eb outer: model {self.model} joint trial at fraction {fraction:.4g} of a step{' (x and weights)' if blended else ''} "
@@ -5376,7 +5372,7 @@ class _Search:
             if whole and not certifying and measured <= self.tolerance and not self._unsearched():
                 # Only the model's unmeasured error kept the plan from certifying, and this trial has measured it.
                 self._certify(measured, point, trial)
-            if state.polished and self.whole_uncertifiable and not blended and not plan.step.jumps():
+            if state.polished and self.whole_uncertifiable and not blended:
                 # Beyond this fraction the prediction is void, so what is left is what a fraction up to it can reach.
                 step = plan.step
                 left = max(_segment_reach(slope(), fraction, gain), 0.0) + resolution + state.tail + step.evidence_error + step.stationarity_gain
@@ -5384,21 +5380,6 @@ class _Search:
                     self._certify(left, point)
         self.halvings += 1
         return gain, point is not None and end is None
-
-    def _ceiling(self, reached: _Place) -> float:
-        """The most V can have gained at a trial without a certified value: its penalized evidence there less V at the
-        place, and a quarter of a nat for each direction in which B is negative. V adds -1/2 log(1 + mu) for each
-        eigenvalue mu of B relative to S, which is not positive for mu >= 0. A negative mu, which has no such value from -1
-        on, counts at most as its second-order expansion -1/2 (mu + mu^2 / 2), whose top is 1/4 at mu = -1. NaN where the
-        oracle knows no evidence."""
-        weights, state = reached.hyperparameters.log_smoothing, self._state()
-        view, allowed = _restricted_prior(self.prior, frozenset(int(position) for position in np.flatnonzero(weights == np.inf)))
-        finite, coefficients, mapping = weights[np.isfinite(weights)], allowed.T @ reached.hyperparameters.coefficients, view.coefficient_map
-        objective = _data_objective(view, coefficients, reached.point.cavity, self.working_bytes)
-        penalized = _penalized(view, objective, finite, _penalty_matrix(view, finite), coefficients)[0]
-        curvature = reached.correction.on(mapping) - mapping.T @ objective.hessian @ mapping
-        negative = np.count_nonzero(np.linalg.eigvalsh(0.5 * (curvature + curvature.T)) < 0.0)
-        return float(penalized) + 0.25 * negative + reached.point.evidence_offset - (state.value + state.offset)
 
     def _solved_further(self, again: _Place) -> bool:
         """Whether the search goes on from ``again``, a second solve of its place, which starts from the first. It does where

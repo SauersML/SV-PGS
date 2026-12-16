@@ -9,7 +9,6 @@ from __future__ import annotations
 import pathlib
 import weakref
 from dataclasses import replace
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -2737,11 +2736,12 @@ def test_a_polish_that_cannot_reenter_a_basin_returns_the_state_it_left(monkeypa
     np.testing.assert_array_equal(solved[-1], start.coefficients)
 
 
-@pytest.mark.parametrize("evidence", ["lower", "unknown"])
-def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evidence):
-    """The model of V at x promises 33 nats on another hill, where no trial has a certified value. The plan after its
-    refusal stays on x's own hill, which has nothing left to gain. The fit certifies there where the trial's penalized
-    evidence is below V at x, and ends uncertified with the promise in its remaining gain where nothing could judge it."""
+@pytest.mark.parametrize("judged", [True, False], ids=["judged", "unjudged"])
+def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, judged):
+    """The model of V at x promises 33 nats on another hill. The trial there loses 5, or has no certified value. The plan
+    after it stays on x's own hill, which has nothing left to gain. The fit certifies where V judged the other hill, and
+    ends uncertified with the promise in its remaining gain where nothing could: x is no maximum there, so the hill's top
+    may be higher than anything the trial shows."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     here = initial_hyperparameters(prior)
     size = here.coefficients.size
@@ -2749,6 +2749,7 @@ def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evide
     state = engine._State(
         value=0.0, rest=0.0, gradient=np.zeros(size), fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=1e-4, decrement=0.0, offset=0.0,
     )
+    lost = replace(state, value=-5.0) if judged else None
     solved, own_hills = [], []
 
     def at(coefficients, target):
@@ -2757,10 +2758,9 @@ def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evide
     def fixed_points(hyperparameters):
         (model,) = hyperparameters
         solved.append(model.coefficients.copy())
-        offset = 0.0 if at(model.coefficients, here) else -1e6 if evidence == "lower" else np.nan
         return [FixedPoint(
             cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
-            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=offset,
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
         )]
 
     def plan(*arguments, own_hill, **options):
@@ -2777,37 +2777,17 @@ def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evide
         )
 
     monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
-    monkeypatch.setattr(engine, "_outer_state", lambda prior, trial, *arguments: state if at(trial.coefficients, here) else None)
+    monkeypatch.setattr(engine, "_outer_state", lambda prior, trial, *arguments: state if at(trial.coefficients, here) else lost)
     monkeypatch.setattr(engine, "hyper_step", plan)
     monkeypatch.setattr(engine, "_newton_b", newton)
     (fit,) = fit_hyperparameters(prior, [here], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert own_hills == [False, True] and sum(at(coefficients, there) for coefficients in solved) == 1
     assert at(fit.hyperparameters.coefficients, here) and at(solved[-1], here)
-    if evidence == "lower":
-        assert fit.certified and len(solved) == 3
+    assert len(solved) == 3
+    if judged:
+        assert fit.certified
     else:
         assert not fit.certified and fit.remaining_gain >= 33.0 and "another hill" in fit.refusal
-
-
-@pytest.mark.parametrize("sign, raised", [(-1.0, 0.0), (1.0, 0.25)])
-def test_a_trial_without_a_value_may_have_gained_a_quarter_nat_a_negative_direction(monkeypatch, sign, raised):
-    """Where the evidence is concave in x, V's determinants only lower it, so a trial's penalized evidence bounds V there.
-    Each direction in which it is convex can raise V by up to a quarter of a nat."""
-    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
-    here = initial_hyperparameters(prior)
-    here = replace(here, log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
-    data = engine._data_objective(prior, here.coefficients, cavity, _WORKING_BYTES)
-    objective = replace(data, hessian=sign * np.eye(data.hessian.shape[0]))
-    monkeypatch.setattr(engine, "_data_objective", lambda *arguments, **options: objective)
-    point = FixedPoint(
-        cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
-        precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=3.0,
-    )
-    search = SimpleNamespace(prior=prior, working_bytes=_WORKING_BYTES, _state=lambda: SimpleNamespace(value=5.0, offset=1.0))
-    ceiling = engine._Search._ceiling(search, engine._Place(here, point, INDEPENDENT_EFFECTS, None))
-    penalized = data.value - engine._penalty_value(prior, here.log_smoothing, here.coefficients)[0]
-    directions = np.linalg.matrix_rank(prior.coefficient_map)
-    assert ceiling == pytest.approx(penalized + 3.0 - 6.0 + raised * directions, rel=1e-12)
 
 
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):
