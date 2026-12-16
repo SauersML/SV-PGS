@@ -182,7 +182,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 1, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 7, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "fit": 11, "score": 2, "report": 3, "effects": 2, "export": 2,
 }
 """The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
 and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
@@ -458,10 +458,6 @@ class WorkspaceConfig:
     disease_likelihood: str = "gaussian_working"
     calibration_fraction: float = 0.0
     annotated_prior: bool = True
-    length_by_class: bool = False
-    """The hierarchical length-by-type prior (``fit_model.FitRequest.length_by_class``): each variant class's own learned
-    deviation from the shared length smooth, shrunk to it where the class's records resolve little; False (the default)
-    keeps one length curve for every class, the prior of the runs so far."""
     panel: PanelInputs | None = None
     cross_fit: bool = True
     """True: one model per fold, each scored on the fold it left out, and an all-rows model per trait. False: a single
@@ -536,7 +532,7 @@ class WorkspaceConfig:
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
         missing = sorted(set(CONFIG_KEYS) - set(raw))
         unknown = sorted(set(raw) - set(CONFIG_KEYS) - {
-            "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "length_by_class", "panel", "cross_fit",
+            "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "panel", "cross_fit",
             "fit_variant_sites", "fit_region", "fit_regions", "test_fold", "locus_panel", "baseline_directory", "warm_start_models",
             "mode_seed_models", "mode_orders", *_FIT_FILTER_KEYS,
         })
@@ -549,8 +545,6 @@ class WorkspaceConfig:
             raise ValueError("disease_likelihood must be gaussian_working or bernoulli")
         if not isinstance(raw.get("annotated_prior", True), bool):
             raise ValueError("annotated_prior must be a boolean")
-        if not isinstance(raw.get("length_by_class", False), bool):
-            raise ValueError("length_by_class must be a boolean")
         if not isinstance(raw.get("cross_fit", True), bool):
             raise ValueError("cross_fit must be a boolean")
         for key in _FIT_FILTER_KEYS:
@@ -662,7 +656,6 @@ class WorkspaceConfig:
             disease_likelihood=str(raw.get("disease_likelihood", "gaussian_working")),
             calibration_fraction=float(raw.get("calibration_fraction", 0.0)),
             annotated_prior=raw.get("annotated_prior", True),
-            length_by_class=raw.get("length_by_class", False),
             panel=PanelInputs.from_mapping(raw.get("panel"), diseases + traits, int(raw["fold_count"])),
             cross_fit=raw.get("cross_fit", True),
             fit_minimum_minor_allele_frequency=float(raw.get("fit_minimum_minor_allele_frequency", 0.0)),
@@ -3391,7 +3384,7 @@ families, whose scores and labels are independent of the outer evaluation labels
 
 def fit_request(
     cohort: _Cohort, store: DosageStore, log_variance_offset: F64Array, budget: ComputeBudget, work_dir: Path, seed: int,
-    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True, length_by_class: bool = False,
+    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True,
 ) -> FitRequest:
     """Every trait's models (each trait's folds' and its all-rows model, in the cohort's model order) as one fit, on the
     rows any of them trains on, so the models of different traits that share their training rows and covariates are
@@ -3426,7 +3419,6 @@ def fit_request(
         work_dir=work_dir,
         seed=seed,
         annotated_prior=annotated_prior,
-        length_by_class=length_by_class,
     )
 
 
@@ -3764,7 +3756,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     )
                     request = dataclasses.replace(fit_request(
                         cohort, store, arm_log_reliability(store.variant_table, kept, arm), run.budget, work, run.config.seed,
-                        run.config.disease_likelihood, run.config.annotated_prior, run.config.length_by_class,
+                        run.config.disease_likelihood, run.config.annotated_prior,
                     ), restart_dir=run.config.run_directory / RESTART_DIRECTORY / arm)
                     timing("fit_filter", time.perf_counter() - filtering)
                     # Earlier fits' saved models as the models' starts, where configured and found (``_warm_seeds``).
@@ -6076,7 +6068,6 @@ _STEPS = (
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
-        config.length_by_class,
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
