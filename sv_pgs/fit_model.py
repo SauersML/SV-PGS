@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import shutil
 from pathlib import Path
 from typing import Sequence
 
@@ -44,7 +43,7 @@ from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
-from sv_pgs.restart_store import RestartStore, unit_key
+from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.step_code import unit_digests
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
@@ -449,4 +448,4 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
-    shutil.rmtree(work_dir)
+    remove_tree(work_dir)
