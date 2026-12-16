@@ -15,6 +15,10 @@ does not rise: if it settles, the state is no harder than its steps, and what do
 
 With ``--refusals N`` the fit runs on instead until its Nth state without a certified value. Every state says which test it failed,
 and every step what the quadratic model promised for it.
+
+With ``--steps N`` the first N steps the outer loop refuses are solved again from the state they left, at fractions of their length:
+the evidence at each one's own fixed point beside the loop's own test, the mean of the slopes at both ends. A step that passes when it
+is repeated was refused for its order; one whose evidence rises while the test is negative was refused by the test.
 """
 import argparse
 import json
@@ -153,6 +157,64 @@ def examine(oracle, call, start, band) -> None:
         at = trial
 
 
+def refused_steps(oracle_call, count):
+    """The oracle's call and ``_predicted_gain`` and ``_penalized_gradient`` as the outer loop calls them, watched for refused steps."""
+    promised, slopes, solved, trial, seen = ep._predicted_gain, ep._penalized_gradient, [], {}, [0]
+
+    def call(oracle, hyperparameters):
+        points = oracle_call(oracle, hyperparameters)
+        if points[0] is not None:
+            solved.append((oracle, hyperparameters[0], points[0]))
+            del solved[:-12]
+        return points
+
+    def gradient(view, weights, coefficients, cavity, bytes_):
+        trial["gradient"] = slopes(view, weights, coefficients, cavity, bytes_)
+        return trial["gradient"]
+
+    def told(newton, proposal):
+        gain, end = promised(newton, proposal), trial.pop("gradient", None)
+        if end is None:
+            return gain
+        test, length = 0.5 * float((newton.gradient + end) @ proposal), np.linalg.norm(proposal)
+        say("trial", length=length, promised=gain, test=test, start=newton.gradient @ proposal, end=end @ proposal)
+        if test > 0.0:
+            return gain
+        oracle, there = solved[-1][:2]
+        origin = newton.allowed @ newton.origin
+        left = [point for _oracle, at, point in solved if np.linalg.norm(at.coefficients - origin) <= 1e-9 * (1.0 + np.linalg.norm(origin))]
+        if not left:
+            say("refused", origin="not found")
+            return gain
+        start = left[-1]
+        weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+        penalty, base = ep._penalty_matrix(newton.view, weights), None
+        for order, fractions in (("again", (0.0, 1.0)), ("out", (0.0, 0.25, 0.5, 0.75, 0.9, 0.97, 1.0)), ("beyond", (1.03, 1.1, 1.25)), ("back", (1.0, 0.97, 0.9, 0.75, 0.5, 0.0))):
+            if order != "back":
+                start.restore()
+            for fraction in fractions:
+                passes = int(oracle.model_passes[0])
+                place = newton.origin + fraction * proposal
+                (point,) = oracle_call(oracle, [ep.MixtureHyperparameters(coefficients=newton.allowed @ place, log_smoothing=there.log_smoothing)])
+                if point is None:
+                    say("refused", order=order, fraction=fraction, solved=0)
+                    continue
+                evidence = float(oracle.elbo[0]) - 0.5 * float(place @ penalty @ place)
+                base = evidence if base is None else base
+                slope = float(slopes(newton.view, weights, place, point.cavity, oracle.working_bytes) @ proposal)
+                say("refused", order=order, fraction=fraction, evidence=evidence - base, model=float(newton.gradient @ proposal) * fraction - 0.5 * fraction**2 * float(proposal @ newton.total @ proposal),
+                    test=0.5 * fraction * (float(newton.gradient @ proposal) + slope), slope=slope, sweeps=int(oracle.model_passes[0]) - passes,
+                    moved=float(np.asarray(start.precision_norm(point.mean - start.mean)).sum()))
+        start.restore()
+        seen[0] += 1
+        if seen[0] == count:
+            print("PROBE finished", flush=True)
+            os._exit(0)
+        return gain
+
+    return call, told, gradient
+
+
 def verdict(prior, hyperparameters, point, correction, bytes_, tolerance) -> dict:
     """The test of V's formula a state fails, which ``_outer_state`` does not say, with the figures the tests read."""
     x = hyperparameters.coefficients
@@ -188,6 +250,7 @@ def main() -> None:
     parser.add_argument("--people", type=int, required=True)
     parser.add_argument("--calls", type=int, default=12)
     parser.add_argument("--refusals", type=int)
+    parser.add_argument("--steps", type=int)
     given = parser.parse_args()
     call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
 
@@ -229,7 +292,9 @@ def main() -> None:
         say("step", length=np.linalg.norm(proposal), promised=gain, slope=newton.gradient @ proposal)
         return gain
 
-    if given.refusals:
+    if given.steps:
+        full_data_fit._FullDataMeanField.__call__, ep._predicted_gain, ep._penalized_gradient = refused_steps(call, given.steps)
+    elif given.refusals:
         ep._outer_state, ep._predicted_gain = judged, told
     else:
         stage2_wiring.GramBand = Band
