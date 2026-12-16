@@ -983,6 +983,27 @@ def test_a_line_that_climbs_a_second_hill_has_no_value(monkeypatch, gain):
         integral(276.0)
 
 
+@pytest.mark.parametrize("start", [-0.7, 0.7, -1.0])
+def test_a_skewed_hill_keeps_its_value_away_from_its_top(monkeypatch, start):
+    # One log-concave hill, -(exp(-u) + u - 1), read at u = ``start``: its top lies further up than a parabola of the same
+    # slope and curvature says, and further than the expansion at that parabola's top.
+    from types import SimpleNamespace
+
+    def hill(points: np.ndarray) -> np.ndarray:
+        with np.errstate(over="ignore"):
+            return -(np.exp(-points) + points - 1.0)
+
+    scale = np.exp(0.5 * start)
+    third, fourth = np.array([scale**3 * np.exp(-start)]), np.array([-(scale**4) * np.exp(-start)])
+    limits = engine._remaining_gains(np.array([scale * (np.exp(-start) - 1.0)]), third, fourth) + _EVIDENCE_TOLERANCE
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: hill(start + scale * step) for column, step in steps.items()})
+    found = engine._line_log_integrals(
+        SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), float(hill(np.array(start))), None, _WORKING_BYTES, 1e-3, limits,
+    )
+    # The hill's integral over u is e.
+    assert abs(float(found[0]) - (1.0 - np.log(scale) - float(hill(np.array(start))) - 0.5 * np.log(2.0 * np.pi))) <= 1e-3
+
+
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     # eigvalsh and cholesky pass a nan through without raising; solve_triangular's ValueError reached no handler.
     matrix = np.eye(3)
