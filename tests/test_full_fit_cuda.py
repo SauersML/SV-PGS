@@ -1,4 +1,5 @@
-"""A small whole fit on CUDA devices gives the host's scores, for a quantitative and a binary trait."""
+"""A small whole fit on CUDA devices gives the host's scores, for a quantitative and a binary trait, over the samples and
+over the summary band."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -13,6 +14,7 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.test_full_data_fit import _SAMPLES, _TRAINING, _budget, _store
 from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
 
+PASS_COSTS = {"samples": (0.0, np.inf), "band": (np.inf, 0.0)}
 pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
 
 
@@ -28,20 +30,22 @@ def _scores(store, covariates, targets, budget, work_dir: Path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("devices", [1, 2])
+@pytest.mark.parametrize("devices, route", [(1, "samples"), (2, "samples"), (1, "band")])
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], devices: int
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], devices: int, route: str
 ) -> None:
     if DEVICE_COUNT < devices:
         pytest.skip("needs two CUDA devices")
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))  # both over the samples
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: PASS_COSTS[route])
     store, covariate, quantitative, genetic = _store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(_SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
     problem = store, np.column_stack([np.ones(_SAMPLES), covariate]), np.column_stack([quantitative, binary])
     host = _scores(*problem, _budget(), tmp_path / "host")
     capsys.readouterr()
     device = _scores(*problem, _cuda_budget(devices), tmp_path / "device")
-    assert f"run on CUDA devices {', '.join(map(str, range(devices)))}\n" in capsys.readouterr().err
+    log = capsys.readouterr().err
+    assert f"run on CUDA devices {', '.join(map(str, range(devices)))}\n" in log
+    assert ("band-accelerated full-data route" in log) == (route == "band")
     assert np.all(host.means.std(axis=0) > 0.0)
     # A difference counts against what the fit itself leaves open: the posterior standard deviation of a person's score.
     assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 1e-3
