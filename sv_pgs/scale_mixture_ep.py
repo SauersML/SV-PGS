@@ -5372,10 +5372,14 @@ def fit_hyperparameters(
             if entry.newton is None and entry.enters:
                 # The joint trial from a state outside every basin: accepted where the trial's state is certified and no lower.
                 assert entry.step is not None
-                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
-                if trial_state is not None and not _enters_lower(
+                trial_state = None
+                if trial_point is not None and _enters_lower(
                     prior, hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
                 ):
+                    log(f"eb outer: model {model} first step refused: the start stands higher at the trial's weights")
+                else:
+                    trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                if trial_state is not None:
                     # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
                     hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
                     displaced[model], pending[model], radii[model] = False, None, None
