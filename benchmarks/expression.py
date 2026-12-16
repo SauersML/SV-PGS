@@ -3,15 +3,16 @@
     python -m benchmarks.bench_real.fetch_mage MAGE
     python -m benchmarks.expression --mage MAGE --vcf <phased panel, one chromosome> --ped <pedigree> --repeats <UCSC simpleRepeat> \
         --refseq <UCSC ncbiRefSeqCurated> --chrom chr22 --out FOLDER
-    python -m benchmarks.contest fit --cohort FOLDER/ENSG* --out RESULTS --workers 16
-    python -m benchmarks.contest table --cohort FOLDER/ENSG* --out RESULTS --measure r2
+    python -m benchmarks.contest fit --cohort FOLDER/ENSG* --out RESULTS --traits 'expression_s*' --workers 16
+    python -m benchmarks.contest table --cohort FOLDER/ENSG* --out RESULTS --traits 'expression_s*'
 
 Each gene is one cohort: the records that start within 1 Mb of its transcription start, and one trait, the inverse-normal
 expression of MAGE (Taylor et al. 2024) in lymphoblastoid cells, with MAGE's own covariates (sex, 5 components of
 ancestry, 60 factors of expression). A gene is held out in one fifth of the people, families whole and every
-superpopulation spread evenly (``bench_real/splits.py``); the genes take the five fifths in turn. So a gene counts once
-in the paired differences, as a seed does in the simulated contest. Genes nearby share records and people, which makes
-the interval over genes a little too narrow. The true genetic value is unknown, so the measure is the outcome's ``r2``.
+superpopulation spread evenly (``bench_real/splits.py``); the genes take the five fifths in turn. Genes tested on the same
+people are not independent, so the fifth takes the place of the simulated contest's seed: the interval is that of five
+means, each over the genes tested on one fifth of the people. The true genetic value is unknown, so the measure is the
+outcome's ``r2``.
 
 The genes that ``bench_real/sv_screen.py`` may have set aside for a last confirmation are left out, all of them by the
 rule that chooses them, without a look at the list.
@@ -67,15 +68,16 @@ def main() -> None:
     haplotypes = variants.pop("haplotypes")
     dosages = haplotypes[:, 0::2] + haplotypes[:, 1::2]
     variants = annotate(variants, args.repeats, args.refseq, args.chrom)
-    records = records_of(variants, study_table(variants, dosages.mean(axis=1) / 2), int(args.chrom.removeprefix("chr")), np.ones(dosages.shape[0]))
+    records = records_of(variants, study_table(variants, dosages.mean(axis=1) / 2), int(args.chrom.removeprefix("chr")), np.ones(dosages.shape[0]), ("in_exon", "in_gene", "log_tss_distance"))
 
     genes = expression[(expression["chrom"] == args.chrom) & ~confirmation_genes(expression["gene_id"], [])].sort_values("start")
     for order, (_, gene) in enumerate(genes.iterrows()):
-        held_out = folds[order % len(folds)]
+        fold = order % len(folds)
+        held_out = folds[fold]
         arranged = np.concatenate([np.flatnonzero(~held_out), np.flatnonzero(held_out)])
         rows = np.flatnonzero(np.abs(variants["pos"] - (gene["start"] + 1)) <= CIS_RADIUS_BP)
         write_cohort(args.out / gene["gene_id"], lambda part, people=arranged: dosages[part][:, people] * np.uint8(CODES_PER_DOSAGE), rows, records, variants["cls"],
-                     design[arranged], names, int((~held_out).sum()), {f"expression_s{order}": gene[people].to_numpy(dtype=np.float64)[arranged]})
+                     design[arranged], names, int((~held_out).sum()), {f"expression_s{fold}": gene[people].to_numpy(dtype=np.float64)[arranged]})
 
 
 if __name__ == "__main__":

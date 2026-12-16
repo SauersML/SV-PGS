@@ -35,6 +35,7 @@ WINDOW_CM = 3.0  # LDpred2's tutorial
 BLOCK_CM = 4.0  # SBayesRC's default blocks
 MINOR_ALLELE_FLOOR = 0.01
 METHODS = ("svpgs", "ldpred2", "sbayesrc", "sbayesrc_plain", "lasso", "ridge")
+WITHOUT_SCALE = ("megaprs", "megaprs_annotated")  # LDAK scales a score to variance one, so its calibration has no meaning
 CHUNK = 4096
 CHROMOSOME_SPACING_CM = 1e4  # keeps every window inside its chromosome
 SCRIPT = pathlib.Path(__file__).with_name("methods.R")

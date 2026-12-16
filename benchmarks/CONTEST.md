@@ -38,9 +38,9 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 
 The simulated traits come from the family of SV-PGS's own prior, so the contest has a second part in which nothing is simulated (`expression.py`): the expression of each gene of chromosome 22 in the 730 people of MAGE, from the records within 1 Mb of its transcription start.
 
-- A gene is held out in one fifth of the people, about 146, and trained on the rest. Genes take the five fifths in turn, so each counts once.
+- A gene is held out in one fifth of the people, about 146, and trained on the rest. Genes take the five fifths in turn.
 - Covariates are MAGE's own 66: sex, 5 components of ancestry and 60 factors of expression.
-- The genetic value is unknown. The main measure is `r2`, the outcome's, and the main comparison is the paired difference from SV-PGS over all genes with a 95% t interval. Neighbouring genes share records and people, so this interval is somewhat too narrow.
+- The genetic value is unknown. The main measure is `r2`, the outcome's. The main comparison is the paired difference from SV-PGS, averaged over the genes tested on the same fifth of the people, with a 95% t interval over the five fifths. The fifths share training people, so this interval is still somewhat too narrow.
 - Genes that may belong to the set kept for a last confirmation are left out.
 - It says how methods do with few people and few causal records, and nothing about large cohorts.
 
@@ -58,12 +58,12 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 ## Measures
 
 - **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0, and one that points the wrong way a negative value.
-- **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. A method is called better or worse only when that interval excludes zero.
+- **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. Each heritability has its own, because a seed has the same effects and the same noise at both. A method is called better or worse only when that interval excludes zero.
 - **By scenario:** the same difference within one scenario. There are hundreds of these intervals, and one in twenty misses its true value, so a single one is a lead and not a verdict.
-- **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope, wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
+- **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope (not for MegaPRS, whose program returns a score without a scale), wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
 - **The gain from structural variants** is a method's `all` less its `small`. **The gain from the model** is SV-PGS less another method on the same records.
 
-A method that fails, reaches the time limit or is not run is reported as such and never as beaten.
+A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on.
 
 ## What the times do and do not say
 

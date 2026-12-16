@@ -34,6 +34,7 @@ import numpy as np
 
 from benchmarks.methods import (
     CHUNK,
+    WITHOUT_SCALE,
     Marginal,
     annotation_table,
     covariate_basis,
@@ -233,9 +234,8 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
                 (folder / f"annotation{number}").write_text("".join(f"v{row} {value:.6g}\n" for row, value in enumerate(values)))
             prior = ["--annotation-number", len(table), "--annotation-prefix", "annotation"]
         finish(run(folder, "ldak", "--mega-prs", "fit", "--summary", "gwas.txt", "--cors", "cors", "--MCMC-solve", "YES", *prior, "--max-threads", cores))
-        # LDAK scales its score to variance one and divides each effect by the deviation of the hard calls.
-        correlation = max(float(line.split()[1]) for line in (folder / "fit.cors").read_text().splitlines()[1:] if not line.endswith("NA"))
-        return means, ldak_effects(folder / "fit.effects", count) * deviations * scale * correlation
+        # LDAK divides each effect by the deviation of the hard calls. The scale of the whole score is lost: it has variance one.
+        return means, ldak_effects(folder / "fit.effects", count) * deviations * scale
 
 
 def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
@@ -330,7 +330,7 @@ def known_cases(folder: Path) -> dict[tuple[str, str], np.ndarray]:
 
 def main() -> None:
     """A method that reads its inputs right and has its effects read back right comes close to the best possible score,
-    on the right scale, for the trait that suits its prior."""
+    on the right scale where it has one, for the trait that suits its prior."""
     names, reached = sys.argv[1:] or list(RIVALS), {}
     with tempfile.TemporaryDirectory(prefix="known.", ignore_cleanup_errors=True) as directory:
         for (cohort, trait), best in known_cases(Path(directory)).items():
@@ -340,7 +340,7 @@ def main() -> None:
                 score = best if name == "the best possible" else fit_and_score(name, trait, Path(directory) / cohort, len(os.sched_getaffinity(0)))["genetic_mean"]
                 r2, slope = np.corrcoef(score, truth)[0, 1] ** 2, np.cov(score, truth)[0, 1] / score.var(ddof=1)
                 print(f"{cohort} genotypes, {trait} causal, {name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
-                reached[cohort, trait, name] = r2 if abs(slope - 1) < 0.1 else 0.0
+                reached[cohort, trait, name] = r2 if name in WITHOUT_SCALE or abs(slope - 1) < 0.1 else 0.0
     wrong = [f"{name} on {cohort} genotypes" for name in names for cohort in ("true", "misread")
              if max(reached[cohort, trait, name] / reached[cohort, trait, "the best possible"] for trait in ("all", "few")) < 0.9]
     if wrong:

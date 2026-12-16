@@ -155,6 +155,44 @@ def test_the_pooled_interval_is_the_t_interval_for_one_scenario():
     assert contest.interval([]) == "-"
 
 
+def test_the_pooled_interval_of_two_scenarios_is_welchs():
+    first, second = np.array([0.1, 0.3, 0.2, 0.4, 0.5]), np.array([2.0, 1.0, 4.0])
+    mean = (first.mean() + second.mean()) / 2
+    low, high = np.array(stats.ttest_ind(first, -second, equal_var=False).confidence_interval()) / 2
+    assert contest.interval([first, second]) == f"{mean:+.4f} ({low:+.4f} to {high:+.4f})"
+
+
+def _results(folder, values, commit="a"):
+    """Writes result files: (cohort, trait, method) to the measure's value, or to None for a fit that failed."""
+    for (cohort, trait, method), value in values.items():
+        path = folder / cohort / trait / f"{method}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"commit": commit, **({"failed": "no"} if value is None else {"genetic_r2": value})}))
+
+
+def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_path):
+    values = {("c", f"sparse_h{level}_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for level in ("0.007", "0.05") for seed in range(3) for method in ("svpgs", "ridge")}
+    _results(tmp_path, {**values, ("c", "sparse_h0.05_s2", "ridge"): None})
+    lines = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines()
+    assert "| 0.007 | all | ridge | 1 of 1 | 3 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
+    assert "| 0.05 | all | ridge | 1 of 1 | 2 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
+    assert not any("ridge" in line and "+" in line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*_s7"]).splitlines())
+
+
+def test_the_table_pairs_each_cohort_with_itself(tmp_path):
+    values = {("a", "expression_s0", "svpgs"): 0.1, ("a", "expression_s0", "ridge"): 0.2, ("b", "expression_s0", "svpgs"): 0.5, ("b", "expression_s0", "ridge"): 0.8,
+              ("a", "expression_s1", "svpgs"): 0.3, ("b", "expression_s1", "ridge"): 0.9}
+    _results(tmp_path, values)
+    assert "| - | all | ridge | 1 of 1 | 2 of 4 | +0.2000 (too few seeds) |" in contest.table([tmp_path / "a", tmp_path / "b"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
+def test_the_table_refuses_two_commits_of_svpgs(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1})
+    _results(tmp_path, {("c", "sparse_h0.05_s1", "svpgs"): 0.1}, commit="b")
+    with pytest.raises(SystemExit, match="2 commits"):
+        contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
 def test_svpgs_gets_a_score_in_the_contest(tmp_path):
     pytest.importorskip("msprime")
@@ -163,8 +201,8 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
     with np.load(cohort / "traits.npz") as traits:
         np.savez(cohort / "renamed.npz", **{name: traits["quantitative"], f"genetic_{name}": traits["genetic"]})
     (cohort / "renamed.npz").replace(cohort / "traits.npz")
-    contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, None, "HEAD", tmp_path / "out")
+    contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, 900.0, "HEAD", tmp_path / "out")
     for method in ("svpgs", "ridge"):
         found = json.loads((tmp_path / "out/cohort" / name / f"{method}.json").read_text())
         assert found["genetic_r2"] > 0.05, found
-    assert "| 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"], "genetic_r2")
+    assert "| 1 of 1 | 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"])

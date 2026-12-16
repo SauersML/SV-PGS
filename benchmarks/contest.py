@@ -2,13 +2,13 @@
 
     python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
     python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
-    python -m benchmarks.contest table --cohort COHORT --out RESULTS
+    python -m benchmarks.contest table --cohort COHORT --out RESULTS --traits '*_s[0-4]'
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` gives each method's paired difference from the first over all scenarios with
-its 95% interval, and then every scenario.
+that fails is recorded as such. ``table`` gives each method's paired difference from the first over all scenarios of one
+heritability with its 95% interval, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
 genetic value in people no method saw, both beyond the covariates. It is the share a method reaches of what the true
@@ -40,13 +40,14 @@ NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on whic
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 
 
-def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray) -> dict[str, np.ndarray]:
+def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
+               annotations: tuple[str, ...] = ANNOTATIONS) -> dict[str, np.ndarray]:
     """The study's fields of the records, by the names the methods read. A structural variant's class says that it is one."""
     names = np.where(variants["cls"] == 3, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
     class_names, kind = np.unique(names, return_inverse=True)
     return {
         "chromosome": np.full(kind.size, chromosome), "position": variants["pos"], "centimorgans": variants["cm"], "kind": kind, "ref_length": variants["ref_len"], "alt_length": variants["alt_len"],
-        "sv_length": table["sv_length"], "quality": quality, **{name: table[name] for name in ANNOTATIONS}, "class_names": class_names, "annotation_names": np.array(ANNOTATIONS),
+        "sv_length": table["sv_length"], "quality": quality, **{name: table[name] for name in annotations}, "class_names": class_names, "annotation_names": np.array(annotations),
     }
 
 
@@ -96,6 +97,8 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         else:
             np.savez(target.with_suffix(".npz"), **scores)
             result |= {**measured, **compare_commits.evaluate(cohort, trait, scores)}
+            if name in methods.WITHOUT_SCALE:
+                result.pop("calibration_slope", None)
     target.write_text(json.dumps(result, indent=1))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
 
@@ -135,36 +138,58 @@ def interval(differences: list[np.ndarray]) -> str:
     return f"{means.mean():+.4f} ({means.mean() - half:+.4f} to {means.mean() + half:+.4f})"
 
 
-def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str], main_measure: str) -> str:
-    """First each method's difference from the first over all scenarios, then every scenario. A difference uses the seeds
-    both methods have, and a mean the seeds that have the measure."""
-    runs: dict[tuple[str, str, str], dict[str, dict]] = {}
+def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) -> str:
+    """Each method's difference from the first over all scenarios of one heritability, then every scenario.
+
+    The scenarios of one heritability are independent draws. The same scenario at another heritability is not: it has the
+    same effects up to a factor and the same noise. A seed's difference is the mean over the cohorts in which both methods
+    have a result, each cohort paired with itself. The differences are in ``genetic_r2`` where the genetic value is known."""
+    runs: dict[tuple[str, str, str], dict[tuple[str, str], dict]] = {}
+    fits: dict[tuple[str, str], set[tuple[str, str]]] = {}
     records = {"": "all", ".small": "without SVs and repeats"}
     for cohort, (ending, kind) in product(sorted({cohort.name.removesuffix(".small") for cohort in cohorts}), records.items()):
         for path in sorted(path for path in (out / f"{cohort}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
             scenario, seed = path.parent.name.rsplit("_s", 1)
-            runs.setdefault((kind, scenario, path.stem), {})[seed] = json.loads(path.read_text())
-    scenarios, first = sorted({scenario for _, scenario, _ in runs}), names[0]
+            runs.setdefault((kind, scenario, path.stem), {})[seed, cohort] = json.loads(path.read_text())
+            fits.setdefault((kind, scenario), set()).add((seed, cohort))
+    commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
+    if len(commits) > 1:
+        raise SystemExit(f"these results of SV-PGS come from {len(commits)} commits: {', '.join(sorted(commits))}")
+    scenarios, reference = sorted({scenario for _, scenario in fits}), names[0]
+    measure = MEASURES[0] if any(MEASURES[0] in run for found in runs.values() for run in found.values()) else MEASURES[1]
 
-    def difference(kind: str, scenario: str, name: str) -> np.ndarray:
-        own, reference = runs.get((kind, scenario, name), {}), runs.get((kind, scenario, first), {})
-        return np.array([own[seed][main_measure] - reference[seed][main_measure] for seed in own if main_measure in own[seed] and main_measure in reference.get(seed, {})])
+    def differences(kind: str, scenario: str, name: str) -> dict[str, list[float]]:
+        """By seed, one for each cohort."""
+        own, other = runs.get((kind, scenario, name), {}), runs.get((kind, scenario, reference), {})
+        pairs: dict[str, list[float]] = {}
+        for (seed, cohort), run in own.items():
+            if measure in run and measure in other.get((seed, cohort), {}):
+                pairs.setdefault(seed, []).append(run[measure] - other[seed, cohort][measure])
+        return pairs
 
-    lines = [f"| Records | Method | Scenarios | {main_measure} less {first}'s, over all scenarios |", "|---|---|---|---|"]
-    for kind, name in product(records.values(), names[1:]):
-        differences = [values for scenario in scenarios if (values := difference(kind, scenario, name)).size]
-        lines.append(f"| {kind} | {name} | {len(differences)} of {len(scenarios)} | {interval(differences)} |")
-    lines += ["", "| Scenario | Records | Method | Seeds | " + " | ".join(MEASURES) + f" | {main_measure} less {first}'s |", "|" + "---|" * (len(MEASURES) + 5)]
+    def by_seed(pairs: dict[str, list[float]]) -> np.ndarray:
+        return np.array([np.mean(values) for values in pairs.values()])
+
+    levels: dict[str, list[str]] = {}
+    for scenario in scenarios:
+        levels.setdefault(scenario.rpartition("_h")[2] if "_h" in scenario else "-", []).append(scenario)
+    lines = [f"| Heritability | Records | Method | Scenarios | Pairs of fits | {measure} less {reference}'s, over these scenarios |", "|" + "---|" * 6]
+    for (level, members), kind, name in product(levels.items(), records.values(), names[1:]):
+        found = [pairs for scenario in members if (pairs := differences(kind, scenario, name))]
+        expected = sum(len(fits.get((kind, scenario), ())) for scenario in members)
+        paired = sum(len(values) for pairs in found for values in pairs.values())
+        lines.append(f"| {level} | {kind} | {name} | {len(found)} of {len(members)} | {paired} of {expected} | {interval([by_seed(pairs) for pairs in found])} |")
+    lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
     for scenario, kind, name in product(scenarios, records.values(), names):
         found = runs.get((kind, scenario, name), {})
         good = [run for run in found.values() if "failed" not in run]
         cells = []
-        for measure in MEASURES:
-            values = [run[measure] for run in good if measure in run]
-            cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} seeds)" if len(values) < len(good) else ""))
+        for column in MEASURES:
+            values = [run[column] for run in good if column in run]
+            cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} fits)" if len(values) < len(good) else ""))
         failed = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
-        values = difference(kind, scenario, name)
-        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([values]) if values.size and name != first else '-'} |")
+        pairs = differences(kind, scenario, name) if name != reference else {}
+        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
     return "\n".join(lines)
 
 
@@ -182,20 +207,18 @@ def main() -> None:
         step.add_argument("--cohort", type=Path, nargs="+", required=True)
         step.add_argument("--out", type=Path, required=True)
         step.add_argument("--methods", nargs="+", default=[*methods.METHODS, *methods.rivals()])
-        step.add_argument("--traits", nargs="+", default=["*"], help="names or patterns, such as '*_h0.05_s*'")
+        step.add_argument("--traits", nargs="+", required=True, help="names or patterns, such as '*_h0.05_s[0-4]'; they say which seeds count")
         if name == "fit":
             step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
             step.add_argument("--limit", type=float, help="seconds after which a fit is stopped and recorded as failed")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
-        else:
-            step.add_argument("--measure", choices=MEASURES[:3], default=MEASURES[0], help="what the methods' differences are in")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
         fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out)
     else:
-        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits, arguments.measure))
+        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits))
 
 
 if __name__ == "__main__":
