@@ -81,9 +81,6 @@ _HALF_PRECISION = _EPSILON**0.5
 _LOG_TWO_PI = float(np.log(2.0 * np.pi))
 _GOLDEN = 0.5 * (3.0 - np.sqrt(5.0))
 _FLOAT64_BYTES = 8
-# Rounded operations behind each (node, occasion) term of the split information: a Hermite weight (7), its product with
-# a table entry, the interpolation's sums (5), the noise score's square, the node's weight and the accumulation.
-_SPLIT_OPERATIONS_PER_TERM = 16
 
 
 def _logsumexp(values: F64Array, axis: int) -> F64Array:
@@ -170,11 +167,8 @@ class OccasionModelFit:
     level_posterior_variance: F64Array
     log_likelihood: float
     log_evidence: float
-    # Louis' observed information for (log tau^2, a), a scaling every noise variance by e^a, the magnitudes of
-    # its terms, and how many rounded operations accumulated them (``split_identified``).
+    # Louis' observed information for (log tau^2, a), a scaling every noise variance by e^a.
     split_information: F64Array
-    split_magnitude: F64Array
-    split_operations: int
 
     @property
     def reliability(self) -> F64Array:
@@ -183,18 +177,8 @@ class OccasionModelFit:
     @property
     def split_identified(self) -> bool:
         """Whether the data separate the level variance from the noise, which traits with few within-person
-        replicates can fail: the observed information for (log tau^2, a) is positive definite beyond its
-        rounding. Each entry, a sum of m rounded terms, errs by at most gamma_m times the sum of their magnitudes
-        (Higham 2002, section 4.2), so by Weyl's inequality the matrix is certified positive definite when its
-        smallest eigenvalue exceeds the Frobenius norm of those bounds. Without replicates only the sum
-        tau^2 + E[s] is identified and the smallest eigenvalue is zero up to rounding."""
-        unit_roundoff = 0.5 * _EPSILON
-        if self.split_operations * unit_roundoff >= 1.0:
-            return False
-        gamma = self.split_operations * unit_roundoff / (1.0 - self.split_operations * unit_roundoff)
-        if _log_determinant(self.split_information) is None:
-            return False
-        return bool(np.linalg.eigvalsh(0.5 * (self.split_information + self.split_information.T))[0] > gamma * np.linalg.norm(self.split_magnitude))
+        replicates can fail: the observed information for (log tau^2, a) is positive definite."""
+        return _log_determinant(self.split_information) is not None
 
     @property
     def noise_second_moment(self) -> float:
@@ -253,9 +237,9 @@ def _component_tables(
     log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int
 ) -> tuple[float, F64Array, F64Array, F64Array]:
     """h, and at the points up to past ``extent`` e^2, log f = log sum_k e^(log_heights_k - rates_k e^2) and each
-    component's share of f, each with its derivatives. h shrinks until log f and the shares, interpolated at every
+    component's share of f, each with its derivatives. h is halved until log f and the shares, interpolated at every
     cell's midpoint, where a Hermite interpolant errs most, meet the exact ones within ``tolerance`` (or the rounding
-    of their K terms): by the interpolant's order, error ~ h^6, and at least by half."""
+    of their K terms)."""
     spacing, floor = 1.0, 0.5 / rates[0]
 
     def exact(squares: F64Array) -> tuple[F64Array, F64Array]:
@@ -280,10 +264,9 @@ def _component_tables(
         shares = np.stack([share, share * relative, share * (np.square(relative) - squares[:, 2:] * rates - bend[:, None])], axis=1)
         middle, middle_share = exact(floor * np.square(np.sinh(points[:-1] + 0.5 * spacing)))
         errors = np.maximum(np.abs(interpolated(log_density) - middle), np.max(np.abs(interpolated(shares) - middle_share), axis=1))
-        excess = float(np.max(errors / (tolerance + rates.shape[0] * _EPSILON * (1.0 + np.abs(middle)))))
-        if excess <= 1.0:
+        if np.all(errors <= tolerance + rates.shape[0] * _EPSILON * (1.0 + np.abs(middle))):
             return spacing, squares, log_density, shares
-        spacing *= min(0.5, excess ** (-1.0 / 6.0))
+        spacing *= 0.5
 
 
 def _product(left: F64Array, right: F64Array) -> F64Array:
@@ -543,7 +526,7 @@ def _person_posterior(own, person, level_variance, tolerance, node_limit, search
                     node_sums[node, feature] += parts[part] * tables.features[cell, part, feature] + parts[3 + part] * tables.features[cell + 1, part, feature]
     if node_sums.shape[1]:
         _louis_sums(weights, node_sums, first_level, step, own.shape[0], level_variance, scatter, split)
-    summary[0, person], summary[1, person], summary[2, person], summary[3, person], summary[4, person] = log_totals[0], mean, second, certified, count
+    summary[0, person], summary[1, person], summary[2, person], summary[3, person] = log_totals[0], mean, second, certified
     # The next step starts halfway in log between the certified one and the largest admissible here, so it grows while
     # the certificate allows and falls back by one re-integration when it does not.
     grid[0, person], grid[1, person], grid[2, person], grid[3, person], grid[4, person] = np.sqrt(step * certified), mean, below, above, tables.strips[strip]
@@ -553,7 +536,7 @@ def _person_posterior(own, person, level_variance, tolerance, node_limit, search
 @numba.njit(cache=True, error_model="numpy")
 def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_variance, scatter, split):
     """Adds a person's part of Louis' identity: Var_T(sum_j D rho_j(T)), and the information for (log tau^2, a), a
-    scaling every noise variance by e^a, with its terms' magnitudes.
+    scaling every noise variance by e^a.
 
     The complete-data scores of the two are t = T^2 / (2 tau^2) - 1/2 and sum_j (e_j^2 / (2 s) - 1/2), and minus their
     derivatives t + 1/2 and the sum without its halves. Given T each occasion's component is independent, so the noise
@@ -561,7 +544,7 @@ def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_var
     """
     size = node_sums.shape[1] - 2
     means = np.zeros(size)
-    level_mean = noise_mean = level_square = noise_square = cross = cross_size = 0.0
+    level_mean = noise_mean = level_square = noise_square = cross = 0.0
     for node in range(weights.shape[0]):
         weight, sums = weights[node], node_sums[node]
         for row in range(size):
@@ -574,15 +557,12 @@ def _louis_sums(weights, node_sums, first_level, step, occasion_count, level_var
         level_square += weight * level_score * level_score
         noise_square += weight * (sums[size + 1] + noise_score * noise_score)
         cross += weight * level_score * noise_score
-        cross_size += weight * abs(level_score * noise_score)
     for row in range(size):
         for column in range(size):
             scatter[row, column] -= means[row] * means[column]
-    for sign, row in ((-1.0, 0), (1.0, 1)):
-        split[row, 0] += level_mean + 0.5 + sign * level_square + level_mean * level_mean
-        split[row, 1] += noise_mean + 0.5 * occasion_count + sign * noise_square + noise_mean * noise_mean
-    split[0, 2] += level_mean * noise_mean - cross
-    split[1, 2] += abs(level_mean * noise_mean) + cross_size
+    split[0] += level_mean + 0.5 - level_square + level_mean * level_mean
+    split[1] += noise_mean + 0.5 * occasion_count - noise_square + noise_mean * noise_mean
+    split[2] += level_mean * noise_mean - cross
 
 
 @numba.njit(parallel=True, cache=True, error_model="numpy")
@@ -623,8 +603,6 @@ class LevelPosterior:
     occasion_shift: F64Array
     missing_information: F64Array
     split_information: F64Array
-    split_magnitude: F64Array
-    split_operations: int
     admissible_step: F64Array
     grid: LevelGrid
 
@@ -672,9 +650,9 @@ def level_posterior(
     while True:
         tables = _noise_tables(log_masses, variances, extent, strips, _HALF_PRECISION * relative_tolerance, louis, working_bytes)
         directions = tables.directions
-        grid, summary, occasion_sums, outcome = begun.copy(), np.empty((5, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
+        grid, summary, occasion_sums, outcome = begun.copy(), np.empty((4, persons)), np.zeros((2, residuals.shape[0])), np.empty(persons, dtype=np.int64)
         mass = np.zeros((chunks.shape[0] - 1, *tables.log_density.shape))
-        scatter, split = np.zeros((chunks.shape[0] - 1, directions.shape[0], directions.shape[0])), np.zeros((chunks.shape[0] - 1, 2, 3))
+        scatter, split = np.zeros((chunks.shape[0] - 1, directions.shape[0], directions.shape[0])), np.zeros((chunks.shape[0] - 1, 3))
         launch(
             _posterior_kernel, residuals, first, chunks, float(level_variance), relative_tolerance, node_limit, start is None, tables, grid, summary,
             occasion_sums, outcome, mass, scatter, split,
@@ -695,11 +673,9 @@ def level_posterior(
         value, slope, bend = probabilities[:, 0], probabilities[:, 1], probabilities[:, 2]
         crossed = value.T @ (0.5 * mass[:, :1] * value + mass[:, 1:2] * slope + mass[:, 2:] * bend) + slope.T @ (mass[:, 2:] * slope)
         missing = np.diag(counts) - crossed - crossed.T + directions.T @ scatter.sum(axis=0) @ directions
-    information, magnitude = split.sum(axis=0)[:, [[0, 2], [2, 1]]]
     return LevelPosterior(
         log_likelihood=summary[0], level_mean=summary[1], level_second_moment=summary[2], counts=counts, occasion_precision=occasion_sums[0],
-        occasion_shift=occasion_sums[1], missing_information=missing, split_information=information, split_magnitude=magnitude,
-        split_operations=int(summary[4] @ occasion_counts) * _SPLIT_OPERATIONS_PER_TERM + grid_size,
+        occasion_shift=occasion_sums[1], missing_information=missing, split_information=split.sum(axis=0)[np.array([[0, 2], [2, 1]])],
         admissible_step=summary[3], grid=LevelGrid(*grid),
     )
 
@@ -955,7 +931,7 @@ class _Model:
         masses = np.exp(class_log_density(prior, state.hyperparameters.coefficients)[0])
         total = float(expectation.counts.sum())
         gradient = mapping.T @ (expectation.counts - total * masses) - penalty @ reduced
-        curvature = mapping.T @ (total * (np.diag(masses) - np.outer(masses, masses)) - expectation.missing_information) @ mapping + penalty
+        curvature = mapping.T @ self.observed_information(state, expectation) @ mapping + penalty
         try:
             reduced_direction = scipy.linalg.cho_solve(scipy.linalg.cho_factor(0.5 * (curvature + curvature.T)), gradient)
         except np.linalg.LinAlgError:
@@ -1088,20 +1064,25 @@ class _Model:
             prior, hyperparameters = halved_lattice(state.prior, state.hyperparameters)
             state = _State(state.fixed_effects, state.level_variance, prior, hyperparameters)
 
-    def evidence(self, state: _State, expectation: LevelPosterior) -> float:
+    @staticmethod
+    def observed_information(state: _State, expectation: LevelPosterior) -> F64Array:
+        """Louis' observed information in the density's log values: the complete data's less the missing."""
         masses = np.exp(class_log_density(state.prior, state.hyperparameters.coefficients)[0])
-        total = float(expectation.counts.sum())
-        observed = total * (np.diag(masses) - np.outer(masses, masses)) - expectation.missing_information
-        return laplace_evidence(state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, self.log_likelihood(expectation), observed)
+        return float(expectation.counts.sum()) * (np.diag(masses) - np.outer(masses, masses)) - expectation.missing_information
+
+    def evidence(self, state: _State, expectation: LevelPosterior) -> float:
+        return laplace_evidence(
+            state.prior, state.hyperparameters.log_smoothing, state.hyperparameters.coefficients, self.log_likelihood(expectation),
+            self.observed_information(state, expectation),
+        )
 
     def smoothing_range(self, state: _State, expectation: LevelPosterior) -> tuple[float, float]:
         """The log weights double precision resolves: below lambda s = K eps ||D|| the weakest penalized direction is
         lost in the K x K matrix D's rounding, and above lambda s = ||D|| / sqrt(eps) every penalized coefficient is
-        frozen to half of double precision."""
-        masses = np.exp(class_log_density(state.prior, state.hyperparameters.coefficients)[0])
-        total = float(expectation.counts.sum())
+        frozen to half of double precision. At the lower end itself, a direction the data do not identify can put the
+        evidence off by about log(2) / 2."""
         mapping = state.prior.coefficient_map[: state.prior.grid_size]
-        data = mapping.T @ (total * (np.diag(masses) - np.outer(masses, masses)) - expectation.missing_information) @ mapping
+        data = mapping.T @ self.observed_information(state, expectation) @ mapping
         block = state.prior.smoothing_blocks[0]
         data_norm = max(float(np.max(np.abs(np.linalg.eigvalsh(0.5 * (data + data.T))))), np.finfo(np.float64).tiny)
         penalty_eigenvalues = np.linalg.eigvalsh(block.matrix)
@@ -1222,8 +1203,6 @@ def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence:
         log_likelihood=model.log_likelihood(expectation),
         log_evidence=evidence,
         split_information=expectation.split_information,
-        split_magnitude=expectation.split_magnitude,
-        split_operations=expectation.split_operations,
     )
 
 

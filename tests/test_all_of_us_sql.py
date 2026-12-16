@@ -668,7 +668,6 @@ def test_query_rows_feed_the_target_builder_end_to_end(cdr: _Cdr, monkeypatch):
     assert np.corrcoef(targets, true_effects)[0, 1] > expected_correlation - sampling_bound(correlation_standard_error)
 
 
-@pytest.mark.slow
 def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_density(cdr: _Cdr, monkeypatch):
     # Typos of x10 in MCV: the trait keeps them (no plausible range) and the learned noise density keeps them from
     # moving a person's level. Both fits at the identity transform, so their levels share a scale.

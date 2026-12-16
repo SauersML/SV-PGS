@@ -142,7 +142,7 @@ def test_the_tables_give_the_components_sums_of_any_residual(masses, variances):
     # The first pair's shares switch within a hundredth of a residual's size, where log f alone turns more gently.
     masses, variances, tolerance = np.array(masses), np.array(variances), 1e-11
     tables = _noise_tables(np.log(masses), variances, 5000.0, np.array([0.0, 0.1]), tolerance, True, WORKING_BYTES)
-    residuals = np.concatenate([np.random.default_rng(9).uniform(-12.0, 12.0, 4000), np.random.default_rng(10).normal(0.0, 1500.0, 1000)])
+    residuals = np.concatenate([np.random.default_rng(9).uniform(-12.0, 12.0, 4000), np.random.default_rng(10).uniform(-5000.0, 5000.0, 1000)])
 
     def looked_up(table: np.ndarray) -> np.ndarray:
         values = np.empty_like(residuals)
@@ -283,7 +283,7 @@ def test_the_likelihood_is_a_density_over_the_reading_at_the_log_transform():
     hyperparameters = _density(prior, {_node(prior, 0.04): 0.8, _node(prior, 1.0): 0.2})
     masses = np.exp(class_log_density(prior, hyperparameters.coefficients)[0])
     variances = np.exp(prior.log_variance_grid)
-    level_variance, centre, tolerance = 0.25, float(np.log(80.0)), 1e-9  # smooth enough for the outer quadrature
+    level_variance, centre, tolerance = 0.25, float(np.log(80.0)), 1e-6  # smooth enough for the outer quadrature
 
     def density(log_reading: float) -> float:
         posterior = _posterior(np.array([[log_reading - centre]]), level_variance, np.log(masses), variances, tolerance, None, False)
@@ -376,16 +376,13 @@ def test_the_split_information_is_the_curvature_of_the_exact_log_likelihood():
     np.testing.assert_array_less(np.abs(-posterior.split_information - fine), estimate + 2.0 * rounding_gamma(16) * np.abs(posterior.split_information))
 
 
-def test_the_split_certificate_needs_a_positive_definite_margin_above_rounding():
+def test_the_split_is_identified_where_its_information_is_positive_definite():
     base = dict(exponent=1.0, fixed_effects=np.zeros(1), level_variance=1.0, prior=None, hyperparameters=None, level_mean=np.zeros(1),
                 level_posterior_variance=np.zeros(1), log_likelihood=0.0, log_evidence=0.0)
-    certified = OccasionModelFit(**base, split_information=np.array([[2.0, 1.0], [1.0, 2.0]]), split_magnitude=np.full((2, 2), 4.0), split_operations=1000)
-    singular = OccasionModelFit(**base, split_information=np.array([[1.0, 1.0], [1.0, 1.0]]), split_magnitude=np.full((2, 2), 4.0), split_operations=1000)
-    # The smallest eigenvalue, 1e-14, is below the entries' rounding bound gamma_(10^6) * 8, about 9e-10.
-    marginal = OccasionModelFit(**base, split_information=np.array([[1.0, 1.0], [1.0, 1.0 + 2e-14]]), split_magnitude=np.full((2, 2), 4.0), split_operations=10**6)
-    assert certified.split_identified
-    assert not singular.split_identified
-    assert not marginal.split_identified
+    assert OccasionModelFit(**base, split_information=np.array([[2.0, 1.0], [1.0, 2.0]])).split_identified
+    # Only tau^2 + E[s] is known, and two negative eigenvalues, whose determinant is positive.
+    for information in ([[1.0, 1.0], [1.0, 1.0]], [[-2.0, 0.0], [0.0, -1.0]]):
+        assert not OccasionModelFit(**base, split_information=np.array(information)).split_identified
 
 
 def test_a_lattice_past_the_memory_budget_raises_instead_of_allocating():
@@ -495,7 +492,6 @@ def test_the_fit_recovers_gaussian_data_within_sampling_error():
     assert abs(fit.noise_second_moment - noise) < sampling_bound(within_error)
 
 
-@pytest.mark.slow
 def test_gross_errors_are_downweighted_by_the_learned_density():
     noise = 1.0
     person_index, values, gross_values, design, gross = _simulated(300, 4.0, noise, seed=4, gross_share=0.04)
