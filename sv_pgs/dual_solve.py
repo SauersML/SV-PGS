@@ -224,7 +224,9 @@ class DualModels:
 
         Where every column is one model's (a tile's projection, a model's residual), with A = W^1/2 C that model's
         weighted covariates: (I - H) w = w - A F F' A' w, two thin products and one pass over the block, in place of the
-        per-column gathers of the weights and the factors (a sample-route fit spent 41% of its time here [own-sim])."""
+        per-column gathers of the weights and the factors."""
+        if self.array_module is np:
+            return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
         models = np.asarray(_host(column_models))
         if models.size and bool(np.all(models == models[0])):
             model = int(models[0])

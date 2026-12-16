@@ -236,3 +236,44 @@ def test_block_products_round_no_more_than_a_sum_does(monkeypatch, side, workers
             assert not out.any()
     finally:
         numba.set_num_threads(all_workers)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("samples, columns, width", [(1, 1, 1), (40, 1, 3), (401, 37, 5), (40, 0, 2)])
+def test_the_projection_is_the_dense_projector_s_in_either_layout(monkeypatch, side, samples, columns, width):
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(samples + columns)
+    root, covariates, values = rng.uniform(0.1, 2.0, (samples, 3)), rng.standard_normal((samples, width)), rng.standard_normal((samples, columns))
+    models, factors = rng.integers(0, 3, columns), rng.standard_normal((3, width, width))
+    for before in (False, True):
+        for after in (False, True):
+            expected = np.empty((samples, columns))
+            for k, model in enumerate(models):
+                weighted = root[:, model, None] * covariates @ factors[model]
+                start = values[:, k] * root[:, model] ** before
+                expected[:, k] = (start - weighted @ (weighted.T @ start)) * root[:, model] ** after
+            size = 1.0 + np.max(np.abs(expected), initial=0.0)
+            for order in "CF":
+                held = np.array(values, order=order)
+                found = host_kernels.complement(held, root, models, covariates, factors, before, after)
+                assert found.flags.c_contiguous == held.flags.c_contiguous and found.flags.f_contiguous == held.flags.f_contiguous
+                np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-11 * size)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("transposed", [False, True])
+@pytest.mark.parametrize("rows, across, columns", [(1, 1, 1), (9, 40, 1), (301, 170, 6), (5, 7, 0)])
+def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, transposed, rows, across, columns):
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng(rows)
+    matrix = rng.standard_normal((rows, across)).astype(np.float32)
+    wide = (matrix.T if transposed else matrix).astype(np.longdouble)
+    values = rng.standard_normal((wide.shape[1], columns))
+    product, size = host_kernels.promoted_product(matrix, values, transposed, absolute=True)
+    np.testing.assert_array_equal(host_kernels.promoted_product(matrix, values, transposed), product)
+    # n eps |A| |B|: what any order of summing n rounded products stays within
+    bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
+    assert product.shape == size.shape == bound.shape
+    assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)

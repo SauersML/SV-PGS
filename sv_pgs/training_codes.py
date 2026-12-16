@@ -41,7 +41,7 @@ import numpy as np
 from sv_pgs._typing import I64Array, U8Array
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageCodeStore, DosageStoreTileSource
-from sv_pgs.host_kernels import launch
+from sv_pgs.host_kernels import launch, workers_for
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
@@ -144,7 +144,8 @@ class TrainingCodes:
                 return False
             if out.shape[0] != positions.shape[0] or out.shape[1] < self.codes.shape[1]:
                 raise ValueError(f"out must be [{positions.shape[0]}, at least {self.codes.shape[1]}]")  # the kernel checks no bounds
-            launch(_take_rows, self.codes, positions, out)
+            with workers_for(out.size):
+                launch(_take_rows, self.codes, positions, out)
         return True
 
     def unsigned(self, rows: I64Array) -> U8Array | None:

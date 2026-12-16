@@ -1,10 +1,12 @@
-"""Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), and those of dense blocks
-of sample-side columns (``cross``, ``add_product``)."""
+"""Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
+sample-side columns (``cross``, ``add_product``, ``complement``) and those of stored float32 matrices (``promoted_product``)."""
 from __future__ import annotations
 
 import math
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from functools import cache, cached_property
 from pathlib import Path
 from typing import Any
@@ -73,14 +75,29 @@ def row_kernel(kernel, node_visits: int, *arguments):
 @cache
 def _blas() -> ThreadpoolController:
     """The process's BLAS libraries, the one Numba's ``np.dot`` calls (``cython_blas``, imported above) among them."""
-    return ThreadpoolController()
+    return ThreadpoolController().select(user_api="blas")
 
 
 def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
-    with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
+    with _LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
         kernel(*arguments)
+
+
+@contextmanager
+def workers_for(products: int) -> Iterator[None]:
+    """One worker for a kernel with no more multiplications than a core's second-level cache has bytes: that takes about as long
+    as starting the others, and a launch lasts until the last of them has come."""
+    workers = numba.get_num_threads()
+    if workers == 1 or products > np.dtype(np.float64).itemsize * _block_side() ** 2:
+        yield
+        return
+    numba.set_num_threads(1)
+    try:
+        yield
+    finally:
+        numba.set_num_threads(workers)
 
 
 @cache
@@ -349,7 +366,8 @@ class HostCodes:
     def carriers(self) -> NDArray[np.int64]:
         """Each variant's samples other than the commoner homozygotes."""
         carriers = np.empty(self.means.shape[0], dtype=np.int64)
-        launch(_count_carriers, self.codes, self.flipped, self.samples, carriers)
+        with workers_for(self.codes.size):
+            launch(_count_carriers, self.codes, self.flipped, self.samples, carriers)
         return carriers
 
     def _listed(self, columns: int) -> NDArray[np.bool_]:
@@ -375,9 +393,10 @@ class HostCodes:
         rows = np.zeros((2 if columns <= 2 else _FEW, self.samples))
         rows[:columns] = operand.T
         out = np.empty((self.means.shape[0], columns))
-        launch(
-            _back_few, self.codes, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
-        )
+        with workers_for(self.codes.size * columns):
+            launch(
+                _back_few, self.codes, self.flipped, self.minor, self.signed_scales, rows, rows.sum(axis=1), _task_rows(out.shape[0], _block_side()), self._few_samples(), out,
+            )
         return out
 
     @staticmethod
@@ -392,9 +411,10 @@ class HostCodes:
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         side = _block_side()
-        _launch_blas(
-            _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
-        )
+        with workers_for(self.codes.size * operand.shape[1]):
+            _launch_blas(
+                _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
+            )
         return out
 
     def accumulate(self, right: Any, image: NDArray[np.float64]) -> None:
@@ -411,14 +431,16 @@ class HostCodes:
             offset = (self.minor * held).sum(axis=1)
             shift = 127.0 * signed.reshape(columns, signed.shape[1] // _FEW, _FEW).sum(axis=2)
             held[:, self.flipped] *= -1.0
-            launch(_forward_few, self.codes, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
+            with workers_for(self.codes.size * columns):
+                launch(_forward_few, self.codes, signed, shift, offset, _task_rows(self.samples, self._few_samples()), image)
             return
         scaled = np.ascontiguousarray(operand / self.signed_scales[:, None])
         offset, listed, side = (self.minor[:, None] * scaled).sum(axis=0), self._listed(columns), _block_side()
-        rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
-        _launch_blas(
-            _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
-        )
+        with workers_for(self.codes.size * columns):
+            rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
+            _launch_blas(
+                _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
+            )
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
         """The standardized columns X[:, variants], dense [n, len(variants)] and F-ordered."""
@@ -426,7 +448,8 @@ class HostCodes:
         if index.size and not 0 <= index.min() <= index.max() < self.means.shape[0]:
             raise IndexError(f"variants must lie in [0, {self.means.shape[0]})")
         out = np.empty((index.shape[0], self.samples))
-        launch(_standardize, self.codes, index, self.means, self.scales, out)
+        with workers_for(out.size):
+            launch(_standardize, self.codes, index, self.means, self.scales, out)
         return out.T
 
 
@@ -456,10 +479,86 @@ def _add_product(left, right, rows, index, out):
                 out[start + i, index[k]] += part[i, k]
 
 
-def _one_block(values: NDArray[np.float64]) -> bool:
-    """Whether a block of sample-side columns fits one core's cache: its product is then one BLAS call, over before the workers
-    have started."""
-    return values.size <= _block_side() ** 2
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _complement(values, root, models, covariates, factors, before, after, rows, span, parts, out):
+    """``complement``: each task's rows into its part of A'w, the parts added in the tasks' order, then w less A F F' of the sum."""
+    (samples, columns), width = values.shape, covariates.shape[1]
+    for task in numba.prange(parts.shape[0]):
+        start = np.int64(task) * rows
+        stop = min(samples, start + rows)
+        held, part = np.empty(span * columns), np.empty((width, columns))
+        parts[task] = 0.0
+        for first in range(start, stop, span):
+            last = min(stop, first + span)
+            block = held[: (last - first) * columns].reshape((last - first, columns))
+            for i in range(last - first):
+                for k in range(columns):
+                    weight = root[first + i, models[k]]
+                    block[i, k] = weight * values[first + i, k] * (weight if before else 1.0)
+            np.dot(covariates[first:last].T, block, part)
+            parts[task] += part
+    image, thin = np.zeros((width, columns)), np.zeros((width, columns))
+    for task in range(parts.shape[0]):
+        image += parts[task]
+    for k in range(columns):
+        factor = factors[models[k]]
+        for direction in range(width):
+            along = 0.0
+            for c in range(width):
+                along += factor[c, direction] * image[c, k]
+            for c in range(width):
+                thin[c, k] += factor[c, direction] * along
+    for task in numba.prange(parts.shape[0]):
+        start = np.int64(task) * rows
+        stop = min(samples, start + rows)
+        held = np.empty(span * columns)
+        for first in range(start, stop, span):
+            last = min(stop, first + span)
+            block = held[: (last - first) * columns].reshape((last - first, columns))
+            np.dot(covariates[first:last], thin, block)
+            for i in range(last - first):
+                for k in range(columns):
+                    weight = root[first + i, models[k]]
+                    projected = values[first + i, k] * (weight if before else 1.0) - weight * block[i, k]
+                    out[first + i, k] = weight * projected if after else projected
+
+
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
+    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time; ``magnitude`` without rows is not formed."""
+    depth, columns = values.shape
+    for task in numba.prange(-(-out.shape[0] // rows)):
+        first = np.int64(task) * rows
+        last = min(out.shape[0], first + rows)
+        height = last - first
+        total, part, held = np.zeros((height, columns)), np.empty((height, columns)), np.empty(height * span)
+        absolute = np.zeros((height if magnitude.shape[0] else 0, columns))
+        for start in range(0, depth, span):
+            stop = min(depth, start + span)
+            if transposed:
+                across = held[: (stop - start) * height].reshape((stop - start, height))
+                for i in range(stop - start):
+                    for j in range(height):
+                        across[i, j] = matrix[start + i, first + j]
+                np.dot(across.T, values[start:stop], part)
+            else:
+                along = held[: height * (stop - start)].reshape((height, stop - start))
+                for i in range(height):
+                    for j in range(stop - start):
+                        along[i, j] = matrix[first + i, start + j]
+                np.dot(along, values[start:stop], part)
+            total += part
+            if absolute.shape[0]:
+                for t in range(height * (stop - start)):
+                    held[t] = abs(held[t])
+                if transposed:
+                    np.dot(across.T, sizes[start:stop], part)
+                else:
+                    np.dot(along, sizes[start:stop], part)
+                absolute += part
+        out[first:last] = total
+        if absolute.shape[0]:
+            magnitude[first:last] = absolute
 
 
 def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
@@ -467,12 +566,11 @@ def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.f
     (samples, first), second = left.shape, right.shape[1]
     if right.shape[0] != samples:
         raise ValueError(f"both operands must have {samples} rows")
-    if _one_block(left) and _one_block(right):
-        return left.T @ right
-    # A worker's even share, and no more tasks than keep their parts together within the size of an operand.
-    rows = max(-(-samples // numba.get_num_threads()), first, second, 1)
-    parts, out = np.empty((-(-samples // rows), first, second)), np.empty((first, second))
-    _launch_blas(_cross, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, parts, out)
+    with workers_for(samples * first * second):
+        # A worker's even share, and no more tasks than keep their parts together within the size of an operand.
+        rows = max(-(-samples // numba.get_num_threads()), first, second, 1)
+        parts, out = np.empty((-(-samples // rows), first, second)), np.empty((first, second))
+        _launch_blas(_cross, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, parts, out)
     return out
 
 
@@ -481,8 +579,42 @@ def add_product(left: NDArray[np.float64], right: NDArray[np.float64], out: NDAr
     index = np.arange(out.shape[1])[columns]
     if left.shape != (out.shape[0], right.shape[0]) or right.shape[1] != index.shape[0]:
         raise ValueError(f"{left.shape} times {right.shape} does not fit {index.shape[0]} columns of {out.shape[0]} rows")
-    if _one_block(left) and out.shape[0] * index.shape[0] <= _block_side() ** 2:
-        out[:, columns] += left @ right
-        return
-    rows = _task_rows(out.shape[0], _block_side())
-    _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), rows, index, out)
+    with workers_for(left.size * right.shape[1]):
+        _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), _task_rows(out.shape[0], _block_side()), index, out)
+
+
+def complement(
+    values: NDArray[np.float64], root: NDArray[np.float64], models: NDArray[np.int64], covariates: NDArray[np.float64], factors: NDArray[np.float64],
+    before: bool, after: bool,
+) -> NDArray[np.float64]:
+    """[W^1/2] (I - A F F' A') [W^1/2] v for each column v of ``values`` [n, K], the outer factors where ``before`` and ``after``
+    ask for them: A = W^1/2 C with ``covariates`` C [n, k], and W^1/2 a column of ``root`` [n, M] and F one of ``factors`` [M, k, k], those
+    of the column's model in ``models`` [K]. The result lies in memory as ``values`` do."""
+    values, models = np.asarray(values, dtype=np.float64), np.asarray(models, dtype=np.int64)
+    if not values.flags.f_contiguous:
+        values = np.ascontiguousarray(values)
+    (samples, columns), width = values.shape, covariates.shape[1]
+    if not root.shape[0] == covariates.shape[0] == samples or models.shape != (columns,) or np.any((models < 0) | (models >= root.shape[1])):
+        raise ValueError(f"{columns} columns of {samples} rows need {samples} rows of weights and covariates and a model each")
+    out = np.empty_like(values)
+    with workers_for(2 * values.size * (width + 1)):
+        rows = max(-(-samples // numba.get_num_threads()), 1)
+        _launch_blas(
+            _complement, values, np.ascontiguousarray(root), np.ascontiguousarray(models), np.ascontiguousarray(covariates), np.ascontiguousarray(factors),
+            before, after, rows, _block_side(), np.empty((-(-samples // rows), width, columns)), out,
+        )
+    return out
+
+
+def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False, absolute: bool = False) -> Any:
+    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``; with ``absolute``
+    also |matrix| |values|."""
+    matrix, values = np.ascontiguousarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
+    depth, height = matrix.shape if transposed else matrix.shape[::-1]
+    if values.ndim != 2 or values.shape[0] != depth:
+        raise ValueError(f"the operand must be [{depth}, K]")
+    out, side = np.empty((height, values.shape[1])), _block_side()
+    magnitude = np.empty((height if absolute else 0, values.shape[1]))
+    with workers_for(matrix.size * values.shape[1]):
+        _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
+    return (out, magnitude) if absolute else out
