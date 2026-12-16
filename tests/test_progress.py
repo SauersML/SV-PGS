@@ -1,6 +1,7 @@
 """A driver's progress lines: the memory they show, and where the main thread is in a silent stretch."""
 from __future__ import annotations
 
+import mmap
 import re
 import time
 
@@ -33,9 +34,11 @@ def _peak_and_held() -> tuple[int, int]:
 
 def test_a_line_shows_a_peak_since_released_and_leaves_mapped_files_out_of_what_is_held(tmp_path) -> None:
     peak, held = _peak_and_held()
-    # Enough to pass the process's highest size so far by at least 64 MB, whatever ran before this test.
-    block = np.ones((peak - held + 64) << 20, dtype=np.uint8)
-    del block
+    # Enough to pass the process's highest size so far by at least 64 MB, whatever ran before this test. It is a mapping of
+    # its own, not an array: a fit in this process has set the allocator to keep what is freed.
+    block = mmap.mmap(-1, (peak - held + 64) << 20, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+    np.frombuffer(block, dtype=np.uint8)[:] = 1
+    block.close()
     later_peak, later_held = _peak_and_held()
     assert later_peak >= peak + 60
     assert later_held <= held + 16
