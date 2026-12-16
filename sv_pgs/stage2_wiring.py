@@ -292,7 +292,6 @@ def _null_genetic_model(covariate_fit: _CovariateFit, draw_count: int, reason: s
         # least squares' own, sigma^2 (C'C)^+.
         covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),
         covariate_covariance=covariate_fit.noise * covariate_fit.gram_pseudo_inverse if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size,) * 2),
-        gaussian_posterior=True,
     )
     certificate = FitCertificate(
         remaining_gain=np.zeros(1),

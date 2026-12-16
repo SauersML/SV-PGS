@@ -236,7 +236,6 @@ def _worker(arguments) -> dict:
     from benchmarks.bench_sim.submissions.svpgs_full import _array_module, task_budget
     from benchmarks.biobank_scale import generate
     from sv_pgs import stage2_wiring
-    from sv_pgs.artifact import StoreCodeBlocks
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.eb_monitor import partial_r2
@@ -270,7 +269,7 @@ def _worker(arguments) -> dict:
                 work_dir=work, seed=arguments.seed, draw_count=arguments.draw_count,
             )
             fit_seconds = time.perf_counter() - started
-            scores = score_genetic(StoreCodeBlocks(store, budget), ScoringPlan.from_models(fitted.scoring), budget, draws="none").means
+            scores = score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget, variances=False).means
     shutil.rmtree(work, ignore_errors=True)
     certificate = fitted.certificate
     models = []

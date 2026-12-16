@@ -25,9 +25,8 @@ class VariantClass(str, Enum):
 
 @dataclass(slots=True)
 class ModelConfig:
-    """Trait likelihood and variant filters used during fitting."""
+    """Variant filters used during fitting."""
 
-    trait_type: TraitType = TraitType.BINARY
     minimum_scale: float = 1e-6                    # variants with std < this are treated as monomorphic
     minimum_minor_allele_frequency: float = 1e-2
 

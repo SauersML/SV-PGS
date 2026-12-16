@@ -115,7 +115,6 @@ class _StubDriver:
                     alpha=alpha,
                     covariate_draws=np.repeat(alpha[:, None], _DRAWS, axis=1),
                     covariate_covariance=np.zeros((alpha.size, alpha.size)),
-                    gaussian_posterior=True,
                     trait_type=trait_type,
                     predictive_intercept_shift=float(generator.normal()) if trait_type == TraitType.BINARY else 0.0,
                 )
@@ -391,9 +390,8 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
             np.testing.assert_allclose(scores["linear_predictor"][:, index], linear, rtol=0.0, atol=float(np.max(rounding)))
     expected = predict(model, DosageStore.open(store_root), cohort.store_columns[held_out], cohort.covariates[held_out], _budget())
     with np.load(tmp_path / "scores.npz") as scores:
-        # The command and this call reduce the same sums in whatever order their thread counts give them (the command
-        # took 128 threads on a compute node where this call takes the budget's 1), so they agree to the reduction's
-        # rounding, not bit for bit: eps per variant of the size the sum reaches.
+        # The command's blocks follow the machine's threads and this call's its budget's, so a binary mean, which reads
+        # the draws' variance, agrees to its sums' rounding: eps per variant of the size the sum reaches.
         rounding = np.finfo(np.float64).eps * _VARIANTS * np.maximum(np.abs(expected.predictive_mean), 1.0)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=float(np.max(rounding)))
     assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
@@ -452,7 +450,7 @@ def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
         np.savez(tmp_path / "changed.npz", **{**arrays, **change})
     assert main(["fit", str(store_root), str(tmp_path / "changed.npz"), str(tmp_path / "model")]) == 1
     assert message in capsys.readouterr().err
-    assert not (tmp_path / "model").exists() and driver.calls == []
+    assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]
 
 
 def test_the_prior_form_reaches_the_driver_and_its_checkpoints(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:

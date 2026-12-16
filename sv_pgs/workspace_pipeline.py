@@ -119,7 +119,7 @@ from sv_pgs.cohort import (
     read_predicted_ancestry,
     resolve_cohort_rows,
 )
-from sv_pgs.artifact import CERTIFICATE_STATUS, cohort_digest, model_part, model_subset, sites_digest
+from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.draw_laws import tile_rows
@@ -176,7 +176,6 @@ from sv_pgs.store_converter import (
     unbreakable_group_first,
     write_store_manifest,
 )
-from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
@@ -3945,77 +3944,22 @@ def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[
     """The scorer's workspace after the loaded arrays and its caller's unmetered temporaries are accounted for.
 
     The saved-file batching limit alone leaves the scorer entitled to the full host again. Its plan can hold a
-    concatenation, a unique-work copy, the union and per-model positions; the prediction wrapper holds fixed design,
-    linear variances and the three prediction arrays beside the scorer's result. During variance reduction the
-    scorer's draw deviations stay live beside the wrapper's deviations and squared deviations: two draw-wide
-    temporaries beyond the one the scorer accounts for. The remaining host is shared by the scorer's ledger and
-    the store reader's ledger, which are separate outside a memory scope. This leaves the reader room for its thread-dependent ring even where it is wider than the scorer's assumed ring.
+    concatenation, a unique-work copy, the union and per-model positions; the prediction holds the covariates and the
+    linear predictors beside the scorer's result. The remaining host is shared by the scorer's ledger and the store
+    reader's ledger, which are separate outside a memory scope.
     """
     scorings = [scoring for model in models for scoring in model.scoring]
     plan_bytes = 4 * sum(scoring.store_rows.nbytes for scoring in scorings)
-    prediction_columns = 4 * len(scorings)
-    reduction_columns = 2 * max((scoring.draw_count for scoring in scorings), default=0)
-    wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (prediction_columns + reduction_columns + cohort.covariates.shape[1])
+    wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (len(scorings) + cohort.covariates.shape[1])
     remaining = budget.host_bytes - _array_bytes((cohort, models, columns, structural)) - plan_bytes - wrapper_bytes
     if remaining <= 0:
         raise MemoryError("loaded models and prediction arrays leave no host memory for scoring; use a smaller model batch.")
     return dataclasses.replace(budget, host_bytes=remaining // 2)
 
 
-class GatheredRows:
-    """The store records ``rows`` (ascending store rows) as a store of their own, its row i the store's row rows[i]:
-    what ``predict_models`` reads for models whose rows are renumbered to match (``gathered_models``).
-
-    The scorer reads each run of consecutive store rows its models use as a block of its own (``fast_scoring.ScoringPlan.
-    read_ranges``), and forms each block's weights, draw-law tiles and device products once per block. A fit's records
-    are rarely adjacent, so from the store itself those blocks would hold a row or two each. Renumbered, the used rows
-    are one run, which the scorer reads in its widest blocks.
-
-    The scores are the store rows' scores: the same codes, weights and draws (a draw's number depends on its row, never
-    on the tile it is drawn in, ``draw_laws``), summed over other blocks, so they agree to rounding. ``root`` is the
-    store's, so ``predict_models`` checks the models' variant layout against the store itself."""
-
-    def __init__(self, store: DosageStore, rows: I64Array) -> None:
-        self.store = store
-        self.rows = np.asarray(rows, dtype=np.int64)
-        self.root = store.root
-        self.n_samples = store.n_samples
-
-    def iter_codes(self, row_ranges: Sequence[tuple[int, int]], sample_indices: NDArray | None, budget: ComputeBudget) -> Iterator[tuple[int, int, U8Array]]:
-        """Yield (start, stop, codes[stop - start, all samples]) for each range of gathered rows, in order, as
-        ``DosageStore.iter_codes`` does for store rows. A yielded block stays valid until the next is asked for: one
-        block buffer, which the scorer's host plan covers (a source that reads through its own buffers is charged
-        ``fast_scoring``'s read-ahead rows, more than this one block)."""
-        if sample_indices is not None:
-            raise ValueError("gathered rows are read on the store's whole sample axis.")
-        ranges = [(int(start), int(stop)) for start, stop in row_ranges]
-        if not ranges:
-            return
-        block = np.empty((max(stop - start for start, stop in ranges), self.n_samples), dtype=np.uint8)
-        reader = StoreRowReader(self.store)
-        for start, stop in ranges:
-            finish(reader.start(self.rows[start:stop], block[: stop - start]))
-            yield start, stop, block[: stop - start]
-
-
-def gathered_models(models: Sequence[Any], store: DosageStore) -> tuple[list[Any], GatheredRows]:
-    """``models`` with every scoring model's store rows renumbered to their places among the rows any of them uses,
-    and those rows as a store (``GatheredRows``). Only the row numbers change: each scoring model keeps its means,
-    scales, coefficients and draw law, whose draws are numbered by the model's own rows."""
-    used = [scoring.store_rows for model in models for scoring in model.scoring]
-    rows = np.unique(np.concatenate(used)) if used else np.zeros(0, dtype=np.int64)
-    gathered = [
-        dataclasses.replace(model, scoring=tuple(
-            dataclasses.replace(scoring, store_rows=np.searchsorted(rows, scoring.store_rows).astype(np.int64)) for scoring in model.scoring
-        ))
-        for model in models
-    ]
-    return gathered, GatheredRows(store, rows)
-
-
 def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[str] = ARMS) -> dict[str, list[str]]:
     """From the acceptance each fit record holds (written when the fit ended): with ``unscorable``, the traits that
-    cannot be scored (``model_acceptance.unscorable_codes``: non-finite parameters, or a fit that failed and returned its
+    cannot be scored (``model_acceptance.unscorable_codes``: a fit that failed and returned its
     covariates alone), else the traits with an uncertified fit; each with its arms and their models' fatal codes. A trait
     is compared across the arms, so an unscorable model in either arm takes the trait out of every table. An uncertified
     trait is scored and reported like any other: held-out accuracy measures a fit whatever its convergence. ``arms``
@@ -4031,8 +3975,8 @@ def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[s
     return found
 
 
-SCORE_COLUMNS = ("predictive_mean", "predictive_variance", "linear_predictor", "genetic_mean")
-"""The prediction's columns the score step keeps for every model of each arm."""
+SCORE_COLUMNS = ("linear_predictor", "genetic_mean")
+"""The columns the score step keeps for every model of each arm: posterior means, which draw nothing."""
 ARM_SCORES = "arm.json"
 """An arm's record in the score step's partial (``arm_scores``)."""
 
@@ -4098,10 +4042,8 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
     predictions. Once every batch is made, the arm's record (``arm_scores``) lists them, so a run that holds them reads
     the same values with no store (``_opened_store``). Each arm is batched on its own, in the same order in every run, so
     a run scoring both arms and two runs scoring one each make the same batches, with the same memory, and the same
-    float64 values. A batch's read of the store is kept part way through as well (``postfit_checkpoint.batch_reads``),
-    so a restart reads only its rest and scores it to the bit; its kept reads go once the batch is committed."""
+    float64 values."""
     from sv_pgs.phase_timer import timing
-    from sv_pgs.postfit_checkpoint import batch_reads, discard_reads
 
     begun = time.perf_counter()
     traits = _scored_traits(run, cohort, arm)
@@ -4135,7 +4077,6 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
                 model_structural[:, part_models] = arrays["model_structural"]
             made.append(batch)
             restored_batches += 1
-            discard_reads(directory, checkpoint)
             continue
         store = _opened_store(run, f"the {arm} scores of {[cohort.trait_names[trait] for trait in batch_traits]}")
         started = time.perf_counter()
@@ -4163,70 +4104,44 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
                 if cohort.model_traits[index] == traits[position]:
                     held_parts[index] = model_part(model, cohort.model_names[index], structural, f"{cohort.model_names[index]}/{STRUCTURAL_PART}")
         models = [*fitted, *parts.values(), *held_parts.values()]
-        # Scored on their used rows gathered into one run (``GatheredRows``); the renumbered models share every
-        # array with ``models`` but their row numbers, which the budget counts with the gathered rows themselves.
-        gathered, reader = gathered_models(models, store)
         try:
-            budget = _prediction_budget(run.budget, cohort, gathered, columns, (structural_genetic, model_structural, models, reader.rows))
+            budget = _prediction_budget(run.budget, cohort, models, columns, (structural_genetic, model_structural))
         except MemoryError:
             if len(batch) == 1:
                 raise
             batches.extend([position] for position in batch)
-            del fitted, parts, held_parts, models, model, gathered, reader
+            del fitted, parts, held_parts, models, model
             continue
         try:
             loaded = time.perf_counter()
-            failure = None
-            try:
-                prediction = run.bindings.predict(gathered, reader, cohort.store_columns, cohort.covariates[:, 1:], budget, checkpoint=batch_reads(checkpoint))
-            except MemoryError:
-                raise
-            except Exception as error:
-                # A non-finite prediction is the models' own, whichever rows they are read on (quarantined below).
-                if isinstance(error, ValueError) and str(error).startswith("Non-finite predictions"):
-                    raise
-                failure = f"{type(error).__name__}: {error}"
-            if failure is not None:
-                # Any other failure of the gathered read must not cost a job its attempt: the batch is scored as it was
-                # before GatheredRows, from the store's own rows with its own budget, once the failed read's frames (its
-                # buffers and device arrays) are gone with the exception.
-                LOGGER.warning("workspace pipeline: scoring on gathered rows failed (%s); scoring the batch from the store's rows", failure)
-                gathered = reader = None
-                budget = _prediction_budget(run.budget, cohort, models, columns, (structural_genetic, model_structural))
-                prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget, checkpoint=batch_reads(checkpoint))
+            prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget)
             # Production prediction checks these too; bindings must obey the same contract. A failed fused read
             # is retried one trait at a time so one overflow cannot hide the other traits' valid predictions.
-            values_to_check = (prediction.predictive_mean, prediction.predictive_variance, prediction.linear_predictor, prediction.genetic.means)
+            values_to_check = (prediction.linear_predictor, prediction.genetic)
             expected_shape = (shape[0], sum(len(model.model_names) for model in models))
             if any(np.shape(values) != expected_shape for values in values_to_check):
                 raise ValueError("misaligned prediction columns")
-            if any(not np.all(np.isfinite(values)) for values in values_to_check) or np.any(prediction.predictive_variance < 0):
-                raise ValueError("Non-finite predictions or invalid predictive variances")
+            if any(not np.all(np.isfinite(values)) for values in values_to_check):
+                raise NonFinitePredictions("the predictions are not finite.")
             predicted = time.perf_counter()
-        except ValueError as error:
-            if not str(error).startswith("Non-finite predictions"):
-                raise
+        except NonFinitePredictions:
             if len(batch) > 1:
                 batches.extend([position] for position in batch)
             else:
                 invalid.append(cohort.trait_names[batch_traits[0]])
             # A previous successful iteration must not keep a model or prediction alive into the retry.
             prediction, values_to_check = None, ()
-            del fitted, parts, held_parts, models, model, gathered, reader
+            del fitted, parts, held_parts, models, model
             continue
-        for name, values in (
-            ("predictive_mean", prediction.predictive_mean), ("predictive_variance", prediction.predictive_variance),
-            ("linear_predictor", prediction.linear_predictor), ("genetic_mean", prediction.genetic.means),
-        ):
-            columns[name][:, targets] = np.asarray(values, dtype=np.float64)[:, : len(targets)]
-        means = np.asarray(prediction.genetic.means, dtype=np.float64)
+        means = np.asarray(prediction.genetic, dtype=np.float64)
+        columns["genetic_mean"][:, targets] = means[:, : len(targets)]
+        columns["linear_predictor"][:, targets] = np.asarray(prediction.linear_predictor, dtype=np.float64)[:, : len(targets)]
         structural_genetic[:, list(parts)] = means[:, len(targets) : len(targets) + len(parts)]
         model_structural[:, list(held_parts)] = means[:, len(targets) + len(parts) :]
-        del fitted, parts, held_parts, prediction, models, model, values, values_to_check, means, gathered, reader
+        del fitted, parts, held_parts, prediction, models, model, values_to_check, means
         with checkpoint.write() as temporary:
             np.savez(temporary / "predictions.npz", **{name: values[:, targets] for name, values in columns.items()},
                      structural_genetic=structural_genetic[:, part_traits], model_structural=model_structural[:, part_models])
-        discard_reads(directory, checkpoint)
         made.append(batch)
         # The batch's models loaded (and checked), then read from the store in one prediction, then committed.
         timing("score_batch", time.perf_counter() - started, models=len(batch), load=loaded - started, predict=predicted - loaded)
@@ -4256,16 +4171,12 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Final calibration and held-out assembly run again from the batches' float64 values; neither the prediction call
     nor its arithmetic changes."""
-    from sv_pgs.postfit_checkpoint import discard_reads
-
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
     cohort = _fit_cohort(run)
     if "fit" in run.parts:
         arms = tuple(run.fit_arms or ARMS)
         for arm in arms:
             _arm_scores(run, directory, step_key, cohort, arm)
-        # A batch split after a failed read leaves that read's kept part behind.
-        discard_reads(directory)
         raise StepPart(f"the score step holds the scores of {list(arms)}; the run that holds every arm joins them.")
     quarantined = _fit_verdicts(run, cohort, unscorable=True)
     uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in quarantined}
@@ -4290,7 +4201,6 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
                 quarantined.setdefault(trait_name, []).append(f"{arm} (invalid_predictions)")
                 uncertified.pop(trait_name, None)
         prediction_batches += batches
-    discard_reads(directory)
     # Comparisons need the same trait in both arms. If one arm cannot be scored or failed during prediction, erase the
     # other arm's computed columns too; every downstream table uses this trait-wide quarantine.
     for trait, name in enumerate(cohort.trait_names):
@@ -4310,7 +4220,6 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
             own[:, rows, trait] = values[:, rows, model]
         return own
 
-    predictive_mean = columns["predictive_mean"]
     linear_predictor = columns["linear_predictor"]
     genetic_mean = columns["genetic_mean"]
     calibrated_logits = np.full_like(linear_predictor, np.nan)
@@ -4333,11 +4242,8 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
         directory / "predictions.npz",
         arms=np.array(ARMS),
         model_names=np.array(cohort.model_names),
-        predictive_mean=predictive_mean,
-        predictive_variance=columns["predictive_variance"],
         linear_predictor=linear_predictor,
         genetic_mean=genetic_mean,
-        held_out_predictive_mean=held_out(predictive_mean),
         held_out_linear_predictor=held_out(linear_predictor),
         held_out_genetic=held_out(genetic_mean),
         structural_genetic=structural_genetic,

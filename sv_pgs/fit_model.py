@@ -421,30 +421,27 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
-    work_dir.mkdir(exist_ok=True)
+    request = FitRequest(
+        store=store,
+        store_columns=arrays["store_columns"],
+        covariates=arrays["covariates"],
+        covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
+        covariate_columns=arrays["covariate_columns"],
+        targets=arrays["targets"],
+        training=arrays["training"],
+        model_names=tuple(str(name) for name in arrays["model_names"]),
+        trait_types=tuple(arrays["trait_types"].tolist()),
+        research_ids=research_ids,
+        log_variance_offset=None,
+        budget=budget,
+        work_dir=work_dir,
+        seed=cohort_seed(store_path, research_ids),
+    )
+    work_dir.mkdir(parents=True, exist_ok=True)
     log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
     try:
-        model = fit(
-            FitRequest(
-                store=store,
-                store_columns=arrays["store_columns"],
-                covariates=arrays["covariates"],
-                covariate_names=tuple(str(name) for name in arrays["covariate_names"]),
-                covariate_columns=arrays["covariate_columns"],
-                targets=arrays["targets"],
-                training=arrays["training"],
-                model_names=tuple(str(name) for name in arrays["model_names"]),
-                trait_types=tuple(arrays["trait_types"].tolist()),
-                research_ids=research_ids,
-                log_variance_offset=None,
-                budget=budget,
-                work_dir=work_dir,
-                seed=cohort_seed(store_path, research_ids),
-            )
-        )
-        save_model(target, model)
+        save_model(target, fit(request))
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise

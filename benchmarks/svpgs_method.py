@@ -14,7 +14,7 @@ dataclasses would then look the module up to resolve its string annotations, and
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
@@ -181,19 +181,18 @@ def bench_sim_annotations(variants: Mapping[str, np.ndarray]) -> tuple[dict[str,
 
 
 class _HarnessCodes:
-    """A harness view's ``codes(rows)`` as ``fast_scoring.CodeBlockSource``, over the view's own samples."""
+    """A harness view's ``codes(rows)`` as ``fast_scoring.CodeStore``, over the view's own samples."""
 
     def __init__(self, view: Any, records: np.ndarray) -> None:
         self.view = view
         self.records = records
+        self.n_samples = int(view.n_samples)
+        self.chromosome_starts = np.array([0, len(records)])
+        self.reader_threads = 1
 
-    @property
-    def sample_count(self) -> int:
-        return int(self.view.n_samples)
-
-    def iter_code_blocks(self, variant_ranges: Sequence[tuple[int, int]], buffers: Sequence[np.ndarray]) -> Iterator[tuple[int, int, np.ndarray]]:
-        for start, stop in variant_ranges:
-            yield start, stop, np.ascontiguousarray(self.view.codes(self.records[start:stop]))
+    def read_codes(self, start: int, stop: int, sample_indices: None, out: np.ndarray) -> np.ndarray:
+        out[...] = self.view.codes(self.records[start:stop])
+        return out
 
 
 @dataclass(frozen=True)
@@ -205,7 +204,7 @@ class BenchSimModel:
 
     def score(self, test: Any) -> dict[str, np.ndarray]:
         models = [self.total] if self.structural is None else [self.total, self.structural]
-        genetic = score_genetic(_HarnessCodes(test, self.records), ScoringPlan.from_models(models), self.budget, draws="none")
+        genetic = score_genetic(_HarnessCodes(test, self.records), ScoringPlan.from_models(models), self.budget, variances=False)
         structural = genetic.means[:, 1] if self.structural is not None else np.zeros(test.n_samples)
         return {"total": genetic.means[:, 0], "structural": structural}
 

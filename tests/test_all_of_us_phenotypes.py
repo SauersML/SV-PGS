@@ -776,13 +776,12 @@ def test_cli_prepare_all_of_us_disease_forwards_the_name_and_output(monkeypatch,
     assert calls == {"disease": disease, "output_path": output_path}
 
 
-def test_cli_lists_available_all_of_us_diseases(capsys):
-    exit_code = main(["list-all-of-us-diseases"])
-    assert exit_code == 0
-    printed = capsys.readouterr().out.strip().splitlines()
-    assert "atrial_fibrillation" in printed
-    assert "type2_diabetes" in printed
-    assert printed == sorted(available_disease_names())
+def test_an_unknown_disease_or_trait_is_refused_with_the_names_there_are(tmp_path: Path, capsys):
+    for command, option, names in (("disease", "--disease", available_disease_names()), ("trait", "--trait", available_measurement_names())):
+        with pytest.raises(SystemExit) as refused:
+            main([f"prepare-all-of-us-{command}", option, "no_such_name", "--output", str(tmp_path / "table.tsv")])
+        message = capsys.readouterr().err
+        assert refused.value.code == 2 and "no_such_name" in message and all(name in message for name in names)
 
 
 # ---------------------------------------------------------------------------
@@ -1344,10 +1343,7 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
 
 
 
-def test_cli_lists_traits_and_prepares_a_trait_table(monkeypatch, tmp_path: Path, capsys):
-    assert main(["list-all-of-us-traits"]) == 0
-    assert capsys.readouterr().out.strip().splitlines() == available_measurement_names()
-
+def test_cli_prepares_a_trait_table(monkeypatch, tmp_path: Path):
     calls: dict[str, object] = {}
 
     def fake_prepare(trait, output_path, **kwargs):

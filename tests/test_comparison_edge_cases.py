@@ -119,7 +119,7 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
         ancestry=["group"] * n, half=["imputed"] * n, evaluated_folds=lambda trait, fold_count: tuple(range(fold_count)),
     )
     both = np.stack([score, score])[:, :, None]
-    scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_predictive_mean=expit(both), held_out_calibrated_logits=both, held_out_structural=both[0])
+    scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both, held_out_structural=both[0])
     monkeypatch.setattr(pipeline, "_fit_cohort", lambda run: cohort)
     monkeypatch.setattr(pipeline, "_read_scores", lambda run: scores)
     summary = pipeline._report_step(_report_run(tmp_path, fold_count), tmp_path)

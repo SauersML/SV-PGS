@@ -496,7 +496,6 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
     fit's) and is fitted again on the sample route (the next test), while its group's band-route fit correlates 0.997 with
     the group's sample-route fit. Timing alone chooses the route, so both are pinned."""
     from sv_pgs import stage2_wiring
-    from tests.test_full_data_fit import _StoreCodes
 
     from sv_pgs import scale_mixture_ep
 
@@ -528,7 +527,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
         rows = held_out[model % 2]
         scores = [
-            score_genetic(_StoreCodes(store), ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
+            score_genetic(store, ScoringPlan.from_models([scoring]), _budget()).means[rows, 0] for scoring in (joint, single)
         ]
         assert np.corrcoef(*scores)[0, 1] > 0.99
         assert float(np.max(np.abs(scores[0] - scores[1]))) <= 0.25 * float(np.std(scores[1]))

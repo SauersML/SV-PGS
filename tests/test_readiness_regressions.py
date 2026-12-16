@@ -123,7 +123,7 @@ def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_
     assert acceptance(accelerated)['accepted']
     # The pure summary route left its far field out of the likelihood and records the measured scale.
     summary = SimpleNamespace(**(vars(accelerated) | {'certificate': accelerated.certificate | {'far_field_scale': np.array([1.2])}}))
-    assert not acceptance(summary)['accepted'] and 'truncated_ld' in {issue['code'] for issue in acceptance(summary)['issues']}
+    assert not acceptance(summary)['accepted'] and 'far_field_scale' in {issue['code'] for issue in acceptance(summary)['issues']}
 
 
 def test_exact_zero_draws_are_neither_positive_nor_negative_effects():

@@ -7,14 +7,15 @@ import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
+from collections.abc import Callable
 from pathlib import Path
 
 from sv_pgs.all_of_us import (
-    available_disease_names,
-    available_measurement_names,
     prepare_all_of_us_disease_sample_table,
     prepare_all_of_us_measurement_census,
     prepare_all_of_us_measurement_sample_table,
+    resolve_disease_definition,
+    resolve_measurement_definition,
 )
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
@@ -24,11 +25,22 @@ from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
 from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, run_pipeline, workspace_bindings
 
 
+def _named(resolve: Callable[[str], object]) -> Callable[[str], str]:
+    """An argument that ``resolve`` knows; its message for any other lists the names there are."""
+
+    def name(value: str) -> str:
+        try:
+            resolve(value)
+        except ValueError as error:
+            raise argparse.ArgumentTypeError(str(error)) from error
+        return value
+
+    return name
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sv-pgs")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    subparsers.add_parser("list-all-of-us-diseases", help="List built-in All of Us disease presets.")
-
     aou_parser = subparsers.add_parser(
         "prepare-all-of-us-disease",
         help="Query All of Us EHR condition data for a built-in disease phenotype and write a pre-fit sample table.",
@@ -36,12 +48,10 @@ def build_parser() -> argparse.ArgumentParser:
     aou_parser.add_argument(
         "--disease",
         required=True,
-        metavar="DISEASE",
-        help="Built-in disease phenotype or alias. See list-all-of-us-diseases for canonical names.",
+        type=_named(resolve_disease_definition),
+        help="Built-in disease phenotype or alias; an unknown one lists them.",
     )
     aou_parser.add_argument("--output", required=True, help="Output TSV path for the prepared sample table.")
-
-    subparsers.add_parser("list-all-of-us-traits", help="List built-in All of Us quantitative traits (EHR labs and physical measurements).")
 
     aou_trait_parser = subparsers.add_parser(
         "prepare-all-of-us-trait",
@@ -53,8 +63,8 @@ def build_parser() -> argparse.ArgumentParser:
     aou_trait_parser.add_argument(
         "--trait",
         required=True,
-        metavar="TRAIT",
-        help="Built-in trait or alias. See list-all-of-us-traits for canonical names.",
+        type=_named(resolve_measurement_definition),
+        help="Built-in trait or alias; an unknown one lists them.",
     )
     aou_trait_parser.add_argument("--output", required=True, help="Output TSV path for the prepared sample table.")
 
@@ -203,19 +213,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             else:
                 write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
                 print("predictions\t" + str(args.output))
-        except (InputError, FileExistsError, FileNotFoundError) as error:
+        except (InputError, OSError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
             return 1
-        return 0
-
-    if args.command == "list-all-of-us-diseases":
-        for disease_name in available_disease_names():
-            print(disease_name)
-        return 0
-
-    if args.command == "list-all-of-us-traits":
-        for trait_name in available_measurement_names():
-            print(trait_name)
         return 0
 
     if args.command == "workspace-run":
