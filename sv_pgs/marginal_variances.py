@@ -549,9 +549,10 @@ def ld_extent(
     """The lag (in variants, along the block order) beyond which the data show no LD: the whole genome's lag profile
     (``ld_lag_profiles``) read by ``extent_from_profile``. The test pools the variants: read per variant it is looser and can
     leave out LD that the certificate then finds. Beyond it the Grams hold
-    nothing a window could use, so blocks need be no wider: the leave-block-out windows (the block and its two
-    neighbours) then reach at least w on each side, and whatever the data do hold beyond is far field, which
-    ``block_information_certificate`` tests. ``level`` is the test's family-wise error (EP: its certificate's,
+    nothing a window could use, so blocks need be no wider. The leave-block-out windows (the block and its two
+    neighbours) reach one neighbour's width on each side, for a cut block's part (``refined_grams``) at least w / 2 and
+    not always w; whatever the data hold beyond is far field, which ``block_information_certificate`` tests.
+    ``level`` is the test's family-wise error (EP: its certificate's,
     ``certificate_level``); ``null_scale`` the far pairs' measured mean r^2 n (``extent_from_profile``; 1 by default).
     ``profiles`` are the blocks' lag profiles where Stage 0 kept them (``LdGramStore.lag_profiles``), in place of
     summing them again from every stored Gram."""

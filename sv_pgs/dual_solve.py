@@ -1327,10 +1327,6 @@ class DualGaussian:
         self.count.note(columns, 0.0, "information-products")
         return back_products, coupling, error / array_module.maximum(image_norms, np.finfo(np.float64).tiny)
 
-    def resolved_block(self, model: int) -> "ResolvedBlock | None":
-        """The last iterate's resolved block of `model` (Xt_L, Z_hat, R_L, core_hat and its factor), or None."""
-        return self._state["blocks"].get(model)
-
     def posterior_solve(self, right: Any, model: int, error_bound: Any, start: Any = None) -> tuple[Any, Any]:
         """A_m^-1 right (p x r) at the last iterate's sites, and each column's certified ||x_hat - x||_A.
 
