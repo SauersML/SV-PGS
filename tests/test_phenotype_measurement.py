@@ -121,7 +121,6 @@ def test_box_cox_touches_the_reading_at_the_geometric_mean_whatever_the_exponent
     assert np.ptp(box_cox(np.linspace(88.0, 92.0, 9), 90.0)[0]) < 1e3
 
 
-
 @pytest.mark.parametrize(
     "residuals",
     [
