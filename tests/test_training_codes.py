@@ -473,11 +473,11 @@ def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_res
     assert from_store.fill()
     cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store-digest")
     codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
+    # ``_source`` reads the store itself, for the means: both sources are made before no read is allowed.
+    fresh, restarted = _source(store, "cuda", None, codes, cache), _source(store, "cuda", None, None, cache)
     monkeypatch.setattr(store, "read_codes", _no_read)
-    fresh = _source(store, "cuda", None, codes, cache)
     assert fresh.fill() and fresh._origin == "stage0"
     assert len(cache.store.units("codes")) == len(BLOCK_ROWS)
-    restarted = _source(store, "cuda", None, None, cache)
     assert restarted.fill() and restarted._origin == "units"
     for source in (fresh, restarted):
         for held, read in zip(source._resident, from_store._resident, strict=True):
