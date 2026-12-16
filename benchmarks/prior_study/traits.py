@@ -112,9 +112,8 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
     return lattice, weights, scale
 
 
-def study_table(cohort: Path) -> dict:
+def study_table(variants: dict[str, np.ndarray], frequency: np.ndarray) -> dict:
     """The records' fields the truths and the fits read: the store's class, its length, frequency and annotations."""
-    variants = dict(np.load(cohort / "variants.npz"))
     cls, change = variants["cls"], variants["len_change"]
     names = np.empty(cls.size, dtype=object)
     names[cls == 0] = VariantClass.SNV.value
@@ -133,7 +132,7 @@ def study_table(cohort: Path) -> dict:
     count = cls.size
     return {
         "class_labels": labels.tolist(), "class_index": index, "class_names": names.astype(str),
-        "sv_length": np.maximum(np.abs(change), 1), "frequency": np.load(cohort / "frequency.npy"),
+        "sv_length": np.maximum(np.abs(change), 1), "frequency": frequency,
         "in_exon": variants["in_exon"].astype(np.float64), "in_gene": variants["in_gene"].astype(np.float64),
         "log_tss_distance": variants["log_tss_distance"],
         # Annotations that no scenario reads.
@@ -213,7 +212,7 @@ def main() -> None:
         block = np.asarray(codes[first:first + BLOCK])[:, training].astype(np.float32) / CODES_PER_DOSAGE
         mean[first:first + BLOCK], variance[first:first + BLOCK] = block.mean(axis=1), block.var(axis=1)
     np.save(args.cohort / "frequency.npy", np.clip(mean / 2.0, 0.5 / people, 1.0 - 0.5 / people))
-    table = study_table(args.cohort)
+    table = study_table(dict(np.load(args.cohort / "variants.npz")), np.load(args.cohort / "frequency.npy"))
     np.savez(args.cohort / "study_table.npz", **table)
     print(dict(zip(table["class_labels"], np.bincount(table["class_index"]).tolist())), flush=True)
 

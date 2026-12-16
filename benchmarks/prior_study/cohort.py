@@ -113,6 +113,17 @@ def gene_annotations(path: Path, chrom: str, first: np.ndarray, last: np.ndarray
     return {"in_gene": overlaps(start, end, first, last), "in_exon": overlaps(exon_start, exon_end, first, last), "log_tss_distance": np.log1p(distance)}
 
 
+def annotate(records: dict[str, np.ndarray], repeats: Path, refseq: Path, chrom: str) -> dict[str, np.ndarray]:
+    """``read_region``'s records with their class ``cls`` (0 SNV, 1 indel, 2 indel in a simple repeat, 3 SV), in place of
+    ``symbolic``, and their gene annotations."""
+    span = records["pos"] - 1, np.maximum(records["end"], records["pos"] + records["ref_len"] - 1)
+    simple = np.array([[int(row[2]), int(row[3])] for row in table_rows(repeats, chrom, 1)])
+    indel = np.where(overlaps(simple[:, 0], simple[:, 1], *span), 2, 1)
+    records = dict(records)
+    records["cls"] = np.where(records.pop("symbolic") | (np.abs(records["len_change"]) >= SV_LENGTH), 3, np.where(records["ref_len"] != records["alt_len"], indel, 0)).astype(np.int8)
+    return records | gene_annotations(refseq, chrom, *span)
+
+
 def draw_people(size: int, weights: np.ndarray, test_fraction: float, rng: np.random.Generator) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
     """The people's table, their expected ancestry proportions and their generations since admixture."""
     group = rng.choice(len(GROUPS), size=size, p=weights)
@@ -180,11 +191,7 @@ def main() -> None:
     with ProcessPoolExecutor(args.workers) as pool:
         parts = [part for part in pool.map(read_region, regions) if part["pos"].size]
     records = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
-    span = records["pos"] - 1, np.maximum(records["end"], records["pos"] + records["ref_len"] - 1)
-    repeats = np.array([[int(row[2]), int(row[3])] for row in table_rows(args.repeats, args.chrom, 1)])
-    indel = np.where(overlaps(repeats[:, 0], repeats[:, 1], *span), 2, 1)
-    records["cls"] = np.where(records.pop("symbolic") | (np.abs(records["len_change"]) >= SV_LENGTH), 3, np.where(records["ref_len"] != records["alt_len"], indel, 0)).astype(np.int8)
-    records |= gene_annotations(args.refseq, args.chrom, *span)
+    records = annotate(records, args.repeats, args.refseq, args.chrom)
     if args.records is not None and args.records < records["cls"].size:
         svs, others = np.flatnonzero(records["cls"] == 3), np.flatnonzero(records["cls"] != 3)
         kept = np.sort(np.concatenate([svs, np.random.default_rng(SEED).choice(others, size=args.records - svs.size, replace=False)]))
