@@ -59,7 +59,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
   `contest_tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` refuses them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds. Every final table that was drawn is reported, the lost ones too.
+- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` and `prior_study/traits.py` refuse them without `--final`. If SV-PGS changes after that, the next final table takes the next five seeds. Every final table that was drawn is reported, the lost ones too.
 
 ## Sizes
 

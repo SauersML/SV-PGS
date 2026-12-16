@@ -239,3 +239,13 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
     density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
     np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)
+
+
+@pytest.mark.parametrize(("seeds", "refused"), [(10, False), (11, True)])
+def test_the_final_seeds_are_not_drawn_by_accident(tmp_path, monkeypatch, seeds, refused):
+    monkeypatch.setattr("sys.argv", ["traits", "--cohort", str(tmp_path), "--seeds", str(seeds)])
+    with pytest.raises(SystemExit if refused else FileNotFoundError):  # an allowed count goes on to the cohort's files, which are missing here
+        traits.main()
+    monkeypatch.setattr("sys.argv", ["traits", "--cohort", str(tmp_path), "--seeds", str(seeds), "--final"])
+    with pytest.raises(FileNotFoundError):
+        traits.main()

@@ -44,6 +44,8 @@ from sv_pgs.variant_typing import (
 )
 
 STUDY_SEED = 20261215
+FIRST_FINAL_SEED = 10
+"""Seeds from here on belong to the final comparison (benchmarks/CONTEST.md)."""
 SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20", "null")
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
@@ -196,10 +198,13 @@ def write_measured(cohort: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cohort", type=Path, required=True)
-    parser.add_argument("--seeds", type=int, default=5)
+    parser.add_argument("--seeds", type=int, default=5, help="how many, counted from 0")
+    parser.add_argument("--final", action="store_true", help="draw the final comparison's seeds too, in a cohort of their own")
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
     parser.add_argument("--measured", action="store_true", help="only write the codes with repeats and SVs measured with error, after the traits")
     args = parser.parse_args()
+    if args.seeds > FIRST_FINAL_SEED and not args.final:
+        parser.error(f"seeds from {FIRST_FINAL_SEED} on belong to the final comparison (CONTEST.md) and need --final")
     if args.measured:
         write_measured(args.cohort)
         return
