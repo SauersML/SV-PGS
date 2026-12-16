@@ -511,7 +511,7 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert [text for state, text in plan.checks if state == "FAIL"] == []
     assert "mode_seed_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["mode_orders"] == 8
-    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8" in plan.notes
+    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8, fit_memory_gb {\"host\": 28, \"card\": 13}" in plan.notes
     planner.stage(plan, planner.Gcloud(BUCKET, True))
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]

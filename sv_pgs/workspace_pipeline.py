@@ -130,7 +130,7 @@ from sv_pgs.output_tables import (
     values_shown,
     write_tables,
 )
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import GB, timing
 from sv_pgs.postfit_checkpoint import BatchCheckpoint
 from sv_pgs.probability_calibration import FrozenCalibration
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples, store_research_ids
@@ -3271,7 +3271,7 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
     two arms fitted on two machines need the same; and a fit that takes more than its budget needs the rest."""
     if config.fit_memory_gb is None:
         raise ValueError(f"the run config sets no fit_memory_gb, and no fit starts without. {KEY_HINTS['fit_memory_gb']}")
-    host, card = (int(gb * 1e9) for gb in config.fit_memory_gb)
+    host, card = (int(gb * GB) for gb in config.fit_memory_gb)
     if budget.host_bytes < host or any(free < card for free in budget.device_bytes):
         raise MemoryError(f"fit_memory_gb is {config.fit_memory_gb} (host, card), more than is free here: {budget.describe()}")
     return dataclasses.replace(budget, host_bytes=host, device_bytes=(card,) * len(budget.device_bytes))
