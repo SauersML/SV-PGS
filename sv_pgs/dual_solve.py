@@ -884,16 +884,18 @@ class DualGaussian:
         unchanged certificate would read as a stall. Tightening Z_L for every miss instead compounds across the solves
         that share it, down to float64's floor.
 
-        A column whose certificate did not fall across a round is at the accuracy float64 allows it: it stops, and its
-        certificate, above the target, says so. One with no finite certificate stops where its Z_L's residuals no longer
-        fall. That progress bounds the loop."""
+        A column rests where its certificate did not fall and what was tightened for it, its own residual or any column of
+        R_L, did not reach the bound asked: that is the accuracy float64 allows it, and its certificate, above the target,
+        says so. The certificate alone doesn't show it, since a better Z_L can bring the core nearer to singular and raise
+        it. Nor does a residual that fell: of many at float64's floor, some fall by their last digits in every round. A
+        residual that reached its bound fell by the factor asked, which bounds the loop."""
         array_module = self.array_module
         models, blocks = self._state["models"], self._state["blocks"]
         host_models = np.asarray(_host(column_models))
         column_models = array_module.asarray(host_models)
         bound = target.copy()
         final = np.zeros(host_models.size, dtype=bool)
-        previous, open_mask = None, None
+        previous = None
         iterations, restarts = 0, 0
         while True:
             if result is None:
@@ -906,13 +908,15 @@ class DualGaussian:
             certificate, exact, answer = certify(result)
             certificate = _unbounded_where_nan(array_module, certificate)
             if previous is not None:
-                final |= open_mask & _host((certificate >= previous) & array_module.isfinite(certificate))
+                reached |= own & _host(result.residual_norm <= bound)
+                final |= open_mask & ~reached & _host(certificate >= previous)
             open_mask = _host(certificate > target) & ~final
             if not open_mask.any():
                 return replace(result, iterations=iterations, restarts=restarts), certificate, answer
             previous = certificate
             finite = _host(array_module.isfinite(certificate))
             resolved_limited = open_mask & (_host(exact <= target) | ~finite)
+            own, reached = open_mask & ~resolved_limited, np.zeros(host_models.size, dtype=bool)
             for model in np.unique(host_models[resolved_limited]):
                 block = blocks[int(model)]
                 block_norms = _column_norms(array_module, block.residual)
@@ -923,15 +927,16 @@ class DualGaussian:
                     tightening = float(array_module.min((target[limited] * target[limited] - floor) / (certificate[limited] * certificate[limited] - floor)))
                 else:
                     tightening = 0.5 / max(core_bounds(array_module, block)[2], 1.0)
+                asked = tightening * block_norms
                 refined = certified_block_cg(
                     self.source, models, block.design, block.duals.copy(), array_module.full(int(block.design.shape[1]), int(model)),
-                    tightening * block_norms, self.count, relaxed=True, label=f"{label}-resolved",
+                    asked, self.count, relaxed=True, label=f"{label}-resolved",
                 )
-                if not limited.size and not bool(array_module.any(refined.residual_norm < block_norms)):
-                    final |= mine
+                if bool(array_module.any((refined.residual_norm <= asked) & (block_norms > 0))):
+                    reached |= mine
                 iterations, restarts = iterations + refined.iterations, restarts + refined.restarts
                 blocks[int(model)] = resolved_block(array_module, block.design, block.precision, refined.solution, refined.residual)
-            tighten = array_module.asarray(np.flatnonzero(open_mask & ~resolved_limited))
+            tighten = array_module.asarray(np.flatnonzero(own))
             bound[tighten] = array_module.minimum(bound[tighten], result.residual_norm[tighten]) * (target[tighten] / certificate[tighten])
             start, result = result.solution, None
 
