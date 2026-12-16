@@ -47,7 +47,7 @@ from sv_pgs.scale_mixture_ep import (
     tilted_moments,
 )
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem, read_seeds, seed_lattice, start_components, warm_start
-from tests.test_full_data_fit import _store, _StoreCodes
+from tests.test_full_data_fit import _store
 
 _TOLERANCE = 0.5 / fit_model.DRAW_COUNT
 _hook = pytest.mark.skipif(
@@ -87,8 +87,10 @@ def _seed(prior, hyperparameters, rows, scales, means, **changes) -> Seed:
         "class_index": np.asarray(prior.class_index, dtype=np.int64), "log_scale": log_scale(prior, hyperparameters.coefficients),
         "log_density": class_log_density(prior, hyperparameters.coefficients), "log_variance_grid": np.asarray(prior.log_variance_grid, dtype=np.float64),
         "hyperparameters": hyperparameters, "noise": 0.7, "sites_digest": "sites", "problem_digest": "problem", "offset_digest": "offsets",
+        "components": means[None, :], "component_noises": np.array([0.7]), "settled": False,
     }
     fields.update(changes)
+    fields.setdefault("weights", np.ones(fields["components"].shape[0]))
     return Seed(**fields)
 
 
@@ -188,11 +190,20 @@ def test_the_seed_s_means_are_the_main_fixed_point_s_of_the_saved_mixture() -> N
     np.testing.assert_allclose(warm_seeds.main_means(law, _WORKING_BYTES), expected, rtol=1e-12, atol=1e-15)
     # Five rows a tile: the same means.
     np.testing.assert_allclose(warm_seeds.main_means(law, 5 * (law.tile_row_bytes() + 8 * law.shape[1])), expected, rtol=1e-12, atol=1e-15)
-    # A component's noise variance from the first's: omega_c is the members' squares over sigma_c^2, so a component
-    # whose omega is half the first's at every member has twice its noise; the first's is its own.
-    halved = dataclasses.replace(law, omega=np.stack([omega[0], 0.5 * omega[0]]))
-    assert warm_seeds.component_noise(halved, 1, 0.7) == pytest.approx(1.4, rel=1e-12)
-    assert warm_seeds.component_noise(halved, 0, 0.7) == 0.7
+
+
+def test_a_saved_law_gives_each_component_its_own_noise() -> None:
+    """omega_c is the members' squares over sigma_c^2, and a fit saves the mixture's noise sum_c w_c sigma_c^2: 0.516 for
+    components of 0.50 and 0.54 at weights 0.6 and 0.4. A third component pads the law at weight zero."""
+    prior = _prior(_CLASSES, _NODES)
+    hyperparameters = _hyperparameters(prior)
+    squares, noises = np.random.default_rng(11).uniform(10.0, 400.0, 12), np.array([0.50, 0.54, 0.50])
+    law = ProductMixtureDraws(
+        class_index=np.asarray(prior.class_index, dtype=np.int64), log_scale=log_scale(prior, hyperparameters.coefficients),
+        log_density=class_log_density(prior, hyperparameters.coefficients), log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
+        shift=np.zeros((3, 12)), omega=squares / noises[:, None], weights=np.array([0.6, 0.4, 0.0]), key=(1, 2), draw_count=4,
+    )
+    np.testing.assert_allclose(warm_seeds.component_noises(law, 0.516), noises, rtol=1e-12)
 
 
 def test_components_read_on_threads_are_the_bits_read_one_at_a_time(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -304,7 +315,7 @@ def test_the_seeded_search_starts_from_each_seed_s_main_fixed_point_and_its_comp
     """``start_components``: of each seed (an arm's own and the other arm's saved models) its main fixed point and each
     other component of weight at least 1/K, each mapped onto this fit's members as the means are (the raw effect kept, a
     member the seed did not fit at zero, a seed's member this fit dropped left out); a seed given twice starts once,
-    one without components starts from its means, and one naming rows this store lacks is no start."""
+    and one naming rows this store lacks is no start."""
     prior = _prior(_CLASSES, _NODES)
     hyperparameters = _hyperparameters(prior)
     scales = np.linspace(0.5, 1.5, 12)
@@ -323,7 +334,7 @@ def test_the_seeded_search_starts_from_each_seed_s_main_fixed_point_and_its_comp
     for row, component in enumerate((0, 1, 2)):
         np.testing.assert_allclose(components[row, :10], states[component, :10] * fit_scales[:10] / scales[:10], rtol=1e-15)
         np.testing.assert_array_equal(components[row, 10:], 0.0)
-    # Another seed (the other arm's, without components) adds its means after the first seed's starts.
+    # Another seed (the other arm's, one fixed point alone) adds its means after the first seed's starts.
     other = _seed(prior, hyperparameters, _ROWS, scales, states[3].copy(), digest="other")
     components, noises = start_components([seed, other], members, fit_scales, 30, 64)
     assert components.shape == (4, 12) and noises[-1] == other.noise
@@ -358,12 +369,21 @@ class _Counted(full_data_fit._FullDataMeanField):
 
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
     """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
-    the data every solve of it made."""
-    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
-    monkeypatch.setattr(full_data_fit, "_FullDataMeanField", _Counted)
-    _Counted.made = []
-    model = fit_model.fit(request)
-    return model, sum(oracle.passes for oracle in _Counted.made)
+    the data every solve of it made, then those before it searched its modes: empirical Bayes'."""
+    engine, climbed = stage2_wiring.fit_empirical_bayes, []
+
+    def counted(**problem):
+        fit = engine(**problem)
+        climbed.append(sum(oracle.passes for oracle in _Counted.made))
+        return fit
+
+    with monkeypatch.context() as patched:
+        patched.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+        patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
+        patched.setattr(full_data_fit, "_FullDataMeanField", _Counted)
+        _Counted.made = []
+        model = fit_model.fit(request)
+    return model, sum(oracle.passes for oracle in _Counted.made), climbed[-1]
 
 
 @pytest.fixture(scope="module")
@@ -383,17 +403,17 @@ def arms(tmp_path_factory: pytest.TempPathFactory) -> SimpleNamespace:
     store = DosageStore.open(root / "store")
     assert np.array_equal(np.asarray(store.variant_table.variant_class) != 0, structural)
     offsets = {"snv_indel": np.where(structural, -np.inf, 0.0), "with_sv": np.zeros(structural.shape[0])}
-    fits, passes = {}, {}
+    fits, passes, climbs = {}, {}, {}
     with pytest.MonkeyPatch.context() as monkeypatch:
         for arm, offset in offsets.items():
-            fits[arm], passes[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
+            fits[arm], passes[arm], climbs[arm] = _fit(fit_model.FitRequest(**_request_arguments(store, covariate, targets, offset, root / "work" / arm)), monkeypatch)
             save_model(root / "models" / arm / "trait", fits[arm])
-    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, passes=passes)
+    return SimpleNamespace(root=root, store=store, covariate=covariate, targets=targets, genetic=genetic, offsets=offsets, fits=fits, passes=passes, climbs=climbs)
 
 
 def _held_out_scores(arms: SimpleNamespace, model) -> np.ndarray:
     held_out = np.arange(arms.store.n_samples) >= arms.store.n_samples * 4 // 5
-    return score_genetic(_StoreCodes(arms.store), ScoringPlan.from_models(list(model.scoring)), _budget()).means[held_out, 0]
+    return score_genetic(arms.store, ScoringPlan.from_models(list(model.scoring)), _budget()).means[held_out, 0]
 
 
 def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) -> None:
@@ -406,17 +426,19 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
         np.testing.assert_allclose(seed.means, scoring.coefficients, rtol=1e-12, atol=1e-15)
     np.testing.assert_array_equal(seed.log_variance_grid, law.log_variance_grid)
     np.testing.assert_array_equal(seed.hyperparameters.coefficients, saved.hyperparameters[0].coefficients)
-    assert seed.noise == float(saved.noise_variance[0]) and seed.model_name == "trait/fold0"
+    assert seed.model_name == "trait/fold0"
     assert (seed.sites_digest, seed.problem_digest, seed.offset_digest) == (
         saved.provenance.sites_digest, saved.provenance.problem_digest, saved.provenance.offset_digest,
     )
     # The saved file's digest, for the engine's checkpoint key, and the mode mixture's components, the main one first.
     assert seed.digest == hashlib.sha256((arms.root / "models" / "with_sv" / "trait" / "model.json").read_bytes()).hexdigest()
     count = int(saved.certificate["mixture_components"][0])
-    assert seed.components is not None and seed.components.shape == (count, seed.store_rows.shape[0])
+    assert seed.components.shape == (count, seed.store_rows.shape[0])
     np.testing.assert_array_equal(seed.components[0], seed.means)
-    assert seed.component_noises is not None and seed.component_noises.shape == (count,) and np.all(seed.component_noises > 0.0)
-    assert seed.component_noises[0] == pytest.approx(seed.noise, rel=1e-12)
+    assert seed.component_noises.shape == (count,) and np.all(seed.component_noises > 0.0)
+    # The fit's own noise is the mixture's; the seed starts at the main fixed point's.
+    assert seed.component_noises[0] == seed.noise
+    assert law.weights[:count] @ seed.component_noises == pytest.approx(float(saved.noise_variance[0]), rel=1e-12)
     assert seed.settled == (int(saved.certificate["budget_unresolved"][0]) == 0 and bool(saved.certificate["mixture_settled"][0]))
     # A directory that is no whole saved model is no seed (its reason logged), never an error.
     broken = arms.root / "broken"
@@ -425,18 +447,12 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     assert read_seeds(broken, _WORKING_BYTES) == {}
 
 
-def test_a_model_saved_before_the_whole_budget_search_seeds_no_settled_search(arms: SimpleNamespace, tmp_path: Path) -> None:
-    """A model saved before the mode mixture searched its whole budget (its certificate has no ``mixture_settled``) settled
-    at the first order that moved nothing, so a fit seeded from it searches again: its seed is not settled, though its
-    components still start the continuation's search. The same model with the term keeps its settled search."""
+def test_a_seed_keeps_a_settled_search_only_where_nothing_ended_at_its_budget(arms: SimpleNamespace) -> None:
     saved = load_model(arms.root / "models" / "with_sv" / "trait")
-    (seed,) = read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values()
-    assert bool(saved.certificate["mixture_settled"][0]) and seed.settled
-    earlier = dataclasses.replace(saved, certificate={term: values for term, values in saved.certificate.items() if term != "mixture_settled"})
-    save_model(tmp_path / "earlier", earlier)
-    (old,) = read_seeds(tmp_path / "earlier", _WORKING_BYTES).values()
-    assert not old.settled and old.components is not None
-    np.testing.assert_array_equal(old.components, seed.components)
+    for settled, unresolved in ((True, 0), (True, 1), (False, 0)):
+        terms = {"mixture_settled": np.array([settled]), "budget_unresolved": np.array([unresolved])}
+        (seed,) = warm_seeds.seeds_from_model(dataclasses.replace(saved, certificate=saved.certificate | terms), "memory", _WORKING_BYTES).values()
+        assert seed.settled == (settled and unresolved == 0)
 
 
 @_hook
@@ -479,7 +495,7 @@ def test_a_refit_from_its_own_saved_model_starts_at_its_fixed_point(arms: Simple
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_warm"), seeds=seeds,
     )
-    warm, passes = _fit(request, monkeypatch)
+    warm, passes, _climbed = _fit(request, monkeypatch)
     cold = arms.fits["with_sv"]
     print(f"warm seeds: with_sv cold {arms.passes['with_sv']} passes, refit from its own saved model {passes} passes")
     assert any("its own hyperparameters" in refusal for refusal in warm.refusals)
@@ -507,16 +523,17 @@ def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNa
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_from_snv"), seeds=seeds,
     )
-    warm, passes = _fit(request, monkeypatch)
+    warm, _passes, climbed = _fit(request, monkeypatch)
     cold = arms.fits["with_sv"]
-    print(f"warm seeds: with_sv cold {arms.passes['with_sv']} passes, from snv_indel's saved model {passes} passes")
+    print(f"warm seeds: empirical Bayes of with_sv {arms.climbs['with_sv']} passes cold, {climbed} from snv_indel's saved model")
     mapped = arms.fits["snv_indel"].scoring[0].store_rows.shape[0]
     assert any(f"{mapped:,} of this fit's {cold.scoring[0].store_rows.shape[0]:,} members mapped; the density of its class 0 alone" in refusal for refusal in warm.refusals)
     assert warm.certificate["remaining_gain"][0] <= _TOLERANCE
     np.testing.assert_array_equal(warm.scoring[0].store_rows, cold.scoring[0].store_rows)
     assert np.corrcoef(_held_out_scores(arms, warm), _held_out_scores(arms, cold))[0, 1] > 0.99
     np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=0.05)
-    assert passes < arms.passes["with_sv"]
+    # Both search their modes in as many orders, whose passes the start does not shorten.
+    assert climbed < arms.climbs["with_sv"]
 
 
 def test_the_fit_step_starts_each_arm_from_the_best_saved_model_its_patterns_find(arms: SimpleNamespace) -> None:

@@ -81,12 +81,3 @@ def test_calibration_does_not_square_the_design_condition_number():
     curve = fit_calibration_curve(moments, np.zeros(4, dtype=int), design)
     fitted, _ = curve.predict(np.zeros(4, dtype=int), design)
     np.testing.assert_allclose(fitted, slope, atol=1e-12)
-
-
-def test_mixture_intervals_use_draw_quantiles():
-    from sv_pgs.fast_scoring import GeneticScores
-    draws = np.array([[-9., -9., -9., 1., 1., 1., 1., 1., 1., 1.]])
-    scores = GeneticScores(means=np.array([[-2.]]), variances=np.array([[21.]]), draw_counts=(10,), draws=(draws,), gaussian_posteriors=(False,))
-    lower, upper = scores.credible_interval(0.8)
-    np.testing.assert_array_equal(lower, [[-9.]])
-    np.testing.assert_array_equal(upper, [[1.]])

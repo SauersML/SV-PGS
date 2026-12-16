@@ -68,13 +68,10 @@ GROUP_PHASES = ("stage0", "far_field", "summary_band")
 """The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
-CANARY_PHASES = ("moment_starts", "annotation_design", "mode_mixture")
-"""The engine's phases benchmarks/wg_canary.py times around the production functions, inside the fit like the rest."""
-CURVATURE_PHASES = ("dual_iterate", "response_solve", "response_products")
+CURVATURE_PHASES = ("response_solve", "response_products")
 """An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
 iterate, the response's posterior solves and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "eb_iteration", "eb", "device_sweep", *CURVATURE_PHASES,
-                 *CANARY_PHASES)
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "eb_iteration", "eb", "device_sweep", *CURVATURE_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill, the streamed store reads and the device
 sweeps' busy shares are the device route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_filter")
@@ -87,9 +84,8 @@ SCORE_PHASES = ("score_batch", "score_arm")
 back, ``workspace_pipeline._arm_scores``)."""
 OTHER_PHASES = ("store_restore", "tree_digest")
 """The job's restore (run_step.sh, before the driver's first step) and a store's digest (a fit's, a score's)."""
-JOB_PHASES = ("store_restore", "canary_generate", "canary_prepare", "canary_snv_indel", "canary_with_sv", "canary_merge")
-"""The phases of a job, not of its driver's steps: the restore before the driver, and the canary's input generation
-and each of its processes' whole (wg_canary.run_stage)."""
+JOB_PHASES = ("store_restore",)
+"""The phases of a job, not of its driver's steps: the restore before the driver."""
 KNOWN_PHASES = frozenset((*ENGINE_PHASES, *FIT_PHASES, *KEY_PHASES, *SCORE_PHASES, *OTHER_PHASES, *JOB_PHASES, *(STEP + name for name in STEP_NAMES)))
 GROUP_LINE = re.compile(r"^stage2 wiring: group \d+ of \d+: ")
 RESUMED_LINE = re.compile(r"^stage2 wiring: resumed completed models ")

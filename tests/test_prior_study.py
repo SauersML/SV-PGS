@@ -1,0 +1,256 @@
+"""The traits of the prior study come from the prior they claim, and the oracle's prior is that prior."""
+
+import json
+import sys
+
+import numpy as np
+import pytest
+
+from benchmarks.prior_study import arms, traits
+
+
+def _table(count: int, rng: np.random.Generator) -> dict:
+    labels = ["deletion", "snv", "str_vntr_repeat"]
+    index = rng.choice(3, size=count, p=[0.1, 0.85, 0.05])
+    return {
+        "class_labels": labels, "class_index": index, "sv_length": np.where(index == 1, 1, rng.integers(1, 5_000, count)),
+        "frequency": rng.uniform(0.01, 0.5, count), "in_exon": (rng.random(count) < 0.05).astype(float),
+        "log_tss_distance": np.log1p(rng.uniform(0, 1e5, count)),
+    }
+
+
+@pytest.mark.parametrize("scenario", [name for name in traits.SCENARIOS if name != "null"])
+def test_expected_genetic_variance_is_the_heritability(scenario):
+    table = _table(400_000, np.random.default_rng(1))
+    variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    truth = traits.draw_effects(scenario, 0, table, variance, 0.05)
+    each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[table["class_index"]]
+    assert np.isclose(each.sum(), 0.05)
+    if scenario != "wrong":  # its fourth moment is infinite, so one draw says little
+        drawn = variance * np.square(truth["effects"])
+        assert abs(drawn.sum() - 0.05) < 5.0 * np.sqrt(np.sum(np.square(drawn)))
+
+
+def test_tail_nodes_give_a_t_distribution():
+    from scipy import stats
+
+    nodes, weights = traits.tail_nodes(traits.TAIL_FREEDOM, 0.5)
+    for point in (0.5, 1.0, 2.0, 4.0):
+        assert np.isclose(weights @ stats.norm.cdf(point / np.exp(0.5 * nodes)), stats.t.cdf(point, traits.TAIL_FREEDOM), atol=2e-3)
+
+
+def test_the_oracle_holds_the_true_density():
+    from benchmarks.prior_study.arms import density_hyperparameters
+    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+
+    table = _table(500, np.random.default_rng(2))
+    nodes, weights, scale = traits.architecture("classes", table)
+    prior = scale_mixture_prior(
+        class_index=table["class_index"], log_variance_offset=scale, annotation_design=np.zeros((500, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    density = np.exp(class_log_density(prior, density_hyperparameters(prior, weights).coefficients))
+    np.testing.assert_allclose(density, weights, atol=1e-9)
+
+
+def test_exact_gaussian_is_the_dense_posterior():
+    from scipy.optimize import minimize_scalar
+
+    from benchmarks.prior_study.exact_reml import fit_exact_gaussian
+
+    rng = np.random.default_rng(3)
+    records, people, draws = 300, 500, 400
+    genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people)).astype(np.float64)
+    genotypes[1::2] = np.where(rng.random((records // 2, people)) < 0.9, genotypes[::2], genotypes[1::2])  # neighbours in LD
+    genotypes -= genotypes.mean(axis=1, keepdims=True)
+    covariates = np.column_stack([np.ones(people), rng.standard_normal((people, 2))])
+    variance = np.array([0.6, 0.2]) / genotypes.var(axis=1).sum()
+    phenotypes = genotypes.T @ (rng.standard_normal((records, 2)) * np.sqrt(variance)) + rng.standard_normal((people, 2)) + covariates[:, 1:]
+    fitted = fit_exact_gaussian(genotypes.astype(np.float32), covariates, phenotypes, draws, 1)
+
+    complement = np.linalg.svd(covariates)[0][:, 3:]
+    values, vectors = np.linalg.eigh(complement.T @ genotypes.T @ genotypes @ complement)
+    rotated = vectors.T @ complement.T @ phenotypes
+    for trait in range(2):
+        def objective(log_noise, trait=trait):
+            spread = values + np.exp(log_noise)
+            return values.size * np.log(np.sum(rotated[:, trait] ** 2 / spread)) + np.log(spread).sum()
+
+        best = minimize_scalar(objective, bounds=(0.0, 12.0), method="bounded").x
+        noise = fitted.noise_variance[trait] / fitted.variance[trait]
+        assert objective(np.log(noise)) - objective(best) < 0.05  # twice the log likelihood; the determinant is an estimate
+        assert np.isclose(fitted.variance[trait], np.sum(rotated[:, trait] ** 2 / (values + noise)) / values.size, rtol=1e-3)
+        precision = genotypes @ complement @ complement.T @ genotypes.T + noise * np.eye(records)
+        mean = np.linalg.solve(precision, genotypes @ complement @ complement.T @ phenotypes[:, trait])
+        np.testing.assert_allclose(fitted.effects[:, trait, 0], mean, atol=2e-3 * np.abs(mean).max())
+        covariance = fitted.noise_variance[trait] * np.linalg.inv(precision)
+        sample = fitted.effects[:, trait, 1:].astype(np.float64) - mean[:, None]
+        scaled = np.einsum("ij,ij->j", sample, np.linalg.solve(covariance, sample)) / records
+        assert abs(scaled.mean() - 1.0) < 5.0 * np.sqrt(2.0 / (records * draws))
+        assert np.linalg.norm(sample.mean(axis=1)) < 1.5 * np.sqrt(np.trace(covariance) / draws)
+
+
+def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
+    rng = np.random.default_rng(4)
+    records, people = 60, 40_000
+    frequency = rng.uniform(0.1, 0.5, records)
+    genotypes = rng.binomial(2, frequency[:, None], (records, people)).astype(np.uint8)
+    names = np.array(["snv", "str_vntr_repeat", "deletion"])[np.arange(records) % 3]
+    np.save(tmp_path / "observed_truth.npy", genotypes * np.uint8(127))
+    np.savez(tmp_path / "study_table.npz", class_names=names, sv_length=np.where(names == "snv", 1, 200), frequency=frequency)
+    traits.write_measured(tmp_path)
+    r2 = np.load(tmp_path / "imputation_measured.npz")["info"]
+    observed = np.load(tmp_path / "observed_measured.npy") / 127.0
+    assert np.all(r2[names == "snv"] == 1.0) and np.array_equal(observed[names == "snv"], genotypes[names == "snv"])
+    assert np.any(r2 == 0.0) and np.all(np.ptp(observed[r2 == 0.0], axis=1) == 0.0)
+    for row in np.flatnonzero((r2 > 0.05) & (r2 < 1.0)):
+        covariance = np.cov(observed[row], genotypes[row])
+        assert np.isclose(covariance[0, 1] ** 2 / (covariance[0, 0] * covariance[1, 1]), r2[row], atol=0.02)
+        assert np.isclose(covariance[0, 1] / covariance[0, 0], 1.0, atol=0.1)
+
+
+def test_gene_annotations_match_a_search_over_every_gene(tmp_path):
+    import gzip
+
+    from benchmarks.prior_study import cohort
+
+    rng = np.random.default_rng(6)
+    start = rng.integers(0, 5_000, 12)
+    end = start + rng.integers(1, 400, 12)
+    forward = rng.random(12) < 0.5
+    with gzip.open(tmp_path / "genes.gz", "wt") as handle:
+        for gene in range(12):  # one exon each, the gene's first half
+            strand, half = "+" if forward[gene] else "-", (start[gene] + end[gene] + 1) // 2
+            handle.write("\t".join(["0", "name", "chr22", strand, str(start[gene]), str(end[gene]), "0", "0", "1", f"{start[gene]},", f"{half},"]) + "\n")
+        handle.write("0\tname\tchr1\t+\t0\t9999\t0\t0\t1\t0,\t9999,\n")
+    first = rng.integers(0, 6_000, 500)
+    last = first + rng.integers(1, 300, 500)
+    found = cohort.gene_annotations(tmp_path / "genes.gz", "chr22", first, last)
+    sites = np.where(forward, start, end - 1)
+    gap = np.maximum(np.maximum(first[:, None] - sites, sites - last[:, None] + 1), 0)
+    np.testing.assert_allclose(found["log_tss_distance"], np.log1p(gap.min(axis=1)))
+    for name, stop in (("in_gene", end), ("in_exon", (start + end + 1) // 2)):
+        np.testing.assert_array_equal(found[name], np.any((start < last[:, None]) & (stop > first[:, None]), axis=1))
+
+
+def test_a_replacement_nobody_calls_is_an_error():
+    from types import SimpleNamespace
+
+    from benchmarks.prior_study.arms import replaced
+
+    module = SimpleNamespace(__name__="engine", prior=lambda: "production")
+    with replaced(module, prior=lambda: "arm"):
+        assert module.prior() == "arm"
+    assert module.prior() == "production"
+    with pytest.raises(RuntimeError, match="never called prior"), replaced(module, prior=lambda: "arm"):
+        pass
+
+
+@pytest.fixture(scope="module")
+def small_cohort(tmp_path_factory):
+    """900 people, 600 of them to train, and 200 records, every second one a near copy of the one before, with one trait."""
+    root, rng = tmp_path_factory.mktemp("cohort"), np.random.default_rng(7)
+    records, people = 200, 900
+    genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
+    genotypes[1::2] = np.where(rng.random((records // 2, people)) < 0.9, genotypes[::2], genotypes[1::2])
+    np.save(root / "observed_truth.npy", (127 * genotypes).astype(np.uint8))
+    length = np.where(rng.random(records) < 0.2, rng.integers(50, 5_000, records), 0)
+    change = np.where(np.arange(records) % 4 < 2, -length, length)
+    position = 10_000 * np.arange(1, records + 1)
+    np.savez(
+        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + np.maximum(-change, 0), alt_len=1 + np.maximum(change, 0), cls=np.where(length > 0, 1, 0),
+        len_change=change, svtype=np.full(records, "."), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5,
+        log_tss_distance=np.log1p(rng.uniform(0, 1e5, records)),
+    )
+    np.savez(
+        root / "samples.npz", is_test=np.arange(people) >= 600, sex=rng.integers(0, 2, people), age=rng.uniform(20, 80, people), batch=rng.integers(0, 2, people),
+        group=rng.integers(0, 2, people), group_names=np.array(["first", "second"]), realized_proportions=rng.dirichlet(np.ones(5), people),
+    )
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(traits, "HERITABILITIES", (0.5,))
+        patch.setattr(sys, "argv", ["traits", "--cohort", str(root), "--seeds", "1", "--scenarios", "infinitesimal"])
+        traits.main()
+    return root
+
+
+@pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
+def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
+    # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
+    # gone, or that the engine no longer calls, fails. The two arms whose prior is given search no weights.
+    replaced, names = arms.replaced, []
+
+    def required(module, required=True, **values):
+        names.extend(values)
+        return replaced(module, required="hyper_step" not in values or arm not in ("one_gaussian", "oracle"), **values)
+
+    monkeypatch.setattr(arms, "replaced", required)
+    options = ["--train", "600", "--scenarios", "infinitesimal", "--heritabilities", "0.5", "--seeds", "0", *(["--band"] if arm == "full" else [])]
+    monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
+    arms.main()
+    record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
+    assert not record.get("failed") and record["r2"] > 0.3
+    assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
+    assert arm == "exact_gaussian" or (names and record["stages"])
+    assert any("sv_length:by_class" in name for name in record.get("weights") or {}) == (arm == "full_length_by_class")
+
+
+def test_the_one_gaussian_arm_keeps_a_start_that_is_a_density_already():
+    start = arms.MixtureHyperparameters(coefficients=np.array([0.5, -0.5]), log_smoothing=np.zeros(1))
+
+    def oracle(hyperparameters):
+        return [object() for _model in hyperparameters]
+
+    oracle.elbo = [-1.0]
+    (fit,) = arms.best_gaussian(None, [start], oracle, 1 << 20, 0.01, [])
+    assert fit.hyperparameters is start and fit.certified
+
+
+def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
+    import weakref
+    from types import SimpleNamespace
+
+    class Fit:
+        certified, refusal, unresolved = False, "", 1
+
+    made = []
+
+    def learn(_prior, plans, _oracle):
+        def plan(model, held):
+            arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
+        for model, held in plans:
+            plan(model, held)
+        fits = [Fit(), Fit()]
+        made.extend(map(weakref.ref, fits))
+        return fits
+
+    monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
+    monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
+    monkeypatch.setattr(arms.stage2_wiring, "fit_empirical_bayes", lambda **_arguments: None)
+    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
+    base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
+    with arms.learning_watched() as stages:
+        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
+        # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
+        arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
+        assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
+        arms.stage2_wiring.fit_empirical_bayes()
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
+    assert [stage.untried for stage in stages] == [[["class", "length"], []]]
+    assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
+    assert stages[0].bounds == [-5.0, -6.0]
+    assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
+
+
+def test_the_sparse_start_has_the_mean_variance_asked_for():
+    from benchmarks.prior_study.arms import SPARSE_SHARE, sparse_start
+    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+
+    table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
+    prior = scale_mixture_prior(
+        class_index=table["class_index"], log_variance_offset=np.zeros(200), annotation_design=np.zeros((200, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
+    np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
+    assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)

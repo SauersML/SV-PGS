@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, stage2_wiring
-from sv_pgs.warm_seeds import main_means, read_seeds
+from sv_pgs.warm_seeds import component_noises, main_means, read_seeds
 from tests.test_warm_seeds import _WORKING_BYTES, _held_out_scores, _request_arguments, arms  # noqa: F401 (``arms`` is the module's fixture)
 
 
@@ -65,7 +65,9 @@ def test_a_refit_from_its_own_saved_model_is_the_same_fit_in_a_few_sweeps(arms: 
     # took on average (a solve stopped on a plateau goes on into its mode: 5-11 sweeps against 3 when written).
     assert eb <= 10 and orders == 0 and mixture * cold_orders < cold_mixture * (components - 1)
     assert bool(warm.certificate["outer_criterion_met"][0]) == bool(cold.certificate["outer_criterion_met"][0])
-    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1e-3)
+    main_noises = [component_noises(fit.scoring[0].posterior_draws, fit.noise_variance[0])[0] for fit in (warm, cold)]
+    np.testing.assert_allclose(*main_noises, rtol=1e-3)
+    np.testing.assert_allclose(warm.noise_variance, cold.noise_variance, rtol=1.0 / fit_model.DRAW_COUNT)
     # The same main fixed point. The mixture holds the saved modes at their fixed points here, no more of them: 4 of the
     # 18 components (22% of the cold weight) went on 5-216 resolutions into held modes, which moved the mixture's mean
     # 12 resolutions and its coefficients to correlation 0.997 with the cold fit's when written [sim].
@@ -79,16 +81,16 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
     """A seed moves where the fit starts, never whether it is fitted: where the seeded start has no certified fixed
     point the group is fitted from the prior, as without its seed, and the certificate says so."""
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    fit_full_data = stage2_wiring.fit_full_data
+    fit_empirical_bayes = stage2_wiring.fit_empirical_bayes
     calls: list[set[str]] = []
 
     def refused_once(**keywords):
         calls.append(set(keywords))
         if len(calls) == 1:
             raise FloatingPointError("no certified fixed point from this start (the test's)")
-        return fit_full_data(**keywords)
+        return fit_empirical_bayes(**keywords)
 
-    monkeypatch.setattr(stage2_wiring, "fit_full_data", refused_once)
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refused_once)
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_refused"), seeds=seeds,
     )
@@ -104,23 +106,23 @@ def test_a_seeded_fit_with_no_certified_start_is_fitted_from_the_prior(arms: Sim
 def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_scored_uncertified(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """Where neither the seeded start's empirical Bayes nor the fit from the prior makes certified progress (each outer
     loop raises ``NoCertifiedProgress``), the model is still fitted, scored and flagged: the fit from the prior returns
-    its best-ELBO state, uncertified, and its certificate names both endings (``full_data_fit.fit_full_data``)."""
+    its best-ELBO state, uncertified, and its certificate names both endings (``full_data_fit.fit_empirical_bayes``)."""
     from sv_pgs.scale_mixture_ep import NoCertifiedProgress
 
     seeds = tuple(read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values())
-    fit_full_data = stage2_wiring.fit_full_data
+    fit_empirical_bayes = stage2_wiring.fit_empirical_bayes
     continued: list[bool] = []
 
     def recorded(**keywords):
         continued.append("starts" in keywords)
-        return fit_full_data(**keywords)
+        return fit_empirical_bayes(**keywords)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
-        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
+        raise NoCertifiedProgress("the Newton-B step makes no certified progress at the fixed point (the test's)")
 
-    monkeypatch.setattr(stage2_wiring, "fit_full_data", recorded)
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", recorded)
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", walking)
     request = fit_model.FitRequest(
         **_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "with_sv_walking"), seeds=seeds,
@@ -130,7 +132,7 @@ def test_a_seeded_fit_whose_fit_from_the_prior_makes_no_certified_progress_is_sc
     assert continued[:2] == [True, False]
     assert not bool(walked.certificate["outer_criterion_met"][0])
     assert any(
-        "so it was fitted from the prior: the Newton-B step makes no certified progress at the EP fixed point (the test's)" in refusal
+        "so it was fitted from the prior: the Newton-B step makes no certified progress at the fixed point (the test's)" in refusal
         for refusal in walked.refusals
     )
     assert any("the outer loop made no certified progress, and every model returns its best-ELBO state, uncertified" in refusal for refusal in walked.refusals)

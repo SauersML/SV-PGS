@@ -16,11 +16,9 @@ import gzip
 import hashlib
 import inspect
 import json
-import logging
 import pickle
 import re
 import shutil
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -38,12 +36,12 @@ from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import (
     ScoringModel,
     ScoringPlan,
-    posterior_predictive_probability,
     score_genetic,
     score_linear_predictor,
 )
 from sv_pgs.fit_model import FitRequest
-from tests.oracles import fit_at_exponent
+from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+from tests.oracles import fit_at_exponent, normal_law
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.store_converter import linear_recalibration, refalt_digest, tr_loci, value_matched_background
 from sv_pgs import workspace_pipeline
@@ -493,13 +491,15 @@ class _Recorder:
             coefficients = np.linalg.lstsq(design, target, rcond=None)[0]
             standardized = (signed[active] - means[active, None]) / scales[active, None]
             effects = standardized @ (target - design @ coefficients) / rows.sum() / len(active)
-            draws = effects[:, None] + np.random.default_rng(model).normal(0.0, 1e-3, (len(active), 4))
+            draws = normal_law(effects, np.full(len(active), 1e-3), 4)
             alpha = np.zeros(1 + covariates.shape[1])
             if trait_type != TraitType.BINARY:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
-                                      np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size)), True))
-        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns))
+                                      np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
+        certificate = {name: np.zeros(len(models)) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)}
+        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool)}
+        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), certificate, covariate_columns=np.asarray(request.covariate_columns))
 
 
 def _save_model(path: Path, model: _Fitted) -> None:
@@ -511,27 +511,10 @@ def _load_model(path: Path) -> _Fitted:
     return pickle.loads((path / "model.pickle").read_bytes())
 
 
-class _StoreBlocks:
-    def __init__(self, store: DosageStore, budget: ComputeBudget) -> None:
-        self.store, self.budget = store, budget
-
-    @property
-    def sample_count(self) -> int:
-        return int(self.store.n_samples)
-
-    def iter_code_blocks(self, variant_ranges, buffers):
-        yield from self.store.iter_codes(variant_ranges, None, self.budget)
-
-
-def _predict(models: list[_Fitted], store: DosageStore, sample_indices, covariates, budget, checkpoint=None):
+def _predict(models: list[_Fitted], store: DosageStore, sample_indices, covariates, budget):
     scorings = tuple(scoring for model in models for scoring in model.scoring)
-    genetic = score_genetic(_StoreBlocks(store, budget), ScoringPlan.from_models(scorings), budget, np.asarray(sample_indices), checkpoint=checkpoint)
-    linear = score_linear_predictor(genetic.means, covariates, scorings)
-    mean = linear.copy()
-    for index, scoring in enumerate(scorings):
-        if scoring.trait_type == TraitType.BINARY:
-            mean[:, index] = posterior_predictive_probability(linear[:, index], genetic.variances[:, index], 0.0)
-    return SimpleNamespace(genetic=genetic, linear_predictor=linear, predictive_mean=mean, predictive_variance=np.ones_like(mean))
+    genetic = score_genetic(store, ScoringPlan.from_models(scorings), budget, np.asarray(sample_indices), variances=False).means
+    return SimpleNamespace(genetic=genetic, linear_predictor=score_linear_predictor(genetic, covariates, scorings))
 
 
 def _bindings(recorder: _Recorder, client: _FakeBigQuery) -> WorkspaceBindings:
@@ -729,8 +712,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
 
     # Scores: in both arms every observed target has its own fold's held-out prediction, and the arms differ.
     predictions = np.load(run / "score" / "predictions.npz")
-    assert tuple(predictions["arms"]) == ARMS and predictions["predictive_mean"].shape == (len(ARMS), len(cohort["research_ids"]), 6)
-    for name in ("held_out_predictive_mean", "held_out_linear_predictor", "held_out_genetic"):
+    assert tuple(predictions["arms"]) == ARMS and predictions["linear_predictor"].shape == (len(ARMS), len(cohort["research_ids"]), 6)
+    for name in ("held_out_linear_predictor", "held_out_genetic"):
         assert all(np.array_equal(np.isfinite(predictions[name][arm]), np.isfinite(cohort["targets"])) for arm in range(len(ARMS)))
     assert not np.allclose(predictions["genetic_mean"][0], predictions["genetic_mean"][1])
 
@@ -801,10 +784,37 @@ def test_a_rerun_skips_completed_steps_and_resumes_after_a_failure(fitting) -> N
 
     # A changed phenotype set re-runs the steps that read it and keeps the store.
     fewer = WorkspaceConfig.from_mapping({**synthetic.raw, "traits": []})
-    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
+    # The finished fit reads them, so the run stops at the first of them, before it moves or makes anything.
+    before = sorted(path.name for path in run.iterdir())
+    with pytest.raises(RuntimeError, match="holds a finished fit.*the phenotypes step.*--refit"):
+        run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET)
+    assert sorted(path.name for path in run.iterdir()) == before
+    run_pipeline(fewer, _bindings(_Recorder(), client), BUDGET, refit=True)
     assert _completed_at(run, "store") == finished["store"] and _completed_at(run, "samples") == finished["samples"]
     assert json.loads((run / "cohort" / "cohort.json").read_text())["trait_names"] == ["atrial_fibrillation"]
     assert any(path.name.startswith("phenotypes.superseded-") for path in run.iterdir())
+
+
+def test_what_a_changed_step_would_repeat_is_every_finished_store_or_fit_that_reads_it(tmp_path) -> None:
+    steps = {step.name: step for step in workspace_pipeline._STEPS}
+
+    def stopped(name: str, refit: bool = False) -> str:
+        run = SimpleNamespace(config=SimpleNamespace(run_directory=tmp_path), repeats={"fit"} if refit else set())
+        try:
+            workspace_pipeline._stop_before_repeating(run, steps[name])
+        except RuntimeError as error:
+            return str(error).split(" holds a finished ")[1].split(",")[0]
+        return ""
+
+    assert not any(map(stopped, STEP_NAMES))
+    # A finished store is repeated only by its own step, which reads no other.
+    (tmp_path / "store").mkdir()
+    (tmp_path / "store/_COMPLETE.json").write_text("{}")
+    assert {name: stopped(name) for name in STEP_NAMES if stopped(name)} == {"store": "store"} and stopped("store", refit=True) == "store"
+    # A region's fit with one saved model is repeated by every step up to it, unless a person says so.
+    (tmp_path / "regions/apoe/fit.partial/models/snv_indel/gout").mkdir(parents=True)
+    assert [name for name in STEP_NAMES if stopped(name) == "fit"] == ["samples", "phenotypes", "cohort", "measurement", "direct_sv", "fit"]
+    assert not any(stopped(name, refit=True) for name in STEP_NAMES if name != "store")
 
 
 def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
@@ -1239,10 +1249,8 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     config = WorkspaceConfig.from_mapping(raw)
     # The study's panel is its diseases; the quantitative traits are left out of the template to keep the fit in budget.
     assert (len(config.diseases), len(config.traits), config.fold_count) == (15, 0, 5) and config.truth_calls is None
-    # The direct channel reads the CDR's GATK-SV call set, one VCF per chromosome.
-    assert config.direct_sv is not None and config.direct_sv.gatksv_calls == (
-        "/mnt/disks/cdr/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz"
-    )
+    # No direct rows: gatksv_store_rows reports r^2 = 1 for a hard-call row however many of its values are filled in.
+    assert config.direct_sv is None
     # Every catalogued disease of the panel, in the catalogue's order (the study abstract's five first, hypertension
     # leading); Alzheimer's disease, catalogued next for the APOE locus's regional run, and the wide screen's diseases
     # after it are not part of it.
@@ -1324,23 +1332,23 @@ def test_the_simpler_prior_reaches_every_fit_call(fitting):
     assert recorder.fit_calls and all(not call.annotated_prior for call in recorder.fit_calls)
 
 
-def test_the_prior_switches_reach_every_fit_call(fitting):
+def test_the_length_curves_per_class_reach_every_fit_call(fitting):
     synthetic, client = fitting
     default = WorkspaceConfig.from_mapping(synthetic.raw)
-    assert not default.length_by_class and not default.ld_score_prior
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True, 'ld_score_prior': True})
+    assert not default.length_by_class
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': True})
     recorder = _Recorder()
     run_pipeline(config, _bindings(recorder, client), BUDGET, through='fit')
-    assert recorder.fit_calls and all(call.length_by_class and call.ld_score_prior for call in recorder.fit_calls)
-    for key in ('length_by_class', 'ld_score_prior'):
-        with pytest.raises(ValueError, match=key):
-            WorkspaceConfig.from_mapping({**synthetic.raw, key: 1})
+    assert recorder.fit_calls and all(call.length_by_class for call in recorder.fit_calls)
+    with pytest.raises(ValueError, match='length_by_class'):
+        WorkspaceConfig.from_mapping({**synthetic.raw, 'length_by_class': 1})
 
 
 def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matches(fitting):
     """``warm_start_models`` is a list of saved-model patterns, in the fit step's key: a run given them after its fit
-    completed fits again (a start elsewhere can end at another mode), and a request is seeded only where a pattern finds
-    a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit key as it was."""
+    completed stops, and fits again only where told to (a start elsewhere can end at another mode). A request is seeded
+    only where a pattern finds a saved model (``test_warm_seeds`` fits from real ones); a run without them keeps its fit
+    key as it was."""
     synthetic, client = fitting
     for wrong in ("fit/models/{arm}/{trait}", [""], [7]):
         with pytest.raises(ValueError, match="warm_start_models"):
@@ -1357,7 +1365,10 @@ def test_warm_start_models_key_the_fit_and_seed_it_only_where_a_saved_model_matc
     assert seeded.warm_start_models == (pattern,) and steps["fit"].inputs(seeded) != steps["fit"].inputs(config)
     assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
     again = _Recorder()
-    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    with pytest.raises(RuntimeError, match="holds a finished fit.*the fit step.*--refit"):
+        run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit")
+    assert not again.fit_calls and (config.run_directory / "fit/_COMPLETE.json").is_file()
+    run_pipeline(seeded, _bindings(again, client), BUDGET, through="fit", refit=True)
     assert again.fit_calls and all(getattr(call, "seeds", None) is None for call in again.fit_calls)
     assert any(path.name.startswith("fit.superseded-") for path in config.run_directory.iterdir())
 
@@ -1393,110 +1404,6 @@ def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit
     assert all(steps[name].inputs(seeded) == steps[name].inputs(config) for name in STEP_NAMES[:STEP_NAMES.index("fit")])
 
 
-def _earlier_tree(tmp_path: Path) -> Path:
-    """A copy of this source tree that keys its steps by the earlier formula: a digest of the code each step lists (here
-    its roots' names stand for their source)."""
-    tree = tmp_path / "earlier"
-    shutil.copytree(workspace_pipeline.SOURCE_TREE / "sv_pgs", tree / "sv_pgs", ignore=shutil.ignore_patterns("__pycache__"))
-    pipeline = tree / "sv_pgs" / "workspace_pipeline.py"
-    text = pipeline.read_text()
-    field = "    definitions: bool = False\n"
-    assert text.count(field) == 1
-    pipeline.write_text(text.replace(field, field + "    code: tuple = ()\n") + (
-        "\n_STEPS = tuple(dataclasses.replace(step, code=STEP_ROOTS[step.name]) for step in _STEPS)\n_source_digest = _digest\n"
-    ))
-    return tree
-
-
-def test_steps_kept_under_the_earlier_key_formula_where_their_tree_made_them_from_these_inputs_and_code(workspace, tmp_path: Path) -> None:
-    """accept_steps_from: a run whose steps before the fit hold the earlier formula's keys keeps each one the named tree
-    made from this run's inputs and whose code is this tree's by today's formula, in step order; it makes again a step
-    whose code moved and every step after it. The records stay as they are, so the run's next job decides the same.
-    A tree that cannot be read stops the run before anything is set aside."""
-    synthetic, client = workspace
-    run_pipeline(WorkspaceConfig.from_mapping(synthetic.raw), _bindings(_Recorder(), client), BUDGET, through="direct_sv")
-    tree = _earlier_tree(tmp_path)
-    with pytest.raises(ValueError, match="accept_steps_from"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "accept_steps_from": ""})
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "accept_steps_from": str(tree)})
-    run, before = config.run_directory, STEP_NAMES[:STEP_NAMES.index("fit")]
-    steps = {step.name: step for step in workspace_pipeline._STEPS}
-    assert all(steps[name].inputs(config) == steps[name].inputs(WorkspaceConfig.from_mapping(synthetic.raw)) for name in STEP_NAMES)
-    # The records as the earlier tree wrote them: its own keys, from these inputs.
-    keyed = workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {})
-    keyed.inputs.update({name: steps[name].inputs(config) for name in before})
-    earlier = workspace_pipeline._earlier(keyed)
-    for name in before:
-        record = json.loads((run / name / COMPLETE_FILE).read_text())
-        key = workspace_pipeline._earlier_key(keyed, name, earlier)
-        assert key is not None and key != record["key"]
-        (run / name / COMPLETE_FILE).write_text(json.dumps({**record, "key": key}))
-    written = {name: (run / name / COMPLETE_FILE).read_text() for name in before}
-
-    def events() -> set[str]:
-        found = {path.name.split("_", 1)[1] for path in config.marker_directory.iterdir()}
-        shutil.rmtree(config.marker_directory)
-        return found
-
-    events()
-    recorder = _Recorder()
-    run_pipeline(config, _bindings(recorder, client), BUDGET, through="fit")
-    assert {f"{name}_accepted" for name in before} <= events() and recorder.fit_calls
-    assert {name: (run / name / COMPLETE_FILE).read_text() for name in before} == written
-    assert not any(".superseded-" in path.name for path in run.iterdir())
-    # The next job keeps them again and finds the fit made on their keys.
-    again = _Recorder()
-    run_pipeline(config, _bindings(again, client), BUDGET, through="fit")
-    assert not again.fit_calls and "fit_skipped" in events()
-    # The earlier tree's cohort step runs other code: it and the steps after it are made again, the others kept.
-    path = tree / "sv_pgs" / "workspace_pipeline.py"
-    first = "def _cohort_step(run: _Run, directory: Path) -> dict[str, Any]:\n    config = run.config\n"
-    assert path.read_text().count(first) == 1
-    path.write_text(path.read_text().replace(first, first + "    config = config\n"))
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
-    found = events()
-    assert {"samples_accepted", "store_accepted", "phenotypes_accepted", "cohort_completed", "measurement_completed", "direct_sv_completed"} <= found
-    assert {name: (run / name / COMPLETE_FILE).read_text() for name in ("samples", "store", "phenotypes")} == {
-        name: written[name] for name in ("samples", "store", "phenotypes")
-    }
-    assert {path.name.split(".superseded-")[0] for path in run.iterdir() if ".superseded-" in path.name} == {"cohort", "measurement", "direct_sv"}
-    # A tree the driver cannot read: the run stops, and the kept steps stay where they are.
-    missing = WorkspaceConfig.from_mapping({**synthetic.raw, "accept_steps_from": str(tmp_path / "absent")})
-    with pytest.raises(RuntimeError, match="cannot read"):
-        run_pipeline(missing, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
-    assert (run / "samples" / COMPLETE_FILE).read_text() == written["samples"]
-
-
-def test_a_tree_lacking_a_trait_definition_keeps_the_steps_that_read_none(workspace, tmp_path: Path) -> None:
-    """accept_steps_from naming a tree that lacks one of the run's trait definitions (a trait defined since): the run
-    goes on, keeps the steps that read no definition where that tree made them, and makes the phenotypes step and every
-    step after it again."""
-    synthetic, client = workspace
-    run_pipeline(WorkspaceConfig.from_mapping(synthetic.raw), _bindings(_Recorder(), client), BUDGET, through="direct_sv")
-    tree = _earlier_tree(tmp_path)
-    definitions = tree / "sv_pgs" / "all_of_us.py"
-    named = 'canonical_name="total_bilirubin",'
-    assert definitions.read_text().count(named) == 1
-    definitions.write_text(definitions.read_text().replace(named, 'canonical_name="total_bilirubin_earlier",'))
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "accept_steps_from": str(tree)})
-    run, before = config.run_directory, STEP_NAMES[:STEP_NAMES.index("fit")]
-    steps = {step.name: step for step in workspace_pipeline._STEPS}
-    keyed = workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {})
-    keyed.inputs.update({name: steps[name].inputs(config) for name in before})
-    earlier = workspace_pipeline._earlier(keyed)
-    assert earlier["entries"] is None
-    for name in before:
-        record = json.loads((run / name / COMPLETE_FILE).read_text())
-        key = workspace_pipeline._earlier_key(keyed, name, earlier)
-        assert key is not None and key != record["key"]
-        (run / name / COMPLETE_FILE).write_text(json.dumps({**record, "key": key}))
-    shutil.rmtree(config.marker_directory)
-    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
-    found = {path.name.split("_", 1)[1] for path in config.marker_directory.iterdir()}
-    assert {"samples_accepted", "store_accepted", "phenotypes_completed", "cohort_completed", "measurement_completed", "direct_sv_completed"} <= found
-    assert "phenotypes_accepted" not in found
-
-
 def test_frozen_probability_calibration_uses_only_reserved_development_families(fitting):
     from sv_pgs.probability_calibration import FrozenCalibration
     synthetic, client = fitting
@@ -1519,6 +1426,27 @@ def test_frozen_probability_calibration_uses_only_reserved_development_families(
         frozen = FrozenCalibration.fit(predictions['linear_predictor'][arm, rows, model], cohort['targets'][rows, trait])
         np.testing.assert_allclose([entry['intercept'], entry['slope']], [frozen.intercept, frozen.slope])
         np.testing.assert_allclose(predictions['calibrated_logits'][arm, :, model], frozen.logits(predictions['linear_predictor'][arm, :, model]))
+
+
+def test_a_model_whose_reserved_family_holds_one_class_has_no_probabilities_and_the_run_goes_on(fitting):
+    synthetic, client = fitting
+    # A fraction this small reserves one family for each disease model.
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'calibration_fraction': .001})
+    summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through='report')
+    cohort = np.load(config.run_directory / 'cohort' / 'cohort.npz')
+    names = json.loads((config.run_directory / 'cohort' / 'cohort.json').read_text())['model_names']
+    one_class = {
+        name for model, name in enumerate(names)
+        if cohort['calibration'][:, model].any() and np.unique(cohort['targets'][cohort['calibration'][:, model], cohort['model_traits'][model]]).size == 1
+    }
+    uncalibrated = summaries['score']['uncalibrated']
+    assert one_class and one_class <= set(uncalibrated)
+    logits = np.load(config.run_directory / 'score' / 'predictions.npz')['calibrated_logits']
+    calibrated = {(entry['arm'], entry['model']) for entry in json.loads((config.run_directory / 'score' / 'calibrators.json').read_text())}
+    for arm_index, arm in enumerate(ARMS):
+        for model, name in enumerate(names):
+            assert np.isfinite(logits[arm_index, :, model]).all() == ((arm, name) in calibrated)
+            assert not ((arm, name) in calibrated and arm in uncalibrated.get(name, []))
 
 
 def test_two_diseases_with_the_same_eligible_rows_reserve_the_same_families_and_are_fitted_together() -> None:
@@ -2075,59 +2003,6 @@ def _assert_postfit_outputs(directory: Path, expected) -> None:
             assert actual[name] == values
 
 
-def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) -> None:
-    """Every package function a step's body calls, in this process and on any thread, is among the definitions that key
-    it (``step_code``), so no edit to what a step runs leaves its earlier output standing. The run, its config and the
-    machine's budget are handed to every step: what a step reads of the first two is in its inputs and its upstream
-    steps' keys (the config's own classes name files, whose contents are inputs), and the budget's sizes set how much it
-    reads at once."""
-    from sv_pgs import step_code
-
-    synthetic, client = workspace
-    package = step_code.SOURCE_TREE / "sv_pgs"
-    ran: dict[str, set[tuple[str, str]]] = {}
-    current: list[str] = []
-
-    def started(code, _offset):
-        path = Path(code.co_filename)
-        name = code.co_qualname.split(".")[0]
-        if current and path.parent == package and not name.startswith("<"):
-            ran[current[-1]].add((f"sv_pgs.{path.stem}", name))
-        return sys.monitoring.DISABLE
-
-    def traced(step):
-        def body(run, directory):
-            current.append(step.name)
-            ran[step.name] = set()
-            sys.monitoring.restart_events()
-            try:
-                return step.body(run, directory)
-            finally:
-                current.pop()
-        return dataclasses.replace(step, body=body)
-
-    monkeypatch.setattr(workspace_pipeline, "_STEPS", tuple(traced(step) for step in workspace_pipeline._STEPS))
-    tool = sys.monitoring.PROFILER_ID
-    sys.monitoring.use_tool_id(tool, "step keys")
-    try:
-        sys.monitoring.register_callback(tool, sys.monitoring.events.PY_START, started)
-        sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
-        run_pipeline(WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": 0.3}), _bindings(_Recorder(), client), BUDGET)
-    finally:
-        sys.monitoring.set_events(tool, 0)
-        sys.monitoring.free_tool_id(tool)
-    assert set(ran) == set(STEP_NAMES)
-    config_classes = ("WorkspaceConfig", "ImputedHalfInput", "PoppedSidecars")
-    handed = {("sv_pgs.compute_budget", "ComputeBudget"), *(("sv_pgs.workspace_pipeline", name) for name in ("_Run", *config_classes))}
-    left_out = {}
-    for name, called in ran.items():
-        reached = {(label.partition(":")[0], defined) for label in step_code.closure(step_code.SOURCE_TREE, step_code.STEP_ROOTS[name]) for defined in label.partition(":")[2].split(",")}
-        missing = {entry for entry in called - reached - handed if entry[0] not in step_code.UNKEYED_MODULES}
-        if missing:
-            left_out[name] = sorted(missing)
-    assert left_out == {}
-
-
 def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: str | None = None) -> WorkspaceBindings:
     """The synthetic fitter with production artifacts and prediction, so a dry run crosses the actual saved-model
     boundary. The certificate can miss convergence or refuse a model; the scorer's numerical parameters stay finite.
@@ -2481,9 +2356,9 @@ def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tab
     bindings = _bindings(_Recorder(), client)
     calls = []
 
-    def predict(models, store, sample_indices, covariates, budget, checkpoint=None):
+    def predict(models, store, sample_indices, covariates, budget):
         calls.append(tuple(name for model in models for name in model.model_names))
-        prediction = _predict(models, store, sample_indices, covariates, budget, checkpoint)
+        prediction = _predict(models, store, sample_indices, covariates, budget)
         for index, name in enumerate(calls[-1]):
             if all_traits or name.startswith(config.diseases[0] + "/"):
                 prediction.linear_predictor[:, index] = np.nan
@@ -2534,99 +2409,6 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
     assert 0 < budget.host_bytes < BUDGET.host_bytes // 2
     with pytest.raises(MemoryError, match="no host memory"):
         workspace_pipeline._prediction_budget(dataclasses.replace(BUDGET, host_bytes=values.nbytes), cohort, [model], {"output": values}, values)
-
-
-def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path) -> None:
-    """The score step reads the rows its models use gathered into one run (``GatheredRows``): every model's mean and
-    draw scores equal those read from the store rows themselves to rounding, over rows sharing an inner chunk, rows
-    alone in theirs, a chromosome's first and last rows and both chromosomes; and the scorer reads the gathered rows in
-    one block, not one per run of adjacent store rows."""
-    from sv_pgs.dosage_store import write_dosage_store
-
-    rng = np.random.default_rng(20261020)
-    counts, sample_count, inner_rows = (150, 90), 29, 8
-    variant_count = sum(counts)
-    codes = rng.integers(0, 255, (variant_count, sample_count)).astype(np.uint8)
-    wide = codes.astype(np.uint64)
-    ids = b"".join(f"v{row}".encode() for row in range(variant_count))
-    table = VariantTable(
-        chromosome=np.repeat(np.array([21, 22], dtype=np.int8), counts), position=np.arange(variant_count, dtype=np.int64) * 7 + 3,
-        genetic_position_cm=np.linspace(0.0, 3.0, variant_count), ref_length=np.ones(variant_count, dtype=np.int32),
-        alt_length=np.ones(variant_count, dtype=np.int32), variant_class=np.zeros(variant_count, dtype=np.uint8),
-        codes_per_unit=np.full(variant_count, 127, dtype=np.uint8), value_origin=np.zeros(variant_count, dtype=np.int64),
-        group_first=np.arange(variant_count, dtype=np.int64), sum_code=wide.sum(axis=1), sum_code2=(wide * wide).sum(axis=1),
-        annotations={}, annotation_legends={}, id_bytes=np.frombuffer(ids, dtype=np.uint8),
-        id_offsets=np.concatenate([[0], np.cumsum([len(f"v{row}") for row in range(variant_count)])]).astype(np.int64),
-    )
-    write_dosage_store(tmp_path / "store", sample_count, table, [codes[start : start + 17] for start in range(0, variant_count, 17)],
-                       codec="zstd", shard_rows=32, inner_rows=inner_rows)
-    chosen = (
-        np.array([0, 1, 2, 9, 30, 31, 32, 33, 64, 100, 149, 150, 151, 160, 199, 238, 239], dtype=np.int64),
-        np.array([2, 3, 40, 41, 42, 43, 44, 45, 46, 47, 48, 149, 150, 239], dtype=np.int64),
-    )
-    scorings = []
-    for model, rows in enumerate(chosen):
-        signed = codes[rows].astype(np.float64) - 127.0
-        draws = rng.normal(0.0, 1e-2, (rows.size, 3))
-        alpha = np.array([0.5, 0.0])
-        scorings.append(ScoringModel(rows, signed.mean(axis=1), signed.std(axis=1) + 1.0, rng.normal(0.0, 0.1, rows.size), draws, alpha,
-                                     TraitType.QUANTITATIVE, 0.0, np.repeat(alpha[:, None], 3, axis=1), np.zeros((2, 2)), True))
-    models = [_Fitted((f"m{model}",), ("age",), (scoring,), np.ones(1), {"outer_criterion_met": np.ones(1, dtype=bool)}) for model, scoring in enumerate(scorings)]
-    samples = np.array([0, 3, 4, 10, 17, 28], dtype=np.int64)
-    with DosageStore.open(tmp_path / "store") as store:
-        direct = score_genetic(_StoreBlocks(store, BUDGET), ScoringPlan.from_models(scorings), BUDGET, samples)
-        gathered, reader = workspace_pipeline.gathered_models(models, store)
-        assert reader.root == store.root and reader.n_samples == store.n_samples
-        assert np.array_equal(reader.rows, np.union1d(*chosen))
-        plan = ScoringPlan.from_models([scoring for model in gathered for scoring in model.scoring])
-        assert plan.row_runs == ((0, reader.rows.size, 0),)
-        assert all(np.array_equal(reader.rows[scoring.store_rows], rows) for (scoring,), rows in zip((model.scoring for model in gathered), chosen))
-        read = score_genetic(_StoreBlocks(reader, BUDGET), plan, BUDGET, samples)
-    np.testing.assert_allclose(read.means, direct.means, rtol=1e-12, atol=1e-12)
-    np.testing.assert_allclose(read.variances, direct.variances, rtol=1e-12, atol=1e-15)
-    for gathered_draws, direct_draws in zip(read.draws, direct.draws):
-        np.testing.assert_allclose(gathered_draws, direct_draws, rtol=1e-12, atol=1e-12)
-
-
-def test_a_failed_gathered_read_scores_the_batch_from_the_store_rows_as_before(fitting, monkeypatch, caplog) -> None:
-    """A gathered read that fails (here every ``GatheredRows`` read raises) is logged once per batch with its exception's
-    type, and the batch is scored from the store's own rows as before ``GatheredRows``: the saved scores equal, bit for
-    bit, those of a run whose score step reads the store rows directly."""
-    synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    bindings = _bindings(_Recorder(), client)
-    run_pipeline(config, bindings, BUDGET, through="fit")
-    direct = dataclasses.replace(config, run_directory=config.run_directory.with_name("run-direct"))
-    shutil.copytree(config.run_directory, direct.run_directory, symlinks=True)
-
-    class StoreRows:
-        """The route before GatheredRows behind its interface: the models keep their store rows, read from the store."""
-
-        def __init__(self, store: DosageStore) -> None:
-            self.store, self.rows, self.root, self.n_samples = store, np.zeros(0, dtype=np.int64), store.root, store.n_samples
-
-        def iter_codes(self, row_ranges, sample_indices, budget):
-            yield from self.store.iter_codes(row_ranges, sample_indices, budget)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(workspace_pipeline, "gathered_models", lambda models, store: (list(models), StoreRows(store)))
-        run_pipeline(direct, bindings, BUDGET, through="score")
-    failures = []
-
-    def failing(self, row_ranges, sample_indices, budget):
-        failures.append(len(row_ranges))
-        raise RuntimeError("synthetic read failure")
-        yield
-
-    monkeypatch.setattr(workspace_pipeline.GatheredRows, "iter_codes", failing)
-    with caplog.at_level(logging.WARNING, logger="sv_pgs.workspace_pipeline"):
-        run_pipeline(config, bindings, BUDGET, through="score")
-    logged = [record for record in caplog.records if "scoring on gathered rows failed (RuntimeError: synthetic read failure)" in record.getMessage()]
-    assert failures and len(logged) == len(failures)
-    with np.load(config.run_directory / "score" / "predictions.npz") as fallback, np.load(direct.run_directory / "score" / "predictions.npz") as expected:
-        assert sorted(fallback.files) == sorted(expected.files)
-        for name in expected.files:
-            assert np.array_equal(fallback[name], expected[name], equal_nan=expected[name].dtype.kind == "f"), name
 
 
 @pytest.mark.parametrize("damage", ["other_arm", "other_problem"])
@@ -2727,7 +2509,7 @@ def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_
     assert {"store", "cohort", "measurement"} <= set(reused)
     before = {step: _completed_at(run, step) for step in reused}
     recorder = _Recorder()
-    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET)
+    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET, refit=True)
     assert {step: _completed_at(run, step) for step in reused} == before and recorder.fit_calls
 
 
@@ -2875,12 +2657,102 @@ def test_export_refuses_a_table_without_a_rule_and_counts_the_shown_ones_would_g
     check_exportable(effects)
 
 
+def _counts_table(path: Path, rows: list[tuple[object, ...]]) -> Path:
+    """An exported table with the columns the export check reads, from rows of its cell and level (where its rows name
+    one), people and cases (where it counts them)."""
+    names = [("trait", "cell", "level", "n", "cases"), ("trait", "n", "cases"), ("trait", "n")]
+    header = next(columns for columns in names if len(columns) == 1 + len(rows[0]))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join("\t".join(map(str, line)) for line in [header, *(("t2d", *row) for row in rows)]) + "\n")
+    return path
+
+
+_CELLS: list[tuple[object, ...]] = [
+    ("all", "all", 1368, 400), ("fold", "0", 500, 150), ("fold", "1", 428, 125), ("fold", "2", 440, 125),
+    ("ancestry", "eur", 1000, 300), ("ancestry", "mid", 120, 40), ("ancestry", "sas", 200, 60),
+]
+"""A disease's counts as accuracy.tsv shows them: the mid and sas people of folds without a case of theirs, 8 and 40, are
+left out."""
+
+
+def test_export_refuses_a_table_whose_counts_beside_another_s_give_back_one_to_twenty(tmp_path: Path) -> None:
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", _CELLS)
+    check_exportable(accuracy)
+
+    def paired(*changed: tuple[object, ...]) -> Path:
+        return _counts_table(tmp_path / "partial_r2.tsv", [next((row for row in changed if row[:2] == cell[:2]), cell) for cell in _CELLS if cell[0] != "fold"])
+
+    check_exportable(paired(), [accuracy])
+    # All 128 mid people beside the 120 the metric is read on; 5 cases, and 3 controls, more than the other table's.
+    for changed in (("ancestry", "mid", 128, 40), ("ancestry", "eur", 1026, 305), ("ancestry", "eur", 1024, 321)):
+        table = paired(changed)
+        check_exportable(table)
+        with pytest.raises(ValueError, match="two counts shown for one cell"):
+            check_exportable(table, [accuracy])
+    # Tables whose rows name no cell count the all cell's people.
+    for name, more in (("genetic_variance.tsv", ()), ("compare.tsv", (400,))):
+        check_exportable(_counts_table(tmp_path / name, [(1389, *more)]), [accuracy])
+        table = _counts_table(tmp_path / name, [(1388, *more)])
+        check_exportable(table)
+        with pytest.raises(ValueError, match="two counts shown for one cell"):
+            check_exportable(table, [accuracy])
+    # Two metrics of one table.
+    with pytest.raises(ValueError, match="two counts shown for one cell"):
+        check_exportable(_counts_table(tmp_path / "comparison.tsv", [*_CELLS, ("ancestry", "mid", 128, 40)]))
+
+
+def test_export_refuses_a_table_that_shows_a_level_another_hides_for_a_small_one(tmp_path: Path) -> None:
+    hidden = ("suppressed", "suppressed")
+    # 15 amr people: each table hides another level with them, and the two tables together leave the 15.
+    whole, small, eur = ("all", "all", 1335, 400), ("ancestry", "amr", "1-20 (suppressed)", "suppressed"), ("ancestry", "eur", 1000, 300)
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", [whole, small, eur, ("ancestry", "mid", *hidden), ("ancestry", "sas", 200, 60)])
+    partial = _counts_table(tmp_path / "partial_r2.tsv", [whole, small, eur, ("ancestry", "mid", 120, 40), ("ancestry", "sas", *hidden)])
+    for table in (accuracy, partial):
+        check_exportable(table)
+    with pytest.raises(ValueError, match="all cell less the ancestry levels"):
+        check_exportable(partial, [accuracy])
+    # The panel's fold is not named: one of the folds shown, or the one hidden with a fold of 12.
+    folds = [("all", "all", 1452, 400), ("fold", "0", 500, 150), ("fold", "1", 500, 150), ("fold", "2", *hidden), ("fold", "3", "1-20 (suppressed)", "suppressed")]
+    accuracy = _counts_table(tmp_path / "accuracy.tsv", folds)
+    check_exportable(_counts_table(tmp_path / "panel.tsv", [(500, 150)]), [accuracy])
+    panel = _counts_table(tmp_path / "panel.tsv", [(440, 100)])
+    check_exportable(panel)
+    with pytest.raises(ValueError, match="all cell less the fold levels"):
+        check_exportable(panel, [accuracy])
+    # 5 people fewer than a fold shown: the panel's fold is that one, so the 5 follow.
+    with pytest.raises(ValueError, match="two counts shown for one cell"):
+        check_exportable(_counts_table(tmp_path / "panel.tsv", [(495, 150)]), [accuracy])
+
+
+def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path: Path) -> None:
+    listed = {"report": {"accuracy.tsv": _CELLS}, "effects": {"genetic_variance.tsv": [(1388,)]}}
+    for step, tables in listed.items():
+        for name, rows in tables.items():
+            _counts_table(tmp_path / step / name, rows)
+        (tmp_path / step / workspace_pipeline.EXPORTABLE_FILE).write_text(json.dumps(list(tables)))
+    out = tmp_path / "export"
+    out.mkdir()
+
+    def export(*names: str) -> dict[str, object]:
+        return workspace_pipeline._export_step(SimpleNamespace(output=lambda step: tmp_path / step, config=SimpleNamespace(export=names)), out)
+
+    assert export("accuracy.tsv")["staged"] == ["accuracy.tsv"]
+    with pytest.raises(ValueError, match="genetic_variance.tsv: two counts shown for one cell"):
+        export("genetic_variance.tsv")
+    assert [path.name for path in out.iterdir()] == ["accuracy.tsv"]
+    with pytest.raises(ValueError, match="is not a report output"):
+        export("per_person.tsv")
+    # Its own step's check sees no table of the report, and so lists it.
+    passed, refused = workspace_pipeline._checked_exportable([tmp_path / "effects" / "genetic_variance.tsv"])
+    assert [path.name for path in passed] == ["genetic_variance.tsv"] and refused == {}
+
+
 def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     generator = np.random.default_rng(12)
     values = generator.gamma(2.0, size=103)
     member, reference = generator.random(103) < 0.3, generator.random(103) < 0.5
-    estimate, standard_error, blocks = workspace_pipeline.jackknife_ratio(values, member, reference, 10)
-    assert blocks == 10 and estimate == pytest.approx(values[member].mean() / values[reference].mean(), rel=1e-12)
+    estimate, standard_error = workspace_pipeline.jackknife_ratio(values, member, reference, 10)
+    assert estimate == pytest.approx(values[member].mean() / values[reference].mean(), rel=1e-12)
     edges = np.linspace(0, 103, 11).astype(np.int64)
     deleted = []
     for block in range(10):
@@ -2889,7 +2761,8 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
         deleted.append(values[member & kept].mean() / values[reference & kept].mean())
     assert standard_error == pytest.approx(np.sqrt(9 / 10 * np.sum((np.array(deleted) - np.mean(deleted)) ** 2)), rel=1e-10)
     # More blocks than rows: a block a row.
-    assert workspace_pipeline.jackknife_ratio(values[:5], np.ones(5, dtype=bool), np.ones(5, dtype=bool), 10)[2] == 5
+    few = (values[:5], np.arange(5) < 3, np.ones(5, dtype=bool))
+    assert workspace_pipeline.jackknife_ratio(*few, 10) == workspace_pipeline.jackknife_ratio(*few, 5)
     # A set within one block empties when it is deleted: no error is given.
     alone = np.zeros(103, dtype=bool)
     alone[:3] = True
@@ -2969,7 +2842,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert float(row["prior_enrichment"]) == pytest.approx(prior.variance[deletion].mean() / prior.variance[snv].mean(), rel=1e-5)
     assert float(row["prior_share"]) == pytest.approx(prior.variance[deletion].sum() / prior.variance.sum(), rel=1e-5)
     assert float(row["posterior_enrichment"]) == pytest.approx(second[deletion].mean() / second[snv].mean(), rel=1e-5)
-    assert float(row["posterior_enrichment_standard_error"]) > 0.0 and row["jackknife_blocks"] == workspace_pipeline.JACKKNIFE_BLOCKS
+    assert float(row["posterior_enrichment_standard_error"]) > 0.0
     assert float(row["posterior_enrichment_ci_low"]) < float(row["posterior_enrichment"]) < float(row["posterior_enrichment_ci_high"])
     # The heritability enrichment: the class's share of the posterior genetic variance over its share of the records.
     assert float(row["posterior_share"]) == pytest.approx(second[deletion].sum() / second.sum(), rel=1e-5)
@@ -2986,10 +2859,9 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     # A bin's posterior enrichment carries the class table's jackknife interval, from the same blocks.
     deletions = by_length["deletion", "<50"]
     assert float(deletions["posterior_enrichment"]) == pytest.approx(second[short].mean() / second[snv].mean(), rel=1e-5)
-    estimate, standard_error, blocks = workspace_pipeline.jackknife_ratio(second, short, snv, workspace_pipeline.JACKKNIFE_BLOCKS)
+    estimate, standard_error = workspace_pipeline.jackknife_ratio(second, short, snv, workspace_pipeline.JACKKNIFE_BLOCKS)
     assert float(deletions["posterior_enrichment_standard_error"]) == pytest.approx(standard_error, rel=1e-5) and standard_error > 0.0
     assert float(deletions["posterior_enrichment_ci_low"]) < estimate < float(deletions["posterior_enrichment_ci_high"])
-    assert deletions["jackknife_blocks"] == blocks == workspace_pipeline.JACKKNIFE_BLOCKS
     assert by_length["deletion", "50-499"]["variants"] == "suppressed" and by_length["deletion", "50-499"]["prior_variance"] == ""
 
     # Every table passes the export check; without a prior there are no prior lines.
@@ -3180,6 +3052,32 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
         workspace_pipeline.partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
 
 
+def test_a_group_with_too_few_cases_on_its_read_folds_shows_no_count_beside_the_accuracy_table(tmp_path: Path) -> None:
+    # (group, fold): people and cases. The mid and sas people of fold 2 have one case, so no metric reads that fold for them.
+    sizes = {("eur", 0): (400, 100), ("eur", 1): (300, 100), ("eur", 2): (300, 100), ("mid", 0): (60, 10), ("mid", 1): (60, 10), ("mid", 2): (8, 1),
+             ("sas", 0): (100, 30), ("sas", 1): (100, 30), ("sas", 2): (15, 1)}
+    ancestry = np.concatenate([[group] * people for (group, _fold), (people, _cases) in sizes.items()])
+    folds = np.concatenate([[fold] * people for (_group, fold), (people, _cases) in sizes.items()]).astype(np.int64)
+    targets = np.concatenate([np.arange(people) < cases for people, cases in sizes.values()]).astype(np.float64)
+    # accuracy.tsv's counts of the mid group: 120 people, 20 of them cases, beside its 128 people.
+    mid = workspace_pipeline._HeldOutCell(tuple(np.flatnonzero((ancestry == "mid") & (folds == fold)) for fold in range(3)))
+    assert workspace_pipeline._evaluated_counts(workspace_pipeline._scored_folds(mid, targets, True), targets, True) == (120, 20) and mid.count == 128
+    generator = np.random.default_rng(23)
+    covariates = np.column_stack([np.ones(targets.shape[0]), generator.normal(size=targets.shape[0])])
+    scores = {arm: targets + generator.normal(size=targets.shape[0]) for arm in ARMS}
+    trait = workspace_pipeline.HeldOutTrait("t2d", True, targets, covariates, scores, (0, 1, 2))
+    tables, _incomplete = workspace_pipeline.partial_r2_tables([trait], np.arange(targets.shape[0]), folds, ancestry.tolist(), 7, 20, 1 << 26)
+    for name in ("partial_r2.tsv", "paired_differences.tsv"):
+        header, *lines = tables[name]
+        rows = {row["level"]: row for row in (dict(zip(header, line)) for line in lines)}
+        assert {level: (row["n"], row["cases"]) for level, row in rows.items()} == {
+            "all": ("1343", "382"), "eur": ("1000", "300"), "mid": ("suppressed", "suppressed"), "sas": ("200", "60"),
+        }
+        with (tmp_path / name).open("w", newline="") as handle:
+            csv.writer(handle, delimiter="\t").writerows(tables[name])
+        check_exportable(tmp_path / name)
+
+
 def _small_cell_tables(with_sv_noise: float, seed: int, resamples: int) -> tuple[dict[str, dict[str, object]], np.ndarray, np.ndarray]:
     """partial_r2_tables on one fold of 43 people in 40 families (three pairs) with 21 covariates, the report's smallest
     shown ancestry group, whose with_sv score is the target plus ``with_sv_noise`` noise: the all cell's partial r^2 rows
@@ -3308,6 +3206,18 @@ def test_a_baseline_s_held_out_scores_are_read_only_on_the_report_s_people_and_s
     assert found == {} and "not on those models' held-out people in their folds" in refused["ldpred2_auto"]
 
 
+def test_the_genetic_variance_shows_no_count_beside_a_fold_of_1_to_20_rows() -> None:
+    shares = {"total_variance": 2.0, "structural_share": 0.25}
+    # 80 people in four folds, which accuracy.tsv reads, and 20 in a fifth, which it leaves out where it has no case.
+    small = np.r_[np.repeat(np.arange(4), 20), np.full(20, 4)]
+    assert workspace_pipeline.genetic_variance_lines("t2d", small, shares) == [("t2d", "suppressed", name, "") for name in shares]
+    assert workspace_pipeline.genetic_variance_lines("t2d", np.zeros(20, dtype=np.int64), shares)[0] == ("t2d", "1-20 (suppressed)", "total_variance", "")
+    for folds in (np.repeat(np.arange(5), 21), np.repeat([0, 2], 30)):
+        assert workspace_pipeline.genetic_variance_lines("t2d", folds, shares) == [
+            ("t2d", str(folds.shape[0]), "total_variance", "2"), ("t2d", str(folds.shape[0]), "structural_share", "0.25"),
+        ]
+
+
 def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
     """effect_summaries over records of ``names`` and ``lengths``, every effect alike, under a prior that grows with length."""
     classes = np.array(names, dtype=object)
@@ -3346,9 +3256,23 @@ def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_
     assert by_length["deletion", "50-499"]["prior_variance"] != "" and by_length["deletion", "50-499"]["prior_enrichment"] == ""
 
     # 10 SNVs: hidden alone (no other short record), so every short record is 1 to 20 and nothing relative to every
-    # fitted record (shares of records, heritability enrichment, every structural record together) is shown.
+    # fitted record (shares of records and of variance, heritability enrichment, every structural record together) is shown.
     lines = _summaries(["snv"] * 10 + ["deletion"] * 100 + ["insertion"] * 40, np.r_[np.ones(10), np.full(100, 200.0), np.full(40, 300.0)])
     enrichment = {line[2]: dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line)) for line in lines["prior_enrichment.tsv"]}
     assert enrichment["snv"]["variants"] == "1-20 (suppressed)" and enrichment["all_structural"]["variants"] == "suppressed"
     assert enrichment["deletion"]["variants"] == 100 and enrichment["deletion"]["variant_share"] == enrichment["deletion"]["heritability_enrichment"] == ""
-    assert enrichment["deletion"]["prior_enrichment"] == "" and float(enrichment["deletion"]["posterior_share"]) > 0.0
+    assert enrichment["deletion"]["prior_enrichment"] == enrichment["deletion"]["posterior_share"] == ""
+
+
+@pytest.mark.parametrize("short,structural", [(300, 9), (9, 300), (100, 9), (9, 100)])
+def test_no_table_gives_back_a_side_of_1_to_20_records(short: int, structural: int) -> None:
+    """Every effect is alike, so a side's share of the posterior variance is its share of the records."""
+    lines = _summaries(["snv"] * short + ["deletion"] * structural, np.r_[np.ones(short), np.linspace(60.0, 400.0, structural)])
+    many, total = max(short, structural), short + structural
+    cells = [(table, column, str(cell)) for table, rows in lines.items() for row in rows for column, cell in enumerate(row)]
+    assert any(cell == str(many) for _table, _column, cell in cells)
+    assert [entry for entry in cells if entry[2] in {"9", str(total), f"{9 / total:.6g}", f"{many / total:.6g}"}] == []
+    relative = ("prior_share", "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment")
+    for line in lines["prior_enrichment.tsv"]:
+        row = dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line, strict=True))
+        assert {row[column] for column in relative} == {""}

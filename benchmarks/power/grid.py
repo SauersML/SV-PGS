@@ -1,35 +1,13 @@
-"""The power study's simulation grid: controlled architectures on bench-sim's real-LD cohort (1kGP haplotypes with
-their imputed SVs), both study arms fitted by the method on training sets of several sizes, and the
-held-out comparison the workspace report makes, with null and positive controls.
+"""The power study's simulation grid: how often the study's test finds a gain from SVs whose size is known.
 
-Each grid point fixes the architecture that ``benchmarks/bench_sim/truth.py`` otherwise draws at random: a liability
-threshold disease of liability heritability HERITABILITY on the simulated chromosome and prevalence PREVALENCE,
-CAUSAL_VARIANTS causal records, a given fraction of them SVs and an SV effect size relative to small variants, Gaussian
-effects whose per-SD variance follows FREQUENCY_ALPHA, no annotation or non-additive effects and homoscedastic noise. Points:
+On the cohort of ``bench_sim`` (1000 Genomes haplotypes with their imputed SVs) each of POINTS fixes what
+``bench_sim.truth`` otherwise draws at random: a liability threshold disease with CAUSAL_VARIANTS causal records, a given
+fraction of them SVs, effects that follow FREQUENCY_ALPHA and no annotation. ARMS are the fits compared.
 
-- ``null`` (legacy name): no causal SV. SVs retain their LD with causal small variants. This is a no-SV-causality
-  control, NOT necessarily a null of equal predictive accuracy: tagging, representation and regularization can
-  change performance. Its rejection rate is not automatically a type I error rate. Its length readout shows what
-  the pipeline produces with no true length effect.
-- ``sv_5pct``, ``sv_5pct_fold3``, ``sv_20pct``, ``sv_20pct_fold3``: power, by SV causal fraction and SV effect SD fold.
-- ``length_positive``: as ``sv_20pct``, with an SV's log effect variance rising LENGTH_SLOPE per SD of log length.
-  ``sv_20pct`` is its null: the same architecture with no length effect.
-- ``deletion_positive``: as ``sv_20pct``, with a deletion's effect SD DELETION_FOLD times an insertion's.
-- ``multi_feature_positive`` combines length, type and annotation-scale effects; ``sv_heavy_tail`` and
-  ``sv_two_point`` stress the effect distribution. ``sparse_sv``/``polygenic_sv`` vary expected causal counts,
-  while ``rare_disease`` and ``low_heritability`` probe outcome imbalance and weak signal.
-
-Arms follow the workspace (``workspace_pipeline.ARMS``) plus the published-practice competitor: ``with_sv`` fits every
-record; ``snv_indel`` is refitted without bench-sim's SV class (records >= 50 bp or symbolic), keeping its short indels
-and short repeat indels; ``ldpred2_auto`` is LDpred2-auto on HapMap3-density SNVs, and ``ldpred2_allvar`` is
-LDpred2-auto on every measured record of minor allele frequency at least 1%, SVs included. SV-PGS also retains rarer
-variants, so this comparison does not hold the input variants fixed. One job is one arm of one (point, training size, replicate) task (``run``); the last of
-the core arms to finish writes the task's comparison (a later ``ldpred2_allvar`` adds its own), and ``summarize`` compares
-any task left without one and collects every finished task into ``summary.tsv``: per point and size, the mean SV-arm gain
-in AUC and its SE over replicates, the share of replicates whose paired DeLong test favours the SV arm at one-sided 0.05,
-its Monte Carlo uncertainty, and the positive controls' readouts. Arms and tasks are independent jobs; ``run-group``
-fits one SV-PGS arm of every point at a training size and replicate in one job, the points sharing their training
-codes and differing only in phenotype.
+One job fits one arm of one (point, training size, replicate) task (``run``), or of every point at one size and replicate
+(``run-group``). The last core arm to finish writes the task's comparison. ``summarize`` makes any that is missing and
+collects all in ``summary.tsv``: per point and size, the mean gain in AUC with its SE, the share of replicates whose
+paired DeLong test favours the SV arm at one-sided 0.05, and what the fits recover of the effects' length and type.
 """
 from __future__ import annotations
 
@@ -62,25 +40,31 @@ Biobank traits (Schoech et al. 2019, Nat Commun 10:790). With causal records dra
 of them rare, it puts about 17% of h2 on variants of minor allele frequency below 1% and about 70% on those of at least
 5%, close to whole-genome estimates; alpha = -1 (equal per-SD variance at every frequency) put about 64% below 1%."""
 LENGTH_SLOPE = 0.5
+"""How much an SV's log effect variance rises per SD of its log length, where a point says so."""
 DELETION_FOLD = 3.0
+"""A deletion's effect SD over an insertion's, where a point says so."""
 TRAIN_COUNTS = (5_000, 10_000, 20_000, 40_000)
 MEASUREMENT_ARM = "beagle"
 """bench-sim's Beagle arm: the one imputed arm covering all 50,000 samples (the GLIMPSE2 arm covers only the 2,500-sample
 calibration subset). Simple sites are read-model calls and TR and SV records are imputed from the separate panel."""
 LDPRED2 = Path(__file__).resolve().parents[1] / "bench_sim" / "submissions" / "ldpred2_auto.py"
 LDPRED2_ALLVAR = LDPRED2.with_name("ldpred2_auto_allvar.py")
-"""The published-practice competitor, LDpred2-auto on HapMap3-density SNVs, fitted on the same training samples."""
 SMALL_ARM_DROPPED = ("SV",)
 POINTS = {
+    # No SV is causal, but SVs keep their LD with causal small variants. The arms need not be equally accurate here, so the
+    # rejection rate is not in itself a type I error rate.
     "null": {"sv_causal_fraction": 0.0, "sv_effect_fold": 1.0},
+    # Power, by the SVs' share of the causal records and their effect SD over a small variant's.
     "sv_5pct": {"sv_causal_fraction": 0.05, "sv_effect_fold": 1.0},
     "sv_5pct_fold3": {"sv_causal_fraction": 0.05, "sv_effect_fold": 3.0},
     "sv_20pct": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0},
     "sv_20pct_fold3": {"sv_causal_fraction": 0.2, "sv_effect_fold": 3.0},
+    # An SV's effect depends on its length or type; ``sv_20pct`` is the same without that.
     "length_positive": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "sv_log_length_slope": LENGTH_SLOPE},
     "deletion_positive": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "sv_deletion_scale_fold": DELETION_FOLD},
     "multi_feature_positive": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "sv_log_length_slope": LENGTH_SLOPE,
                                "sv_deletion_scale_fold": DELETION_FOLD, "truth": {"annotation_mode": "scale"}},
+    # Other distributions of the SVs' effects, numbers of causal records, prevalences and heritabilities.
     "sv_heavy_tail": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0,
                       "truth": {"sv_own_shape": True, "sv_shape": "student_t", "sv_shape_params": {"nu": 3.0}}},
     "sv_two_point": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0,
@@ -89,10 +73,8 @@ POINTS = {
     "polygenic_sv": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "causal_variants": 2000},
     "rare_disease": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "truth": {"prevalence": 0.01}},
     "low_heritability": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "truth": {"h2": 0.01}},
-    # Where SVs should help: causal SVs drawn only from those that small-variant haplotypes tag (Beagle realized
-    # r^2 >= 0.8), so imputed SVs are accurate, or only from common SVs. The SV class's prior still differs from the
-    # small variants' (SVs are causal far more often per record), so a model that fits the SV directly can gain even
-    # where SNVs tag it. Appended last: the seeds of the points above depend on their positions.
+    # Where SVs should help: only accurately imputed or only common SVs are causal. A new point goes at the end, since a
+    # point's place in this table sets its seeds.
     "tagged_sv": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "truth": {"sv_min_realized_r2": 0.8}},
     "tagged_sv_fold3": {"sv_causal_fraction": 0.2, "sv_effect_fold": 3.0, "truth": {"sv_min_realized_r2": 0.8}},
     "common_sv": {"sv_causal_fraction": 0.2, "sv_effect_fold": 1.0, "truth": {"sv_min_frequency": 0.05}},
@@ -169,8 +151,9 @@ def structural_effect_readout(model, cohort: Path, target: Path, measurement: st
 
 
 ARMS = {"snv_indel": (None, SMALL_ARM_DROPPED), "with_sv": (None, ()), "ldpred2_auto": (LDPRED2, ()), "ldpred2_allvar": (LDPRED2_ALLVAR, ())}
-"""Each task's fits: (method, withheld classes). None is the submitted method, so both SV-PGS arms run it; each
-LDpred2-auto arm selects its own variants (HapMap3-density SNVs; every class at minor allele frequency >= 1%)."""
+"""Each task's fits: (method, withheld classes). None is the submitted method, so both SV-PGS arms run it; ``snv_indel``
+keeps short repeat indels. LDpred2-auto, the published practice, selects its own variants: SNVs at HapMap3's density, or
+every class at a minor allele frequency of at least 1%. SV-PGS keeps rarer ones, so the inputs differ as well."""
 CORE_ARMS = ("snv_indel", "with_sv", "ldpred2_auto")
 """The arms a task's comparison waits for; ``ldpred2_allvar`` joins it when it completes."""
 

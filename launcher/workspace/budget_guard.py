@@ -1,125 +1,268 @@
-"""Reserve each job once against its run's immutable budget plan, at most $3,000.
+"""The study's one money ledger: what every job of every run has cost or can still cost, against a cap a person typed.
 
-The ledger is the run's own (submit.sh: svpgs/<RUN_ID>/budget), so runs do not share it: nothing here limits what several
-runs cost together. round.py caps a round (spend_cap_usd) and spend.py adds up every run's jobs.
+    python3 launcher/workspace/budget_guard.py show                 # spent, reserved and left
+    python3 launcher/workspace/budget_guard.py cap                  # type the cap (first, what the study has cost so far)
+    python3 launcher/workspace/budget_guard.py settle --job NAME    # type what a job cost that Batch no longer shows
+    python3 launcher/workspace/budget_guard.py submit --job NAME --spec job.json [--upload FILE gs://...]
 
-No cloud client library is needed on the submission host. Reservations use GCS generation
-preconditions, so two launchers cannot spend the same slot. A failed submission retains its
-reservation: it is safer to inspect it than to automatically release an ambiguous charge.
+LEDGER, one object under svpgs/ in the ops bucket, holds the cap, what the study had cost when the ledger was opened,
+and every Batch job since: an ended job at what its VMs cost (spend.py's prices x the times Batch reports), any other at
+the most it can cost (``most``). ``submit`` is the only way this repository starts a job. It adds the jobs of REGION that
+the ledger lacks, however they were started, refuses a job that could take the study over its cap, and writes the
+reservation only over the ledger it read, so two launchers never count on the same dollars. A ledger that is absent or
+cannot be read stops it: nothing is taken as zero.
 
-The allowance covers task runtime at the supplied whole-VM hourly rate, for every task of the
-job on its own VM, including every retry and an allowance for startup. Persistent storage, queries, idle launch machines and
-billing latency use the separate reserve; this is not a provider-enforced billing cap.
+A job Batch does not show stays at the most it can cost: its launcher stopped before it submitted the job, or the job
+was deleted after it ran, and nothing here can tell which. A person who knows types its cost (``settle``).
+
+This is not a billing cap the provider enforces. Storage, queries, the launch machine and bills that come late are paid
+from NON_JOB_USD of the cap. PROJECT_ID, REGION and OPS_BUCKET come from the environment.
 """
 from __future__ import annotations
 
 import argparse
-import hashlib
+import contextlib
+import datetime
 import json
 import math
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
+import time
+import uuid
 
-MAX_STUDY_USD = 3000
+try:
+    from launcher.workspace import spend
+except ImportError:  # run as a script, from its own directory
+    import spend
+
+LEDGER = "_ledger.json"
+NON_JOB_USD = 750
+STARTUP_HOURS = 1
+"""An allowance for each attempt's VM before its task runs: its maxRunDuration does not count that time."""
+ENDED = ("SUCCEEDED", "FAILED", "CANCELLED")
+ABSENT = re.compile(r"matched no objects|gs://\S+ not found: 404|Could not fetch resource:")
+"""What gcloud prints where an object, a listing's prefix or a Batch job is not there. A failed login can name a 404 of its
+own ("metadata service. Status: 404 Response: Not Found"), and taken for an absent job it would free the job's reservation."""
+PRECONDITION = re.compile(r"HTTPError 412|Precondition Failed")
+"""What gcloud prints where the object is not at the generation the write named."""
 
 
-def positive(value, name, *, zero=False):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0 or (value == 0 and not zero):
-        raise ValueError(f"{name} must be a finite {'non-negative' if zero else 'positive'} number")
+class BudgetError(ValueError):
+    """Why no job may be started."""
+
+
+class GcloudError(RuntimeError):
+    """A gcloud command that failed, with what it said."""
+
+
+def gcloud(*arguments: str) -> str:
+    done = subprocess.run(["gcloud", *arguments], capture_output=True, text=True, check=False)
+    if done.returncode:
+        raise GcloudError(done.stderr.strip()[-500:] or f"gcloud {' '.join(arguments[:3])} exited {done.returncode}")
+    return done.stdout
+
+
+def _in_region() -> list:
+    return [f"--project={os.environ['PROJECT_ID']}", f"--location={os.environ['REGION']}"]
+
+
+def _url() -> str:
+    return f"gs://{os.environ['OPS_BUCKET']}/svpgs/{LEDGER}"
+
+
+def amount(value) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+        raise BudgetError(f"{value!r} is not an amount of dollars")
     return float(value)
 
 
-def validate_plan(plan):
-    total = positive(plan["total_usd"], "total_usd")
-    if total > MAX_STUDY_USD:
-        raise ValueError("the study budget may not exceed $3,000")
-    reserve = positive(plan["non_task_reserve_usd"], "non_task_reserve_usd")
-    positive(plan["startup_hours_per_attempt"], "startup_hours_per_attempt")
-    slots = plan["slots"]
-    if not isinstance(slots, dict) or not slots:
-        raise ValueError("slots must be a nonempty allocation map")
-    for name, amount in slots.items():
-        if not re.fullmatch(r"[a-z][a-z0-9-]{0,20}", name):
-            raise ValueError("slot names must be short lowercase identifiers")
-        positive(amount, name)
-    if math.fsum(slots.values()) + reserve > total:
-        raise ValueError("job allocations plus the non-task reserve exceed the study budget")
+def most_usd(hourly_usd: float, hours: float, retries: int, tasks: int = 1) -> float:
+    """Every attempt of every task running to its cap of ``hours``, each on a VM of its own."""
+    return hourly_usd * tasks * (retries + 1) * (hours + STARTUP_HOURS)
 
 
-def duration_seconds(plan, slot, hourly_usd, retries, tasks=1, cap_seconds=None):
-    """Each attempt's maxRunDuration: what the slot pays for, within Batch's job lifetime, and at most ``cap_seconds``
-    where given (a stuck attempt is stopped there, not at the slot's end)."""
-    validate_plan(plan)
-    rate = positive(hourly_usd, "hourly_usd")
-    if isinstance(retries, bool) or not isinstance(retries, int) or not 0 <= retries <= 10:
-        raise ValueError("retries must be an integer between 0 and 10")
-    if isinstance(tasks, bool) or not isinstance(tasks, int) or not 1 <= tasks <= 100:
-        raise ValueError("tasks must be an integer between 1 and 100")
-    # Each task runs on its own VM: every attempt of every task is charged its runtime and its startup.
-    seconds = math.floor((plan["slots"][slot] / (rate * tasks * (retries + 1)) - plan["startup_hours_per_attempt"]) * 3600)
-    if seconds < 1:
-        raise ValueError("this allocation cannot cover startup and one second of task runtime")
-    # Batch's job lifetime is at most 14 days, including repeated attempts.
-    lifetime = math.floor((14 * 24 / (retries + 1) - plan["startup_hours_per_attempt"]) * 3600)
-    if lifetime < 1:
-        raise ValueError("startup allowances exhaust Batch's maximum job lifetime")
-    if cap_seconds is not None and (isinstance(cap_seconds, bool) or not isinstance(cap_seconds, int) or cap_seconds < 1):
-        raise ValueError("an attempt's cap is a positive whole number of seconds")
-    return min(seconds, lifetime, cap_seconds or lifetime)
+def hourly(machine: str, model: str, disks: list) -> float:
+    """A VM's price an hour with its disks (spend.usd_per_hour), never one that leaves something out."""
+    rate, unpriced = spend.usd_per_hour(machine, model, disks)
+    if unpriced:
+        raise BudgetError(f"spend.py has {'; '.join(unpriced)}")
+    return rate
 
 
-def validate_job(spec, seconds, retries, tasks=1):
-    groups = spec["taskGroups"]
-    instances = spec["allocationPolicy"]["instances"]
-    if len(groups) != 1 or len(instances) != 1 or groups[0].get("taskCount") != tasks:
-        raise ValueError(f"budgeted jobs must allocate their reserved {tasks} task(s), one VM each")
-    group = groups[0]
-    # Without taskCountPerNode, Batch packs tasks onto a VM by their default 2-vCPU request: a job of several tasks
-    # must say one per VM.
-    per_node = group.get("taskCountPerNode", 1 if tasks == 1 else None)
-    if group.get("parallelism", 1) != tasks or per_node != 1:
-        raise ValueError("budgeted jobs cannot multiply tasks or nodes beyond their reservation, and run one task per VM")
-    task = group["taskSpec"]
-    if task.get("maxRetryCount") != retries or task.get("maxRunDuration") != f"{seconds}s":
-        raise ValueError("the job's retries or timeout do not match its reservation")
-    if "instanceTemplate" in instances[0]:
-        raise ValueError("use an explicit machine policy so the reservation identifies the VM")
-    policy = instances[0]["policy"]
-    if not policy.get("machineType") or policy.get("provisioningModel") not in ("SPOT", "STANDARD"):
-        raise ValueError("the VM type and provisioning model must be explicit")
+@contextlib.contextmanager
+def _named(job: dict):
+    """A spec or a record in Batch that a cost cannot be read from is a BudgetError that names the job."""
+    try:
+        yield
+    except (AttributeError, LookupError, TypeError, ValueError) as error:
+        raise BudgetError(f"what {job.get('name', 'this job')} costs is unknown ({error!r}): once it has ended, type it with budget_guard.py settle") from None
 
 
-def canonical(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+def most(job: dict) -> float:
+    """The most a job can cost, from its spec or its record in Batch."""
+    with _named(job):
+        (group,), (instance,) = job["taskGroups"], job["allocationPolicy"]["instances"]
+        if "policy" not in instance:
+            raise BudgetError("it names an instance template, not a machine")
+        task = group["taskSpec"]
+        return most_usd(hourly(*spend.shape_of(job)), float(task["maxRunDuration"].rstrip("s")) / 3600, int(task.get("maxRetryCount", 0)), int(group.get("taskCount", 1)))
 
 
-def reserve(plan, slot, spec, rate, retries, root, run=subprocess.run, tasks=1, cap_seconds=None):
-    seconds = duration_seconds(plan, slot, rate, retries, tasks, cap_seconds)
-    validate_job(spec, seconds, retries, tasks)
-    if not root.startswith("gs://") or "#" in root or "*" in root:
-        raise ValueError("the ledger must be a workspace GCS prefix")
+def cost(job: dict, tasks: list):
+    """What an ended job's VMs cost, or None where Batch's record of its tasks is not whole."""
+    with _named(job):
+        if len(tasks) != int(job["taskGroups"][0].get("taskCount", 1)) or not all(task.get("status", {}).get("statusEvents") for task in tasks):
+            return None
+        now = datetime.datetime.now(datetime.timezone.utc)
+        return hourly(*spend.shape_of(job)) * max(spend.task_hours(tasks, now), spend.job_hours(job, now)[0])
+
+
+def so_far(job: dict) -> float:
+    """What a job's VMs have cost by the hours Batch reports it RUNNING, at most: each task is counted for all of them."""
+    with _named(job):
+        hours, _note = spend.job_hours(job, datetime.datetime.now(datetime.timezone.utc))
+        return hourly(*spend.shape_of(job)) * int(job["taskGroups"][0].get("taskCount", 1)) * hours
+
+
+def read() -> tuple:
+    """The ledger's generation and the ledger. The generation is read first: a write in between makes ours fail."""
+    try:
+        generation = int(json.loads(gcloud("storage", "objects", "describe", _url(), "--format=json"))["generation"])
+        ledger = json.loads(gcloud("storage", "cat", _url()))
+        for value in (ledger["cap_usd"], ledger["before_usd"], ledger["opened_at"], *(entry.get("cost_usd", entry["most_usd"]) for entry in ledger["jobs"].values())):
+            amount(value)
+    except (GcloudError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise BudgetError(f"the study's ledger {_url()} was not read, so what it has spent is unknown and nothing is started "
+                          f"(budget_guard.py cap opens one where there is none): {error}") from error
+    return generation, ledger
+
+
+def write(ledger: dict, generation: int) -> bool:
+    """The ledger over ``generation`` of it (0: where there is none); False where another launcher wrote first."""
     with tempfile.TemporaryDirectory() as temporary:
-        source = Path(temporary) / "plan.json"
-        source.write_bytes(canonical(plan))
-        plan_uri = root.rstrip("/") + "/plan.json"
-        created = run(["gcloud", "storage", "cp", str(source), plan_uri, "--if-generation-match=0"], capture_output=True)
-        if created.returncode:
-            existing = run(["gcloud", "storage", "cat", plan_uri], capture_output=True, check=True)
-            if canonical(json.loads(existing.stdout)) != canonical(plan):
-                raise ValueError("the run already has a different budget plan, which cannot be reset")
-        record = {
-            "slot": slot, "reserved_usd": plan["slots"][slot], "hourly_usd": rate, "task_count": tasks,
-            "max_retry_count": retries, "max_run_seconds": seconds,
-            "job_sha256": hashlib.sha256(canonical(spec)).hexdigest(),
-            "machine": spec["allocationPolicy"]["instances"][0]["policy"],
-        }
-        source.write_bytes(canonical(record))
-        reserved = run(["gcloud", "storage", "cp", str(source), root.rstrip("/") + f"/slots/{slot}.json", "--if-generation-match=0"], capture_output=True)
-        if reserved.returncode:
-            raise RuntimeError("slot reservation failed or was already used; no job may be submitted")
+        path = Path(temporary) / LEDGER
+        path.write_text(json.dumps(ledger, indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        try:
+            gcloud("storage", "cp", str(path), _url(), f"--if-generation-match={generation}")
+        except GcloudError as error:
+            if PRECONDITION.search(str(error)):
+                return False
+            raise
+    return True
+
+
+def update(change) -> dict:
+    """``change`` applied to the ledger, read again each time another launcher wrote it first."""
+    while True:
+        generation, ledger = read()
+        change(ledger)
+        if write(ledger, generation):
+            return ledger
+
+
+def bring_up_to_date(ledger: dict) -> None:
+    """Every job Batch lists that the ledger lacks entered at the most it can cost, and every ended one at what it cost.
+    A job that had ended before the ledger was opened is in ``before_usd``."""
+    for job in json.loads(gcloud("batch", "jobs", "list", *_in_region(), "--format=json") or "[]"):
+        name, ended = job["name"].rsplit("/", 1)[-1], job.get("status", {}).get("state") in ENDED
+        if name not in ledger["jobs"]:
+            if ended and spend.moment(job["createTime"]).timestamp() < ledger["opened_at"]:
+                continue
+            ledger["jobs"][name] = {"most_usd": most(job)}
+        entry = ledger["jobs"][name]
+        if ended and "cost_usd" not in entry:
+            known = cost(job, json.loads(gcloud("batch", "tasks", "list", f"--job={name}", *_in_region(), "--format=json") or "[]"))
+            if known is not None:
+                entry["cost_usd"] = known
+
+
+def left(ledger: dict) -> tuple:
+    """(dollars left for new jobs, the ledger in one line)."""
+    entries = ledger["jobs"].values()
+    spent = ledger["before_usd"] + math.fsum(entry["cost_usd"] for entry in entries if "cost_usd" in entry)
+    open_jobs = [entry["most_usd"] for entry in entries if "cost_usd" not in entry]
+    remaining = ledger["cap_usd"] - NON_JOB_USD - spent - math.fsum(open_jobs)
+    return remaining, (f"${spent:.2f} spent, ${math.fsum(open_jobs):.2f} reserved for {len(open_jobs)} jobs not known to have ended, "
+                       f"${NON_JOB_USD} kept for storage and queries, ${remaining:.2f} left of the study's ${ledger['cap_usd']:.2f}")
+
+
+def submit(name: str, spec: Path, upload) -> None:
+    """The job reserved in the ledger, ``upload``'s file copied to its URL, and the job submitted. The reservation is
+    taken back only where the submission failed and Batch says it has no such job."""
+    entry = {"most_usd": most(json.loads(spec.read_text(encoding="utf-8"))), "reserved_at": time.time(), "id": uuid.uuid4().hex}
+
+    def reserve(ledger: dict) -> None:
+        bring_up_to_date(ledger)
+        # Ours already: the write that gcloud reported as refused was its own, sent twice.
+        if ledger["jobs"].setdefault(name, entry) != entry:
+            raise BudgetError(f"{name} is already in the study's ledger: a job's name is used once")
+        remaining, shown = left(ledger)
+        if remaining < 0:
+            raise BudgetError(f"{name} can cost ${entry['most_usd']:.2f}, ${-remaining:.2f} more than is left, so it is not started. With it: {shown}. "
+                              "Only the study's owner raises the cap (budget_guard.py cap)")
+
+    def release(ledger: dict) -> None:
+        if ledger["jobs"].get(name) == entry:
+            del ledger["jobs"][name]
+
+    print(f"{name} can cost at most ${entry['most_usd']:.2f}; with it, {left(update(reserve))[1]}", flush=True)
+    try:
+        if upload:
+            gcloud("storage", "cp", *upload)
+        gcloud("batch", "jobs", "submit", name, *_in_region(), f"--config={spec}")
+    except GcloudError as error:
+        try:
+            gcloud("batch", "jobs", "describe", name, *_in_region())
+        except GcloudError as shown:
+            if ABSENT.search(str(shown)):
+                update(release)
+                raise BudgetError(f"{name} was not submitted, and its reservation is taken back: {error}") from None
+        raise BudgetError(f"submitting {name} failed and Batch may have it: its reservation stays ({error})") from None
+
+
+def typed(question: str) -> float:
+    """An amount typed by a person: no option, script or agent gives one."""
+    if not sys.stdin.isatty():
+        raise BudgetError("an amount in the ledger is typed by a person at a terminal")
+    return amount(float(input(question)))
+
+
+def set_cap() -> dict:
+    try:
+        generation, ledger = read()
+    except BudgetError as error:
+        if not (isinstance(error.__cause__, GcloudError) and ABSENT.search(str(error.__cause__))):
+            raise
+        generation, ledger = 0, {"opened_at": time.time(), "jobs": {}, "before_usd": typed(
+            "What the study has cost so far, in dollars (Cloud Billing's total, and what spend.py shows for the days it still lacks): ")}
+    ledger["cap_usd"] = typed(f"The most the whole study may cost, in dollars, ${NON_JOB_USD} of it kept for storage and queries (now {ledger.get('cap_usd', 'not set')}): ")
+    bring_up_to_date(ledger)
+    if not write(ledger, generation):
+        raise BudgetError("another launcher changed the ledger meanwhile: type the cap again")
+    return ledger
+
+
+def settle(name: str) -> dict:
+    """What a job that is over cost, typed by a person: one whose cost Batch's record does not give, or no longer."""
+    name = name.rsplit("/", 1)[-1]
+    try:
+        state = json.loads(gcloud("batch", "jobs", "describe", name, *_in_region(), "--format=json"))["status"]["state"]
+    except GcloudError as error:
+        if not ABSENT.search(str(error)):
+            raise
+    else:
+        if state not in ENDED:
+            raise BudgetError(f"{name} is {state} in Batch: what it cost is known once it has ended")
+    usd = typed(f"What {name} cost, in dollars: ")
+
+    def change(ledger: dict) -> None:
+        ledger["jobs"][name] = {"most_usd": usd, **ledger["jobs"].get(name, {}), "cost_usd": usd}
+
+    return update(change)
 
 
 def render(template, output, variables):
@@ -136,29 +279,30 @@ def render(template, output, variables):
     output.write_text(content)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("duration", "reserve", "render"))
-    parser.add_argument("--plan", type=Path)
-    parser.add_argument("--slot")
-    parser.add_argument("--hourly-usd", type=float)
-    parser.add_argument("--retries", type=int, default=0)
-    parser.add_argument("--tasks", type=int, default=1, help="The job's tasks, each on its own VM at --hourly-usd.")
-    parser.add_argument("--max-seconds", type=int, help="Each attempt's cap, below what the slot pays for.")
-    parser.add_argument("--spec", type=Path)
-    parser.add_argument("--ledger")
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("action", choices=("show", "cap", "settle", "submit", "render"))
+    parser.add_argument("--job", help="The job's name in Batch.")
+    parser.add_argument("--spec", type=Path, help="submit: the job's JSON.")
+    parser.add_argument("--upload", nargs=2, metavar=("FILE", "URL"), help="submit: a file copied once the job is reserved.")
     parser.add_argument("--template", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--variables", nargs="+")
     args = parser.parse_args()
-    if args.action == "render":
-        render(args.template, args.output, args.variables)
-        return
-    plan = json.loads(args.plan.read_text())
-    if args.action == "duration":
-        print(duration_seconds(plan, args.slot, args.hourly_usd, args.retries, args.tasks, args.max_seconds))
-    else:
-        reserve(plan, args.slot, json.loads(args.spec.read_text()), args.hourly_usd, args.retries, args.ledger, tasks=args.tasks, cap_seconds=args.max_seconds)
+    try:
+        if args.action == "render":
+            render(args.template, args.output, args.variables)
+        elif args.action == "submit":
+            submit(args.job, args.spec, args.upload)
+        else:
+            if args.action == "show":
+                _generation, ledger = read()
+                bring_up_to_date(ledger)
+            else:
+                ledger = set_cap() if args.action == "cap" else settle(args.job)
+            print(left(ledger)[1])
+    except (ValueError, KeyError, GcloudError) as error:
+        sys.exit(f"budget_guard: {error}")
 
 
 if __name__ == "__main__":

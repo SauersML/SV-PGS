@@ -152,7 +152,7 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     sample_seconds, gram_seconds = pass_costs(band, source, np)
     assert sample_seconds > 0.0 and gram_seconds > 0.0
     fits = [
-        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, inference="mean_field", band=route_band)
+        fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, band=route_band)
         for gaussian, route_band in ((sample_space, None), (exact_space, band))
     ]
     return fits, statistics, store, genetic
@@ -176,7 +176,7 @@ def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
     assert np.corrcoef(sample, exact)[0, 1] > 0.99
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path) -> None:
     # One block per chromosome, and the chromosomes' cross-Gram is chance LD only: the band is G but for the chance
     # coupling of the two chromosomes and float32's rounding of the stored Gram, which the refinement corrects.
@@ -186,7 +186,7 @@ def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path
     assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
 
 
-@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on acl42
+@pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
 def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> None:
     (sample_fit, exact_fit), statistics, store, genetic = _fits(tmp_path, _BLOCK_CAP)
     assert statistics.ld.block_count > 2
@@ -198,7 +198,7 @@ def test_band_fit_on_many_blocks_predicts_as_the_sample_fit(tmp_path: Path) -> N
     assert np.corrcoef(predictions[0], predictions[1])[0, 1] > 0.9
 
 
-@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on acl42
+@pytest.mark.slow  # two engine fits of a synthetic chromosome: about 40 s on one cluster node
 def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # One chromosome in one Stage 0 block: the band route re-cuts it by its measured LD extent and sweeps the band, its
     # far field corrected from the samples, and the sample route sweeps the samples; both are the one full-data
@@ -245,7 +245,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
             log_variance_offset=None, budget=_budget(), work_dir=tmp_path / route, seed=3,
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert all(acceptance(models[route])["accepted"] for route in models)
+    assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
@@ -332,3 +332,6 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
         for delta in (1e-3, 1e-2, 1e-1):
             assert best >= max(minorizer(shift + delta * abs(h), h, omega, kappa, target), minorizer(shift - delta * abs(h), h, omega, kappa, target))
         assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
+    # From a field that is not finite the step ends, and not at a finite shift: the sweep's caller refuses it.
+    for h in (np.nan, np.inf):
+        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))

@@ -1,13 +1,13 @@
-"""Changing worker scheduling preserves numerical results and the caller's mask."""
+"""Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
 import threading
+from fractions import Fraction
 
 import numba
 import numpy as np
 import pytest
 
 from sv_pgs import host_kernels
-from sv_pgs.code_products import _fp64_codes
-from sv_pgs.host_kernels import row_kernel
+from sv_pgs.host_kernels import HostCodes, row_kernel
 from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
 
 
@@ -69,20 +69,135 @@ def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
 
 
 def test_parallel_launches_from_several_threads_take_turns():
-    """The stage-0 host pool converts code tiles on several threads at once. Under Numba's workqueue threading layer
-    (macOS, or a Linux host without libgomp such as the Batch VM image) two overlapping launches abort the process."""
-    codes = np.random.default_rng(0).integers(0, 256, size=(64, 500), dtype=np.uint8)
-    expected = codes.astype(np.float64)
+    """Several threads multiply code blocks at once. Under Numba's workqueue threading layer (macOS, or a Linux host
+    without libgomp such as the Batch VM image) two overlapping launches abort the process."""
+    rng = np.random.default_rng(0)
+    block, left = _block(rng, 64, 500), rng.standard_normal((500, 3))
+    expected = block.back(left)
     failures = []
 
-    def convert():
+    def multiply():
         for _ in range(50):
-            if not np.array_equal(_fp64_codes(codes, 0, codes.shape[1]), expected):
-                failures.append("converted codes differ")
+            if not np.array_equal(block.back(left), expected):
+                failures.append("products differ")
 
-    threads = [threading.Thread(target=convert) for _ in range(8)]
+    threads = [threading.Thread(target=multiply) for _ in range(8)]
     for thread in threads:
         thread.start()
     for thread in threads:
         thread.join()
     assert failures == []
+
+
+_POINT = 400
+"""Binary places of the exact references' fixed point: every fp64 value the tests use is a whole number of 2^-400."""
+
+
+def _exact(values):
+    return np.array([int(Fraction(float(value)) * 2**_POINT) for value in values.ravel()], dtype=object).reshape(values.shape)
+
+
+def _nearest(values, places):
+    """The fp64 nearest to values / 2^places."""
+    return np.array([float(Fraction(int(value), 2**places)) for value in values.ravel()]).reshape(values.shape)
+
+
+def _block(rng, variants, samples):
+    """Rare and common variants of both orientations, and rows at the ends of int8: every code, constant rows of either
+    homozygote, one carrier among them, and codes alternating between the two ends."""
+    frequency = np.exp(rng.uniform(np.log(0.002), np.log(0.998), size=(variants, 1)))
+    alleles = (rng.random((variants, samples)) < frequency).astype(np.int16) + (rng.random((variants, samples)) < frequency)
+    codes = (127 * alleles - 127).astype(np.int8)
+    ends = [rng.integers(-127, 128, samples), np.full(samples, 127), np.full(samples, -127), np.where(np.arange(samples) == samples // 2, -127, 127), np.where(np.arange(samples) % 2, 127, -127)]
+    for row, values in zip(range(variants), ends):
+        codes[row] = values
+    scales = codes.std(axis=1)
+    return HostCodes(codes, samples, codes.mean(axis=1), np.where(scales > 0, scales, 1.0))
+
+
+def _operand(rng, rows, columns):
+    return rng.standard_normal((rows, columns)) * 2.0 ** rng.integers(-60, 61, columns)
+
+
+@pytest.mark.parametrize("side", [8, None])
+@pytest.mark.parametrize("columns", [1, 2, 3, 4, 5, 8, 9, 40])
+@pytest.mark.parametrize("shape", [(1, 1), (3, 31), (5, 32), (37, 1001)])
+def test_code_products_equal_exact_integer_arithmetic(monkeypatch, shape, columns, side):
+    _assert_products_are_exact(monkeypatch, shape, columns, side)
+
+
+@pytest.mark.parametrize("side", [256, 512])
+def test_code_products_are_exact_one_row_past_a_block(monkeypatch, side):
+    # The sides of 512 KiB and 2 MiB second-level caches, whichever this machine has.
+    _assert_products_are_exact(monkeypatch, (side + 1, 2 * side + 1), 5, side)
+
+
+def _assert_products_are_exact(monkeypatch, shape, columns, side):
+    if side is not None:
+        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
+    rng = np.random.default_rng([columns, *shape])
+    variants, samples = shape
+    block = _block(rng, variants, samples)
+    codes, means, scales = block.codes.astype(object), _exact(block.means), block.scales
+    unit = np.finfo(np.float64).eps / 2
+    # u and |mean| are at most 254 and 127 a sample; each sum rounds once a term, and a few operations surround it
+    size = (np.abs(block.codes.astype(np.float64)) + 127.0 + np.abs(block.means)[:, None]) / scales[:, None]
+
+    left = _operand(rng, samples, columns)
+    fixed = _exact(left)
+    exact = _nearest(((codes @ fixed) << _POINT) - means[:, None] * fixed.sum(axis=0), 2 * _POINT) / scales[:, None]
+    assert np.all(np.abs(block.back(left) - exact) <= (samples + 8) * unit * (size @ np.abs(left)))
+
+    weights = rng.uniform(0.0, 1.0, (samples, columns)) * 2.0 ** rng.integers(-60, 61, columns)
+    fixed = _exact(weights)
+    deviations = (codes << _POINT) - means[:, None]
+    exact = _nearest((deviations * deviations) @ fixed, 3 * _POINT) / np.square(scales)[:, None]
+    # a deviation's own rounding is relative to the codes, not to it, so the bound carries the codes' size
+    assert np.all(np.abs(block.back_squared(weights) - exact) <= (samples + 8) * unit * (np.square(size) @ weights))
+
+    right = _operand(rng, variants, columns)
+    ratio = np.array([[int(Fraction(float(value)) / Fraction(float(scale)) * 2**_POINT) for value in row] for row, scale in zip(right, scales)], dtype=object)
+    exact = _nearest(((codes.T @ ratio) << _POINT) - means @ ratio, 2 * _POINT)
+    image = np.zeros((samples, columns))
+    block.accumulate(right, image)
+    assert np.all(np.abs(image - exact) <= (variants + 8) * unit * (size.T @ np.abs(right)))
+
+
+@pytest.mark.parametrize("columns", [3, 40])
+def test_code_products_scale_exactly_and_agree_with_one_workers(columns):
+    rng = np.random.default_rng(columns)
+    block = _block(rng, 70, 4097)
+    left, right = rng.standard_normal((4097, columns)), rng.standard_normal((70, columns))
+
+    def products(scale):
+        image = np.zeros((4097, columns))
+        block.accumulate(scale * right, image)
+        return block.back(scale * left), block.back_squared(scale * np.abs(left)), image
+
+    expected, workers = products(1.0), numba.get_num_threads()
+    # a power of two moves no significand: the sums neither overflow nor lose bits near the ends of the fp64 range
+    for scale in (2.0**960, 2.0**-900):
+        for actual, value in zip(products(scale), expected):
+            np.testing.assert_array_equal(actual, scale * value)
+    # BLAS may add a block's edge rows in another order, and the workers' number sets where the edges are
+    try:
+        numba.set_num_threads(1)
+        for actual, value in zip(products(1.0), expected):
+            np.testing.assert_allclose(actual, value, rtol=0, atol=1e-13 * np.abs(value).max())
+    finally:
+        numba.set_num_threads(workers)
+
+
+def test_operands_of_the_wrong_length_are_refused():
+    rng = np.random.default_rng(3)
+    block = _block(rng, 6, 40)
+    for columns in (2, 9):
+        with pytest.raises(ValueError, match="operand"):
+            block.back(np.zeros((39, columns)))
+        with pytest.raises(ValueError, match="operand"):
+            block.accumulate(np.zeros((7, columns)), np.zeros((40, columns)))
+        with pytest.raises(ValueError, match="image"):
+            block.accumulate(np.zeros((6, columns)), np.zeros((39, columns)))
+    for variant in (-1, 6):
+        with pytest.raises(IndexError):
+            block.columns([variant])

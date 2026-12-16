@@ -18,7 +18,7 @@ import subprocess
 
 import numpy as np
 
-from benchmarks.bench_real.genotype_identity import shown
+from benchmarks.bench_real.sv_gain_meta import shown
 
 
 def command(args, **kwargs):
@@ -34,7 +34,7 @@ def command(args, **kwargs):
     return result.stdout
 
 
-def prepare(work):
+def prepare(work, callset):
     import pgenlib
     work.mkdir(parents=True, exist_ok=True)
     os.umask(0o077)
@@ -46,8 +46,6 @@ def prepare(work):
     if marker.exists() and marker.read_text().strip() == 'ready':
         reference = staged
     old = work / 'mount_imputed/deliverables/batch-001/aou2_50k_init.batch-001.chr22.prod-05fea60.glimpse2.popped.bcf'
-    pattern = ('gs://long-reads-phase-2-imputation-staging-wb-rapid-tomato-9816/'
-               '50k-tsps-finalized-vcfs/finalized-vcfs/teaspoons_50001_batch_{batch}.chr22.vcf.gz')
     state = work / 'prepare_status.json'
     def status(stage, **values):
         state.write_text(json.dumps({'stage': stage, **values}) + '\n')
@@ -59,7 +57,7 @@ def prepare(work):
     if site_file.exists():
         sites = json.loads(site_file.read_text())
     else:
-        source = str(old) if old.is_file() else pattern.format(batch=0)
+        source = str(old) if old.is_file() else callset.format(batch=0, chromosome='chr22')
         header = command(['bcftools', 'view', '-h', source], text=True)
         fields = set(re.findall(r'##INFO=<ID=([^,]+)', header))
         frequency_field = 'RAF' if 'RAF' in fields else 'AF'
@@ -79,7 +77,7 @@ def prepare(work):
     bed = work / 'sites.private.bed'
     bed.write_text(''.join(f'chr22\t{p-1}\t{p}\n' for p, r, a in sites))
     compact = work / 'reference_subset'
-    status('extracting_CDR_reference', candidate_sites=shown(len(sites)))
+    status('extracting_CDR_reference', candidate_sites=len(sites))
     if not compact.with_suffix('.pgen').exists():
         # PLINK output is intentionally captured; it can contain small counts.
         command(['plink2', '--pfile', str(reference), '--extract', 'bed0', str(bed),
@@ -124,7 +122,7 @@ def prepare(work):
     encoding = {'0/0': 0, '0|0': 0, '0/1': 1, '1/0': 1, '0|1': 1, '1|0': 1, '1/1': 2, '1|1': 2}
     def extract_batch(batch):
         status('extracting_new_callset', completed='in progress')
-        path = pattern.format(batch=batch)
+        path = callset.format(batch=batch, chromosome='chr22')
         names = command(['bcftools', 'query', '-l', path], text=True).split()
         data = np.full((len(names), len(sites)), 3, dtype=np.uint8)
         q = np.zeros(len(sites))
@@ -165,16 +163,17 @@ def prepare(work):
     np.savez(work / 'query.private.npz', ids=np.array(query_ids), variants=variants,
              genotypes=np.concatenate([part[:, columns] for part in query_arrays]))
     np.savez(work / 'reference.private.npz', ids=ids, variants=variants, genotypes=genotypes[:, columns])
-    status('fingerprints_ready', query_people=shown(len(query_ids)), reference_people=shown(len(ids)), sites=shown(len(columns)))
+    status('fingerprints_ready', query_people=shown(len(query_ids)), reference_people=shown(len(ids)), sites=len(columns))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--work', type=Path, required=True)
+    parser.add_argument('--callset', required=True, help='Path pattern over {batch} and {chromosome}.')
     args = parser.parse_args()
     if not Path('/home/jupyter/workspace/vwb-aou-datasets-controlled').is_dir():
         raise RuntimeError('Preparation restricted to AoU workspace')
-    prepare(args.work)
+    prepare(args.work, args.callset)
 
 
 if __name__ == '__main__':
