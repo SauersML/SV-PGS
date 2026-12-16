@@ -1278,6 +1278,20 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     assert fingerprint != phenotype_fingerprint(height)
 
 
+def test_phenotype_fingerprint_reads_the_statement_not_its_comments_or_layout(monkeypatch):
+    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
+    gout = resolve_disease_definition("gout")
+
+    def fingerprint(sql: str) -> str:
+        monkeypatch.setattr("sv_pgs.all_of_us.build_all_of_us_disease_sql", lambda _definition: sql)
+        return phenotype_fingerprint(gout)
+
+    statement = fingerprint("SELECT a\nFROM `t`\nWHERE b = 'Consent -- PII'")
+    assert statement == fingerprint("SELECT a  -- the person's own\n  -- a second line\n  FROM `t` WHERE b = 'Consent -- PII'")
+    for changed in ("Consent --  PII", "Consent", "consent -- PII"):
+        assert statement != fingerprint(f"SELECT a\nFROM `t`\nWHERE b = '{changed}'")
+    assert statement != fingerprint("SELECT a\nFROM `t`\n-- WHERE b = 'Consent -- PII'")
+
 
 def test_cli_lists_traits_and_prepares_a_trait_table(monkeypatch, tmp_path: Path, capsys):
     assert main(["list-all-of-us-traits"]) == 0

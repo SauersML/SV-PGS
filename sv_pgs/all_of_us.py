@@ -2474,9 +2474,15 @@ def prepare_all_of_us_measurement_census(
     return census_path
 
 
+def _statement(sql: str) -> str:
+    """The query without its comments, and each run of space outside a quoted string as one space."""
+    return re.sub(r"""('[^']*'|"[^"]*"|`[^`]*`)|(?:--[^\n]*|\s)+""", lambda part: part[1] or " ", sql)
+
+
 def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition) -> str:
-    """SHA-256 over the phenotype's queries, their parameters and its definition, a disease's lab criteria and their
-    measurements included; a prepared sample table is current exactly when its metadata carries it."""
+    """SHA-256 over the phenotype's queries (their statements, not their comments or layout), their parameters and its
+    definition, a disease's lab criteria and their measurements included; a prepared sample table is current exactly
+    when its metadata carries it."""
     definitions: list[DiseaseDefinition | MeasurementDefinition] = [definition]
     if isinstance(definition, MeasurementDefinition):
         queries = [(build_all_of_us_measurement_sql(), build_all_of_us_measurement_query_parameters(definition))]
@@ -2485,7 +2491,8 @@ def phenotype_fingerprint(definition: DiseaseDefinition | MeasurementDefinition)
         for criterion in definition.lab_criteria:
             definitions.append(resolve_lab_criterion_measurement(criterion))
             queries.append((build_all_of_us_measurement_sql(), build_all_of_us_lab_criterion_query_parameters(criterion)))
-    payload = json.dumps({"queries": queries, "definitions": repr(definitions)}, sort_keys=True)
+    statements = [(_statement(sql), parameters) for sql, parameters in queries]
+    payload = json.dumps({"queries": statements, "definitions": repr(definitions)}, sort_keys=True)
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
