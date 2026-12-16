@@ -13,7 +13,8 @@ a finite weight. At that x, with the weights held, three explanations of a decre
 Last, Newton from that state with the weights held and B taken again at every step, halved only while the penalized evidence
 does not rise: if it settles, the state is no harder than its steps, and what does not settle is the outer loop's control.
 
-With ``--refusals N`` the fit stops instead at the Nth state without a certified value, and every state says which test it failed.
+With ``--refusals N`` the fit runs on instead until its Nth state without a certified value. Every state says which test it failed,
+and every step what the quadratic model promised for it.
 """
 import argparse
 import json
@@ -221,8 +222,15 @@ def main() -> None:
             os._exit(0)
         return state
 
+    promised = ep._predicted_gain
+
+    def told(newton, proposal):
+        gain = promised(newton, proposal)
+        say("step", length=np.linalg.norm(proposal), promised=gain, slope=newton.gradient @ proposal)
+        return gain
+
     if given.refusals:
-        ep._outer_state = judged
+        ep._outer_state, ep._predicted_gain = judged, told
     else:
         stage2_wiring.GramBand = Band
         full_data_fit._FullDataMeanField.__call__ = watched

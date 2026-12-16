@@ -37,6 +37,7 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
     from sv_pgs import full_data_fit, stage2_wiring
     from sv_pgs.artifact import load_model
     from sv_pgs.cli import main
+    from sv_pgs.progress import sample_quiet_stacks
 
     out.mkdir(parents=True)
     people, traits = np.load(folder / "cohort" / "people.npz"), np.load(folder / "cohort" / "traits.npz")
@@ -66,6 +67,8 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
 
     stage2_wiring.pass_costs = forced
+    # A stretch without a line says where it is, once a minute.
+    sample_quiet_stacks(60.0)
     started = time.time()
     failed = main(["fit", str(folder / "store"), str(out / "cohort.npz"), str(out / "model")])
     seconds = time.time() - started
