@@ -113,7 +113,11 @@ def test_cuda_posterior_and_information_solves_match_the_host() -> None:
                          error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
         solved, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
         back, coupling, _norms = gaussian.information_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, back, coupling)])
+        # With no mean, the first solve at the sites solves the resolved columns with its own.
+        gaussian.iterate(site_precision=array_module.asarray(precision), noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
+        assert gaussian._resolved[0].size > 0
+        joint, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
+        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, back, coupling, joint)])
     for host, device in zip(*outputs):
         scale = max(float(np.abs(host).max()), np.finfo(np.float64).tiny)
         # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
