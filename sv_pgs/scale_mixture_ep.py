@@ -3293,19 +3293,19 @@ def _correction_curvature(
 
     The corrections depend on the weights through x too, and x(rho) bends, so x is maximized again at every place. (On the
     first-order path x + h dx/drho, which gives the slope, a second difference lacks the corrections' x-slope times d2x/drho2.)
-    With each value known to e and s bounding V's derivatives, the difference (c(h) - 2 c(0) + c(-h)) / h^2 errs by
-    4 e / h^2 + h^2 s / 12, least at h = (48 e / s)^(1/4). It is taken there and at 2 h, at most one unit of rho, over which s
-    itself can change by the factor e, and what the two differ by is charged as well. Two weights' mixed difference is half of what
-    the one along both together exceeds their own by. h halves while a place has no certified maximum; the error is infinite
-    where that never ends.
+    With each value known to e, the difference D(h) = (c(h) - 2 c(0) + c(-h)) / h^2 errs by 4 e / h^2 and by its truncation, which is a
+    third of what D(2 h) and D(h) differ by, to within 5 e / h^2 and terms in h^4. Charged are 17 e / (3 h^2) and the whole of that
+    difference, which leaves room for those terms. No bound on the corrections' derivatives is known: the Laplace part's scale s only
+    chooses the step, h = (48 e / s)^(1/4), where 4 e / h^2 meets h^2 s / 12, and 2 h stays within one unit of rho. Two weights' mixed
+    difference is half of what the one along both together exceeds their own by; it has the same error. h halves while a place has no
+    certified maximum; the error is infinite where that never ends.
 
     At the step that suits a slope, the error e of the integrals alone put -.6 to -.2 in place of +.13 at one maximum of V
     [sim-only, 60 effects], and no fit there was certified.
     """
     count = open_.shape[0]
     units = np.eye(weights.shape[0])[open_]
-    scale = np.maximum(0.5 * (base.effective_degrees + base.penalty_sizes), _EPSILON * base.magnitude)[open_]
-    largest = float(np.max(scale))
+    largest = float(np.max(np.maximum(0.5 * (base.effective_degrees + base.penalty_sizes), _EPSILON * base.magnitude)[open_]))
     # x's own error moves the corrections, as it does the Laplace gradient (``_laplace_gradient_error``).
     rough = largest * float(np.sqrt(2.0 * max(base.inner_decrement, 0.0))) + _EPSILON * base.magnitude
     limit = _HALF_PRECISION * (1.0 + float(np.max(np.abs(weights))))
@@ -3330,26 +3330,26 @@ def _correction_curvature(
             ends.append(place.value - place.laplace_value)
         return (ends[0] - 2.0 * (centre.value - centre.laplace_value) + ends[1]) / length**2
 
+    def differences(length: float) -> F64Array | None:
+        matrix = np.zeros((count, count))
+        for first in range(count):
+            for other in [first, *range(first)]:
+                along = second(units[first] if other == first else units[first] + units[other], length)
+                if along is None:
+                    return None
+                matrix[first, other] = matrix[other, first] = along if other == first else 0.5 * (along - matrix[first, first] - matrix[other, other])
+        return matrix
+
     step = min(max(float((48.0 * (reached + rough) / largest) ** 0.25), limit), 0.5)
-    pairs = [(first, other) for first in range(count) for other in range(first)]
     while True:
-        # The far ones first: they are the ones that can leave the basin.
-        far = [second(unit, 2.0 * step) for unit in units]
-        near = [second(unit, step) for unit in units] if None not in far else [None]
-        both = [second(units[first] + units[other], step) for first, other in pairs] if None not in near else [None]
-        if None not in both:
-            break
+        # The far places first: they are the ones that can leave the basin.
+        far = differences(2.0 * step)
+        near = None if far is None else differences(step)
+        if far is not None and near is not None:
+            return -near, 17.0 * (reached + rough) / (3.0 * step**2) + np.abs(near - far), reached, highest
         if not step > limit:
             return *unknown, reached, highest
         step = max(0.5 * step, limit)
-    own, wide = np.array(near, dtype=np.float64), np.array(far, dtype=np.float64)
-    noise, apart = 4.0 * (reached + rough) / step**2, np.abs(own - wide)
-    matrix, error = np.diag(own), np.diag(step**2 * scale / 12.0 + noise + apart)
-    for (first, other), along in zip(pairs, both):
-        assert along is not None
-        matrix[first, other] = matrix[other, first] = 0.5 * (along - own[first] - own[other])
-        error[first, other] = error[other, first] = step**2 * (scale[first] + scale[other]) / 12.0 + noise + 0.5 * (apart[first] + apart[other])
-    return -matrix, error, reached, highest
 
 
 def _corrected(
