@@ -159,6 +159,20 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
 
 
+@pytest.mark.parametrize("seed", range(5))
+def test_the_ascent_ends_at_the_same_sites_where_its_value_is_known_only_roughly(seed: int) -> None:
+    """Each solve's value errs by up to its rounding, which is far above what the last steps gain."""
+    generator = np.random.default_rng(seed)
+    genotypes = generator.normal(size=(200, 5))
+    labels = (generator.random(200) < expit(-2.0 + genotypes @ np.full(5, 0.5))).astype(float)
+    exactly, rounding = _dense_step(genotypes, 1.0, []), 1e-3
+    roughly = lambda sites: exactly(sites)._replace(value=exactly(sites).value + generator.uniform(-0.5, 0.5) * rounding, rounding=rounding)
+    sites, _state, ascent = bernoulli_ascent(exactly, BernoulliSites.start(labels), 1e-10)
+    found, _state, rough = bernoulli_ascent(roughly, BernoulliSites.start(labels), 1e-7)
+    assert abs(rough.bound - ascent.bound) <= rounding and rough.pending <= 1e-6
+    np.testing.assert_allclose(found.weights, sites.weights, rtol=1e-3)
+
+
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
     generator = np.random.default_rng(7)
     covariates = np.column_stack([np.ones(8000), generator.normal(size=8000)])

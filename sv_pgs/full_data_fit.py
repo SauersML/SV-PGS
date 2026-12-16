@@ -1560,9 +1560,9 @@ class _FullDataMeanField:
             held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
             model_sites = self.sites[model]
             if model_sites is not None:
-                # The value is known to what the solve left of it.
+                # C is of first order in what the solve left of q, so the value is known to its root.
                 sites = searches[model].advance(
-                    model_sites, float(self.elbo[model]), self._first_order_tolerance, self._predictor_moments(model, self.site_slopes[model]), 0.0,
+                    model_sites, float(self.elbo[model]), self._first_order_tolerance**0.5, self._predictor_moments(model, self.site_slopes[model]), 0.0,
                     lambda: self._state(model), lambda state: self._rewind(state, model),
                 )
                 if sites is None:

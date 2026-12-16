@@ -34,7 +34,8 @@ effects, whose slopes in b_i and -omega_i / 2 are that Gaussian's E eta_i and E 
 C's slopes taken along q's fixed points, and the ascent is the one above at M and S: L = value + sum_i [l_i - site_i](M_i, S_i). Along a
 change D of the sites (b, -omega / 2) towards those at M and S its slope is D'H D, H the value's second derivative in them: not negative
 where the value is convex, as a log evidence is. At its end L is stationary in every site. C takes a person's genotypes for typical ones,
-so S_i can come out below 0, where l_i continues along its slope in s: l_i(m, s) = l_i(m, 0) - sigmoid'(m) s / 2.
+so S_i can come out below 0, where l_i continues along its slope in s: l_i(m, s) = l_i(m, 0) - sigmoid'(m) s / 2, whose slope in m has
+-sigmoid''(m) s / 2 besides. C is of first order in what a solve leaves of q, so L is known less well than without it (``SiteAscent``).
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -236,8 +237,9 @@ class BernoulliSites:
     def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
         """The sites at the predictor moments ``mean`` and ``variance`` (n,)."""
         outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, np.maximum(variance, 0.0)))
+        below = np.where(training, np.minimum(variance, 0.0), 0.0)
         chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center, spread), 0.0)
-        pull = outcome - chance + weights * center
+        pull = outcome - chance - 0.5 * weights * (1.0 - 2.0 * chance) * below + weights * center
         intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
         return cls(outcome, training, weights, pull, intercept)
 
@@ -304,7 +306,10 @@ class SiteAscent:
     most one (a longer step could leave a weight negative). The full step's quadratic gain, at most the smaller of the
     new sites' bound (``BernoulliSites.updated``) and P / t^2, is 1 / c of L's own: where L bends less than its sites,
     as under a wide prior on nearly separated labels, many updates of that size are still to come. c is measured along the
-    last step, and L can bend less in other directions, so ``pending`` can be below what is left."""
+    last step, and L can bend less in other directions, so ``pending`` can be below what is left.
+
+    **Rounding.** Where neither P nor D is above the value's ``rounding``, the value can't tell the two sites apart: the step
+    stands, c stays what it was, and the ascent ends once the new sites' bound no longer falls, that bound its ``pending``."""
 
     tolerance: float
     bound: float = -np.inf
@@ -312,6 +317,7 @@ class SiteAscent:
     _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
     _length: float = 1.0
     _curvature: float = 1.0
+    _gain: float = np.inf
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
@@ -325,14 +331,15 @@ class SiteAscent:
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
         predicted, rise = value - self.bound, bound - self.bound
-        if self._taken is not None:
+        level = max(predicted, abs(rise)) <= rounding
+        if self._taken is not None and not level:
             self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
-        self.pending = min(gain, max(predicted, 0.0) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
-        if remaining + self.pending <= self.tolerance and rise >= -rounding:
+        self.pending = min(gain, max(predicted, rounding) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
+        if (rise >= -rounding and remaining + self.pending <= self.tolerance) or (level and gain >= self._gain):
             self.bound = bound
             return None
-        self._length = 1.0 / max(1.0, self._curvature)
-        if rise > 0.0:
+        self._length, self._gain = 1.0 / max(1.0, self._curvature), gain
+        if rise > 0.0 or level:
             self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
         elif self._taken is None or not self._length > _EPSILON:
             raise FloatingPointError("no length of a binary model's site update raises its objective.")
