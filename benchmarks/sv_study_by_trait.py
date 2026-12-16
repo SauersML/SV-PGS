@@ -8,6 +8,10 @@ records were known. The versions differ in what the score may choose from:
 - ``closest record``: the record and the one closest to it.
 - ``all neighbours``: every record within 500 kb with a correlation above .1, one of which has the effect.
 
+The last version is for many weak effects, where dozens of causal records lie within reach of each other and none of them is
+known. ``background`` takes all records but the SVs as normal effects with the prior's variances, and the SVs one by one with
+their own prior on top. Its posterior mean is exact under that prior. The outcome's noise is drawn, so it learns from data as a fit does.
+
 ``other weights counted``: a score also puts small weights on records without an effect. A posterior mean is calibrated
 where it was learned: its covariance with the genetic value equals its own variance on average. What the weights around
 the causal records lack of that variance lies on the others. The first prediction left it out.
@@ -29,6 +33,7 @@ import multiprocessing
 from pathlib import Path
 
 import numpy as np
+from scipy import linalg
 
 from benchmarks.prior_study.arms import ALL, Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
@@ -41,10 +46,11 @@ CAUSAL = 0.01
 DRAWS, NOISES = 2_000, 40
 NEIGHBOUR, WINDOW = 0.1, 500_000
 OWN_SEEDS = 1_000
+SWEEPS, WARM_UP = 3_000, 500
 BLOCK = 2_048
 ARMS = ("without", "classes", "one density")
 VERSIONS = {("sum", False): "best sum", ("sum", True): "best sum, other weights counted", ("single", False): "closest record",
-            ("single", True): "closest record, other weights counted", ("all", True): "all neighbours, other weights counted"}
+            ("single", True): "closest record, other weights counted", ("all", True): "all neighbours, other weights counted", ("background", True): "background"}
 Placed = dict[str, np.ndarray]
 WORK: tuple
 """The study and the traits, for the processes that share them."""
@@ -73,11 +79,35 @@ def one_of_many(estimates: np.ndarray, chances: np.ndarray, variances: np.ndarra
     return np.einsum("jkd,jk->jd", weights, kept) * estimates / (np.exp(-top) + weights.sum(axis=(0, 1)))
 
 
+def few_large(gram: np.ndarray, data: np.ndarray, chances: np.ndarray, variances: np.ndarray) -> np.ndarray:
+    """[records, traits]: the posterior mean effects by Gibbs sampling, if the log-likelihood is u'data - u'gram u / 2 and
+    record j's effect is normal with variance ``variances[j, k]`` with probability ``chances[j, k]``, or zero."""
+    rng = np.random.default_rng(2)
+    effects, total = np.zeros_like(data), np.zeros_like(data)
+    odds = np.log(np.maximum(chances / (1.0 - chances.sum(axis=1, keepdims=True)), 1e-300))
+    spread = 1.0 / (np.diag(gram)[:, None] + 1.0 / variances)
+    logs = odds + 0.5 * np.log(spread / variances)
+    for sweep in range(SWEEPS + WARM_UP):
+        for record in range(len(gram)):
+            left = data[record] - gram[record] @ effects + gram[record, record] * effects[record]
+            weights = logs[record][:, None] + 0.5 * spread[record][:, None] * np.square(left)
+            top = np.maximum(weights.max(axis=0), 0.0)
+            weights = np.exp(weights - top)
+            weights /= np.exp(-top) + weights.sum(axis=0)
+            means = spread[record][:, None] * left
+            if sweep >= WARM_UP:
+                total[record] += (weights * means).sum(axis=0)
+            part = (rng.random(left.size) > np.cumsum(weights, axis=0)).sum(axis=0)
+            chosen = np.minimum(part, len(weights) - 1)
+            effects[record] = np.where(part < len(weights), means[chosen, np.arange(left.size)] + np.sqrt(spread[record][chosen]) * rng.standard_normal(left.size), 0.0)
+    return total / SWEEPS
+
+
 class Study:
     """The genotypes beyond ancestry in the training people and in each group of held-out people."""
 
     def __init__(self, cohort: Cohort, scenario: str, heritability: float, trained: str, tagging: dict[str, np.ndarray] | None = None):
-        self.is_sv, self.home = cohort.table["is_sv"], "all" if trained == ALL else trained
+        self.is_sv, self.home, self.heritability = cohort.table["is_sv"], "all" if trained == ALL else trained, heritability
         self.ratio, self.often = SV_SCENARIOS[scenario]
         self.places = {name: held for name, held in held_out_groups(cohort).items() if name != "all" or self.home == "all"}
         position = cohort.variants["pos"]
@@ -182,6 +212,42 @@ class Study:
                 sums[arm, kind, name] += found[kind][arm][name]
         return sums, genetic
 
+    def background(self, truths: list[dict[str, np.ndarray]]) -> dict[tuple[str, str], np.ndarray]:
+        """(arm, place) -> [traits] r2 of the last version."""
+        effects = np.zeros((self.variance.size, len(truths)), dtype=np.float32)
+        for column, truth in enumerate(truths):
+            effects[truth["causal"], column] = truth["per_allele"]
+        causal = np.flatnonzero(effects.any(axis=1))
+        genetic = {name: values[causal].T @ effects[causal] for name, values in self.held.items()}
+        noise = np.random.default_rng(3).standard_normal((self.taught.shape[1], len(truths)))
+        outcome = (self.taught[causal].T @ effects[causal]).astype(np.float64) + np.sqrt(1.0 - self.heritability) * noise
+        others, svs = np.flatnonzero(~self.is_sv & (self.variance > 0.0)), np.flatnonzero(self.is_sv & (self.variance > 0.0))
+        prior = CAUSAL * self.per_allele
+        kinship = np.zeros((outcome.shape[0],) * 2, dtype=np.float32)
+        for first in range(0, others.size, BLOCK):
+            rows = others[first:first + BLOCK]
+            scaled = self.taught[rows] * np.sqrt(prior[rows]).astype(np.float32)[:, None]
+            kinship += scaled.T @ scaled
+        out, own = {}, self.taught[svs].astype(np.float64)
+        for arm, (chances, _variances) in self.priors.items():
+            fold = float(chances[others[0]] @ [1.0, self.ratio]) / CAUSAL
+            hidden = float((self.often * self.per_allele * self.variance)[svs].sum()) if arm == "without" else 0.0
+            total = fold * kinship.astype(np.float64)
+            total[np.diag_indices_from(total)] += 1.0 - self.heritability + hidden
+            factor = linalg.cho_factor(total, lower=True, overwrite_a=True, check_finite=False)
+            weights, left = np.zeros(effects.shape, dtype=np.float32), outcome
+            if arm != "without":
+                solved = linalg.cho_solve(factor, own.T, check_finite=False)
+                per_allele = self.per_allele[svs] / self.ratio
+                found = few_large(own @ solved, solved.T @ outcome, chances[svs], np.column_stack([per_allele, self.ratio * per_allele]))
+                weights[svs], left = found, outcome - own.T @ found
+            behind = linalg.cho_solve(factor, left, check_finite=False).astype(np.float32)
+            weights[others] = (fold * prior[others])[:, None] * (self.taught[others] @ behind)
+            for name, values in self.held.items():
+                score, truth = (part.astype(np.float64) for part in (values.T @ weights, genetic[name]))
+                out[arm, name] = np.square((score * truth).sum(axis=0)) / np.maximum(np.square(score).sum(axis=0) * np.square(truth).sum(axis=0), 1e-300)
+        return out
+
     def spill(self, arm: str) -> dict[str, float]:
         """How much more or less the weights on records without an effect vary in each place than in the training people."""
         grid = np.linspace(0.0, 7.0, 71)
@@ -221,6 +287,7 @@ def accuracies(study: Study, truths: list[dict[str, np.ndarray]], workers: int =
                 shared, spread = np.array([sums[arm, kind, name] for sums, _genetic in found]).T
                 total = np.array([genetic[name][0] for _sums, genetic in found])
                 out[(kind, rest), arm, name] = np.square(shared) / np.maximum((spread + missing * spill[arm][name]) * total, 1e-12)
+    out |= {(("background", True), arm, name): r2 for (arm, name), r2 in study.background(truths).items()}
     return out, {name: np.array([genetic[name][1] / genetic[name][0] for _sums, genetic in found]) for name in study.places}
 
 
@@ -243,7 +310,7 @@ def report(study: Study, found: dict, shares: Placed, seeds: list[int], measured
     lines = ["Per share of the genetic variance in SVs, mean over the traits (jackknife error).", "",
              "| version | scored in | r2 without SVs | gain, a prior for each class | gain, one density | by trait |", "|---|---|---|---|---|---|"]
     for version, label in VERSIONS.items():
-        for name in study.places if version[0] in study.kinds else ():
+        for name in study.places if version[0] in (*study.kinds, "background") else ():
             without, classes, single = (found[version, arm, name] for arm in ARMS)
             lines.append(f"| {label} | {name} | {without.mean():.3f} | {ratio(classes - without, shares[name])} | {ratio(single - without, shares[name])} | " + " ".join(f"{value:.2f}" for value in classes - without) + " |")
     if measured:

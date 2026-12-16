@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from benchmarks.sv_abroad import posterior
-from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, learned, one_of_many, report
+from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, report
 
 
 def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything():
@@ -26,6 +26,12 @@ def test_one_of_many_is_the_exact_posterior_of_one_record_and_shares_the_effect_
     assert several[0] / several[1] == pytest.approx((0.1 / 0.9) / (0.01 / 0.99)) and abs(several[2, 0]) < 1e-9
 
 
+def test_sampling_two_linked_effects_gives_their_exact_posterior_means():
+    gram, data, priors = np.array([[1.0, 0.6], [0.6, 1.0]]), np.array([[2.5, -4.0], [3.0, 0.5]]), [((0.1, 4.0), (0.02, 40.0)), ((0.3, 9.0), (0.05, 1.0))]
+    chances, variances = np.array(priors).transpose(2, 0, 1)
+    np.testing.assert_allclose(few_large(gram, data, chances, variances).T, posterior(data.T, gram, priors), atol=0.1)
+
+
 def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     rng = np.random.default_rng(3)
     count, people, sv = 40, 9_000, 7
@@ -42,14 +48,14 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     truth = {"nodes": np.array([-40.0, 0.0]), "log_scale": np.where(np.arange(count) == sv, np.log(10.0), 0.0), "causal": np.array([2, sv]), "per_allele": np.array([1.0, 3.0])}
     found, shares = accuracies(study, [truth, truth])
     assert shares["EUR"][0] == pytest.approx(0.9, abs=0.02)
-    for version in (("sum", False), ("single", True), ("all", True)):
+    for version in (("sum", False), ("single", True), ("all", True), ("background", True)):
         assert found[version, "classes", "EUR"][0] == pytest.approx(1.0, abs=0.03)
         assert found[version, "classes", "EAS"][0] == pytest.approx(1.0, abs=0.03)
         assert found[version, "without", "EUR"][0] == pytest.approx(0.1 + 0.9 * 0.81, abs=0.06)
         assert found[version, "without", "EAS"][0] < 0.1
     assert study.tag(sv, "single", study.links(sv))[1] == 8
     assert "| closest record | AFR_admixed |" in report(study, found, shares, [4, 5], None)
-    assert len(by_trait(found, shares, [4, 5])) == 5 * 3 * 4 * 2
+    assert len(by_trait(found, shares, [4, 5])) == 6 * 3 * 4 * 2
     shared, _shares = accuracies(study, [truth, truth], workers=2)
     for key, values in found.items():
         np.testing.assert_allclose(shared[key], values, rtol=1e-5)

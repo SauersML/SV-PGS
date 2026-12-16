@@ -1,0 +1,217 @@
+scenario	heritability	seed	trained	people	records	variants	method	scored	r2	slope	converged	seconds	peak_gb	cores	commit	tool	python	processor	note	sv_share
+sv_10_often	0.05	0	EUR	10000		without SVs	full	all	0.36905		no				13864218					0.42117
+sv_10_often	0.05	0	EUR	10000		all	full	all	0.58499		no				13864218					0.42117
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	all	0.37441		yes				13864218					0.42117
+sv_10_often	0.05	0	EUR	10000		all	one_density	all	0.58499		yes				13864218					0.42117
+sv_10_often	0.05	1	EUR	10000		without SVs	full	all	0.29918		yes				13864218					0.35355
+sv_10_often	0.05	1	EUR	10000		all	full	all	0.344		yes				13864218					0.35355
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	all	0.29921		yes				13864218					0.35355
+sv_10_often	0.05	1	EUR	10000		all	one_density	all	0.34411		yes				13864218					0.35355
+sv_10_often	0.05	2	EUR	10000		without SVs	full	all	0.031716		yes				13864218					0.52749
+sv_10_often	0.05	2	EUR	10000		all	full	all	0.1024		yes				13864218					0.52749
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	all	0.031716		yes				13864218					0.52749
+sv_10_often	0.05	2	EUR	10000		all	one_density	all	0.1024		yes				13864218					0.52749
+sv_10_often	0.05	3	EUR	10000		without SVs	full	all	0.43657		yes				13864218					0.67998
+sv_10_often	0.05	3	EUR	10000		all	full	all	0.7257		no				13864218					0.67998
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	all	0.43657		yes				13864218					0.67998
+sv_10_often	0.05	3	EUR	10000		all	one_density	all	0.69571		yes				13864218					0.67998
+sv_10_often	0.05	4	EUR	10000		without SVs	full	all	0.28418		yes				13864218					0.38923
+sv_10_often	0.05	4	EUR	10000		all	full	all	0.52763		no				13864218					0.38923
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	all	0.28418		yes				13864218					0.38923
+sv_10_often	0.05	4	EUR	10000		all	one_density	all	0.49127		yes				13864218					0.38923
+sv_10_often	0.05	5	EUR	10000		without SVs	full	all	0.17055		yes				13864218					0.53431
+sv_10_often	0.05	5	EUR	10000		all	full	all	0.21134		yes				13864218					0.53431
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	all	0.17055		yes				13864218					0.53431
+sv_10_often	0.05	5	EUR	10000		all	one_density	all	0.21134		yes				13864218					0.53431
+sv_10_often	0.05	6	EUR	10000		without SVs	full	all	0.34992		no				13864218					0.67884
+sv_10_often	0.05	6	EUR	10000		all	full	all	0.54534		yes				13864218					0.67884
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	all	0.34992		yes				13864218					0.67884
+sv_10_often	0.05	6	EUR	10000		all	one_density	all	0.54534		yes				13864218					0.67884
+sv_10_often	0.05	7	EUR	10000		without SVs	full	all	0.39259		yes				13864218					0.40453
+sv_10_often	0.05	7	EUR	10000		all	full	all	0.46518		yes				13864218					0.40453
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	all	0.39258		yes				13864218					0.40453
+sv_10_often	0.05	7	EUR	10000		all	one_density	all	0.46518		yes				13864218					0.40453
+sv_10_often	0.05	8	EUR	10000		without SVs	full	all	0.43893		yes				13864218					0.55948
+sv_10_often	0.05	8	EUR	10000		all	full	all	0.43774		yes				13864218					0.55948
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	all	0.43893		yes				13864218					0.55948
+sv_10_often	0.05	8	EUR	10000		all	one_density	all	0.43773		yes				13864218					0.55948
+sv_10_often	0.05	0	EUR	10000		without SVs	full	EUR	0.55684		no				13864218					0.35205
+sv_10_often	0.05	0	EUR	10000		all	full	EUR	0.7184		no				13864218					0.35205
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	EUR	0.56232		yes				13864218					0.35205
+sv_10_often	0.05	0	EUR	10000		all	one_density	EUR	0.7184		yes				13864218					0.35205
+sv_10_often	0.05	1	EUR	10000		without SVs	full	EUR	0.53102		yes				13864218					0.34413
+sv_10_often	0.05	1	EUR	10000		all	full	EUR	0.58918		yes				13864218					0.34413
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	EUR	0.53107		yes				13864218					0.34413
+sv_10_often	0.05	1	EUR	10000		all	one_density	EUR	0.58937		yes				13864218					0.34413
+sv_10_often	0.05	2	EUR	10000		without SVs	full	EUR	0.10301		yes				13864218					0.36529
+sv_10_often	0.05	2	EUR	10000		all	full	EUR	0.28114		yes				13864218					0.36529
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	EUR	0.10301		yes				13864218					0.36529
+sv_10_often	0.05	2	EUR	10000		all	one_density	EUR	0.28114		yes				13864218					0.36529
+sv_10_often	0.05	3	EUR	10000		without SVs	full	EUR	0.60797		yes				13864218					0.70092
+sv_10_often	0.05	3	EUR	10000		all	full	EUR	0.86342		no				13864218					0.70092
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	EUR	0.60797		yes				13864218					0.70092
+sv_10_often	0.05	3	EUR	10000		all	one_density	EUR	0.84363		yes				13864218					0.70092
+sv_10_often	0.05	4	EUR	10000		without SVs	full	EUR	0.32268		yes				13864218					0.42916
+sv_10_often	0.05	4	EUR	10000		all	full	EUR	0.65698		no				13864218					0.42916
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	EUR	0.32268		yes				13864218					0.42916
+sv_10_often	0.05	4	EUR	10000		all	one_density	EUR	0.59602		yes				13864218					0.42916
+sv_10_often	0.05	5	EUR	10000		without SVs	full	EUR	0.39533		yes				13864218					0.30185
+sv_10_often	0.05	5	EUR	10000		all	full	EUR	0.60055		yes				13864218					0.30185
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	EUR	0.39533		yes				13864218					0.30185
+sv_10_often	0.05	5	EUR	10000		all	one_density	EUR	0.60055		yes				13864218					0.30185
+sv_10_often	0.05	6	EUR	10000		without SVs	full	EUR	0.55269		no				13864218					0.71179
+sv_10_often	0.05	6	EUR	10000		all	full	EUR	0.7276		yes				13864218					0.71179
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	EUR	0.55269		yes				13864218					0.71179
+sv_10_often	0.05	6	EUR	10000		all	one_density	EUR	0.7276		yes				13864218					0.71179
+sv_10_often	0.05	7	EUR	10000		without SVs	full	EUR	0.66675		yes				13864218					0.29651
+sv_10_often	0.05	7	EUR	10000		all	full	EUR	0.72081		yes				13864218					0.29651
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	EUR	0.66675		yes				13864218					0.29651
+sv_10_often	0.05	7	EUR	10000		all	one_density	EUR	0.72081		yes				13864218					0.29651
+sv_10_often	0.05	8	EUR	10000		without SVs	full	EUR	0.69669		yes				13864218					0.5217
+sv_10_often	0.05	8	EUR	10000		all	full	EUR	0.69809		yes				13864218					0.5217
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	EUR	0.69669		yes				13864218					0.5217
+sv_10_often	0.05	8	EUR	10000		all	one_density	EUR	0.69809		yes				13864218					0.5217
+sv_10_often	0.05	0	EUR	10000		without SVs	full	AFR_admixed	0.18004		no				13864218					0.51093
+sv_10_often	0.05	0	EUR	10000		all	full	AFR_admixed	0.42146		no				13864218					0.51093
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	AFR_admixed	0.17379		yes				13864218					0.51093
+sv_10_often	0.05	0	EUR	10000		all	one_density	AFR_admixed	0.42146		yes				13864218					0.51093
+sv_10_often	0.05	1	EUR	10000		without SVs	full	AFR_admixed	0.24774		yes				13864218					0.21687
+sv_10_often	0.05	1	EUR	10000		all	full	AFR_admixed	0.27356		yes				13864218					0.21687
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	AFR_admixed	0.24776		yes				13864218					0.21687
+sv_10_often	0.05	1	EUR	10000		all	one_density	AFR_admixed	0.27366		yes				13864218					0.21687
+sv_10_often	0.05	2	EUR	10000		without SVs	full	AFR_admixed	0.012748		yes				13864218					0.57204
+sv_10_often	0.05	2	EUR	10000		all	full	AFR_admixed	0.049192		yes				13864218					0.57204
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	AFR_admixed	0.012748		yes				13864218					0.57204
+sv_10_often	0.05	2	EUR	10000		all	one_density	AFR_admixed	0.049192		yes				13864218					0.57204
+sv_10_often	0.05	3	EUR	10000		without SVs	full	AFR_admixed	0.34213		yes				13864218					0.67184
+sv_10_often	0.05	3	EUR	10000		all	full	AFR_admixed	0.60342		no				13864218					0.67184
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	AFR_admixed	0.34213		yes				13864218					0.67184
+sv_10_often	0.05	3	EUR	10000		all	one_density	AFR_admixed	0.58712		yes				13864218					0.67184
+sv_10_often	0.05	4	EUR	10000		without SVs	full	AFR_admixed	0.24611		yes				13864218					0.33471
+sv_10_often	0.05	4	EUR	10000		all	full	AFR_admixed	0.50376		no				13864218					0.33471
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	AFR_admixed	0.24611		yes				13864218					0.33471
+sv_10_often	0.05	4	EUR	10000		all	one_density	AFR_admixed	0.47182		yes				13864218					0.33471
+sv_10_often	0.05	5	EUR	10000		without SVs	full	AFR_admixed	0.0584		yes				13864218					0.75756
+sv_10_often	0.05	5	EUR	10000		all	full	AFR_admixed	0.067043		yes				13864218					0.75756
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	AFR_admixed	0.0584		yes				13864218					0.75756
+sv_10_often	0.05	5	EUR	10000		all	one_density	AFR_admixed	0.067043		yes				13864218					0.75756
+sv_10_often	0.05	6	EUR	10000		without SVs	full	AFR_admixed	0.19837		no				13864218					0.66591
+sv_10_often	0.05	6	EUR	10000		all	full	AFR_admixed	0.3837		yes				13864218					0.66591
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	AFR_admixed	0.19837		yes				13864218					0.66591
+sv_10_often	0.05	6	EUR	10000		all	one_density	AFR_admixed	0.3837		yes				13864218					0.66591
+sv_10_often	0.05	7	EUR	10000		without SVs	full	AFR_admixed	0.20376		yes				13864218					0.48454
+sv_10_often	0.05	7	EUR	10000		all	full	AFR_admixed	0.23408		yes				13864218					0.48454
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	AFR_admixed	0.20376		yes				13864218					0.48454
+sv_10_often	0.05	7	EUR	10000		all	one_density	AFR_admixed	0.23408		yes				13864218					0.48454
+sv_10_often	0.05	8	EUR	10000		without SVs	full	AFR_admixed	0.19803		yes				13864218					0.56374
+sv_10_often	0.05	8	EUR	10000		all	full	AFR_admixed	0.19479		yes				13864218					0.56374
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	AFR_admixed	0.19803		yes				13864218					0.56374
+sv_10_often	0.05	8	EUR	10000		all	one_density	AFR_admixed	0.19479		yes				13864218					0.56374
+sv_10_often	0.05	0	EUR	10000		without SVs	full	AMR_admixed	0.41626		no				13864218					0.3877
+sv_10_often	0.05	0	EUR	10000		all	full	AMR_admixed	0.59917		no				13864218					0.3877
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	AMR_admixed	0.42021		yes				13864218					0.3877
+sv_10_often	0.05	0	EUR	10000		all	one_density	AMR_admixed	0.59917		yes				13864218					0.3877
+sv_10_often	0.05	1	EUR	10000		without SVs	full	AMR_admixed	0.3473		yes				13864218					0.38319
+sv_10_often	0.05	1	EUR	10000		all	full	AMR_admixed	0.38584		yes				13864218					0.38319
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	AMR_admixed	0.34734		yes				13864218					0.38319
+sv_10_often	0.05	1	EUR	10000		all	one_density	AMR_admixed	0.38598		yes				13864218					0.38319
+sv_10_often	0.05	2	EUR	10000		without SVs	full	AMR_admixed	0.04973		yes				13864218					0.41414
+sv_10_often	0.05	2	EUR	10000		all	full	AMR_admixed	0.33636		yes				13864218					0.41414
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	AMR_admixed	0.04973		yes				13864218					0.41414
+sv_10_often	0.05	2	EUR	10000		all	one_density	AMR_admixed	0.33636		yes				13864218					0.41414
+sv_10_often	0.05	3	EUR	10000		without SVs	full	AMR_admixed	0.50104		yes				13864218					0.71658
+sv_10_often	0.05	3	EUR	10000		all	full	AMR_admixed	0.82252		no				13864218					0.71658
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	AMR_admixed	0.50104		yes				13864218					0.71658
+sv_10_often	0.05	3	EUR	10000		all	one_density	AMR_admixed	0.77747		yes				13864218					0.71658
+sv_10_often	0.05	4	EUR	10000		without SVs	full	AMR_admixed	0.38845		yes				13864218					0.34349
+sv_10_often	0.05	4	EUR	10000		all	full	AMR_admixed	0.64052		no				13864218					0.34349
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	AMR_admixed	0.38845		yes				13864218					0.34349
+sv_10_often	0.05	4	EUR	10000		all	one_density	AMR_admixed	0.62237		yes				13864218					0.34349
+sv_10_often	0.05	5	EUR	10000		without SVs	full	AMR_admixed	0.24556		yes				13864218					0.44688
+sv_10_often	0.05	5	EUR	10000		all	full	AMR_admixed	0.34199		yes				13864218					0.44688
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	AMR_admixed	0.24556		yes				13864218					0.44688
+sv_10_often	0.05	5	EUR	10000		all	one_density	AMR_admixed	0.34199		yes				13864218					0.44688
+sv_10_often	0.05	6	EUR	10000		without SVs	full	AMR_admixed	0.44781		no				13864218					0.71393
+sv_10_often	0.05	6	EUR	10000		all	full	AMR_admixed	0.6106		yes				13864218					0.71393
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	AMR_admixed	0.44781		yes				13864218					0.71393
+sv_10_often	0.05	6	EUR	10000		all	one_density	AMR_admixed	0.6106		yes				13864218					0.71393
+sv_10_often	0.05	7	EUR	10000		without SVs	full	AMR_admixed	0.45349		yes				13864218					0.38296
+sv_10_often	0.05	7	EUR	10000		all	full	AMR_admixed	0.50101		yes				13864218					0.38296
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	AMR_admixed	0.45349		yes				13864218					0.38296
+sv_10_often	0.05	7	EUR	10000		all	one_density	AMR_admixed	0.50101		yes				13864218					0.38296
+sv_10_often	0.05	8	EUR	10000		without SVs	full	AMR_admixed	0.5802		yes				13864218					0.52838
+sv_10_often	0.05	8	EUR	10000		all	full	AMR_admixed	0.58115		yes				13864218					0.52838
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	AMR_admixed	0.5802		yes				13864218					0.52838
+sv_10_often	0.05	8	EUR	10000		all	one_density	AMR_admixed	0.58114		yes				13864218					0.52838
+sv_10_often	0.05	0	EUR	10000		without SVs	full	EAS	0.40323		no				13864218					0.3364
+sv_10_often	0.05	0	EUR	10000		all	full	EAS	0.63526		no				13864218					0.3364
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	EAS	0.42576		yes				13864218					0.3364
+sv_10_often	0.05	0	EUR	10000		all	one_density	EAS	0.63526		yes				13864218					0.3364
+sv_10_often	0.05	1	EUR	10000		without SVs	full	EAS	0.10733		yes				13864218					0.65882
+sv_10_often	0.05	1	EUR	10000		all	full	EAS	0.17955		yes				13864218					0.65882
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	EAS	0.10734		yes				13864218					0.65882
+sv_10_often	0.05	1	EUR	10000		all	one_density	EAS	0.17957		yes				13864218					0.65882
+sv_10_often	0.05	2	EUR	10000		without SVs	full	EAS	0.0023449		yes				13864218					0.76445
+sv_10_often	0.05	2	EUR	10000		all	full	EAS	0.012712		yes				13864218					0.76445
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	EAS	0.0023449		yes				13864218					0.76445
+sv_10_often	0.05	2	EUR	10000		all	one_density	EAS	0.012712		yes				13864218					0.76445
+sv_10_often	0.05	3	EUR	10000		without SVs	full	EAS	0.25483		yes				13864218					0.70389
+sv_10_often	0.05	3	EUR	10000		all	full	EAS	0.53938		no				13864218					0.70389
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	EAS	0.25483		yes				13864218					0.70389
+sv_10_often	0.05	3	EUR	10000		all	one_density	EAS	0.49015		yes				13864218					0.70389
+sv_10_often	0.05	4	EUR	10000		without SVs	full	EAS	0.25457		yes				13864218					0.4875
+sv_10_often	0.05	4	EUR	10000		all	full	EAS	0.41059		no				13864218					0.4875
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	EAS	0.25457		yes				13864218					0.4875
+sv_10_often	0.05	4	EUR	10000		all	one_density	EAS	0.369		yes				13864218					0.4875
+sv_10_often	0.05	5	EUR	10000		without SVs	full	EAS	0.3653		yes				13864218					0.04809
+sv_10_often	0.05	5	EUR	10000		all	full	EAS	0.36025		yes				13864218					0.04809
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	EAS	0.3653		yes				13864218					0.04809
+sv_10_often	0.05	5	EUR	10000		all	one_density	EAS	0.36025		yes				13864218					0.04809
+sv_10_often	0.05	6	EUR	10000		without SVs	full	EAS	0.3501		no				13864218					0.68567
+sv_10_often	0.05	6	EUR	10000		all	full	EAS	0.61854		yes				13864218					0.68567
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	EAS	0.3501		yes				13864218					0.68567
+sv_10_often	0.05	6	EUR	10000		all	one_density	EAS	0.61854		yes				13864218					0.68567
+sv_10_often	0.05	7	EUR	10000		without SVs	full	EAS	0.47765		yes				13864218					0.3931
+sv_10_often	0.05	7	EUR	10000		all	full	EAS	0.65401		yes				13864218					0.3931
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	EAS	0.47765		yes				13864218					0.3931
+sv_10_often	0.05	7	EUR	10000		all	one_density	EAS	0.654		yes				13864218					0.3931
+sv_10_often	0.05	8	EUR	10000		without SVs	full	EAS	0.59974		yes				13864218					0.54811
+sv_10_often	0.05	8	EUR	10000		all	full	EAS	0.59856		yes				13864218					0.54811
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	EAS	0.59974		yes				13864218					0.54811
+sv_10_often	0.05	8	EUR	10000		all	one_density	EAS	0.59855		yes				13864218					0.54811
+sv_10_often	0.05	0	EUR	10000		without SVs	full	SAS	0.45979		no				13864218					0.41943
+sv_10_often	0.05	0	EUR	10000		all	full	SAS	0.6897		no				13864218					0.41943
+sv_10_often	0.05	0	EUR	10000		without SVs	one_density	SAS	0.47515		yes				13864218					0.41943
+sv_10_often	0.05	0	EUR	10000		all	one_density	SAS	0.6897		yes				13864218					0.41943
+sv_10_often	0.05	1	EUR	10000		without SVs	full	SAS	0.35821		yes				13864218					0.35868
+sv_10_often	0.05	1	EUR	10000		all	full	SAS	0.40349		yes				13864218					0.35868
+sv_10_often	0.05	1	EUR	10000		without SVs	one_density	SAS	0.35825		yes				13864218					0.35868
+sv_10_often	0.05	1	EUR	10000		all	one_density	SAS	0.40365		yes				13864218					0.35868
+sv_10_often	0.05	2	EUR	10000		without SVs	full	SAS	0.090202		yes				13864218					0.22338
+sv_10_often	0.05	2	EUR	10000		all	full	SAS	0.099205		yes				13864218					0.22338
+sv_10_often	0.05	2	EUR	10000		without SVs	one_density	SAS	0.090202		yes				13864218					0.22338
+sv_10_often	0.05	2	EUR	10000		all	one_density	SAS	0.099205		yes				13864218					0.22338
+sv_10_often	0.05	3	EUR	10000		without SVs	full	SAS	0.50854		yes				13864218					0.60637
+sv_10_often	0.05	3	EUR	10000		all	full	SAS	0.8385		no				13864218					0.60637
+sv_10_often	0.05	3	EUR	10000		without SVs	one_density	SAS	0.50854		yes				13864218					0.60637
+sv_10_often	0.05	3	EUR	10000		all	one_density	SAS	0.79863		yes				13864218					0.60637
+sv_10_often	0.05	4	EUR	10000		without SVs	full	SAS	0.27898		yes				13864218					0.35761
+sv_10_often	0.05	4	EUR	10000		all	full	SAS	0.50989		no				13864218					0.35761
+sv_10_often	0.05	4	EUR	10000		without SVs	one_density	SAS	0.27898		yes				13864218					0.35761
+sv_10_often	0.05	4	EUR	10000		all	one_density	SAS	0.48589		yes				13864218					0.35761
+sv_10_often	0.05	5	EUR	10000		without SVs	full	SAS	0.27322		yes				13864218					0.1416
+sv_10_often	0.05	5	EUR	10000		all	full	SAS	0.2818		yes				13864218					0.1416
+sv_10_often	0.05	5	EUR	10000		without SVs	one_density	SAS	0.27322		yes				13864218					0.1416
+sv_10_often	0.05	5	EUR	10000		all	one_density	SAS	0.2818		yes				13864218					0.1416
+sv_10_often	0.05	6	EUR	10000		without SVs	full	SAS	0.34776		no				13864218					0.63078
+sv_10_often	0.05	6	EUR	10000		all	full	SAS	0.56054		yes				13864218					0.63078
+sv_10_often	0.05	6	EUR	10000		without SVs	one_density	SAS	0.34776		yes				13864218					0.63078
+sv_10_often	0.05	6	EUR	10000		all	one_density	SAS	0.56054		yes				13864218					0.63078
+sv_10_often	0.05	7	EUR	10000		without SVs	full	SAS	0.45172		yes				13864218					0.35307
+sv_10_often	0.05	7	EUR	10000		all	full	SAS	0.58928		yes				13864218					0.35307
+sv_10_often	0.05	7	EUR	10000		without SVs	one_density	SAS	0.45172		yes				13864218					0.35307
+sv_10_often	0.05	7	EUR	10000		all	one_density	SAS	0.58927		yes				13864218					0.35307
+sv_10_often	0.05	8	EUR	10000		without SVs	full	SAS	0.59039		yes				13864218					0.61784
+sv_10_often	0.05	8	EUR	10000		all	full	SAS	0.59048		yes				13864218					0.61784
+sv_10_often	0.05	8	EUR	10000		without SVs	one_density	SAS	0.59039		yes				13864218					0.61784
+sv_10_often	0.05	8	EUR	10000		all	one_density	SAS	0.59047		yes				13864218					0.61784
