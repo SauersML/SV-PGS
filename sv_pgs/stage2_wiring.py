@@ -65,8 +65,7 @@ from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixture
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs.units import Unit, clean, discard, facts
-from sv_pgs import warm_seeds
-from sv_pgs.warm_seeds import Seed
+from sv_pgs.warm_seeds import Seed, start_components
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -557,7 +556,6 @@ def _fit_group(
     annotated_prior: bool = True,
     units: Path | None = None,
     store_key: str | None = None,
-    seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> list[_ModelFit]:
@@ -577,20 +575,11 @@ def _fit_group(
     separation check, Stage 0 runs on the sites at the training prevalence p (``BernoulliSites.start``: every weight
     p (1 - p), so the lattice and the EB start are exact there), and the dual solver starts from the same sites.
 
-    ``seeds`` (one per model, in group order, None for a model without one) are earlier fits these models start from
-    (``warm_seeds``): a fit whose every model has a start begins at them, as a lattice continuation does (their
-    hyperparameters, noise, main fixed point and, where every seed holds one, mode mixture: ``full_data_fit.MixtureStart``),
-    in place of the moment start and the nested search, on the seeds' lattice where they share one that covers the
-    start lattice (``seed_lattice``), and each such model's certificate notes its seed. A quantitative mean-field fit
-    only. A seeded fit with no certified start is fitted again from the prior, as without seeds, and its certificate
-    says so: a seed moves where the fit starts, never whether it is fitted.
-
-    ``mode_orders`` (None: the whole-budget search) makes every fit's mode search the seeded one
-    (``full_data_fit._mode_mixture``): its start components are ``mode_seeds``' (one sequence per model, in group order:
-    saved fits of the trait, both arms' in the matched comparison, so both arms start alike) and then each model's own
-    seed's where it is none of them, each mapped onto the model's members (``warm_seeds.start_components``), then the
-    ridge start and ``mode_orders`` random orders. A group any of whose models has no start component searches from the
-    ridge start and the orders alone.
+    ``mode_orders`` (None: the whole-budget search) makes every fit's mode search the seeded one (``full_data_fit._mode_mixture``).
+    It starts from the modes of ``mode_seeds`` (one sequence per model, in group order: saved fits of the trait, the same for both
+    arms of a comparison), each mapped onto the model's members (``warm_seeds.start_components``), then takes the ridge start and
+    ``mode_orders`` random orders. A group any of whose models has no start component searches from the ridge start and the
+    orders alone.
 
     Its products are units (``sv_pgs.units``) in the folder ``units``, by default one in ``work_dir``, each read again where its
     facts are the same: Stage 0 (``_stage0``), the far-field scale and the band (of that Stage 0 unit's build and their own
@@ -692,9 +681,6 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     nodes, floor, top = _covering_lattice([stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)])
-    seeded = seeds is not None and not binary
-    if seeded:
-        nodes = warm_seeds.seed_lattice([seeds[model] for model in genetic], nodes)
     prior = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
@@ -704,14 +690,6 @@ def _fit_group(
         floor=floor,
         top=top,
     )
-    # Each genetic model's start from its seed, where it has one (``warm_seeds.warm_start``).
-    warm: list[warm_seeds.WarmStart | None] = [None] * count
-    if seeded:
-        warm = [
-            None if seeds[model] is None
-            else warm_seeds.warm_start(seeds[model], prior, member_rows, np.asarray(statistics.scales, dtype=np.float64), table.variant_class)
-            for model in genetic
-        ]
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
     source = stage2_source(store, statistics, budget, share, training_columns, CodeCache(units / "codes", store_key), training_codes)
@@ -800,42 +778,22 @@ def _fit_group(
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=np.column_stack([entry.weights for entry in fit_sites]) if binary else None,
         )
-        # The models' seeds continue them where every one has a start; otherwise the fit starts from the prior.
-        starting = [warm[column] for column in columns]
-        continuation = {} if any(entry is None for entry in starting) else {
-            "starts": [entry.hyperparameters for entry in starting], "start_noise": np.array([entry.noise for entry in starting]),
-            "start_mean": np.column_stack([entry.mean for entry in starting]),
-        }
+        modes = {}
         if mode_orders is not None and not binary:
-            # The seeded search's starts (``warm_seeds.start_components``): the mode seeds' in their order, which both arms
-            # share, then the model's own seed's where it is none of them.
-            records = int(np.asarray(table.variant_class).shape[0])
-            scales = np.asarray(statistics.scales, dtype=np.float64)
+            records, scales = int(np.asarray(table.variant_class).shape[0]), np.asarray(statistics.scales, dtype=np.float64)
             mapped = [
-                warm_seeds.start_components(
-                    [*(() if mode_seeds is None else mode_seeds[genetic[column]]), None if seeds is None else seeds[genetic[column]]],
-                    member_rows, scales, records, draw_count,
-                )
-                for column in columns
+                start_components(() if mode_seeds is None else mode_seeds[genetic[column]], member_rows, scales, records, draw_count) for column in columns
             ]
             if all(components.shape[0] > 0 for components, _noises in mapped):
+                # A model with fewer starts than the group's most is padded with its last, which its count leaves out.
                 counts = np.array([components.shape[0] for components, _noises in mapped], dtype=np.int64)
-                continuation["mixture_start"] = MixtureStart(
+                modes["mixture_start"] = MixtureStart(
                     means=tuple(np.column_stack([components[min(index, components.shape[0] - 1)] for components, _noises in mapped]) for index in range(int(counts.max()))),
                     noises=tuple(np.array([noises[min(index, noises.shape[0] - 1)] for _components, noises in mapped]) for index in range(int(counts.max()))),
-                    counts=counts, settled=np.zeros(len(columns), dtype=bool),
+                    counts=counts,
                 )
             else:
                 log(f"stage2 wiring: {sum(components.shape[0] == 0 for components, _noises in mapped)} of the group's models have no mode start: the seeded search runs from the ridge start and its orders alone")
-        elif continuation and all(entry.components is not None and entry.component_noises is not None for entry in starting):
-            # The seeds' mode mixtures start this fit's (``full_data_fit.MixtureStart``), a shorter one padded with its first.
-            counts = np.array([entry.components.shape[0] for entry in starting], dtype=np.int64)
-            continuation["mixture_start"] = MixtureStart(
-                means=tuple(np.column_stack([entry.components[min(index, entry.components.shape[0] - 1)] for entry in starting]) for index in range(int(counts.max()))),
-                noises=tuple(np.array([entry.component_noises[min(index, entry.components.shape[0] - 1)] for entry in starting]) for index in range(int(counts.max()))),
-                counts=counts, settled=np.array([entry.settled for entry in starting], dtype=bool),
-            )
-        seed_notes = {} if any(entry is None for entry in starting) else {position: (entry.note,) for position, entry in enumerate(starting)}
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
@@ -850,7 +808,7 @@ def _fit_group(
             )
             for model in finished:
                 certificate = _model_certificate(fit.certificate, model, joint)
-                certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes, *seed_notes.get(model, ())))
+                certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes))
                 if model in open_checks:
                     certificate = _with_refusal(certificate, open_checks[model])
                     log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {open_checks[model]}")
@@ -893,22 +851,8 @@ def _fit_group(
         # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
         # models are fitted again on the lattice moved for them, and those are checked there.
         fit_prior = prior
-        modes = {name: value for name, value in continuation.items() if name == "mixture_start"}
         try:
-            try:
-                fit = solve(fit_prior, on_band, **continuation)
-            except (FloatingPointError, np.linalg.LinAlgError) as error:
-                if not seed_notes:
-                    raise
-                # The seeds' start has no certified fixed point: the fit from the prior, as without seeds.
-                log(f"stage2 wiring: the fit of {len(columns)} models from their seeds has no certified start ({error}); fitted again from the prior")
-                seed_notes = {
-                    position: (f"{entry.note}; from it the fit had no certified start, so it was fitted from the prior: {error}",)
-                    for position, entry in enumerate(starting)
-                }
-                # The seeded search keeps its mode starts.
-                modes = {} if mode_orders is None else modes
-                fit = solve(fit_prior, on_band, **modes)
+            fit = solve(fit_prior, on_band, **modes)
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
@@ -1048,18 +992,16 @@ def fit_models(
     annotated_prior: bool = True,
     restart: Path | None = None,
     identity: Mapping[str, str] | None = None,
-    seeds: Sequence[Seed | None] | None = None,
     mode_seeds: Sequence[Sequence[Seed]] | None = None,
     mode_orders: int | None = None,
 ) -> FittedModels:
     """Every model of ``fit_model.fit``, a group at a time (``model_groups``; see the module docstring).
 
     Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
-    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them, and the seeds); without
+    ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` none is kept. A group is fitted again unless every one of its models is there, and its seed is the request's
     with its models' indices, so a rerun fits it the same way. A group's other units (Stage 0, the band and its codes:
-    ``_fit_group``) are in ``restart``/model<first> and go once its models are kept. ``seeds`` (one per model, None for a model without
-    one) are the earlier fits the models' empirical Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a
+    ``_fit_group``) are in ``restart``/model<first> and go once its models are kept. ``mode_seeds`` (a
     sequence per model) and ``mode_orders`` make each mode search the seeded one (``_fit_group``)."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
@@ -1116,7 +1058,6 @@ def fit_models(
                         annotated_prior,
                         units,
                         None if identity is None else identity["store"],
-                        None if seeds is None else [seeds[int(model)] for model in group],
                         **({} if mode_orders is None else {
                             "mode_seeds": None if mode_seeds is None else [mode_seeds[int(model)] for model in group], "mode_orders": mode_orders,
                         }),

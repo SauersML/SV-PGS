@@ -36,7 +36,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.units import remove_tree
-from sv_pgs.warm_seeds import Seed, content_digest, for_problem
+from sv_pgs.warm_seeds import Seed
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64
@@ -110,9 +110,7 @@ class FitRequest:
     annotated_prior: bool = True
     # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
-    # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), or None.
-    seeds: tuple[Seed | None, ...] | None = None
-    # Per model, saved fits whose modes start the mode search beside its seed's (``warm_seeds.start_components``).
+    # Per model, the saved fits whose modes its mode search starts from (``warm_seeds.start_components``).
     mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
     # The random orders tried after them, 0 to DRAW_COUNT. None: the search of the whole budget, without ``mode_seeds``.
     mode_orders: int | None = None
@@ -188,11 +186,6 @@ class FitRequest:
         for model, trait_type in enumerate(self.trait_types):
             if trait_type == TraitType.BINARY and not np.all(np.isin(target_matrix[training_mask[:, model], model], (0.0, 1.0))):
                 raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
-        if self.seeds is not None:
-            seeds = tuple(self.seeds)
-            if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
-                raise InputError("seeds needs one warm_seeds.Seed or None per model.")
-            set_field(self, "seeds", seeds)
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
@@ -225,7 +218,7 @@ def request_problem(request: FitRequest) -> str:
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
     offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
-    there are any, the saved models it starts from."""
+    there are any, the saved models its mode search starts from."""
     identity = {
         "source": code_digest(),
         "store": store_key,
@@ -233,11 +226,9 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
-    if request.seeds is not None and any(seed is not None for seed in request.seeds):
-        identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
     if request.mode_orders is not None:
         identity["modes"] = f"orders={int(request.mode_orders)};" + ",".join(
-            "+".join(f"{seed.digest or content_digest(seed)}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
+            "+".join(f"{seed.digest}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
         )
     return identity
 
@@ -247,11 +238,6 @@ def fit(request: FitRequest) -> FittedModel:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key = store_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    seeds = request.seeds
-    if seeds is not None and any(seed is not None for seed in seeds):
-        # A seed's settled mode search stands only for its own problem (``warm_seeds.for_problem``).
-        sites = sites_digest(request.store.root)
-        seeds = tuple(None if seed is None else for_problem(seed, identity["problem"], identity["offset"], sites) for seed in seeds)
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
@@ -268,7 +254,6 @@ def fit(request: FitRequest) -> FittedModel:
         annotated_prior=request.annotated_prior,
         restart=request.restart_dir,
         identity=identity,
-        seeds=seeds,
         mode_seeds=request.mode_seeds,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
     )

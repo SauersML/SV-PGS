@@ -1,33 +1,12 @@
-"""A fitted model as the start of another fit, in place of the prior's moment start.
+"""Saved fits as the start of another fit's mode search (``full_data_fit._mode_mixture``).
 
-A saved model (``artifact.save_model``) holds everything a start needs: each member's store row and standardization
-scale, the noise variance, the hyperparameters and, in the mean-field draw law (``draw_laws.ProductMixtureDraws``), the
-lattice, every class's log density on it, every member's log prior scale and each mixture component's natural
-parameters, from which the main fixed point's means are exact (``main_means``). A saved mean-field model of a
-quantitative trait can seed (``Seed``) a later fit of that trait on the same store sites (``artifact.sites_digest``),
-also with other members.
+Two fits to be compared, such as a study's two arms, score the same modes only if both have looked for them, so each search starts
+from the modes of the same saved fits (``artifact.save_model``). For every fixed point of its mixture, a saved mean-field model of
+a quantitative trait holds each member's natural parameters, and with them its exact posterior mean (``component_mean``) and the
+fixed point's noise variance (``component_noises``).
 
-``warm_start`` maps a seed onto a new fit's prior and members, by store row:
-
-- The members' means are the main fixed point's, not the mode mixture's average, which is no fixed point of one q. A
-  mapped member keeps its raw effect (its standardized mean times the new scale over the seed's); a member the seed did
-  not fit starts at zero.
-- The noise variance is the seed's. A binary model, whose noise is known, is never seeded.
-- The hyperparameters are the seed's own where they are this prior's: the same classes and schema, verified by the class
-  densities and shared members' log prior scales they give, and carried to this lattice by
-  ``transfer_hyperparameters``. Otherwise only the density of the seed's class with the most shared members is kept, as
-  the pooled density, with every class deviation, annotation effect and level at its lambda = infinity edge.
-
-A seed changes where the outer loop starts and skips the nested search from the moment start. The prior, the data, the acceptance criteria and the certificate are
-those of a cold fit, and no seed value is ever reported as a fit. The objective has local maxima, so a warm fit can end
-at another one than a cold fit; its certificate's ``note`` and its identity (``fit_model.fit_identity``) therefore name the seed.
-
-Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), and a binary model's sites.
-
-``start_components`` maps several seeds' mixture components in the same way, to start the mode search
-(``full_data_fit._mode_mixture``) of two matched fits from the same modes. Whether a fit then scores a mode is decided by
-its own evidence.
-"""
+``start_components`` carries them to another fit's members by store row: a member keeps its raw effect, and one that the saved fit
+did not have starts at zero. They are starts only. Each is solved again, and the new fit's own evidence weighs where it ends."""
 
 from __future__ import annotations
 
@@ -35,7 +14,7 @@ import contextvars
 import hashlib
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -43,134 +22,47 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.artifact import _METADATA, FittedModel, load_model
 from sv_pgs.config import TraitType
-from sv_pgs.content_identity import named_digest
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import (
-    _ROW_INTERMEDIATES,
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    _components,
-    class_log_density,
-    log_scale,
-    scale_mixture_prior,
-    transfer_hyperparameters,
-)
-
-_ROUNDING = float(np.sqrt(np.finfo(np.float64).eps))
-"""The agreement of two evaluations of one prior's densities and scales from the same coefficients, written and read
-back exactly (float64 NPZ): only their own rounding, which sqrt(eps) relative bounds with room."""
+from sv_pgs.scale_mixture_ep import _ROW_INTERMEDIATES, _components
 
 
 @dataclass(frozen=True)
 class Seed:
-    """One saved model's state, as ``warm_start`` reads it: ``source`` (where it was read, for the note), the model's
-    ``model_name``; per member (sorted ``store_rows`` of the store whose sites are ``sites_digest``): the training rows'
-    code sd ``signed_scales``, the main fixed point's posterior mean ``means`` of the standardized column (``main_means``), the prior ``class_index`` and
-    log prior scale ``log_scale`` (log u_j); per class the lattice's ``log_density`` on ``log_variance_grid``; and the
-    model's ``hyperparameters`` and ``noise``. ``problem_digest`` and ``offset_digest`` say which fitting problem and
-    which records' reliabilities it was fitted on (``artifact.Provenance``); ``digest`` is the SHA-256 of its saved
-    model.json (``read_seeds``), empty for a model read from memory."""
+    """One model of the saved fit at ``source``: the members it was fitted on, by store row, and its mode mixture's fixed points,
+    the main one first."""
 
     source: str
     model_name: str
+    # The SHA-256 of the saved model.json.
+    digest: str
+    # Sorted; with the standard deviation of each member's codes on the training rows.
     store_rows: I64Array
     signed_scales: F64Array
-    means: F64Array
-    class_index: I64Array
-    log_scale: F64Array
-    log_density: F64Array
-    log_variance_grid: F64Array
-    hyperparameters: MixtureHyperparameters
-    noise: float
-    sites_digest: str
-    problem_digest: str
-    offset_digest: str
-    # The saved mode mixture's components' means (components x members, the main fixed point's first), their noise
-    # variances (each fixed point's own, the first ``noise``: ``component_noises``) and whether its search settled with
-    # nothing ended at its budget (``full_data_fit.MixtureStart``); none and False where unknown.
-    components: F64Array | None = None
-    component_noises: F64Array | None = None
-    settled: bool = False
-    digest: str = ""
-    # Each component's weight in the saved mixture (``ProductMixtureDraws.weights``), parallel to ``components``; None
-    # where unknown.
-    weights: F64Array | None = None
+    # [components, members]: the standardized columns' posterior means. Then each component's noise variance and its weight.
+    components: F64Array
+    noises: F64Array
+    weights: F64Array
 
     def __post_init__(self) -> None:
-        rows = np.asarray(self.store_rows)
-        members = rows.shape[0]
-        if rows.ndim != 1 or rows.dtype != np.int64 or members == 0 or rows[0] < 0 or np.any(np.diff(rows) <= 0):
+        rows, scales, components = np.asarray(self.store_rows), np.asarray(self.signed_scales), np.asarray(self.components)
+        if rows.ndim != 1 or rows.dtype != np.int64 or rows.size == 0 or rows[0] < 0 or np.any(np.diff(rows) <= 0):
             raise ValueError("a seed's store rows must be sorted, distinct and non-negative.")
-        for name in ("signed_scales", "means", "log_scale"):
-            values = np.asarray(getattr(self, name))
-            if values.shape != (members,) or values.dtype != np.float64 or not np.all(np.isfinite(values)):
-                raise ValueError(f"a seed's {name} must be finite float64, one per member.")
-        if np.any(np.asarray(self.signed_scales) <= 0.0):
-            raise ValueError("a seed's scales must be positive.")
-        density = np.asarray(self.log_density)
-        grid = np.asarray(self.log_variance_grid)
-        classes = np.asarray(self.class_index)
-        if grid.ndim != 1 or grid.shape[0] < 2 or not np.all(np.isfinite(grid)) or np.any(np.diff(grid) <= 0.0):
-            raise ValueError("a seed's lattice must be increasing finite nodes.")
-        if density.ndim != 2 or density.shape[1] != grid.shape[0] or np.any(np.isnan(density)):
-            raise ValueError("a seed's log densities must be classes x nodes.")
-        if classes.shape != (members,) or classes.dtype != np.int64 or np.any(classes < 0) or np.any(classes >= density.shape[0]):
-            raise ValueError("a seed's class index must name one of its classes per member.")
-        coefficients = np.asarray(self.hyperparameters.coefficients)
-        if coefficients.ndim != 1 or not np.all(np.isfinite(coefficients)) or np.any(np.isnan(self.hyperparameters.log_smoothing)):
-            raise ValueError("a seed's hyperparameters must be finite coefficients and non-NaN log penalty weights.")
-        if not np.isfinite(self.noise) or self.noise <= 0.0:
-            raise ValueError("a seed's noise variance must be positive.")
-        if self.components is not None:
-            components = np.asarray(self.components)
-            if components.ndim != 2 or components.shape[0] == 0 or components.shape[1] != members or components.dtype != np.float64 or not np.all(np.isfinite(components)):
-                raise ValueError("a seed's mixture components must be finite float64, components x members.")
-            noises = np.asarray(self.component_noises if self.component_noises is not None else np.zeros(0))
-            if noises.shape != components.shape[:1] or not np.all(np.isfinite(noises)) or not np.all(noises > 0.0):
-                raise ValueError("a seed's mixture components each need a positive noise variance.")
-            if self.weights is not None and (np.shape(self.weights) != components.shape[:1] or not np.all(np.asarray(self.weights) >= 0.0)):
-                raise ValueError("a seed's component weights must be non-negative, one per component.")
+        if scales.shape != rows.shape or not np.all(np.isfinite(scales)) or np.any(scales <= 0.0):
+            raise ValueError("a seed's scales must be positive, one per member.")
+        if components.ndim != 2 or components.shape[0] == 0 or components.shape[1] != rows.size or not np.all(np.isfinite(components)):
+            raise ValueError("a seed's mixture components must be finite, components x members.")
+        noises, weights = np.asarray(self.noises), np.asarray(self.weights)
+        if noises.shape != components.shape[:1] or not np.all(np.isfinite(noises)) or not np.all(noises > 0.0):
+            raise ValueError("a seed's mixture components each need a positive noise variance.")
+        if weights.shape != components.shape[:1] or not np.all(weights >= 0.0):
+            raise ValueError("a seed's component weights must be non-negative, one per component.")
 
 
-def content_digest(seed: Seed) -> str:
-    """SHA-256 of everything a fit takes from ``seed`` (``warm_start``, whose note names its source and model): its
-    members, scales, means, classes, log scales, lattice and densities, hyperparameters, noise, mixture components and
-    their noises, whether its search settled, and the store sites, problem and offsets it was fitted on. It names a seed
-    read from memory, which has no saved model's ``digest``, in a fit's identity (``fit_model.fit_identity``)."""
-    parts: dict[str, object] = {
-        "source": seed.source, "model_name": seed.model_name, "store_rows": seed.store_rows, "signed_scales": seed.signed_scales,
-        "means": seed.means, "class_index": seed.class_index, "log_scale": seed.log_scale, "log_density": seed.log_density,
-        "log_variance_grid": seed.log_variance_grid, "coefficients": seed.hyperparameters.coefficients,
-        "log_smoothing": seed.hyperparameters.log_smoothing, "noise": np.array([seed.noise]), "settled": str(seed.settled),
-        "sites_digest": seed.sites_digest, "problem_digest": seed.problem_digest, "offset_digest": seed.offset_digest,
-    }
-    if seed.components is not None:
-        parts["components"] = seed.components
-        parts["component_noises"] = np.asarray(seed.component_noises, dtype=np.float64)
-    if seed.weights is not None:
-        parts["weights"] = np.asarray(seed.weights, dtype=np.float64)
-    return named_digest(parts)
-
-
-def for_problem(seed: Seed, problem: str, offset: str, sites: str) -> Seed:
-    """``seed`` as a start of the fit of ``problem`` and ``offset`` (``artifact.problem_digest``, ``offset_digest``) on
-    a store whose sites are ``sites``: its mode search's ``settled`` stands only where all three are the seed's own. The
-    search settled on the modes of its own posterior; another cohort, phenotype, split, covariates or records'
-    reliabilities move that landscape, where the seed's components can each still be a fixed point while a mode its
-    search never met is the higher one, so the search runs again (the components still start the mixture:
-    ``full_data_fit.MixtureStart``)."""
-    own = seed.problem_digest == problem and seed.offset_digest == offset and seed.sites_digest == sites
-    return seed if own or not seed.settled else replace(seed, settled=False)
-
-
-def main_means(law: ProductMixtureDraws, working_bytes: int, component: int = 0) -> F64Array:
-    """Each member's posterior mean in the law's first component, the main fixed point (``full_data_fit._mode_mixture``
-    puts it first): over the lattice nodes, the node responsibilities' average of h c_k, the mean of the N(h c_k, c_k)
-    the law draws from at node k (``draw_laws.ProductMixtureDraws.tile``), at the component's natural parameters
-    (h, omega). It is the main fixed point's q mean exactly, which the mixture's mean (the scorer's coefficients)
-    averages with the other modes. A tile of rows at a time within ``working_bytes``. Any other ``component``'s means
-    likewise, the other modes' fixed points (the mode mixture's start in a fit from this seed)."""
+def component_mean(law: ProductMixtureDraws, working_bytes: int, component: int) -> F64Array:
+    """Each member's posterior mean at one of the law's fixed points: the node responsibilities' average of h c_k, the mean of the
+    N(h c_k, c_k) that the law draws from at lattice node k. The first component is the main fixed point. A tile of rows at a
+    time within ``working_bytes``."""
     count = law.shape[0]
     means = np.empty(count)
     step = tile_rows(law, working_bytes)
@@ -190,17 +82,15 @@ def main_means(law: ProductMixtureDraws, working_bytes: int, component: int = 0)
 
 
 def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, host_bytes: int = 0, cpu_threads: int = 1) -> F64Array:
-    """``main_means`` of each of the law's first ``count`` components (count x members), several at once on threads:
-    as many as ``host_bytes`` holds of one call's node-wide intermediates (a tile's rows x the lattice x
-    ``_ROW_INTERMEDIATES`` float64s), at most ``cpu_threads`` and at least one. The result has the same bits for any
-    number of threads."""
+    """``component_mean`` of the law's first ``count`` components [count, members], as many at once as ``host_bytes`` holds of one
+    call's arrays over the lattice, at most ``cpu_threads`` and at least one. The bits are the same for any number of threads."""
     rows = int(law.shape[0])
     per_call = min(rows, tile_rows(law, working_bytes)) * int(np.shape(law.log_variance_grid)[0]) * _ROW_INTERMEDIATES * _FLOAT64_BYTES
     threads = max(1, min(count, int(cpu_threads), int(host_bytes) // max(per_call, 1)))
     if threads == 1 or count <= 1:
-        return np.stack([main_means(law, working_bytes, component) for component in range(count)])
+        return np.stack([component_mean(law, working_bytes, component) for component in range(count)])
     with ThreadPoolExecutor(max_workers=threads) as pool:
-        futures = [pool.submit(contextvars.copy_context().run, main_means, law, working_bytes, component) for component in range(count)]
+        futures = [pool.submit(contextvars.copy_context().run, component_mean, law, working_bytes, component) for component in range(count)]
         return np.stack([future.result() for future in futures])
 
 
@@ -218,244 +108,57 @@ def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
 
 
-def seeds_from_model(
-    model: FittedModel, source: str, working_bytes: int, digest: str = "", host_bytes: int = 0, cpu_threads: int = 1,
-) -> dict[str, Seed]:
-    """Each model of ``model`` that can seed a fit, by its name: a quantitative model fitted by the mean-field route
-    (its draw law the product mixture's, which holds its lattice, densities, log scales and its main fixed point's
-    natural parameters) with at least one member. A binary model (its start is its sites, which no artifact
-    holds), a tied fit (a dense law) and the null genetic model (no member) are none. Its components' means are
-    read several at once within ``host_bytes`` and ``cpu_threads`` (``component_means``)."""
+def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
+    """Each model of ``model`` that can start another's search, by name: a quantitative one with a member, fitted by mean field, so
+    that its draws' law is the product mixture."""
     seeds: dict[str, Seed] = {}
-    # Each model's count of components (the law pads a group's shorter mixtures with its first at weight zero), whether
-    # nothing of its fit ended at a work budget, its mode search included (``FitCertificate.budget_unresolved``), and
-    # whether its search settled under the whole-budget rule (``FitCertificate.mixture_settled``; a model saved before
-    # that rule has no such term, and its search, stopped at the first order that moved nothing, is not kept).
-    counts = np.asarray(model.certificate.get("mixture_components", np.zeros(len(model.model_names))), dtype=np.int64)
-    budgeted = np.asarray(model.certificate.get("budget_unresolved", np.ones(len(model.model_names))), dtype=np.int64)
-    whole = np.asarray(model.certificate.get("mixture_settled", np.zeros(len(model.model_names))), dtype=bool)
-    for index, (name, scoring, hyperparameters, noise) in enumerate(zip(model.model_names, model.scoring, model.hyperparameters, np.asarray(model.noise_variance))):
+    # The law pads a group's shorter mixtures with their first component at weight zero.
+    counts = np.asarray(model.certificate["mixture_components"], dtype=np.int64)
+    for name, scoring, noise, count in zip(model.model_names, model.scoring, np.asarray(model.noise_variance), counts.tolist()):
         law = scoring.posterior_draws
         if scoring.trait_type != TraitType.QUANTITATIVE or getattr(law, "kind", None) != "product_mixture" or scoring.store_rows.shape[0] == 0:
             continue
-        count = int(counts[index])
-        components = component_means(law, working_bytes, count, host_bytes, cpu_threads) if 0 < count <= len(law.shift) else None
-        noises = component_noises(law, float(noise))
         seeds[name] = Seed(
-            source=source, model_name=name, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
-            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), means=main_means(law, working_bytes) if components is None else components[0].copy(),
-            class_index=np.asarray(law.class_index, dtype=np.int64), log_scale=np.asarray(law.log_scale, dtype=np.float64),
-            log_density=np.asarray(law.log_density, dtype=np.float64), log_variance_grid=np.asarray(law.log_variance_grid, dtype=np.float64),
-            hyperparameters=hyperparameters, noise=float(noises[0]), sites_digest=model.provenance.sites_digest,
-            problem_digest=model.provenance.problem_digest, offset_digest=model.provenance.offset_digest,
-            components=components, settled=components is not None and int(budgeted[index]) == 0 and bool(whole[index]), digest=digest,
-            component_noises=None if components is None else noises[:count].copy(),
-            weights=None if components is None else np.asarray(law.weights, dtype=np.float64)[:count].copy(),
+            source=source, model_name=name, digest=digest, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
+            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), components=component_means(law, working_bytes, count, host_bytes, cpu_threads),
+            noises=component_noises(law, float(noise))[:count].copy(), weights=np.asarray(law.weights, dtype=np.float64)[:count].copy(),
         )
     return seeds
 
 
 def read_seeds(directory: str | Path, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
-    """The seeds of the saved model at ``directory`` (``seeds_from_model``, within ``working_bytes``, its components
-    within ``host_bytes`` and ``cpu_threads``), or none, with the reason logged, where it is not a whole saved model
-    (``artifact.load_model`` checks its arrays' checksum)."""
+    """``seeds_from_model`` of the saved model at ``directory``; none, with the reason logged, where it is not a whole one."""
     try:
         digest = hashlib.sha256((Path(directory) / _METADATA).read_bytes()).hexdigest()
-        return seeds_from_model(load_model(directory), str(directory), working_bytes, digest, host_bytes, cpu_threads)
+        return seeds_from_model(load_model(directory), str(directory), digest, working_bytes, host_bytes, cpu_threads)
     except (OSError, ValueError, KeyError, TypeError) as error:
         log(f"warm seeds: {directory} is no seed ({error})")
         return {}
 
 
-@dataclass(frozen=True)
-class WarmStart:
-    """A model's start from a seed (``warm_start``): ``fit_full_data``'s continuation (``hyperparameters`` on the fit's
-    prior, the ``noise`` variance and the members' ``mean``) and the ``note`` its certificate carries."""
-
-    hyperparameters: MixtureHyperparameters
-    noise: float
-    mean: F64Array
-    note: str
-    # The seed's mixture components mapped as ``mean`` (components x this fit's members), their noise variances and
-    # whether its search settled (``full_data_fit.MixtureStart``); None where the seed holds none.
-    components: F64Array | None = None
-    component_noises: F64Array | None = None
-    settled: bool = False
-
-
-def _class_labels(rows: I64Array, class_index: I64Array, class_count: int, variant_class: np.ndarray) -> tuple[int, ...]:
-    """Each class's store variant class (the ``dosage_store.VARIANT_CLASSES`` index its members carry), in class order."""
-    return tuple(int(variant_class[rows[np.flatnonzero(class_index == position)[0]]]) for position in range(class_count))
-
-
-def seed_lattice(seeds: list[Seed | None], nodes: F64Array) -> F64Array:
-    """The lattice a group whose every model has a seed fits on: the seeds' one lattice where they share it and it
-    covers ``nodes`` (the derived start lattice) at no wider a spacing, so the quadrature the seeds' fits refined or
-    extended to is not made again; else ``nodes``. A lattice the start's covers and refines is checked at the fitted
-    state like any other (``scale_mixture_ep.lattice_check``)."""
-    start = np.asarray(nodes, dtype=np.float64)
-    if not seeds or any(seed is None for seed in seeds):
-        return start
-    grid = seeds[0].log_variance_grid
-    if any(not np.array_equal(seed.log_variance_grid, grid) for seed in seeds):
-        return start
-    spacing, start_spacing = float(grid[1] - grid[0]), float(start[1] - start[0])
-    covered = float(grid[0]) <= float(start[0]) + _ROUNDING * start_spacing and float(grid[-1]) >= float(start[-1]) - _ROUNDING * start_spacing
-    if not covered or spacing > start_spacing * (1.0 + _ROUNDING):
-        return start
-    return np.asarray(grid, dtype=np.float64).copy()
-
-
-def _schema_prior(prior: ScaleMixturePrior, grid: F64Array) -> ScaleMixturePrior | None:
-    """``prior``'s schema on ``grid`` (``relattice``'s construction), or None where ``grid`` is no lattice of it."""
-    if np.array_equal(grid, prior.log_variance_grid):
-        return prior
-    try:
-        return scale_mixture_prior(
-            class_index=prior.class_index, log_variance_offset=prior.log_variance_offset,
-            annotation_design=prior.scale_design[:, : prior.scale_size - prior.level_size], annotation_groups=prior.annotation_groups,
-            offset_groups=prior.offset_groups, nodes=grid, floor=prior.kernel_floor, top=prior.kernel_top,
-        )
-    except ValueError:
-        return None
-
-
-def _agree(first: np.ndarray, second: np.ndarray) -> bool:
-    return bool(np.allclose(first, second, rtol=_ROUNDING, atol=_ROUNDING))
-
-
-def _own_prior(
-    seed: Seed, prior: ScaleMixturePrior, labels: tuple[int, ...], seed_labels: tuple[int, ...], at: I64Array, seed_at: I64Array,
-) -> tuple[MixtureHyperparameters, str] | None:
-    """The seed's hyperparameters on ``prior`` where they are this prior's (the module docstring), else None: the same
-    classes in the same order, coefficients of this schema, and on the seed's lattice the same class densities and, at
-    every shared member, the same log prior scale as the seed's own (so the annotation effects and the offsets mean what
-    they meant to the seed); carried to ``prior``'s lattice where it is another."""
-    hyperparameters = seed.hyperparameters
-    if labels != seed_labels or at.shape[0] == 0 or hyperparameters.log_smoothing.shape != (len(prior.smoothing_blocks),):
-        return None
-    on_grid = _schema_prior(prior, np.asarray(seed.log_variance_grid, dtype=np.float64))
-    if on_grid is None or hyperparameters.coefficients.shape != (on_grid.coefficient_size,):
-        return None
-    if not _agree(class_log_density(on_grid, hyperparameters.coefficients), seed.log_density):
-        return None
-    if not _agree(log_scale(on_grid, hyperparameters.coefficients)[at], seed.log_scale[seed_at]):
-        return None
-    if on_grid is prior:
-        return hyperparameters, "its own hyperparameters"
-    return transfer_hyperparameters(on_grid, prior, hyperparameters), f"its own hyperparameters carried from its {seed.log_variance_grid.shape[0]}-node lattice"
-
-
-def _single_class(nodes: F64Array, floor: float, top: float) -> ScaleMixturePrior:
-    """A one-member, one-class prior on ``nodes``: the pooled lattice function's coordinates, which ``transfer_hyperparameters``
-    continues from one lattice to another."""
-    return scale_mixture_prior(
-        class_index=np.zeros(1, dtype=np.int64), log_variance_offset=np.zeros(1), annotation_design=np.zeros((1, 0)),
-        annotation_groups=(), nodes=nodes, floor=floor, top=top,
-    )
-
-
-def _density_start(seed: Seed, prior: ScaleMixturePrior, seed_at: I64Array) -> tuple[MixtureHyperparameters, str]:
-    """The seed's density alone (the module docstring): its class with the most shared members (its largest class
-    where none is shared) as the pooled density, continued onto ``prior``'s lattice with the seed's pooled roughness
-    weight (``scale_mixture_prior``'s first block), every other coefficient zero and every other weight at its
-    lambda = infinity edge, a start the EB moves from as from the nested start."""
-    counts = np.bincount(seed.class_index[seed_at] if seed_at.shape[0] else seed.class_index, minlength=seed.log_density.shape[0])
-    chosen = int(np.argmax(counts))
-    grid = np.asarray(seed.log_variance_grid, dtype=np.float64)
-    source = _single_class(grid, prior.kernel_floor, prior.kernel_top)
-    target = _single_class(np.asarray(prior.log_variance_grid, dtype=np.float64), prior.kernel_floor, prior.kernel_top)
-    density = np.asarray(seed.log_density[chosen], dtype=np.float64)
-    # The pooled coordinates of the centred log density in the orthonormal sum-to-zero basis (``initial_hyperparameters``).
-    pooled = source.coefficient_map[: source.grid_size, : source.pooled_size].T @ (density - density.mean())
-    weight = np.asarray(seed.hyperparameters.log_smoothing[:1], dtype=np.float64)
-    moved = transfer_hyperparameters(source, target, MixtureHyperparameters(coefficients=pooled, log_smoothing=weight))
-    coefficients = np.zeros(prior.coefficient_size)
-    coefficients[: prior.pooled_size] = moved.coefficients[: target.pooled_size]
-    log_smoothing = np.full(len(prior.smoothing_blocks), np.inf)
-    log_smoothing[0] = weight[0]
-    return MixtureHyperparameters(coefficients=coefficients, log_smoothing=log_smoothing), f"the density of its class {chosen} alone"
-
-
-def warm_start(seed: Seed, prior: ScaleMixturePrior, member_rows: I64Array, scales: F64Array, variant_class: np.ndarray) -> WarmStart | None:
-    """``seed`` as the start of a fit of ``prior`` over the members ``member_rows`` (Stage 0's active rows, sorted store
-    rows of the store whose ``variant_class`` is given) with Stage 0's ``scales`` (the module docstring), or None, with
-    the reason logged, where the seed names rows outside this store or gives a start that is not finite."""
+def start_components(seeds: Sequence[Seed], member_rows: I64Array, scales: F64Array, record_count: int, draw_count: int) -> tuple[F64Array, F64Array]:
+    """The modes of ``seeds`` on a fit's members, the sorted ``member_rows`` of a store of ``record_count`` records with Stage 0's
+    ``scales``: the starts [starts, members] and each one's noise variance, none where no seed maps. A seed given twice starts the
+    search once. Beside its main fixed point a seed gives every component of weight at least 1 / ``draw_count``: the scorer draws
+    from the mixture that often, so a lighter one is expected in less than one draw."""
     rows = np.asarray(member_rows, dtype=np.int64)
-    if int(seed.store_rows[-1]) >= int(np.asarray(variant_class).shape[0]):
-        log(f"warm seeds: {seed.source} ({seed.model_name}) names store rows this store does not have; not used")
-        return None
-    _shared, at, seed_at = np.intersect1d(rows, seed.store_rows, assume_unique=True, return_indices=True)
-    mean = np.zeros(rows.shape[0])
-    ratio = np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at]
-    mean[at] = seed.means[seed_at] * ratio
-    components = None
-    if seed.components is not None:
-        components = np.zeros((seed.components.shape[0], rows.shape[0]))
-        components[:, at] = seed.components[:, seed_at] * ratio[None, :]
-    labels = _class_labels(rows, prior.class_index, prior.class_count, variant_class)
-    seed_labels = _class_labels(seed.store_rows, seed.class_index, seed.log_density.shape[0], variant_class)
-    found = _own_prior(seed, prior, labels, seed_labels, at, seed_at)
-    hyperparameters, how = found if found is not None else _density_start(seed, prior, seed_at)
-    if not np.all(np.isfinite(hyperparameters.coefficients)) or not np.all(np.isfinite(mean)) or (components is not None and not np.all(np.isfinite(components))):
-        log(f"warm seeds: {seed.source} ({seed.model_name}) gives no finite start on this prior; not used")
-        return None
-    note = (
-        f"warm start: {seed.model_name} of {seed.source} ({at.shape[0]:,} of this fit's {rows.shape[0]:,} members mapped; "
-        f"{how}; its noise variance {seed.noise:.6g})"
-    )
-    log(f"warm seeds: {note}")
-    # The seed's settled mode search stands for this fit only where the fit is the seed's own problem as far as the start
-    # can tell (every member mapped both ways, on its own prior; ``for_problem`` has cleared it for another problem):
-    # another arm's adds or drops columns, and the near duplicates among them are what the mixture's modes are, so its
-    # search runs again (``full_data_fit._mode_mixture``).
-    own = found is not None and at.shape[0] == rows.shape[0] == seed.store_rows.shape[0]
-    return WarmStart(
-        hyperparameters=hyperparameters, noise=float(seed.noise), mean=mean, note=note, components=components,
-        component_noises=None if components is None else np.asarray(seed.component_noises, dtype=np.float64).copy(), settled=seed.settled and own,
-    )
-
-
-def start_components(seeds: Sequence[Seed | None], member_rows: I64Array, scales: F64Array, record_count: int, draw_count: int) -> tuple[F64Array, F64Array]:
-    """The seeded search's start components (``full_data_fit._mode_mixture``) from ``seeds`` (a model's own seed and its
-    mode seeds, ``WorkspaceConfig.mode_seed_models``), each mapped onto this fit's members (``member_rows`` of a store
-    of ``record_count`` records, Stage 0's ``scales``) as ``warm_start`` maps its means: a mapped member's raw effect
-    kept, a member the seed did not fit at zero, a seed's member this fit has not dropped. A seed read twice (its saved
-    model's digest, or its content, and its model's name) starts the search once. Of each seed's mixture its main fixed point is taken, and
-    every other component of weight at least 1/K (``draw_count``): the scorer represents the mixture by K draws, each
-    from one component by weight, so a lighter one is expected in less than one draw. Returns the components (starts x
-    members, the first seed's main fixed point first) and each one's noise variance; none where no seed maps."""
-    rows = np.asarray(member_rows, dtype=np.int64)
-    means: list[F64Array] = []
-    noises: list[float] = []
-    seen: set[str] = set()
+    means: list[F64Array] = [np.zeros((0, rows.shape[0]))]
+    noises: list[F64Array] = [np.zeros(0)]
+    distinct: dict[tuple[str, str], Seed] = {}
     for seed in seeds:
-        if seed is None:
-            continue
-        name = f"{seed.digest or content_digest(seed)}:{seed.model_name}"
-        if name in seen:
-            continue
-        seen.add(name)
+        distinct.setdefault((seed.digest, seed.model_name), seed)
+    for seed in distinct.values():
         if int(seed.store_rows[-1]) >= int(record_count):
             log(f"warm seeds: {seed.source} ({seed.model_name}) names store rows this store does not have; no mode start")
             continue
         _shared, at, seed_at = np.intersect1d(rows, seed.store_rows, assume_unique=True, return_indices=True)
-        ratio = np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at]
-        if seed.components is None:
-            chosen, states, state_noises = [0], seed.means[None, :], np.array([seed.noise])
-        else:
-            weights = np.ones(seed.components.shape[0]) if seed.weights is None else np.asarray(seed.weights, dtype=np.float64)
-            chosen = [0, *np.flatnonzero(weights[1:] >= 1.0 / draw_count) + 1]
-            states, state_noises = seed.components, np.asarray(seed.component_noises, dtype=np.float64)
-        for component in chosen:
-            mapped = np.zeros(rows.shape[0])
-            mapped[at] = states[component, seed_at] * ratio
-            if not np.all(np.isfinite(mapped)):
-                continue
-            means.append(mapped)
-            noises.append(float(state_noises[component]))
+        chosen = [0, *(np.flatnonzero(seed.weights[1:] >= 1.0 / draw_count) + 1).tolist()]
+        mapped = np.zeros((len(chosen), rows.shape[0]))
+        mapped[:, at] = seed.components[np.ix_(chosen, seed_at)] * (np.asarray(scales, dtype=np.float64)[at] / seed.signed_scales[seed_at])
+        means.append(mapped)
+        noises.append(seed.noises[chosen])
         log(
-            f"warm seeds: mode starts from {seed.model_name} of {seed.source}: components {', '.join(str(int(component)) for component in chosen)} "
+            f"warm seeds: mode starts from {seed.model_name} of {seed.source}: components {', '.join(map(str, chosen))} "
             f"({at.shape[0]:,} of this fit's {rows.shape[0]:,} members mapped)"
         )
-    return (np.array(means) if means else np.zeros((0, rows.shape[0]))), np.array(noises, dtype=np.float64)
+    return np.concatenate(means), np.concatenate(noises)

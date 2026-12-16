@@ -276,9 +276,7 @@ class FitCertificate:
     # since the state returned is one whose own solve converged);
     # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
     # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
-    # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
-    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``: a model
-    # saved without this term settled under the earlier first-quiet-order rule, which is no settled search now);
+    # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing);
     # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``). None where a route
     # does not record them, which an artifact refuses.
     restored_best: BoolArray | None = None
@@ -329,13 +327,8 @@ class FullDataFit:
     # Per component, per model: a binary model's ``BinaryComponent`` (its covariate terms and training-row predictor
     # moments in its own metric), None for a quantitative model.
     binary_components: tuple = ()
-    # Each component's members' means (members x models, padded as ``member_components``) and, per model, whether its
-    # mode search settled with no solve or search ended at its budget (``_mode_mixture``: its K orders tried, the last
-    # admitted one moving its average by at most the draws' resolution, or a continuation's of such a search whose main
-    # fixed point came back).
-    component_means: tuple[F64Array, ...] = ()
+    # Each component's noise variance per model.
     component_noises: tuple[F64Array, ...] = ()
-    mixture_settled: BoolArray | None = None
 
 
 @dataclass(frozen=True)
@@ -362,22 +355,17 @@ class EmpiricalBayesFit:
 
 @dataclass(frozen=True)
 class MixtureStart:
-    """An earlier fit's mode mixture as the start of a continuation's (``_mode_mixture``): each component's members'
-    means (``means``, members x models per component, a model's first ``counts`` of them its own) and noise variances
-    (``noises``, one per model per component: each fixed point's solve moves its own noise, so a component's mean is a
-    fixed point only at its own), and, per model, whether the earlier search settled (``settled``: its K orders from zero
-    tried, the last admitted one moved its average by at most the draws' resolution, and no solve or search there ended
-    at its budget)."""
+    """Where a mode search starts (``_mode_mixture``): saved fits' fixed points on this fit's members (``warm_seeds.start_components``),
+    each its members' means (members x models) at its own noise variance (one per model). A model's first ``counts`` are its own."""
 
     means: tuple[F64Array, ...]
     noises: tuple[F64Array, ...]
     counts: I64Array
-    settled: BoolArray
 
     def __post_init__(self) -> None:
         counts = np.asarray(self.counts)
-        if counts.ndim != 1 or np.asarray(self.settled).shape != counts.shape or counts.min(initial=1) < 1 or counts.max(initial=0) > len(self.means):
-            raise ValueError("a mixture start needs, per model, a settled flag and a count of at least one of its components")
+        if counts.ndim != 1 or counts.min(initial=1) < 1 or counts.max(initial=0) > len(self.means):
+            raise ValueError("a mixture start needs, per model, a count of at least one of its components")
         if any(np.asarray(means).shape != np.asarray(self.means[0]).shape or np.asarray(means).shape[1:] != counts.shape for means in self.means):
             raise ValueError("a mixture start's components are each members x models")
         if len(self.noises) != len(self.means) or any(
@@ -2240,8 +2228,8 @@ def fit_empirical_bayes(
 
     A fit from the prior on the mean-field route whose outer loop raises ``NoCertifiedProgress`` returns every model's
     best-ELBO state, uncertified, with the loop's error among its refusals (``_ended_fits``), so the arm is scored and
-    flagged rather than lost; a continuation (``starts``: a seed's start, or a lattice check's refit) raises instead,
-    for its caller to fit from the prior or keep the fit it continued (``stage2_wiring``)."""
+    flagged rather than lost; a continuation (``starts``: the samples' fit after the band's, or a lattice check's refit)
+    raises instead, for its caller to decide (``stage2_wiring``)."""
     continued = starts is not None
     # The empirical Bayes' per-variant passes (the data objective, its derivatives and line integrals, the tilted
     # moments) run on the Gaussian's device (``scale_mixture_ep.device_scope``), as the small-n
@@ -2295,8 +2283,8 @@ def fit_empirical_bayes(
             stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
             if (spent or stuck) and all(state is not None for state in oracle.best_state):
                 # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
-                # certified progress or a failed quadratic (a continuation's caller has the prior's fit to fall
-                # back on): the best-ELBO states, uncertified.
+                # certified progress or a failed quadratic (a continuation's caller has the fit it
+                # continued): the best-ELBO states, uncertified.
                 log(
                     f"mean-field oracle: the outer loop raised{' after an allowance ended it' if spent else ''} ({error}): every model returns its "
                     "best-ELBO state, uncertified"
@@ -2412,9 +2400,7 @@ def _searched_fit(
         member_components=mixture.components,
         binary_components=mixture.binaries,
         component_weights=mixture.weights,
-        component_means=mixture.component_means,
         component_noises=mixture.component_noises,
-        mixture_settled=mixture.settled,
         member_shift=fixed_points.shift.copy(),
         member_omega=fixed_points.member_squares / fixed_points.noise[None, :],
         covariate_coefficients=covariate_coefficients,
@@ -2494,9 +2480,8 @@ class _Mixture:
     models, the weights (components x models; a model with fewer components than the most has the rest at weight zero),
     each component's ``BinaryComponent`` per binary model (None per quantitative one), each model's count of components,
     the largest mean move and noise gain over its components (each at its own fixed point), per model, and whether its
-    search ended at its budget unsettled (1) with why; each component's members' means (members x models, padded as
-    the components) and noise variances (per model), and whether each model's search settled with nothing ended at its
-    budget (``MixtureStart``)."""
+    search ended at its budget unsettled (1) with why; each component's noise variances (per model), and whether each model's
+    search settled with nothing ended at its budget."""
 
     mean: F64Array
     components: tuple[tuple[F64Array, F64Array], ...]
@@ -2507,7 +2492,6 @@ class _Mixture:
     noise_gain: F64Array
     unresolved: I64Array
     refusals: tuple[str, ...]
-    component_means: tuple[F64Array, ...]
     component_noises: tuple[F64Array, ...]
     settled: BoolArray
 
@@ -2547,46 +2531,16 @@ def _mode_mixture(
     (40-140 s at whole genome [real]).
 
     Each model's mixture is its own, as when it is fitted alone: its components, their weights, the repeat test, the
-    settling test and the budget are its own. Only models settled by the continuation's start skip the orders. A model
+    settling test and the budget are its own. A model
     with fewer components than its group's most has the rest at weight zero.
 
-    A continuation (``start``: a fit from an earlier one's saved model, ``warm_seeds``) searched its modes again from
-    zero at hyperparameters that moved little (the whole genome's
-    first solve from zero took 7-16 sweeps, a solve from a nearby state 2-3 [real]): on the repository's CPU fixtures a
-    lattice check's refit repeated its fit's mixture solve for solve and pass for pass, from the ridge start to the last
-    order, and a refit from its own saved model that searched again repeated each of its 64 orders' ELBOs exactly [sim].
-    So the earlier fit's components are solved first, each from its own means and noise at these hyperparameters (each
-    solve moves its own noise, so a component is a fixed point only at its own), and admitted like any mode (the earlier
-    main fixed point is not solved again where this fit's main fixed point is within the draws' resolution of it). A
-    model whose earlier search settled (``MixtureStart.settled``: its K orders tried, the last admitted one moving its
-    average by at most the draws' resolution), none of whose components' solves is refused, and whose main fixed point
-    came back (the earlier main fixed point, or an earlier component solved again to within ||Xp d||^2 / sigma^2 <= 1/K
-    of where it started, is within the resolution of this fit's main fixed point: the hyperparameters left the main mode
-    where the earlier search found it) keeps that search, on the modes its components reached here at weights from their
-    evidence here: neither the ridge start nor any order runs for it. A model where a solve is refused solves no more of
-    its components and, like one whose main fixed point did not come back, searches as without a start (the ridge start,
-    then the K orders), those it solved already held.
-
-    The other components need not come back. A component's solve from its earlier state ends at that mode's fixed point
-    here, admitted where it ends (into a held mode it reaches within the resolution, as any repeat), and the earlier
-    state need not be that point: a solve stops when its extrapolated ELBO gain is within the tolerance, so it can stop
-    a few sweeps short of where coordinate ascent ends, or on a slow plateau far from it (on a CPU fixture the earlier
-    ridge component, solved again at the same hyperparameters and noise, moved 139 resolutions into the main mode,
-    another order's 60). The refit from its own saved model (its 19 components, at the saved hyperparameters and each at
-    its own noise) shows both: 4 of its 18 solves ended 1.1-3.9 resolutions from where they started, as new modes, in 3
-    sweeps each and within 0.02 nats of their earlier ELBOs, and 4 more moved 4.9-216 resolutions in 5-11 sweeps, into
-    held modes [sim]. Requiring them to come back read that as a changed posterior and ran the search again: its orders
-    repeated the earlier ones and admitted their earlier states again beside the modes they had reached, among them the
-    four that had moved into held modes [sim].
-
     A seeded search (``orders``: ``WorkspaceConfig.mode_orders``) is the comparison's short search in place of the K
-    orders. Every model solves every start component (``start``: an arm's own saved modes and the other arm's, mapped
-    onto its members, ``stage2_wiring``), whatever its earlier search settled, the first one too where this fit's main
-    fixed point is within the resolution of it, and a refused solve ends no other start's; then the ridge start, then
-    ``orders`` random orders with order seeds 1..``orders``, and keeps every mode it reached at its evidence weight.
+    orders. Every model solves every start component (``start``: saved modes, the same for both arms, mapped onto its members,
+    ``stage2_wiring``), and a refused solve ends no other start's; then the ridge start, then ``orders`` random orders with
+    order seeds 1..``orders``, and keeps every mode it reached at its evidence weight.
     Two arms given the same starts and orders search alike, so the mode each scores is the best its own evidence finds
     among the same starts. No settling test is read and nothing is counted unresolved for the shortened budget; the search is not
-    settled (``mixture_settled``: a fit seeded from this one searches again) and a note among the refusals says so.
+    settled and a note among the refusals says so.
 
     The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
     nothing here reads a factor, neither a component's state nor the repeat and settling tests (sample-space images),
@@ -2649,62 +2603,29 @@ def _mode_mixture(
     if start is not None:
         if np.asarray(start.means[0]).shape != main.mean.shape:
             raise ValueError("a mixture start's components must be this fit's members x models")
-        # Per model: its earlier search settled (a seeded search solves every model's components) and no solve of its
-        # components has been refused (a model where one is solves no more of them and searches as without a start), and
-        # whether its main fixed point came back.
-        found = chosen.copy() if seeded else chosen & np.asarray(start.settled, dtype=bool)
-        main_found = np.zeros(count, dtype=bool)
-        solved_count = np.zeros(count, dtype=np.int64)
-        for index, start_means in enumerate(start.means):
-            solving = [model for model in range(count) if found[model] and index < int(start.counts[model])]
-            if index == 0 and not seeded:
-                # The earlier fit's main fixed point, where this fit's main one is within the draws' resolution of it, is
-                # that fixed point here already: it is not solved a second time (a seeded search solves every start).
-                for model in list(solving):
-                    if main._fitted_square(start_means[:, model] - main.mean[:, model], model) <= float(main.noise[model]) / draw_count:
-                        main_found[model] = True
-                        solving.remove(model)
+        for index, (start_means, start_noises) in enumerate(zip(start.means, start.noises)):
+            solving = [model for model in range(count) if chosen[model] and index < int(start.counts[model])]
             if not solving:
                 continue
             # Each component from its own means and noise, the pair at which it was a fixed point.
             oracle = type(main)(
                 gaussian, statistics, prior, draw_count, working_bytes, seed,
-                np.where(index < np.asarray(start.counts), np.asarray(start.noises[index], dtype=np.float64), main.noise), **main._siblings,
+                np.where(index < np.asarray(start.counts), np.asarray(start_noises, dtype=np.float64), main.noise), **main._siblings,
                 start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
             )
             solved = oracle._solved(list(hyperparameters), solving)
             unresolved += oracle.unresolved
-            if solved is None:
-                # A seeded search goes on to its next start: each start is tried, whatever an earlier one did.
-                if not seeded:
-                    found[solving] = False
-                continue
-            for model in solving:
-                resolution = float(main.noise[model]) / draw_count
-                solved_count[model] += 1
-                log(
-                    f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
-                    f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
-                    f"{main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) / resolution:.3g} resolutions from its start"
-                )
-                # Only until the main fixed point has come back: where the other components end is not read.
-                if not main_found[model] and main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) <= resolution:
-                    main_found[model] = main._fitted_square(oracle.mean[:, model] - main.mean[:, model], model) <= resolution
-            admit(oracle, solving)
+            if solved is not None:
+                for model in solving:
+                    log(
+                        f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
+                        f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
+                        f"{main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) * draw_count / float(main.noise[model]):.3g} resolutions from its start"
+                    )
+                admit(oracle, solving)
             del oracle, solved
-        settled = np.zeros(count, dtype=bool) if seeded else found & main_found
-        for model in np.flatnonzero(chosen):
-            log(
-                f"mode mixture: model {model}: {int(solved_count[model])} of the earlier fit's {int(start.counts[model])} components solved "
-                "again here: " + (
-                    f"a seeded search, {len(means[model])} modes held, ELBO best {max(float(value[0]) for value in elbos[model]):.6f}, main "
-                    f"{float(elbos[model][0][0]):.6f}; then the ridge start and {orders} orders" if seeded
-                    else f"its main fixed point came back, so its settled search stands on their {len(means[model])} modes" if settled[model]
-                    else "searching from the ridge start and the orders as without them"
-                )
-            )
     average = [weighted(model)[0] for model in range(count)]
-    searching = [model for model in range(count) if chosen[model] and not settled[model]]
+    searching = np.flatnonzero(chosen).tolist()
     if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
         # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and
@@ -2776,7 +2697,6 @@ def _mode_mixture(
         noise_gain=np.array([np.max(gains[model]) for model in range(count)]),
         unresolved=unresolved,
         refusals=tuple(refusals),
-        component_means=tuple(np.column_stack([means[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
         component_noises=tuple(np.array([noises[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
         settled=settled & (unresolved == 0),
     )
