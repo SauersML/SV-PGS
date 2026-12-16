@@ -69,8 +69,9 @@ def mosaic_blocks(cohort: Path, count: int, records: int) -> list[dict[str, np.n
     group = samples["group"]
     ancestry = np.column_stack([np.ones(group.size), *(group == value for value in np.unique(group)[1:]), samples["realized_proportions"]]).astype(np.float64)
     people = {**{str(size): training[:size] for size in SIZES if size <= training.size}, "test": test}
-    if training.size < max(SIZES):  # the largest size is then everybody there is, under the name it stands for
+    if training.size < max(SIZES):  # the largest size is then everybody there is, put on the scale of its name below
         people[str(max(SIZES))] = training
+    print("people behind each size:", {name: rows.size for name, rows in people.items()}, flush=True)
     spaces = {}
     for name, rows in people.items():
         left, values, _right = np.linalg.svd(ancestry[rows], full_matrices=False)
@@ -86,8 +87,9 @@ def mosaic_blocks(cohort: Path, count: int, records: int) -> list[dict[str, np.n
             values -= (values @ spaces[name]) @ spaces[name].T
             values /= np.where(spread > 0, spread, 1.0)[:, None]
             out[f"varies_{name}"] = (spread > 0) & (np.einsum("ij,ij->i", values, values) > 1e-6 * rows.size)
-            # On the scale of the size that the name stands for, where fewer people are there.
-            out[f"gram_{name}"] = values @ values.T * ((TEST_PEOPLE if name == "test" else 1.0) / (rows.size if name == "test" else 1.0))
+            # On the scale of the size that the name stands for: as much information as that many people give, with the LD of
+            # the people who are there.
+            out[f"gram_{name}"] = values @ values.T * ((TEST_PEOPLE if name == "test" else int(name)) / rows.size)
         blocks.append(out)
     return blocks
 
