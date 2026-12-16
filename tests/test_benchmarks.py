@@ -94,6 +94,13 @@ def test_an_imputed_dosage_is_calibrated_and_has_its_stated_reliability():
         assert (fit.slope, fit.intercept, fit.rvalue**2) == pytest.approx((1.0, 0.0, reliability), abs=0.02)
 
 
+def test_a_step_past_its_time_limit_is_reported_as_unfinished(tmp_path):
+    with pytest.raises(compare_commits.Unfinished, match="did not finish in 1 s.*\n.*begun"):
+        compare_commits.measured(["sh", "-c", "echo begun; exec sleep 20"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 1.0)
+    with pytest.raises(RuntimeError, match="ended with status 3"):
+        compare_commits.measured(["sh", "-c", "exit 3"], tmp_path / "log", tmp_path, {"PATH": "/bin:/usr/bin"}, 10.0)
+
+
 def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     pytest.importorskip("msprime")
     summary = simulate.simulate(simulate.SIZES["tiny"], 1, tmp_path / "cohort")

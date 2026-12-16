@@ -1,5 +1,5 @@
-"""The simulation study's numbers for the poster: every finished task of the power grid (study.py, run on
-MSI on a 1000 Genomes chr22 cohort) collected into simulation_summary.json beside this file, which figures.py
+"""The simulation study's numbers for the poster: every finished task of the power grid (benchmarks/power/grid.py, run on
+MSI on bench-sim's 1000 Genomes chr22 cohort) collected into simulation_summary.json beside this file, which figures.py
 and build_pptx.py read. Nothing here is from All of Us.
 
     uv run python docs/poster/ashg2026/simulation.py fetch     # copy the grid's results from MSI, then collect
@@ -9,9 +9,9 @@ The local copy lives outside the repository (LOCAL). Per grid point and training
 mean test AUC with its SE over replicates, the SV arm's mean AUC gain with a 95% interval, the share of replicates whose
 one-sided paired DeLong test favours the SV arm at 0.05 with its Wilson interval, the truth's realized SV share of the
 genetic variance, and the expected AUC of a PGS that captures the whole heritability (Daetwyler et al. 2008 accuracy,
-Wray et al. 2010 AUC; study.py). The genotype accuracy section gives the imputed SVs' and SNVs' dosage r^2 against their true genotypes by allele frequency
-and, for the main scenarios, the SV arm's AUC gain when every variant is fitted
-on its true genotype (the same scenarios run on true genotypes) beside the gain on imputed genotypes. The
+Wray et al. 2010 AUC; benchmarks/power/expected.py). The genotype accuracy section gives the imputed SVs' and SNVs' dosage r^2 against their true genotypes by allele frequency
+(benchmarks/power/imputation_accuracy.py) and, for the main scenarios, the SV arm's AUC gain when every variant is fitted
+on its true genotype (the same scenarios run with grid.py --measurement truth) beside the gain on imputed genotypes. The
 window section gives the same cells for the grid run on one chr22 window (WINDOW_GRID), on imputed and true genotypes.
 """
 from __future__ import annotations
@@ -20,20 +20,19 @@ import argparse
 import json
 import math
 import subprocess
-import sys
 from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from docs.poster.ashg2026 import study  # noqa: E402
-from docs.poster.ashg2026.study import CAUSAL_VARIANTS, HERITABILITY, POINTS, PREVALENCE, TRAIN_COUNTS, auc_of, rejection_summary  # noqa: E402
+from benchmarks.power.expected import Architecture, auc_of, liability_r2
+from benchmarks.power.grid import CAUSAL_VARIANTS, HERITABILITY, POINTS, PREVALENCE, TRAIN_COUNTS
+from benchmarks.power.uncertainty import rejection_summary
 
 HERE = Path(__file__).resolve().parent
 SUMMARY = HERE / "simulation_summary.json"
 GRID = "grid2"
-"""The grid run on MSI the poster reads: alpha = -0.38 (study.FREQUENCY_ALPHA)."""
+"""The grid run on MSI the poster reads: alpha = -0.38 (benchmarks/power/grid.py, FREQUENCY_ALPHA)."""
 TRUTH_GRID = f"{GRID}-truth"
 """The same scenarios and replicates at the largest training size, every variant measured by its true genotype."""
 TRUTH_POINTS = ("null", "sv_20pct", "sv_20pct_fold3", "deletion_positive", "multi_feature_positive", "tagged_sv",
@@ -60,7 +59,7 @@ def effective_segments() -> float:
 
 
 def setting(point: str) -> dict:
-    """The point's heritability, prevalence and expected causal count (study.py's defaults unless the point sets them)."""
+    """The point's heritability, prevalence and expected causal count (grid.py's defaults unless the point sets them)."""
     values = POINTS[point]
     truth = values.get("truth", {})
     return {
@@ -73,7 +72,12 @@ def setting(point: str) -> dict:
 def expected_auc(point: str, train_count: int) -> float:
     """AUC of a PGS from ``train_count`` people capturing the point's whole liability heritability."""
     values = setting(point)
-    return study.expected_auc(values["h2"], values["prevalence"], values["causal"], effective_segments(), train_count)
+    architecture = Architecture(
+        name=point, prevalence=values["prevalence"], heritability=values["h2"], sv_share=0.0, tagged_by_small=0.0,
+        sv_imputation_r2=1.0, causal_variants=values["causal"], effective_segments=effective_segments(),
+        training_people=train_count, test_people=TEST_PEOPLE,
+    )
+    return auc_of(liability_r2(values["h2"], architecture), values["prevalence"])
 
 
 def mean_se(values) -> list[float]:
@@ -92,7 +96,7 @@ def interval(values) -> dict:
 
 
 def read_grid(folder: Path) -> tuple[list[dict], list[dict]]:
-    """A grid copy's finished tasks and each arm's attempt record (one per arm job)."""
+    """A grid copy's finished tasks and each arm's attempt record (grid.py writes one per arm job)."""
     results = [json.loads(path.read_text()) for path in sorted((folder / "tasks").glob("*/n*/replicate*/result.json"))]
     attempts = [json.loads(path.read_text()) for path in sorted((folder / "tasks").glob("*/n*/replicate*/*/attempt.json"))]
     return results, attempts

@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -51,15 +52,25 @@ def git(*arguments: str) -> str:
     return subprocess.run(["git", "-C", str(REPOSITORY), *arguments], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def measured(command: list[str], log: Path, folder: Path, environment: dict[str, str]) -> tuple[dict[str, float], str]:
-    """Run ``command`` in ``folder``: its seconds and the peak resident GB of its largest process, and what it printed."""
+class Unfinished(RuntimeError):
+    """A step ran into the time limit."""
+
+
+def measured(command: list[str], log: Path, folder: Path, environment: dict[str, str], limit: float | None = None) -> tuple[dict[str, float], str]:
+    """Run ``command`` in ``folder``, for at most ``limit`` seconds: its seconds and the peak resident GB of its largest
+    process, and what it printed."""
     started = time.perf_counter()
     with open(log, "w") as handle:
         process = subprocess.Popen(command, stdout=handle, stderr=handle, cwd=folder, env=environment)
+        stop = threading.Timer(limit or threading.TIMEOUT_MAX, process.kill)
+        stop.start()
         _, status, usage = os.wait4(process.pid, 0)
+        stop.cancel()
     seconds, text = time.perf_counter() - started, log.read_text()
     if status:
-        raise RuntimeError(f"{' '.join(command)} ended with status {os.waitstatus_to_exitcode(status)}:\n" + "\n".join(text.splitlines()[-40:]))
+        late = limit is not None and seconds >= limit
+        reason = f"did not finish in {limit:.0f} s" if late else f"ended with status {os.waitstatus_to_exitcode(status)}"
+        raise (Unfinished if late else RuntimeError)(f"{' '.join(command)} {reason}. Its last lines:\n" + "\n".join(text.splitlines()[-40:]))
     return {"seconds": seconds, "peak_gb": usage.ru_maxrss / 1e6}, text
 
 
@@ -93,10 +104,10 @@ class Commit:
                            env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)})
             self.python = str(environment / "bin" / "python")
 
-    def run(self, step: str, cohort: Path, work: Path, *trait: str) -> dict:
+    def run(self, step: str, cohort: Path, work: Path, *trait: str, limit: float | None = None) -> dict:
         """Run one step in a process of its own: its seconds, its peak resident GB and its logged phases' seconds."""
         environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
-        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, environment)
+        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, environment, limit)
         phases: dict[str, float] = {}
         for phase, value in TIMING.findall(text):
             phases[phase] = phases.get(phase, 0.0) + float(value)
@@ -186,19 +197,24 @@ def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
     }
 
 
-def compare(commits: list[Commit], cohort: Path, trait: str, repeats: int, root: Path) -> dict:
-    """Fit and score ``trait`` with every commit ``repeats`` times, in turns, and collect what the table shows."""
+def compare(commits: list[Commit], cohort: Path, trait: str, repeats: int, root: Path, limit: float) -> dict:
+    """Fit and score ``trait`` with every commit ``repeats`` times, in turns, and collect what the table shows. A fit that
+    reaches ``limit`` seconds is reported and left out."""
     runs: dict[str, list[dict]] = {commit.name: [] for commit in commits}
     scores: dict[str, dict] = {}
     for repeat in range(repeats):
         for commit in commits if repeat % 2 == 0 else commits[::-1]:
             work = Path(tempfile.mkdtemp(prefix=f"{commit.name}.{trait}.", dir=root))
             (work / "store").symlink_to(root / commit.name / f"{cohort.name}.store" / "store")
-            steps = {step: commit.run(step, cohort, work, trait) for step in ("fit", "score")}
+            try:
+                steps = {step: commit.run(step, cohort, work, trait, limit=limit) for step in ("fit", "score")}
+            except Unfinished as error:
+                print(f"{commit.name} {trait} repeat {repeat + 1}: {error}", flush=True)
+                continue
             runs[commit.name].append(steps)
             scores[commit.name] = {name: values[:, 0] for name, values in np.load(work / "scores.npz").items() if values.ndim == 2}
             print(f"{commit.name} {trait} repeat {repeat + 1}: fit {steps['fit']['seconds']:.1f} s, {steps['fit']['peak_gb']:.2f} GB", flush=True)
-    names = [commit.name for commit in commits]
+    names = [name for name, finished in runs.items() if finished]
     result = {"trait": trait, "runs": runs, "accuracy": {name: evaluate(cohort, trait, scores[name]) for name in names}}
     if len(names) == 2:
         result["difference"] = difference(cohort, trait, scores[names[0]], scores[names[1]])
@@ -207,7 +223,7 @@ def compare(commits: list[Commit], cohort: Path, trait: str, repeats: int, root:
 
 def table(result: dict) -> str:
     """The comparison as text: one row a measure, one column a commit."""
-    names = list(result["runs"])
+    names = list(result["accuracy"])
     best = {name: min(result["runs"][name], key=lambda steps: steps["fit"]["seconds"]) for name in names}
     rows: list[tuple[str, list[float], str]] = [("fit seconds", [best[name]["fit"]["seconds"] for name in names], "")]
     phases = {phase: None for name in names for phase in best[name]["fit"]["phases"]}
@@ -216,7 +232,7 @@ def table(result: dict) -> str:
              ("score seconds", [min(steps["score"]["seconds"] for steps in result["runs"][name]) for name in names], ""),
              ("score peak GB", [max(steps["score"]["peak_gb"] for steps in result["runs"][name]) for name in names], "")]
     errors = result.get("difference", {}).get("standard_errors", {})
-    for measure in result["accuracy"][names[0]]:
+    for measure in result["accuracy"][names[0]] if names else ():
         rows.append((measure, [result["accuracy"][name][measure] for name in names], f"(se {errors[measure]:.5f})" if measure in errors else ""))
     lines = [f"{result['trait']:36s}" + "".join(f"{name:>14s}" for name in names) + ("       change" if len(names) == 2 else "")]
     for label, values, note in rows:
@@ -225,6 +241,7 @@ def table(result: dict) -> str:
             change = f"{values[0] / values[1]:12.3f}x" if "GB" in label or "seconds" in label or label.startswith("  ") else f"{values[0] - values[1]:+13.5f}"
         lines.append(f"{label:36s}" + "".join(f"{value:14.4f}" for value in values) + change + " " + note)
     lines += [f"{name:36s}{value:14.6g}" for name, value in result.get("difference", {}).items() if isinstance(value, float)]
+    lines += [f"{name}: no fit finished" for name in result["runs"] if name not in names]
     return "\n".join(lines)
 
 
@@ -235,6 +252,7 @@ def main() -> None:
     parser.add_argument("--trait", choices=("quantitative", "binary", "both"), default="both")
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--seed", type=int, default=1)
+    parser.add_argument("--limit", type=float, default=1800, help="seconds after which a fit is stopped and reported as unfinished")
     parser.add_argument("--out", type=Path, help="also write every number to this JSON file")
     arguments = parser.parse_args()
     if len(arguments.commits) > 2:
@@ -254,8 +272,8 @@ def main() -> None:
                 step = commit.run("store", root / name, commit.tree / f"{name}.store")
                 print(f"{commit.name} wrote the {name} store in {step['seconds']:.1f} s", flush=True)
         for trait in traits:
-            compare(commits, root / "tiny", trait, 1, root)
-        results = [compare(commits, root / arguments.size, trait, arguments.repeats, root) for trait in traits]
+            compare(commits, root / "tiny", trait, 1, root, arguments.limit)
+        results = [compare(commits, root / arguments.size, trait, arguments.repeats, root, arguments.limit) for trait in traits]
         if arguments.out:
             arguments.out.write_text(json.dumps({"cohort": cohorts[arguments.size], "results": results}, indent=1))
         print("\n\n".join(table(result) for result in results), flush=True)
