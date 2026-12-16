@@ -153,6 +153,5 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
         nodes=nodes, floor=nodes[0], top=nodes[-1],
     )
     density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
-    # A bell of variance 1 in the log variance has the mean e^(1/2) of its centre's.
-    np.testing.assert_allclose(density @ np.exp(nodes), 1e-6 * np.exp(0.5), rtol=0.03)
+    np.testing.assert_allclose(density @ np.exp(nodes), 1e-6, rtol=0.01)
     assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)

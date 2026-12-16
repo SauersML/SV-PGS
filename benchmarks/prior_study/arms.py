@@ -164,7 +164,8 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
     """A density of the given mean variance in two bells: ``SPARSE_SHARE`` of the records at a large variance, the others
     at 1 / 10,000 of it."""
     nodes = np.asarray(prior.log_variance_grid)
-    large = np.log(mean_variance / SPARSE_SHARE)
+    # A bell of width 1 in the log variance has e^(1/2) times its centre's variance as its mean.
+    large = np.log(mean_variance / (SPARSE_SHARE + 1e-4 * (1.0 - SPARSE_SHARE))) - 0.5
     bells = [np.exp(-0.5 * np.square(nodes - centre)) for centre in (large - np.log(1e4), large)]
     weights = (1.0 - SPARSE_SHARE) * bells[0] / bells[0].sum() + SPARSE_SHARE * bells[1] / bells[1].sum()
     weights *= 1.0 - 1e-6
