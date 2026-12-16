@@ -36,7 +36,6 @@ from sv_pgs.output_tables import (
 LOGGER = logging.getLogger(__name__)
 
 
-
 def partial_r2(target: F64Array, score: F64Array, covariates: F64Array) -> float:
     """The squared correlation of a score with a target after both are residualized on the covariates."""
     if not target.size or not all(np.all(np.isfinite(values)) for values in (target, score, covariates)):

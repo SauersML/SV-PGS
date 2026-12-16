@@ -17,7 +17,6 @@ from sv_pgs.all_of_us import (
 )
 
 
-
 def phenotype_inputs(config: WorkspaceConfig) -> Any:
     return {
         "diseases": [(name, phenotype_fingerprint(resolve_disease_definition(name))) for name in config.diseases],

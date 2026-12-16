@@ -1,8 +1,6 @@
 """The public fit: cohort checks, what reaches the engine driver, the artifact it returns, and store -> fit -> score.
 
-The driver is replaced by a stub that fits a real (if simple) model from the store, so these tests pin the wiring
-around ``full_data_fit.fit_models``; the driver's own accuracy is tested with it.
-"""
+In place of ``stage2_wiring.fit_models`` a stub fits a simple model from the store: these tests are about what is around it."""
 
 from __future__ import annotations
 

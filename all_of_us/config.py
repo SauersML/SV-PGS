@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import dataclasses
-import importlib
 import json
 from pathlib import Path
 import re
@@ -12,7 +11,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-from sv_pgs import fit_model
+from sv_pgs import artifact, fit_model, measurement_model
 from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
 from sv_pgs.cohort import LONG_READ_SOURCE
 from sv_pgs.dosage_store import Codec, chromosome_number
@@ -28,6 +27,9 @@ REGIONS_DIRECTORY = "regions"
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
 REGION_NAME = re.compile(r"[a-z0-9_]+")
 """A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
+BASELINE_DIRECTORY = "baselines"
+"""``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
+run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""
 KEY_HINTS = {
     "gene_annotation": (
         "gene_annotation is the public GENCODE v38 basic annotation GTF, gencode.v38.basic.annotation.gtf.gz from "
@@ -365,11 +367,7 @@ class WorkspaceConfig:
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceBindings:
-    """The entry points of the steps that other modules own.
-
-    ``workspace_bindings`` binds the production ones. A test binds doubles of the same signatures; ``fit`` is called
-    with a real ``fit_model.FitRequest`` either way, so a double cannot stand in for the fitter's own input.
-    """
+    """What the steps call of ``sv_pgs``: a run gets ``workspace_bindings``, a test doubles of the same signatures."""
 
     bigquery_client: Callable[[], Any]
     calibration_moments: Callable[..., Any]
@@ -385,15 +383,7 @@ class WorkspaceBindings:
 
 
 def workspace_bindings() -> WorkspaceBindings:
-    """The production entry points: the measurement model (``measurement_model``) and the fit, model files and
-    prediction (``fit_model``, ``artifact``).
-
-    They are imported when the run starts, so a checkout without them fails before any step runs. BigQuery gets
-    None, from which all_of_us builds the workspace's own client (GOOGLE_PROJECT).
-    """
-    measurement_model = importlib.import_module("sv_pgs.measurement_model")
-    fit_model = importlib.import_module("sv_pgs.fit_model")
-    artifact = importlib.import_module("sv_pgs.artifact")
+    """The real ones. For BigQuery that is None, from which ``sv_pgs.all_of_us`` makes the workspace's own client (GOOGLE_PROJECT)."""
     return WorkspaceBindings(
         bigquery_client=lambda: None,
         calibration_moments=measurement_model.calibration_moments,
@@ -434,8 +424,3 @@ def _named_fit_windows(regions: Any, chromosomes: Sequence[int]) -> tuple[tuple[
         (name, _fit_window({key: value for key, value in entry.items() if key != "name"}, chromosomes, f"fit_regions[{index}]"))
         for index, (name, entry) in enumerate(zip(names, regions))
     )
-
-
-BASELINE_DIRECTORY = "baselines"
-"""``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
-run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""

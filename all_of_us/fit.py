@@ -340,8 +340,8 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
 
 
 def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path) -> FitRequest:
-    """One arm's fit of every trait's models, with their mode seeds where configured (``_mode_seeds``). Both arms have the same models in the same order and the same seed, so each group's probes and draws are
-    common random numbers across the arms where the models' layouts permit it."""
+    """One arm's fit of every trait's models, with their mode seeds where configured (``_mode_seeds``). Both arms have the same models
+    in the same order and the same seed, so their probes and draws are the same random numbers wherever the models' layouts permit."""
     config = run.config
     request = FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),

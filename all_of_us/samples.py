@@ -25,7 +25,6 @@ from sv_pgs.sample_ids import ResearchId
 LOGGER = logging.getLogger(__name__)
 
 
-
 def header_samples(path: Path) -> tuple[str, ...]:
     reader = VCF(str(path))
     try:

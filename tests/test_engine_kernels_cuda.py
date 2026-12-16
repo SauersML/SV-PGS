@@ -415,7 +415,7 @@ def test_the_line_values_stay_inside_a_tight_device_ledger():
 
 
 def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger():
-    """``_variant_derivatives`` on the device (``engine_kernels.derivative_rows``), chunked from a ledger that leaves
+    """``_variant_derivatives`` on the device (``engine_kernels.variant_derivatives``), chunked from a ledger that leaves
     32 MiB on the device with a 16 GiB host budget, against its host twin."""
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.memory_broker import memory_scope

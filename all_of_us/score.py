@@ -52,10 +52,8 @@ class Scores:
 
 
 def score_batches(model_bytes: Sequence[int], host_bytes: int) -> list[range]:
-    """Consecutive runs of the saved fitted models whose files together hold at most a quarter of ``host_bytes`` (each
-    run at least one model): loaded together, they are scored from one read of the store, and the scorer's plan and
-    accumulators take the rest of the host. Every model at once held some 200 GB at All of Us scale (2 arms x 15
-    diseases x 6 models, each ~20M records of means, scales, coefficients and draw-law parameters)."""
+    """Consecutive runs of the saved models, each at least one, whose files together hold at most a quarter of ``host_bytes``: they
+    are loaded together and scored from one read of the store, and the scorer's plan and accumulators take the rest."""
     batches: list[range] = []
     start, held = 0, 0
     for position, size in enumerate(model_bytes):

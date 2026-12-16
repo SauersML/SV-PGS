@@ -37,7 +37,6 @@ from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_
 from sv_pgs.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 
 
-
 def fold_weighted(values: Sequence[tuple[int, float]]) -> float:
     """The n-weighted mean of per-fold values: each fold's own model on its own fold, never one pooled correlation of
     the K folds' differently scaled predictors (``held_out_comparison``)."""

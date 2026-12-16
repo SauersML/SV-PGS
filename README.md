@@ -63,12 +63,13 @@ so a rerun resumes where the last one stopped.
 | [`docs/formats.md`](docs/formats.md) | input and output files |
 | `docs/poster/` | the ASHG 2026 poster: its scripts and figures |
 | `examples/` | the simulated data above |
-| `sv_pgs/` | the package |
+| `sv_pgs/` | the package: the store, the fit, the model and its scores |
+| `all_of_us/` | the biobank pipeline, one module for each step |
 | `launcher/workspace/` | the biobank pipeline as Google Batch jobs: `stage.sh` uploads the source, `submit.sh` starts one job, `round.py` plans and starts a whole study and `follow.sh` watches it, all under the cost limit of `budget_guard.py` |
 | [`benchmarks/`](benchmarks/README.md) | comparisons with other methods on simulated and real data, timings, and the pre-registered analysis plans |
 | `tests/` | |
 
-In the package, a fit goes through these modules in this order:
+In `sv_pgs`, a fit goes through these modules in this order:
 
 1. `fit_model` checks the request and opens the genotypes (`dosage_store`).
 2. `genotype_statistics` passes once over the store and divides it into LD blocks (`ld_partition`).
@@ -76,8 +77,8 @@ In the package, a fit goes through these modules in this order:
 4. `stage2_wiring` and `full_data_fit` fit the effects under it, with `mean_field`, `dual_solve` and `binary_likelihood`.
 5. `artifact` and `fast_scoring` save the model and score people.
 
-`compute_budget` and `memory_broker` say what of the machine a fit may use. The biobank pipeline is
-`workspace_pipeline`, with `all_of_us` for the phenotypes and `cohort` for the people and their folds.
+`compute_budget` and `memory_broker` say what of the machine a fit may use. Two modules serve only the biobank pipeline:
+`sv_pgs.all_of_us` makes its phenotypes, and `cohort` chooses its people and their folds.
 
 ## Tests
 
