@@ -157,11 +157,17 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
+    monkeypatch.setattr(arms.stage2_wiring, "fit_full_data", lambda **_arguments: None)
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])])
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])])
-    assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
+        # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
+        arms.stage2_wiring.fit_full_data(starts=["a start"])
+        assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
+        arms.stage2_wiring.fit_full_data()
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])])
+    assert [stage.untried for stage in stages] == [[["class", "length"], []]]
 
 
 def test_the_sparse_start_has_the_mean_variance_asked_for():
