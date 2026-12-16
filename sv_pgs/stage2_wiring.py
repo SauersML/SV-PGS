@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
+from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import named_digest
@@ -1074,6 +1075,9 @@ def model_groups(store_columns: I64Array, covariate_columns: BoolArray, training
     return [np.array(models, dtype=np.int64) for models in groups.values()]
 
 
+# OpenBLAS's threads stay awake after a call and take the processors from Numba's kernels, so BLAS has one thread for
+# the whole fit.
+@threadpool_limits.wrap(limits=1, user_api="blas")
 def fit_models(
     *,
     store: DosageStore,
