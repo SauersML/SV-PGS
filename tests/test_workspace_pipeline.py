@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from all_of_us import direct_sv as direct_sv_step, pipeline, report as report_step, store as store_step
+from all_of_us import direct_sv as direct_sv_step, pipeline, report, store as store_step
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, PanelInputs, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import direct_sv_inputs, final_store
 from all_of_us.effects import (
@@ -67,7 +67,6 @@ from all_of_us.held_out import (
 from all_of_us.measurement import _group_code_moments, group_moments
 from all_of_us.people import Cohort, development_calibration, read_cohort
 from all_of_us.pipeline import FINISH_INPUTS, _STEPS, _export_step, _steps, _stop_before_repeating, completed_through, run_pipeline
-from all_of_us.report import report_step
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, Run, STEP_NAMES, STEP_VERSIONS, StepPart
 from all_of_us.samples import samples_inputs
 from all_of_us.score import _array_bytes, _prediction_budget, score_batches
@@ -2482,8 +2481,8 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     directory.mkdir()
     panel = PanelInputs(0, tuple((name, 1.0) for name in cohort.trait_names))
     run.config = dataclasses.replace(config, panel=panel)
-    with patch.object(report_step, "read_cohort", return_value=cohort):
-        summary = report_step(run, directory)
+    with patch.object(report, "read_cohort", return_value=cohort):
+        summary = report.report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
     with (directory / "accuracy.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
