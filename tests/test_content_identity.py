@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -62,6 +63,11 @@ def test_a_file_off_the_mounts_is_hashed_byte_by_byte(bucket_objects, tmp_path: 
     path = tmp_path / "local.bin"
     path.write_bytes(b"local bytes")
     assert file_digest(path) == hashlib.sha256(b"local bytes").hexdigest() and asked == []
+    # An edit that keeps the size and gets the old times back is still another file.
+    stamp = path.stat()
+    path.write_bytes(b"locaL bytes")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert file_digest(path) == hashlib.sha256(b"locaL bytes").hexdigest()
 
 
 def _serial_tree_digest(root: Path) -> str:
