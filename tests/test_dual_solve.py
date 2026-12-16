@@ -310,7 +310,7 @@ def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
     class LimitedReads(dual_solve.PassCount):
         def note(self, columns: int, relative_error: float, label: str) -> None:
             super().note(columns, relative_error, label)
-            assert self.passes < 20 * source.sample_count
+            assert self.passes < 100 * source.sample_count
 
     genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
     models.variances[7] *= 1e13

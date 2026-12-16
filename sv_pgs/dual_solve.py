@@ -471,9 +471,11 @@ def certified_block_cg(
     bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
     lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
     residual did not fall across a restart stops at that residual. That progress bounds the restarts. Each iteration rounds
-    that much off again, so a cycle also lets a column rest once its residual is below the sum over the iterations: the rest
-    may be rounding alone, and with a site far above the others in S it can stay above the bound for good. A residual that
-    is not finite raises: NaN is below no bound and above none, so it would pass as certified.
+    that much off again, so a cycle also ends once n iterations in a row brought no new lowest residual and every column's
+    is within its bound plus the sum over the iterations: what is left can be rounding alone, and with a site far above the
+    others in S it stays for good. Above that a cycle goes on: on a widely spread spectrum the residual can rise for more
+    than n iterations before it falls. A residual that is not finite raises: NaN is below no bound and above none, so it
+    would pass as certified.
 
     ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
     moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and orthonormal directions give
@@ -544,8 +546,8 @@ def certified_block_cg(
             block = _orthonormal_block(array_module, residual[:, columns])
             if block.shape[1]:
                 directions[model] = (columns, block)
-        cycle_iterations = 0
-        gathered = array_module.zeros_like(bound)
+        cycle_iterations, lowest, lowest_at = 0, cycle_start_worst, 0
+        gathered = bound.copy()
         while directions:
             order = sorted(directions)
             block_models = array_module.asarray(np.concatenate([np.full(directions[model][1].shape[1], model) for model in order]))
@@ -563,7 +565,6 @@ def certified_block_cg(
             iterations += 1
             cycle_iterations += 1
             gathered += rounding()
-            enough = array_module.maximum(bound, gathered)
             relative_errors.append(relative_error)
             next_directions: dict[int, tuple[np.ndarray, Any]] = {}
             offset = 0
@@ -577,14 +578,14 @@ def certified_block_cg(
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
-                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > enough[device_columns])]
+                live = columns[_host(residual_norms[device_columns] + spent[device_columns] > bound[device_columns])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, block.T @ residual[:, live])
                 solution[:, live] += block @ step
                 residual[:, live] -= applied @ step
                 live_device = array_module.asarray(live)
-                still = live[_host(array_module.linalg.norm(residual[:, live], axis=0) + spent[live_device] > enough[live_device])]
+                still = live[_host(array_module.linalg.norm(residual[:, live], axis=0) + spent[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
                 candidate = residual[:, still]
@@ -598,7 +599,12 @@ def certified_block_cg(
                 if relaxed:
                     share = recursive_share(float(np.log(cycle_start_worst)), rate, operator_scale, source.sample_count)
                     drift_budget = (1.0 - share) * bound
-            worst = float(array_module.max(array_module.linalg.norm(residual[:, open_columns], axis=0) / bound[open_columns]))
+            left_norms = array_module.linalg.norm(residual[:, open_columns], axis=0)
+            worst = float(array_module.max(left_norms / bound[open_columns]))
+            if worst < lowest:
+                lowest, lowest_at = worst, cycle_iterations
+            elif cycle_iterations - lowest_at >= source.sample_count and bool(array_module.all(left_norms <= gathered[open_columns])):
+                break
             if 0.0 < worst < cycle_start_worst:
                 # The measured average contraction replaces the worst-case one once the cycle has made progress.
                 # A cycle that solved every open column exactly (an identity bulk operator) has none to measure.
