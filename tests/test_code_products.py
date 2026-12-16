@@ -124,13 +124,12 @@ def test_recombined_exact_integer_digit_products_equal_the_quantized_operand_pro
     assert np.all(np.abs(recombined - reference) <= bound)
 
 
-@pytest.mark.parametrize("workspace_bytes", [1 << 34, 40_000])
-def test_cpu_tile_products_match_the_dense_standardized_reference(workspace_bytes: int) -> None:
+def test_cpu_tile_products_match_the_dense_standardized_reference() -> None:
     rng = np.random.default_rng(5)
     variants, samples = 37, 1001
     codes = _signed_codes(rng, variants, samples)
     standardized, means, scales = _standardized(codes)
-    tile = CodeBlockTile(codes, means, scales, np, workspace_bytes)
+    tile = CodeBlockTile(codes, means, scales, np, 1 << 34)
     right = rng.standard_normal((variants, 4))
     left = rng.standard_normal((samples, 3))
 
@@ -148,8 +147,9 @@ def test_a_workspace_too_small_for_one_chunk_is_refused() -> None:
     codes = _signed_codes(rng, 37, 1001)
     _standardized_codes, means, scales = _standardized(codes)
     tile = CodeBlockTile(codes, means, scales, np, 1000)
+    # the chunk plan of the CUDA products; the host's kernels take no workspace
     with pytest.raises(MemoryError, match="workspace"):
-        tile.rmatmat(rng.standard_normal((1001, 3)))
+        tile._sample_chunk(998, 1, 1001)
 
 
 def _standard_tile_inputs(rng: np.random.Generator, variants: int, samples: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
@@ -168,13 +168,13 @@ def test_cpu_sample_operand_gives_the_array_rmatmat_bit_for_bit() -> None:
         np.testing.assert_array_equal(tile.rmatmat(operand).view(np.uint64), tile.rmatmat(left).view(np.uint64))
 
 
-@pytest.mark.parametrize("workspace_bytes", [1 << 34, 40_000])
-def test_cpu_accumulate_matmat_adds_matmat_bit_for_bit(workspace_bytes: int) -> None:
+@pytest.mark.parametrize("columns", [4, 40])
+def test_cpu_accumulate_matmat_adds_matmat_bit_for_bit(columns: int) -> None:
     rng = np.random.default_rng(12)
     codes, _standardized_codes, means, scales = _standard_tile_inputs(rng, 37, 1001)
-    tile = CodeBlockTile(codes, means, scales, np, workspace_bytes)
-    right = rng.standard_normal((37, 4))
-    expected = rng.standard_normal((1001, 4))
+    tile = CodeBlockTile(codes, means, scales, np, 1 << 34)
+    right = rng.standard_normal((37, columns))
+    expected = rng.standard_normal((1001, columns))
     fused = expected.copy()
     expected += tile.matmat(right)
     tile.accumulate_matmat(right, fused, FLOAT64_ROUNDING)
