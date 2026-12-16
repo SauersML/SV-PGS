@@ -1996,6 +1996,9 @@ class GaussianPosterior:
     # block-local part (read-free), the preconditioner of the Krylov route (``krylov_recycle``).
     local_response: Callable[[F64Array, F64Array, F64Array, F64Array], Callable[[F64Array], F64Array]] | None = None
     cavity_response: Callable[[F64Array, F64Array, float], tuple[F64Array, F64Array]] | None = None
+    # Whether a solve of every direction costs about what one of a few does (``band_solve``: a block solve on the few
+    # independent ones among them).
+    together: bool = False
     # Whether the responses are exact to rounding whatever tolerance they are asked for (a dense factor, or
     # independent effects): B's response is then charged its rounding, not the request.
     exact: bool = False
@@ -2058,6 +2061,7 @@ class CurvatureCorrection:
         resolutions: list[float] | None = None,
         slope: Callable[[], F64Array] | None = None,
         extra: Callable[[F64Array], F64Array] | None = None,
+        together: bool = False,
     ) -> None:
         self.coefficient_map = coefficient_map
         # The evidence's gradient beyond the followed log Z_j, and C's second derivative on all directions solved so far (``EvidenceTerm``).
@@ -2068,6 +2072,8 @@ class CurvatureCorrection:
         self.matrix = matrix
         self._mapping = mapping
         self._columns = columns
+        # Whether every direction is asked at once when a view releases an edge.
+        self._together = together
         self._fixed = fixed_curvature
         # An orthonormal basis Q (x coordinates) of the directions solved so far, and B_z M Q.
         self._basis: F64Array | None = None
@@ -2109,6 +2115,9 @@ class CurvatureCorrection:
             if self._basis is not None:
                 added -= self._basis @ (self._basis.T @ added)
             added = np.linalg.qr(added)[0]
+            if self._basis is not None and self._together:
+                # An edge was released, and more follow: every direction at once costs about what the next few would.
+                added = np.linalg.svd(self._basis)[0][:, self._basis.shape[1]:]
             total = columns(mapping @ added)
             self._basis = added if self._basis is None else np.column_stack([self._basis, added])
             self._total = total if self._total is None else np.column_stack([self._total, total])
@@ -2222,6 +2231,7 @@ def curvature_correction(
     return CurvatureCorrection(
         mapping=prior.coefficient_map, columns=columns, fixed_curvature=-0.5 * (followed.hessian + followed.hessian.T), resolutions=achieved,
         slope=None if term is None else lambda: term.slope() + own.gradient - followed.gradient, extra=None if term is None else extra,
+        together=posterior.together,
     )
 
 

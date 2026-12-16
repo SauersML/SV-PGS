@@ -180,11 +180,17 @@ def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, fl
     return float(intercept), float(slope)
 
 
-def trait_of(cohort: Path, trait: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The test people's outcome, genetic value and covariates."""
+def kind_of(outcome: np.ndarray) -> str:
+    """A trait of zeros and ones is binary."""
+    return "binary" if np.isin(outcome, (0, 1)).all() else "quantitative"
+
+
+def trait_of(cohort: Path, trait: str) -> tuple[str, np.ndarray, np.ndarray | None, np.ndarray]:
+    """The trait's kind, and the test people's outcome, genetic value and covariates. A cohort of many traits has a
+    genetic value ``genetic_<trait>`` for each. A measured trait has none that is known."""
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")
-    test = ~people["training"]
-    return traits[trait][test], traits["genetic"][test], people["covariates"][test]
+    test, known = ~people["training"], next((name for name in (f"genetic_{trait}", "genetic") if name in traits), None)
+    return kind_of(traits[trait]), traits[trait][test], None if known is None else traits[known][test], people["covariates"][test]
 
 
 def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | None:
@@ -197,31 +203,33 @@ def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray |
     return None
 
 
-def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
-    """An r2 is negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
+def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
+    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. An r2 is
+    negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
     result = {}
     residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
     constant = not predicted.any()
     if trait == "binary":
-        result["auc"] = auc_components(outcome, score).auc
+        result["auc"] = auc_components(outcome, predicted).auc
     else:
         along = residual @ predicted
         result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
-    correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
-    result["genetic_r2"] = float(correlation * abs(correlation))
+    if genetic is not None:
+        correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
+        result["genetic_r2"] = float(correlation * abs(correlation))
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result
 
 
 def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
-    (outcome, genetic, covariates), score = trait_of(cohort, trait), scores["genetic_mean"]
-    result = accuracy(trait, outcome, genetic, covariates, score, log_densities(trait, outcome, scores))
-    if trait == "binary" and "predictive_mean" in scores:
+    (kind, outcome, genetic, covariates), score = trait_of(cohort, trait), scores["genetic_mean"]
+    result = accuracy(kind, outcome, genetic, covariates, score, log_densities(kind, outcome, scores))
+    if kind == "binary" and "predictive_mean" in scores:
         mean = scores["predictive_mean"]
         result["calibration_intercept"], result["calibration_slope"] = recalibration(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
-    elif trait == "quantitative":
+    elif kind == "quantitative":
         predicted = score_beyond(covariates, score)
         if predicted.any():
             result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
@@ -233,12 +241,12 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
 
 def difference(cohort: Path, trait: str, new: dict, old: dict) -> dict:
     """How far apart two fits' scores are, and their accuracy differences with bootstrap standard errors."""
-    outcome, genetic, covariates = trait_of(cohort, trait)
+    kind, outcome, genetic, covariates = trait_of(cohort, trait)
     change, scale = new["genetic_mean"] - old["genetic_mean"], old["genetic_mean"].std()
-    densities = [log_densities(trait, outcome, scores) for scores in (new, old)]
+    densities = [log_densities(kind, outcome, scores) for scores in (new, old)]
 
     def gains(rows: np.ndarray) -> dict[str, float]:
-        first, second = (accuracy(trait, outcome[rows], genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
+        first, second = (accuracy(kind, outcome[rows], None if genetic is None else genetic[rows], covariates[rows], scores["genetic_mean"][rows], None if density is None else density[rows])
                          for scores, density in zip((new, old), densities))
         return {name: first[name] - second[name] for name in first if name in second}
 
