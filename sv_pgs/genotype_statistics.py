@@ -29,13 +29,11 @@ standardized columns. The 1/127 of ``DS = (s + 127) / 127`` cancels.
 from __future__ import annotations
 
 import contextvars
-import itertools
 import json
 import os
 import queue
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -47,7 +45,6 @@ from numpy.typing import NDArray
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.config import ModelConfig
 from sv_pgs.data import TieMap
-from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.genotype_buffers import (
     SIGNED_CODE_OFFSET,
     CudaGenotypeBuffer,
@@ -61,6 +58,7 @@ from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_a
 from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
+from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.tie_map import tie_map_from_representatives
 
 LAG_BLOCKS = 2
@@ -126,25 +124,6 @@ class DosageStoreTileSource:
     Every sample is read (the sample layout selects and groups the training columns on the
     device). Adjacent candidates with the same ``group_first`` (bubble, same-POS set,
     duplicate group or repeat locus) are never cut apart.
-
-    A tile is read as its reads (``tile_reads``): each contiguous run of candidates is one
-    ``read_codes`` into its rows of the tile, and the runs inside one inner chunk of the store
-    (``dosage_store.DEFAULT_INNER_CHUNK_ROWS`` rows, the unit a zstd store decodes whole) are one
-    read of the rows from the first to the last, whose candidate rows are then copied into the
-    tile. A tile's reads run on ``store.reader_threads`` threads at once, each ``read_codes``
-    spreading its halves over the store's own reader pool. The whole-genome store's candidates
-    are ~1 record in 127 (~1.0e6 fitted columns of 126.7M records [real]), so nearly every
-    candidate was its own run, and the runs were read one after another: each read decodes its
-    whole chunk in each half (2 of the store's reader threads busy) and waits on the disk, 4-6 ms a
-    candidate on the live round's pd-balanced disk (0.30 of the candidates in 14-21 minutes, ~1.5
-    chromosomes at once [real]), and Stage 0 was projected at 65-73 minutes an arm [real] while
-    its devices waited. Read at once, the reads keep every reader thread and the disk's queue
-    busy; a chunk holding several candidates is decoded once, not once for each (scattered at
-    random at 1 in 127, 1 - (126/127)^64 = 0.397 of the chunks hold one, 0.79 decodes a candidate
-    against 1); and a chunk-wide read's buffer (one chunk of every sample per reader thread, 77 MB
-    at 24 threads and 50,000 samples) is all the host memory added. The tile's codes are the same
-    bytes whichever way they are read: a store whose chunks are not ``DEFAULT_INNER_CHUNK_ROWS``
-    rows only shares fewer decodes.
     """
 
     def __init__(self, store: DosageCodeStore, candidate_rows: NDArray[np.int64]) -> None:
@@ -153,17 +132,12 @@ class DosageStoreTileSource:
             raise ValueError("candidate_rows must be sorted, distinct store rows")
         chromosome_of_row = np.searchsorted(store.chromosome_starts, rows, side="right") - 1
         self._store = store
+        self._reader = StoreRowReader(store)
         self._rows = {
             name: rows[chromosome_of_row == index]
             for index, name in enumerate(store.chromosomes)
             if np.any(chromosome_of_row == index)
         }
-        self._chromosome_starts = {name: int(store.chromosome_starts[index]) for index, name in enumerate(store.chromosomes)}
-        # The tile's reads run on this pool (each blocks on the store's own reader pool) and each reader thread keeps
-        # one chunk-wide buffer for the reads with gaps. Both go with the source.
-        self._reader_count = max(1, int(store.reader_threads))
-        self._readers = ThreadPoolExecutor(max_workers=self._reader_count, thread_name_prefix="stage0-tile-read")
-        self._buffers = threading.local()
 
     @property
     def sample_count(self) -> int:
@@ -182,50 +156,7 @@ class DosageStoreTileSource:
         return self._rows[chromosome]
 
     def read_rows(self, chromosome: str, start: int, stop: int, out: NDArray[np.uint8]) -> None:
-        rows = self._rows[chromosome][start:stop]
-        reads = tile_reads(rows - self._chromosome_starts[chromosome], DEFAULT_INNER_CHUNK_ROWS)
-        following = itertools.count()
-
-        def reader() -> None:
-            # Each thread takes the next read until none is left, so a slow read holds only its own thread.
-            while (read := next(following)) < reads.shape[0] - 1:
-                first, last = int(reads[read]), int(reads[read + 1])
-                low, high = int(rows[first]), int(rows[last - 1]) + 1
-                if high - low == last - first:
-                    self._store.read_codes(low, high, None, out=out[first:last])
-                    continue
-                span = self._span(high - low, out.shape[1])
-                self._store.read_codes(low, high, None, out=span)
-                # The rows are inside the span, so "clip" never clips; it only lets take write straight into the tile.
-                np.take(span, rows[first:last] - low, axis=0, out=out[first:last], mode="clip")
-
-        # Every thread is done with the tile before a failure is raised, so none writes into it afterwards.
-        tasks = [self._readers.submit(contextvars.copy_context().run, reader) for _ in range(min(self._reader_count, reads.shape[0] - 1))]
-        wait(tasks)
-        for task in tasks:
-            task.result()
-
-    def _span(self, rows: int, samples: int) -> NDArray[np.uint8]:
-        """This reader thread's buffer for a read with gaps, ``rows`` (at most a chunk's) by ``samples``."""
-        held = getattr(self._buffers, "codes", None)
-        if held is None or held.size < rows * samples:
-            held = self._buffers.codes = np.empty(max(rows, DEFAULT_INNER_CHUNK_ROWS) * samples, dtype=np.uint8)
-        return held[: rows * samples].reshape(rows, samples)
-
-
-def tile_reads(rows: NDArray[np.int64], chunk_rows: int) -> NDArray[np.int64]:
-    """The reads of a tile's candidates, ``rows`` (ascending rows of one chromosome's arrays), as the bounds of their
-    positions: read ``k`` takes the candidates ``[reads[k], reads[k + 1])``. Each contiguous run of rows is a read, and
-    consecutive runs inside one chunk of ``chunk_rows`` rows (``row // chunk_rows``) are one, so no read with a gap
-    spans more than a chunk (``DosageStoreTileSource``)."""
-    if rows.shape[0] == 0:
-        return np.zeros(1, dtype=np.int64)
-    runs = np.concatenate(([0], np.flatnonzero(np.diff(rows) > 1) + 1, [rows.shape[0]])).astype(np.int64)
-    first_chunk = rows[runs[:-1]] // chunk_rows
-    last_chunk = rows[runs[1:] - 1] // chunk_rows
-    inside = first_chunk == last_chunk
-    joined = inside[1:] & inside[:-1] & (first_chunk[1:] == first_chunk[:-1])
-    return np.concatenate((runs[:-1][np.concatenate(([True], ~joined))], runs[-1:]))
+        finish(self._reader.start(self._rows[chromosome][start:stop], out))
 
 
 class GenotypeBuffer(Protocol):
