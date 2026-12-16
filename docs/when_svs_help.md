@@ -64,15 +64,16 @@ its rows can be weighted by how well SNPs predict SVs there.
 
 | SNPs predict the SV with $R^2$ | SVs in the simulation | Share recovered with … people (standard error) | Share recovered with … people (standard error) | SVs in real people, by frequency: under 1% / 1 to 5% / 5% and more |
 |---|---|---|---|---|
-| below 0.2 | … | … | … | 217 / 20 / 1 |
-| 0.2 to 0.5 | … | … | … | 163 / 60 / 13 |
-| 0.5 to 0.8 | … | … | … | 145 / 88 / 73 |
-| above 0.8 | … | … | … | 248 / 202 / 171 |
+| below 0.2 | … | … | … | 216 / 16 / 1 |
+| 0.2 to 0.5 | … | … | … | 152 / 59 / 14 |
+| 0.5 to 0.8 | … | … | … | 140 / 95 / 76 |
+| above 0.8 | … | … | … | 265 / 200 / 167 |
 
 The last column counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in about 585 people of 1000 Genomes, by the
-frequency of the rarer allele. Each was predicted in people that the prediction wasn't learned from. Only SNVs and small indels
-outside repeats were used, not the repeats. Under 1% means fewer than 12 copies of the rarer allele to learn from, so those values
-are noisy. The counts are provisional.
+frequency of the rarer allele. Each was predicted from all other records within 1 Mb of the gene, in people that the prediction
+wasn't learned from. Under 1% means fewer than 12 copies of the rarer allele to learn from, so those values are noisy. The part that
+the other records miss, $1-R^2$, is 0.47 (standard error 0.02) on average for SVs under 1%, 0.26 (0.02) from 1 to 5% and 0.17 (0.01)
+from 5% on. With more people to learn from, rare SVs should be predicted better.
 
 ## What this can't show
 
