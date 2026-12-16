@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from sv_pgs.sv_fusion import SvSites, candidate_pairs, sequence_resolved_sites
+from sv_pgs.sv_pairs import SvSites, candidate_pairs, sequence_resolved_sites
 
 
 def _sites(rows: list[tuple[str, int, int, int, str]], duplications_are_insertions: bool) -> SvSites:

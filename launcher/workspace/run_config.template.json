@@ -7,7 +7,6 @@
     {"label": "${HALF_B_LABEL}", "batches": ["${HALF_B_FIRST_BATCH}"], "batch_path": "${HALF_B_ROOT}/{chromosome}/{batch}.bcf"}
   ],
   "truth_calls": null,
-  "imputation_reference_ids": null,
   "strata_directory": "${STRATA_ROOT}",
   "bubble_split": "${BUBBLE_ROOT}/{chromosome}.bubble.split.bcf",
   "genetic_map": null,

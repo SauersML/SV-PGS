@@ -143,7 +143,7 @@ def candidate_pairs(first: SvSites, second: SvSites) -> SvCandidatePairs:
 MINIMUM_PAIRING_Z = 5.0
 """A candidate pair is one event where the Fisher z of its two genotypes' correlation reaches this."""
 # Fisher's z needs n > 3 for its standard error 1 / sqrt(n - 3).
-MINIMUM_CALIBRATION_SAMPLES = 4
+MINIMUM_CORRELATION_SAMPLES = 4
 
 
 def _fisher_z(correlation: float, sample_count: int) -> float:

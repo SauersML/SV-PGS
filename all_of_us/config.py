@@ -41,10 +41,6 @@ KEY_HINTS = {
         "https://bochet.gcc.biostat.washington.edu/beagle/genetic_maps/plink.GRCh38.map.zip, unzipped: e.g. "
         "<dir>/no_chr_in_chrom_field/plink.{chromosome}.GRCh38.map."
     ),
-    "imputation_reference_ids": (
-        "imputation_reference_ids is a one-column file headed research_id listing everyone whose genome was in the "
-        "imputation's reference panel, or null; with truth_calls set and it null, no calibration pair is used."
-    ),
     "direct_sv": (
         "direct_sv is null (no direct read-based rows) or {\"gatksv_calls\": a path pattern over {chromosome} to the CDR's "
         "GATK-SV call set, one VCF per chromosome, e.g. "
@@ -92,7 +88,7 @@ def _column_names(*columns: str) -> tuple[str, Callable[[Any], bool], Callable[[
 
 CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tuple[str, ...]], ...] = (
     ("a path", _is_text, Path, ("run_directory", "tandem_repeats", "gene_annotation", "crosswalk", "ancestry", "relatedness")),
-    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "imputation_reference_ids", "baseline_directory")),
+    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory")),
     ("a path or null", _is_text_or_null, _unchanged,
      ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
     ("a list of names", _are_texts, tuple, ("chromosomes", "diseases", "traits", "export")),
@@ -201,11 +197,8 @@ class WorkspaceConfig:
     chromosomes: tuple[str, ...]
     imputed_halves: tuple[ImputedHalfInput, ...]
     truth_calls: str | None
-    """Path pattern of the long-read hard calls on the imputed site list, samples named by research ID. None: no stacked
-    long-read half, no calibration pairs, no D*, and each step's summary says so."""
-    imputation_reference_ids: Path | None
-    """The research IDs whose genomes were in the imputation's reference panel: the calibration pairs leave out these people and
-    their close relatives (``calibrating_pairs``). With truth calls and None, no calibration pair is used."""
+    """Path pattern of the long-read hard calls on the imputed site list, samples named by research ID: the store's last half.
+    None: no such half."""
     popped: PoppedSidecars | None
     """Popped batches' two keys, ``strata_directory`` and ``bubble_split``; None (both null) for plain imputed VCF/BCFs."""
     genetic_map: str | None
@@ -296,8 +289,6 @@ class WorkspaceConfig:
         if (strata is None) != (bubbles is None):
             raise ValueError("strata_directory and bubble_split are set together (popped batches) or null together (plain imputed VCF/BCFs).")
         values["popped"] = None if strata is None else PoppedSidecars(Path(strata), bubbles)
-        if values["truth_calls"] is None and values["imputation_reference_ids"] is not None:
-            raise ValueError("imputation_reference_ids is read only for the calibration pairs of truth_calls; set it null.")
         values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
 
         phenotypes = values["diseases"] + values["traits"]
@@ -370,10 +361,7 @@ class WorkspaceBindings:
     """What the steps call of ``sv_pgs``: a run gets ``workspace_bindings``, a test doubles of the same signatures."""
 
     bigquery_client: Callable[[], Any]
-    calibration_moments: Callable[..., Any]
-    concatenate_calibration_moments: Callable[..., Any]
-    calibration_pairs: Callable[..., Any]
-    fit_measurement_model: Callable[..., Any]
+    group_measurement_model: Callable[..., Any]
     pooled_measurement_model: Callable[..., Any]
     load_measurement_model: Callable[..., Any]
     fit: Callable[..., Any]
@@ -386,10 +374,7 @@ def workspace_bindings() -> WorkspaceBindings:
     """The real ones. For BigQuery that is None, from which ``sv_pgs.all_of_us`` makes the workspace's own client (GOOGLE_PROJECT)."""
     return WorkspaceBindings(
         bigquery_client=lambda: None,
-        calibration_moments=measurement_model.calibration_moments,
-        concatenate_calibration_moments=measurement_model.concatenate_calibration_moments,
-        calibration_pairs=measurement_model.CalibrationPairs,
-        fit_measurement_model=measurement_model.fit_measurement_model,
+        group_measurement_model=measurement_model.group_measurement_model,
         pooled_measurement_model=measurement_model.pooled_measurement_model,
         load_measurement_model=measurement_model.MeasurementModel.load,
         fit=fit_model.fit,

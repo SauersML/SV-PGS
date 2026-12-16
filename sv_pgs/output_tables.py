@@ -60,7 +60,8 @@ ACCURACY = Table("accuracy.tsv", "trait arm cell level", PEOPLE, labels="metric"
 score and calibration line are its frozen probabilities', the line descriptive."""
 COMPARISON = Table("comparison.tsv", "trait cell level", PEOPLE, labels="metric", values="estimate standard_error z p_value", notes="inference certified")
 """The paired difference of the arms on the same people, positive where ``with_sv`` predicts better, with a family-clustered
-variance (DeLong's, for an AUC). ``certified`` is yes where every fit of both arms is, and else no (UNCERTIFIED says which)."""
+variance (DeLong's, for an AUC). ``certified`` is yes where every fit of both arms is, and else no (UNCERTIFIED says which). A
+certified fit can have penalty weights it never tried: its record beside the saved model counts them (``never_tried``)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
 """Each trait left out of every other table as unscorable, with its arms and their models' codes."""
 UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")

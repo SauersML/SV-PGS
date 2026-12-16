@@ -1,7 +1,7 @@
 """How a measured genotype column enters the prior: its unit and its reliability, once.
 
 The effect b_j of one unit of the true genotype G_j, an ALT allele or a copy, has the prior variance tau_j^2. The fit sees the
-stored column D_j standardized, and D_j is a calibrated mean of G_j (``measurement_model`` makes it one). So the standardized
+stored column D_j standardized, and D_j is taken as a calibrated mean of G_j (``measurement_model``). So the standardized
 column's coefficient is beta_j = sd(D_j) b_j, with
 
     Var(beta_j) = Var(D_j) tau_j^2 = r_j^2 Var(G_j) tau_j^2,   r_j^2 = Corr(G_j, D_j)^2 = Var(D_j) / Var(G_j).

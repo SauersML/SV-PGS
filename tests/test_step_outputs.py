@@ -9,7 +9,6 @@ the CPU: a block's prepared codes, which only a device's fit keeps, are not amon
 
 from __future__ import annotations
 
-import dataclasses
 import gc
 import gzip
 import hashlib
@@ -22,7 +21,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from all_of_us.config import WorkspaceConfig, workspace_bindings
+from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS
 from sv_pgs import stage2_wiring
@@ -37,9 +36,6 @@ from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_wor
 from tests.test_workspace_plain_vcf import split_glimpse2
 
 RECORDED = Path(__file__).parent / "data/step_outputs.json"
-MEASUREMENT = (
-    "calibration_moments", "concatenate_calibration_moments", "calibration_pairs", "fit_measurement_model", "pooled_measurement_model", "load_measurement_model",
-)
 
 
 def _arrays(directory: Path, of_the_run: Sequence[str]) -> Iterator[tuple[str, np.ndarray]]:
@@ -93,9 +89,7 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
         config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
-        real = workspace_bindings()
-        bindings = dataclasses.replace(_bindings(_Recorder(), client), **{name: getattr(real, name) for name in MEASUREMENT})
-        run_pipeline(config, bindings, BUDGET)
+        run_pipeline(config, _bindings(_Recorder(), client), BUDGET)
         plain = WorkspaceConfig.from_mapping({**split_glimpse2(synthetic).raw, "run_directory": str(directory / "plain")})
         run_pipeline(plain, _bindings(_Recorder(), client), BUDGET, through="store")
     made = {**{step: config.run_directory / step for step in STEP_NAMES}, "store of plain_batches": plain.run_directory / "store"}
@@ -127,13 +121,16 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
 
 def _check(recorded: dict[str, Any], found: dict[str, dict[str, list[Any]]], versions: dict[str, int]) -> None:
     assert recorded["versions"] == versions, "a version was raised: record what is held again (python -m tests.test_step_outputs)"
-    for made, now in found.items():
-        before = recorded["held"][made]
-        differ = sorted(before.keys() ^ now.keys()) + [
-            name for name in sorted(before.keys() & now.keys())
-            if before[name][0] != now[name][0] or not np.allclose(before[name][1:], now[name][1:], rtol=0.0, atol=1e-6 * sum(before[name][1:2]))
-        ]
-        assert not differ, f"{made} holds other values than its version did: raise the version if that is meant ({differ[:8]})"
+    pairs = {
+        f"{made}: {name}": (recorded["held"][made].get(name), now.get(name))
+        for made, now in found.items() for name in recorded["held"][made].keys() | now.keys()
+    }
+    differ = sorted(
+        name for name, (before, after) in pairs.items()
+        if before is None or after is None or before[0] != after[0]
+        or not np.allclose(before[1:], after[1:], rtol=0.0, atol=1e-6 * sum(before[1:2]))
+    )
+    assert not differ, f"other values than their versions held: raise the version of each step where that is meant ({differ})"
 
 
 def test_a_step_writes_what_its_version_wrote(tmp_path: Path) -> None:

@@ -58,7 +58,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
         fitted_sample_counts.append(arguments["source"].sample_count)
         assert arguments["training"].shape == (int(training.sum()), 1)
         assert np.all(arguments["training"] == 1)
-        np.testing.assert_array_equal(arguments["probe_sample_indices"], np.flatnonzero(training))
         return original_gaussian(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "DualGaussian", training_only_gaussian)

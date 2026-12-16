@@ -17,7 +17,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import _ridge_mean, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -91,8 +91,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     # Continued from its own fit (``stage2_wiring``'s lattice-check refit, here on the same lattice): certified again,
@@ -160,8 +159,7 @@ def _mean_field_fit(tmp_path: Path):
 
     def fit(engine=fit_full_data, **continuation):
         gaussian = DualGaussian(
-            source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-            grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+            source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
         )
         return engine(
             gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13, **continuation,
@@ -369,12 +367,11 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     moments = moment_starts(statistics, prior)
     mean = _ridge_mean(gaussian, statistics, prior, moments, _DRAWS)[:, 0]
-    assert gaussian.resolved_count == 0 and gaussian._duals is None
+    assert gaussian.resolved_count == 0
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = ((signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]).T[training]
     projection = np.eye(_TRAINING) - training_covariates @ np.linalg.pinv(training_covariates)
@@ -385,37 +382,6 @@ def test_ridge_component_is_the_gaussian_members_posterior_mean(tmp_path: Path) 
     precision = design.T @ design / float(moments[0].noise) + np.diag(1.0 / prior_variance)
     difference = mean - expected
     assert float(difference @ precision @ difference) <= 1.0 / _DRAWS
-
-
-def test_block_grams_share_stage0s_float32_arrays_across_models(tmp_path: Path) -> None:
-    from dataclasses import replace
-
-    from sv_pgs.full_data_fit import block_grams
-    from sv_pgs.marginal_variances import window_working_bytes
-
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 8)
-    training = np.arange(_TRAINING)
-    statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)),
-        training,
-        np.column_stack([np.ones(_TRAINING), covariate[training]]),
-        targets[training, None],
-        _budget(),
-        _BLOCK_CAP,
-        tmp_path / "ld",
-    )
-    shared = block_grams(statistics)
-    model = replace(shared, scale=1.0 / 0.7)
-    # The same arrays, not copies, and Stage 0's float32 storage.
-    assert all(first is second for first, second in zip(shared.within, model.within))
-    assert all(first is second for first, second in zip(shared.next_cross, model.next_cross))
-    assert all(np.asarray(values).dtype == np.float32 for values in shared.within)
-    ld = statistics.ld
-    for block_index in range(ld.block_count):
-        # The model's metric enters as its scale, 1 / sigma^2, multiplying the promoted float32 values.
-        expected = np.asarray(ld.block(block_index).projected_gram, dtype=np.float64) * (1.0 / 0.7)
-        assert np.array_equal(model.within_block(block_index), expected)
-    assert window_working_bytes(model) > 0
 
 
 def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
@@ -452,13 +418,12 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     )
     source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(store, statistics, _budget(), _WORKSPACE_BYTES))
     gaussian = DualGaussian(
-        source=source, training=mask, targets=targets[:, None], offsets=np.zeros((_SAMPLES, 1)), covariates=store_covariates,
-        grams=block_grams(statistics, start_noise), probe_count=_DRAWS, seed=11,
+        source=source, training=mask, targets=targets[:, None], covariates=store_covariates,
     )
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused: all a refusal may name is that the outer loop has no certificate, the expected failure below.
+    # refresh is solved, none refused: all a refusal may name is an earlier stage's search that ended open.
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean.shape == (member_count, 1)
@@ -469,11 +434,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
-        pytest.xfail(
-            "the outer loop has no certificate on the tied store: V's model predicts a fall of 1.69 and then of 0.13 from the very "
-            "place it is made at, which bounds no gain (it was once taken for a remaining gain of -1.53, and certified)"
-        )
+    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
@@ -508,8 +469,7 @@ def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
 
     def oracle(columns: list[int]) -> _FullDataMeanField:
         gaussian = DualGaussian(
-            source=source, training=mask[:, columns], targets=traits[:, columns], offsets=np.zeros((_SAMPLES, len(columns))),
-            covariates=store_covariates, grams=block_grams(statistics), probe_count=_DRAWS, seed=11,
+            source=source, training=mask[:, columns], targets=traits[:, columns], covariates=store_covariates,
         )
         return _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, noise[columns])
 
@@ -1040,18 +1000,15 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     starts = {(0, b"directions", 3): (np.array([[3.0, 4.0, 5.0]]), None)} if cached else None
     seen = []
-    gaussian = SimpleNamespace(array_module=np)
 
     def posterior_solve(values, model, bound, start):
         seen.append(None if start is None else start.copy())
         if len(seen) == 1:
-            gaussian.last_posterior_duals = np.array([[11.0, 22.0]])
-            return values.copy(), np.array([0.01, 0.5])
+            return values.copy(), np.array([0.01, 0.5]), np.array([[11.0, 22.0]])
         np.testing.assert_array_equal(values, right[:, 2:])
-        gaussian.last_posterior_duals = np.array([[23.0]])
-        return values.copy(), np.array([0.001])
+        return values.copy(), np.array([0.001]), np.array([[23.0]])
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     token = solve_key.set(b"directions" if cached else None)
     try:
         solved = _relative_solve(gaussian, 0, np.full(2, 100.0), starts)(right, 0.1)
@@ -1076,15 +1033,14 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
-    gaussian = SimpleNamespace(array_module=np, last_posterior_duals=np.zeros((1, 2)))
     calls = []
 
     def posterior_solve(values, model, bound, start):
         # Column 0 meets its request; column 1 stops at a certificate 50 times its bound.
         calls.append(bound.copy())
-        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]])
+        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]]), np.zeros((1, 2))
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     reached: list[float] = []
     solved = _relative_solve(gaussian, 0, np.ones(2), None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
@@ -1167,8 +1123,7 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
         direction = generator.standard_normal(values.shape)
         direction /= np.sqrt(np.einsum("pc,pq,qc->c", direction, metric, direction))
         rounds.append(values.shape[1])
-        gaussian.last_posterior_duals = np.zeros((1, values.shape[1]))
-        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy()
+        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy(), np.zeros((1, values.shape[1]))
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     relative_tolerance = 0.1

@@ -12,7 +12,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse, _data_objective, curvature_correction, initial_hyperparameters
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
 from tests.test_gram_space import _band
@@ -173,6 +173,24 @@ def test_a_factor_the_host_cannot_hold_leaves_the_curvature_to_the_dual_solver(t
     assert refused.solver_band is None and "the dual solver answers the curvature" in capsys.readouterr().err
     refused._broker = dual._broker
     np.testing.assert_array_equal(_curvature(refused, starts[0], prior), _curvature(dual, starts[0], prior))
+
+
+def test_a_trial_whose_curvature_has_no_room_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The solve keeps its blocks, more with every step, so a hard trial can outgrow the host. That ends the trial and not the fit;
+    the first points, with nothing to fall back to, raise."""
+    oracle, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    banded = oracle([0])
+    banded.solver_band = GramBand(statistics, 1 << 22)
+
+    def full(*_arguments):
+        raise MemoryError("the band solve's blocks needs 90.000 GB")
+
+    monkeypatch.setattr(banded, "_inverse_form", full)
+    with pytest.raises(MemoryError):
+        _curvature(banded, starts[0], prior)
+    with pytest.raises(NoResponse, match="no room"):
+        _curvature(banded, starts[0], prior)
+    assert len(banded.refusals) == 1
 
 
 def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

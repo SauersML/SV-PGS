@@ -51,12 +51,6 @@ from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.marginal_variances import (
-    BlockGrams,
-    ld_extent,
-    refined_grams,
-    window_width,
-)
 from sv_pgs.mean_field import sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
@@ -85,7 +79,6 @@ from sv_pgs.scale_mixture_ep import (
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
-_HALF_PRECISION = _EPSILON ** 0.5
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 EB_PASSES = 3_000
 """The sweeps a model's empirical Bayes may spend over the stages of one ``fit_full_data`` (the nested search's base and
@@ -109,42 +102,6 @@ def stage0_lattice(
     single_precision = statistics.sample_count * ld.ld_diagonal() / noise
     single_shift = np.concatenate([ld.block(block_index).projected_score[:, target_index] for block_index in range(ld.block_count)]) / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance)
-
-
-def block_grams(
-    statistics: GenotypeSufficientStatistics, noise: float = 1.0, working_bytes: int | None = None, array_module: Any = np,
-    level: float | None = None, null_scale: float = 1.0,
-) -> BlockGrams:
-    """Stage 0's projected Grams, R_b within each block and R_{b,b+1} between neighbours (zero across a chromosome's
-    end), as the stored float32 arrays themselves: memory-mapped views, no copy. A model's metric W = training /
-    sigma^2 enters as ``scale = 1 / noise``; every model of a fit shares the arrays through
-    ``dataclasses.replace(grams, scale=...)``.
-    (Building float64 copies per model and refresh held about 12 GB of each kind per model at p = 466k and ran
-    e2e-scale's chr22 fit out of host memory at 45 GB.)
-
-    With ``working_bytes`` the blocks are cut into parts no wider than the data's LD reaches (``ld_extent``) and
-    whose leave-block-out windows fit the budget (``window_width`` on ``array_module``): a window of three whole Stage 0
-    blocks is sized only by Stage 0's budget (256 GB of float64 working set at bench-sim's 28k-column blocks), not by
-    the fit's, and its cost, |W|^3 per window, is set by its width."""
-    ld = statistics.ld
-    blocks = tuple(np.asarray(ld.block(block_index).reduced_columns, dtype=np.int64) for block_index in range(ld.block_count))
-    within = tuple(ld.block(block_index).projected_gram for block_index in range(ld.block_count))
-    next_cross = []
-    for block_index in range(1, ld.block_count):
-        cross = ld.adjacent_block(block_index)
-        shape = (blocks[block_index - 1].shape[0], blocks[block_index].shape[0])
-        next_cross.append(np.zeros(shape, dtype=np.float32) if cross is None else cross)
-    grams = BlockGrams(blocks=blocks, within=within, next_cross=tuple(next_cross), scale=1.0 / noise)
-    if working_bytes is None:
-        return grams
-    widest = max(block.shape[0] for block in blocks)
-    if level is None:
-        raise ValueError("cutting the blocks to the LD extent needs its test's level")
-    # The blocks' lag profiles as Stage 0 summed them from these Grams (``LdGramStore.lag_profiles``): no Gram is read.
-    extent = ld_extent(grams, statistics.sample_count, working_bytes, level, array_module, null_scale, profiles=ld.lag_profiles())
-    width = window_width(working_bytes, widest)
-    log(f"leave-block-out windows: LD extent {extent} variants, memory width {width}, widest Stage 0 block {widest}")
-    return refined_grams(grams, min(width, extent))
 
 
 def moment_starts(statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior) -> list[MomentStart]:
@@ -474,7 +431,7 @@ def _relative_solve(
         # takes ||x||_A^2 ~ sum_j r_j^2 z_j, which is exact for independent effects.
         #
         # The norm is the certificate's own, M = L |D| L' for A = L D L' with D the bulk block and the resolved sites'
-        # Schur complement (``dual_solve.split_columns``: |core| in place of the core), which is A itself where A is
+        # Schur complement (``dual_solve.split_certificate``: |core| in place of the core), which is A itself where A is
         # positive definite. The mean-field route's R = diag(1/v - omega) + Xp'Xp / sigma^2 is a linear response's,
         # indefinite wherever a member's variance passes 1 / omega, and there r'x = x'Rx can be negative. Every
         # |x'Ay| <= ||x||_M ||y||_M, so with ||x_hat - x||_M <= b, |r'x_hat| <= ||x||_M^2 + ||x||_M b and ||x||_M is at
@@ -496,10 +453,9 @@ def _relative_solve(
         duals = None
         start = None if held is None else held[:, live]
         while live.size:
-            solved, certified = gaussian.posterior_solve(values[:, live], model, bound, start)
+            solved, certified, last = gaussian.posterior_solve(values[:, live], model, bound, start)
             solves += 1
             if memory is not None:
-                last = gaussian.last_posterior_duals
                 if duals is None:
                     duals = gaussian.array_module.zeros((last.shape[0], values.shape[1]))
                 duals[:, live] = last
@@ -520,7 +476,7 @@ def _relative_solve(
             live = live[~done]
             # A tighter certificate continues the solve just made, including where no cross-call cache is open.
             # ``held`` belongs to the preceding fixed point; retrying it discarded this call's Krylov progress.
-            start = gaussian.last_posterior_duals[:, np.flatnonzero(~done)] if live.size else None
+            start = last[:, np.flatnonzero(~done)] if live.size else None
         if memory is not None and duals is not None:
             _hold_start(starts, memory, duals)
         # Each posterior solve logs its CG; this line is the response's whole, with each solve's image and solution reads and,
@@ -699,8 +655,7 @@ class _FullDataMeanField:
     are as wide as ``working_bytes`` allows two dense (n x width) arrays. ||xp_j||^2 are the dual solver's
     ``unit_squares``. The fixed point's linear responses (``_fixed_point``) take
     R^-1 = (diag(tau) + Xp'Xp / sigma^2)^-1 from the dual solver at the sites
-    tau_j = 1/v_j - omega_j and the shifts m_j / v_j - h_j, at which its Gaussian is q's mean and precision
-    (``DualGaussian.iterate``, ``posterior_solve``), and Xp'Xp c by two tile passes. No leave-block-out variance,
+    tau_j = 1/v_j - omega_j (``DualGaussian.set_sites``, ``posterior_solve``), and Xp'Xp c by two tile passes. No leave-block-out variance,
     no cavity information certificate: q's variances are its own.
 
     Tie members (several members on one column, ``tie_members``) are coordinates of their own: each has its own q_j,
@@ -734,9 +689,9 @@ class _FullDataMeanField:
         self.ties = TieGroups.from_tie_map(statistics.tie_map)
         if prior.variant_count != self.ties.member_count:
             raise ValueError("the prior must be over Stage 0's active rows (the tie members), in their order")
-        self.grams = block_grams(statistics)
         # Each block's members in their order, and each member's group column within its block.
-        self.member_blocks = tuple(np.flatnonzero(np.isin(self.ties.group, block)) for block in self.grams.blocks)
+        blocks = [statistics.ld.block(index).reduced_columns for index in range(statistics.ld.block_count)]
+        self.member_blocks = tuple(np.flatnonzero(np.isin(self.ties.group, block)) for block in blocks)
         if order_seed is not None:
             # A mixture component's sweep order (``fit_full_data``): each block's members in a random order, so coordinate
             # ascent can end in another mode between near-duplicate columns.
@@ -1220,19 +1175,22 @@ class _FullDataMeanField:
         factor = BandFactor(self.solver_band, np.abs(split.group_precision) + group_omega, group_omega)
         factored = time.perf_counter()
         models, root = metric
-        xp, weight = self.gaussian.array_module, root[:, model][:, None]
+        source, xp = self.gaussian.source, self.gaussian.array_module
+        weight = xp.asarray(root[:, model])[:, None]
+        leases: list[Lease] = []
 
         def product(values: F64Array) -> F64Array:
-            image = np.zeros((self.sample_count, values.shape[1]))
-            for start, stop, tile in self.gaussian.source.blocks():
-                image += np.asarray(to_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-            projected = weight * np.asarray(to_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
-            result = precision[:, None] * values
-            for start, stop, tile in self.gaussian.source.blocks():
-                result[start:stop] += np.asarray(to_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
-            return result
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
+            image = _times(source, values)
+            projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
+            return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        try:
+            form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
             products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
@@ -1528,20 +1486,15 @@ class _FullDataMeanField:
 
     def _iterate(self, site_precision: F64Array, noise: F64Array, only: int | None = None) -> None:
         """The dual solver at q's precision: sites tau = 1/v - omega per member (identity ties), whose Gaussian has precision
-        diag(tau) + Xp'Xp / sigma^2 = R. q's mean is the oracle's, so the solver is given no shift, solves for none and reads
-        nothing here: a model's first response solves its factor (``DualGaussian.posterior_solve``). ``only`` gives one model
+        diag(tau) + Xp'Xp / sigma^2 = R. It reads nothing here: a model's first response solves its factor
+        (``DualGaussian.posterior_solve``). ``only`` gives one model
         its sites: the others' columns then have no variance."""
         columns = np.arange(self.model_count) if only is None else np.array([only])
         group_precision = np.full((self.ties.group_count, self.model_count), np.inf)
         sites = site_precision[:, columns]
         group_precision[:, columns] = group_sites(self.ties, sites, np.zeros_like(sites))[0]
         self._sync()
-        self.gaussian.iterate(
-            site_precision=group_precision, noise_variance=noise, probe_residual_ratio=_HALF_PRECISION,
-            # q's sites: a scale-mixture member's variance can exceed 1 / omega (its tau is then negative), so R is a
-            # linear response's precision, symmetric and nonsingular, and not always a Gaussian's.
-            indefinite_core=True,
-        )
+        self.gaussian.set_sites(site_precision=group_precision, noise_variance=noise)
 
     def _sites(self, model: int) -> tuple[F64Array, F64Array, np.ndarray]:
         omega = self.member_squares[:, model] / float(self.noise[model])
@@ -1801,8 +1754,11 @@ class _FullDataMeanField:
                         mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-                except np.linalg.LinAlgError as error:
-                    raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                except (np.linalg.LinAlgError, MemoryError) as error:
+                    # As in ``_answered``: what has no room is a trial refused, but for the first points, which have nothing to fall back to.
+                    if isinstance(error, MemoryError) and self.refreshes == 1:
+                        raise
+                    raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
                 self._responds(model, state.version)
                 return part
 
@@ -2414,7 +2370,7 @@ def _ridge_mean(
     group_variance = xp.asarray(1.0 / group_sites(ties, precision, shift)[0])
     noises = xp.asarray([float(moment.noise) for moment in moments] if noise is None else noise, dtype=xp.float64)
     models = DualModels(gaussian.sample_weights / noises[None, :], group_variance, gaussian.covariates, xp)
-    right = mean_right_hand_side(models, gaussian.targets - gaussian.offsets, 0.0)
+    right = mean_right_hand_side(models, gaussian.targets, 0.0)
     dual = certified_block_cg(
         gaussian.source, models, right, xp.zeros_like(right), xp.arange(columns), xp.full(columns, np.sqrt(1.0 / draw_count)), gaussian.count, label="ridge",
     ).solution

@@ -8,8 +8,6 @@ block:
   (a pure insertion spans the two bases around its insertion point).
 - ``value_matched_background``: the imputation's error-rate background is removed
   where the dosage equals a background value the site's paths predict, and nowhere else.
-- ``_recalibrate``: the stored column D* = mu_g + kappa (DS - mu_g), per ancestry group
-  g, with the stratum's truth-calibrated kappa, so that Cov(G, D*) = Var(D*).
 - ``tr_loci``: each record's tandem-repeat locus, the repeat interval that contains its core.
 - ``unbreakable_group_first``: the store's ``group_first``, merging bubbles, same-POS sets and
   TR loci into contiguous row spans a Stage 0 block may never cut.
@@ -18,7 +16,7 @@ block:
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
   then a half's batches side by side in batch order, no-calls filled with the ancestry group's
-  measured mean over the whole store, optionally recalibrated, written as the half's shards.
+  measured mean over the whole store, written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -153,36 +151,6 @@ def _remove_background(milli, single, double):
         elif value and value * CODES_PER_DOSAGE < MAXIMUM_DOSAGE_MILLI // 2:
             low += 1
     return zeroed, low
-
-
-@numba.njit(cache=True, nogil=True)
-def _recalibrate(codes, sample_groups, scales, milli_of_code, code_of_milli):
-    """Replace ``codes`` by those of D* = mu_g + kappa (DS - mu_g), per record and ancestry group.
-
-    DS is ``milli_of_code`` of the code, mu_g the record's mean over the group's samples, so the group means are
-    unchanged, and kappa ``scales[record, group]``. D* is rounded half up to a thousandth and clipped to [0, 2000]. It
-    depends on the code and the group alone, so each record takes it from a table.
-
-    kappa = 0 is a calibration, not a missing one: ``measurement_model`` projects a negative
-    Cov(G, D) to 0 (the column carries no signal in that group, and its log reliability there is
-    -inf), and E[G | D] is then the group mean, which D* = mu_g writes.
-    """
-    group_count = scales.shape[1]
-    sizes = np.zeros(group_count, dtype=np.int64)
-    for group in sample_groups:
-        sizes[group] += 1
-    recalibrated = np.zeros((group_count, milli_of_code.shape[0]), dtype=np.uint8)
-    for row in range(codes.shape[0]):
-        sums = np.zeros(group_count, dtype=np.int64)
-        for sample in range(codes.shape[1]):
-            sums[sample_groups[sample]] += milli_of_code[codes[row, sample]]
-        for group in np.flatnonzero(sizes):
-            mean = sums[group] / sizes[group]
-            for code in range(milli_of_code.shape[0]):
-                milli = np.floor(mean + scales[row, group] * (milli_of_code[code] - mean) + 0.5)
-                recalibrated[group, code] = code_of_milli[int(min(max(milli, 0.0), float(MAXIMUM_DOSAGE_MILLI)))]
-        for sample in range(codes.shape[1]):
-            codes[row, sample] = recalibrated[sample_groups[sample], codes[row, sample]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -785,7 +753,7 @@ def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:
 
 
 def _half_code_blocks(
-    batch_codes: Sequence[U8Array], sample_groups: I64Array, scales: F64Array | None, fill: U8Array, no_calls: NDArray, threads: int
+    batch_codes: Sequence[U8Array], sample_groups: I64Array, fill: U8Array, no_calls: NDArray, threads: int
 ) -> Iterator[U8Array]:
     """The half's stored codes in blocks of one inner chunk a thread, the next block prepared while one is written.
 
@@ -794,9 +762,6 @@ def _half_code_blocks(
     """
     record_count = batch_codes[0].shape[0]
     edges = np.concatenate([[0], np.cumsum([codes.shape[1] for codes in batch_codes])]).tolist()
-    # A code's dosage to the nearest thousandth, rounded half up.
-    milli_of_code = (np.arange(MAXIMUM_CODE + 1) * MAXIMUM_DOSAGE_MILLI + CODES_PER_DOSAGE) // MAXIMUM_CODE
-    code_of_milli = encode_dosage_milli(np.arange(MAXIMUM_DOSAGE_MILLI + 1))
 
     def prepared(start: int) -> U8Array:
         stop = min(start + DEFAULT_INNER_CHUNK_ROWS * threads, record_count)
@@ -812,8 +777,6 @@ def _half_code_blocks(
                 missing = np.flatnonzero(codes[row] == MISSING_CODE)
                 codes[row, missing] = fill[first + row, sample_groups[missing]]
                 no_calls[first + row] = missing.size
-            if scales is not None:
-                _recalibrate(codes, sample_groups, scales[rows], milli_of_code, code_of_milli)
 
         list(pool.map(copy, range(len(batch_codes))))
         list(pool.map(finish, range(start, stop, DEFAULT_INNER_CHUNK_ROWS)))
@@ -834,7 +797,6 @@ def assemble_half(
     chromosome: str,
     batch_codes: Sequence[U8Array],
     sample_groups: NDArray,
-    scales: NDArray | None,
     no_call_milli: NDArray,
     *,
     codec: Codec,
@@ -843,10 +805,8 @@ def assemble_half(
     """Write one half of one chromosome from its batches' codes, columns in batch order.
 
     ``sample_groups`` covers the half's samples in that order. A no-call (MISSING_CODE) takes
-    ``no_call_milli[record, group]`` (``no_call_fill`` of the chromosome's measurement totals).
-    ``scales`` is the per-record, per-group kappa of the D* recalibration, or None (the stored
-    codes are then the background-corrected DS, and the MANIFEST says so). Writes the half's per-record ``no_calls``
-    statistic beside its code sums and returns the sums.
+    ``no_call_milli[record, group]`` (``no_call_fill`` of the chromosome's measurement totals). Writes the half's
+    per-record ``no_calls`` statistic beside its code sums and returns the sums.
 
     Three blocks of one inner chunk for each of ``threads`` are held at once (one being prepared, one written, one encoded):
     3 x 64 x threads x samples bytes, 9 GB at 96 threads and 500,000 people.
@@ -863,10 +823,6 @@ def assemble_half(
         raise ValueError("no_call_milli needs a row per record.")
     if groups.shape != (sample_count,) or (groups.size and (int(groups.min()) < 0 or int(groups.max()) >= fill.shape[1])):
         raise ValueError("sample_groups must cover the half's samples in batch order, one of no_call_milli's groups each.")
-    if scales is not None and (
-        scales.shape != (record_count, int(groups.max()) + 1) or not np.all(np.isfinite(scales)) or np.any(scales < 0.0)
-    ):
-        raise ValueError("assemble_half needs a finite nonnegative kappa per record and ancestry group.")
     no_calls = np.zeros(record_count, dtype=np.uint32)
     sums = write_half_codes(
         Path(root),
@@ -874,7 +830,7 @@ def assemble_half(
         chromosome,
         record_count,
         sample_count,
-        _half_code_blocks(batch_codes, groups, scales, encode_dosage_milli(fill), no_calls, threads),
+        _half_code_blocks(batch_codes, groups, encode_dosage_milli(fill), no_calls, threads),
         codec=codec,
     )
     write_column(statistic_column_directory(Path(root), half_index, chromosome, "no_calls"), no_calls)
@@ -894,12 +850,10 @@ def write_store_manifest(
     half_samples: Sequence[HalfSamples],
     half_measurements: Sequence[str],
     gates: dict[str, str],
-    recalibrated: bool,
     direct_calls: Mapping[str, Any] | None = None,
 ) -> None:
-    """The store MANIFEST: halves with their measurement kind, gate results, whether D* was applied,
-    and each half's sample manifest (its batches' sample names in batch order, each once, with
-    the namespace they are written in).
+    """The store MANIFEST: halves with their measurement kind, gate results, and each half's sample manifest (its
+    batches' sample names in batch order, each once, with the namespace they are written in).
 
     A long-read half shares the imputed halves' verified site list; the fit gives every half its
     own covariate. ``direct_calls`` records the call set whose direct read-based rows the store
@@ -920,7 +874,6 @@ def write_store_manifest(
         attributes={
             "half_measurements": list(half_measurements),
             "gates": dict(gates),
-            "recalibrated": recalibrated,
             **({} if direct_calls is None else {"direct_calls": dict(direct_calls)}),
         },
     )

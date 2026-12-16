@@ -18,7 +18,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.gatksv_source import MISSING_QUALITY, GatksvBlock
-from sv_pgs.sv_fusion import MINIMUM_CALIBRATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
+from sv_pgs.sv_pairs import MINIMUM_CORRELATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
 
 MAXIMUM_ALLELE_COUNT = 2
 PHRED_SCALE = 10.0
@@ -77,7 +77,7 @@ class GatksvRows:
 
 
 def gatksv_sites(block: GatksvBlock) -> SvSites:
-    """The block's records on ``sv_fusion``'s coordinates. VCF POS is the base before a symbolic SV and END its last affected
+    """The block's records on ``sv_pairs``'s coordinates. VCF POS is the base before a symbolic SV and END its last affected
     base, so the first affected base is POS + 1 and the exclusive end END + 1. An insertion is the point after its anchor."""
     kinds = np.asarray(block.svtypes)
     starts = block.positions + 1
@@ -138,7 +138,7 @@ def conflict_z(filled: float, called: float, reliability: float, called_count: i
 
 
 def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_groups: I64Array) -> PairEvidence:
-    """The candidate pairs (``sv_fusion.candidate_pairs``) of the block's records with the imputed records, each with
+    """The candidate pairs (``sv_pairs.candidate_pairs``) of the block's records with the imputed records, each with
     its evidence over the GATK-SV record's called samples. Only bi-allelic DEL, DUP, INS and CPX records pair, never a
     copy-number record."""
     if imputed.codes.shape[1] != gatksv.values.shape[1] or sample_groups.shape != gatksv.values.shape[1:]:
@@ -153,7 +153,7 @@ def pairing_evidence(gatksv: GatksvBlock, imputed: ImputedSvRecords, sample_grou
         )
         # Each group's mean but the first costs the correlation one degree of freedom.
         count = np.count_nonzero(called) - np.unique(sample_groups[called]).shape[0] + 1
-        evidence.append((_fisher_z(correlation, count), slope) if count >= MINIMUM_CALIBRATION_SAMPLES else (0.0, float("nan")))
+        evidence.append((_fisher_z(correlation, count), slope) if count >= MINIMUM_CORRELATION_SAMPLES else (0.0, float("nan")))
     return PairEvidence(
         imputed_records=pairs.first_rows.astype(np.int64),
         gatksv_records=pairs.second_rows.astype(np.int64),
