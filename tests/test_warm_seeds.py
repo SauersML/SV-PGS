@@ -355,6 +355,14 @@ class _Counted(full_data_fit._FullDataMeanField):
         _Counted.made.append(self)
 
 
+class _CountedSearch(full_data_fit._OrderSearch):
+    """The mode search's orders side by side, their shared reads counted with the oracles' (``_Counted``)."""
+
+    def __init__(self, *arguments) -> None:
+        super().__init__(*arguments)
+        _Counted.made.append(self)
+
+
 def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tuple:
     """``request``'s fit on the sample route (the reference route, pinned: timing alone chooses it) and the passes over
     the data every solve of it made, then those before it searched its modes: empirical Bayes'."""
@@ -369,6 +377,7 @@ def _fit(request: fit_model.FitRequest, monkeypatch: pytest.MonkeyPatch) -> tupl
         patched.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
         patched.setattr(stage2_wiring, "fit_empirical_bayes", counted)
         patched.setattr(full_data_fit, "_FullDataMeanField", _Counted)
+        patched.setattr(full_data_fit, "_OrderSearch", _CountedSearch)
         _Counted.made = []
         model = fit_model.fit(request)
     return model, sum(oracle.passes for oracle in _Counted.made), climbed[-1]
