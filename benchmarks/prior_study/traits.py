@@ -49,7 +49,7 @@ from sv_pgs.variant_typing import (
 
 STUDY_SEED = 20261215
 CONTEST = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
-OPEN_SEEDS = {*range(10), *range(20, 30)}
+OPEN_SEEDS = {*range(10), *range(20, 30), *range(40, 64)}
 """Every other seed of these scenarios is kept for a final table of the contest (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
