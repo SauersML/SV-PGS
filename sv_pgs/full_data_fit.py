@@ -2588,74 +2588,32 @@ def _mode_mixture(
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
-    effect, while the posterior mean averages them. Fixed points are solved at the fitted hyperparameters from zero in
-    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (a poor
-    fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
-    orders, with order seeds 1..K in sequence, before reading its settling test: its last admitted order moved its
-    weighted fitted genetic values by at most the draws' resolution, ||Xp d||^2 / sigma^2 <= 1/K. A refused order leaves
-    the last admitted move standing; with no admitted order the search is unresolved. The main fixed point is the
-    first component and the fixed point from the Gaussian member's posterior mean (``_ridge_mean``, when ``moments`` are
-    given) the second. A model outside ``models`` (None: every model) is its main fixed point alone, unsearched and
-    unsettled.
+    effect, while the posterior mean averages them. Each model's mixture is its own, as when it is fitted alone; one
+    outside ``models`` (None: every model) is its main fixed point alone, unsearched and unsettled.
 
-    On whole-genome All of Us LDL cholesterol, the SNV-only and SNV+SV main fixed points agreed on their shared SNVs
-    (correlation 1.000), but the SNV-only first order was 9.3 nats below its main point, carried no weight and ended the
-    search. The SNV+SV orders reached a mode 47 nats above its main point, with five times the sum of beta squared and
-    correlation 0.25 with it, and scored that mode: held-out partial r2 0.056 against 0.037 [real]. Stopping at the
-    first order that moved nothing made which mode a fit scores a draw of its first orders, not of the data, so every
-    search tries all K.
+    The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
+    posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block
+    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one within the draws'
+    resolution ||Xp d||^2 / sigma^2 <= 1/K of it, is merged into it. No more than K orders are tried, since the scorer's K
+    draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
+    order that moved nothing left which mode a fit scores to the chance of its first orders. After them the search is
+    settled where its last admitted order moved the model's weighted fitted values within the resolution, and else ends
+    unresolved, as it does with no admitted order. A refused order spends its attempt.
 
-    A binary model's components each start from the main fixed point's sites and move their own (their Bernoulli
-    bounds are the evidence that weighs them); a move of the fitted genetic values is measured in the main fixed point's
-    metric at its known unit noise.
+    A binary model's components each start from the main fixed point's sites and move their own; a move of the fitted
+    values is measured in the main fixed point's metric at its known unit noise.
 
-    Work budget: K random orders are tried before the settling test is read. The mixture reaches the scorer through
-    its K draws, each from one component (``draw_laws.ProductMixtureDraws``), so no more than K components are ever
-    represented; a refused order consumes its attempt. After K orders a search whose last admitted move exceeds the
-    resolution ends unresolved and says so rather than run on. One order costs one mean-field solve from zero
-    (40-140 s at whole genome [real]).
+    A continuation (``start``: a fit from a saved model) solves the earlier fit's components first, each from its own
+    means and noise, the pair at which it was a fixed point, and admits them where they end. A model keeps its earlier
+    settled search, with neither the ridge start nor an order, where no such solve is refused and its main fixed point
+    came back: this fit's is within the resolution of the earlier one, or of an earlier component that is still where it
+    was. The other components need not come back: an earlier solve can have stopped short of its fixed point, or on a
+    plateau. Any other model searches as without a start, the components it solved held.
 
-    Each model's mixture is its own, as when it is fitted alone: its components, their weights, the repeat test, the
-    settling test and the budget are its own. Only models settled by the continuation's start skip the orders. A model
-    with fewer components than its group's most has the rest at weight zero.
-
-    A continuation (``start``: a fit from an earlier one's saved model, ``warm_seeds``) searched its modes again from
-    zero at hyperparameters that moved little (the whole genome's
-    first solve from zero took 7-16 sweeps, a solve from a nearby state 2-3 [real]): on the repository's CPU fixtures a
-    lattice check's refit repeated its fit's mixture solve for solve and pass for pass, from the ridge start to the last
-    order, and a refit from its own saved model that searched again repeated each of its 64 orders' ELBOs exactly [sim].
-    So the earlier fit's components are solved first, each from its own means and noise at these hyperparameters (each
-    solve moves its own noise, so a component is a fixed point only at its own), and admitted like any mode (the earlier
-    main fixed point is not solved again where this fit's main fixed point is within the draws' resolution of it). A
-    model whose earlier search settled (``MixtureStart.settled``: its K orders tried, the last admitted one moving its
-    average by at most the draws' resolution), none of whose components' solves is refused, and whose main fixed point
-    came back (the earlier main fixed point, or an earlier component solved again to within ||Xp d||^2 / sigma^2 <= 1/K
-    of where it started, is within the resolution of this fit's main fixed point: the hyperparameters left the main mode
-    where the earlier search found it) keeps that search, on the modes its components reached here at weights from their
-    evidence here: neither the ridge start nor any order runs for it. A model where a solve is refused solves no more of
-    its components and, like one whose main fixed point did not come back, searches as without a start (the ridge start,
-    then the K orders), those it solved already held.
-
-    The other components need not come back. A component's solve from its earlier state ends at that mode's fixed point
-    here, admitted where it ends (into a held mode it reaches within the resolution, as any repeat), and the earlier
-    state need not be that point: a solve stops when its extrapolated ELBO gain is within the tolerance, so it can stop
-    a few sweeps short of where coordinate ascent ends, or on a slow plateau far from it (on a CPU fixture the earlier
-    ridge component, solved again at the same hyperparameters and noise, moved 139 resolutions into the main mode,
-    another order's 60). The refit from its own saved model (its 19 components, at the saved hyperparameters and each at
-    its own noise) shows both: 4 of its 18 solves ended 1.1-3.9 resolutions from where they started, as new modes, in 3
-    sweeps each and within 0.02 nats of their earlier ELBOs, and 4 more moved 4.9-216 resolutions in 5-11 sweeps, into
-    held modes [sim]. Requiring them to come back read that as a changed posterior and ran the search again: its orders
-    repeated the earlier ones and admitted their earlier states again beside the modes they had reached, among them the
-    four that had moved into held modes [sim].
-
-    A seeded search (``orders``: ``WorkspaceConfig.mode_orders``) is the comparison's short search in place of the K
-    orders. Every model solves every start component (``start``: an arm's own saved modes and the other arm's, mapped
-    onto its members, ``stage2_wiring``), whatever its earlier search settled, the first one too where this fit's main
-    fixed point is within the resolution of it, and a refused solve ends no other start's; then the ridge start, then
-    ``orders`` random orders with order seeds 1..``orders``, and keeps every mode it reached at its evidence weight.
-    Two arms given the same starts and orders search alike, so the mode each scores is the best its own evidence finds
-    among the same starts. No settling test is read and nothing is counted unresolved for the shortened budget; the search is not
-    settled (``mixture_settled``: a fit seeded from this one searches again) and a note among the refusals says so.
+    A seeded search (``orders``: ``WorkspaceConfig.mode_orders``) is the comparison's short one: every start component of
+    every model, whatever its earlier search settled and whichever solve is refused, the ridge start, then ``orders``
+    orders. Two arms given the same starts and orders search alike. It is never settled, and a note among the refusals
+    says so; nothing is counted unresolved for its shorter budget.
 
     The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
     nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
