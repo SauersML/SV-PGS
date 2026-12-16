@@ -2007,15 +2007,19 @@ class CurvatureCorrection:
     def tightened(self, relative_tolerance: float) -> CurvatureCorrection:
         """C with B's response solved again to ``relative_tolerance``, solve by solve: each is asked for the
         directions it had, so a posterior that keeps its answers (``solve_key``) goes on from them. This correction
-        itself where it is that accurate already or ``at_floor``."""
+        itself where it is that accurate already or ``at_floor``, or where its posterior has no finer answer: the
+        one it gave stands."""
         relative_tolerance = max(relative_tolerance, _EPSILON)
         if self.resolution <= relative_tolerance or self.at_floor:
             return self
         tightened = CurvatureCorrection(
             mapping=self._mapping, columns=self._columns, form=self._form, fixed_curvature=self._fixed, relative_tolerance=relative_tolerance,
         )
-        for directions, _total, _reached in self._solved:
-            tightened._solve(directions)
+        try:
+            for directions, _total, _reached in self._solved:
+                tightened._solve(directions)
+        except NoResponse:
+            return self
         return tightened
 
     def _solve(self, directions: F64Array) -> None:

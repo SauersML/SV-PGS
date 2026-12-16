@@ -1215,6 +1215,12 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     fine = coarse.tightened(1e-12)
     assert solved(fine) == solved(lazy) and fine.resolution < 1e-10 < coarse.resolution <= 0.1
     assert coarse.tightened(coarse.resolution) is coarse
+
+    def unanswered(_directions, _relative_tolerance):
+        raise engine.NoResponse("no finer answer (the test's)")
+
+    coarse._columns = unanswered
+    assert coarse.tightened(1e-12) is coarse
     # A value of V without an error has a C without one, so a share of zero asks for nothing.
     assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
     np.testing.assert_allclose(fine.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
