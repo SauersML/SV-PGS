@@ -1,7 +1,8 @@
 """Predictions of what SVs add to a score used in other ancestries, scored against the fits. In ``results/theory``:
 
 - ``predicted.tsv``: every prediction, when it was written, the commit whose code gives it, and what had been seen by then.
-- ``fits.tsv``: a row per fit and group of held-out people.
+- ``fits.tsv``: a row per fit and group of held-out people. ``method`` is ``full`` (the default prior, one density for each
+  class) or ``one_density`` (one for all records), as in ``prior_study.arms``.
 - ``summary.tsv``: both beside each other, with the verdicts. This script makes it from the other two:
 
     python -m benchmarks.theory_score
@@ -39,14 +40,13 @@ from benchmarks.prior_study.traits import SV_SCENARIOS
 
 FOLDER = Path(__file__).parent / "results" / "theory"
 HOME, ABROAD = "EUR", "AFR_admixed"
-ARMS = {"A": ("full_without_svs", "one per class", "no"), "C": ("full_truth", "one per class", "yes"),
-        "D": ("one_density_without_svs", "one for all", "no"), "B": ("one_density_truth", "one for all", "yes")}
-"""Name in ``arms``, the learned densities, and whether the score sees the SVs."""
-PRIORS = {"one per class": ("A", "C"), "one for all": ("D", "B")}
-FITS = ("scenario", "heritability", "seed", "trained", "people", "variants", "arm", "densities", "sees_svs", "scored", "r2", "slope", "sv_share", "converged",
-        "seconds", "fitted_together", "cores", "peak_gb", "commit", "python", "processor")
-PREDICTED = ("prediction", "written", "commit", "seen", "people", "heritability", "svs_causal", "times", "seed", "scored", "densities", "quantity", "value", "error", "low", "high")
-SUMMARY = ("scenario", "heritability", "people", "densities", "traits", "scored", "quantity", "seeds", "left_out", "measured", "error", "measured_low", "measured_high",
+WITHOUT, WITH = "without SVs", "all"
+ARMS = {"A": ("full", WITHOUT), "C": ("full", WITH), "D": ("one_density", WITHOUT), "B": ("one_density", WITH)}
+"""sv_gain's letters: the method, and the variants that the score sees."""
+FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool",
+        "python", "processor", "note", "fitted_together", "sv_share")
+PREDICTED = ("prediction", "written", "commit", "seen", "people", "heritability", "svs_causal", "times", "seed", "scored", "method", "quantity", "value", "error", "low", "high")
+SUMMARY = ("scenario", "heritability", "people", "method", "traits", "scored", "quantity", "seeds", "left_out", "measured", "error", "measured_low", "measured_high",
            "prediction", "seen", "predicted", "low", "high", "verdict")
 NOTHING, THESE = "no fit", "these fits"
 HAND = [
@@ -71,12 +71,16 @@ def read(path: Path) -> list[dict[str, str]]:
         return list(csv.DictReader(handle, delimiter="\t"))
 
 
-def write(path: Path, columns: tuple[str, ...], rows: list[dict]) -> None:
+def text(columns: tuple[str, ...], rows: list[dict]) -> str:
     def cell(value: object) -> str:
         return "" if value is None else f"{value:.5g}" if isinstance(value, float) else str(value)
 
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("".join("\t".join(line) + "\n" for line in [columns, *([cell(row.get(name)) for name in columns] for row in rows)]))
+    return "".join("\t".join(line) + "\n" for line in [columns, *([cell(row.get(name)) for name in columns] for row in rows)])
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """Every file of the folder that is made from its others: name -> contents."""
+    return {"summary.tsv": text(SUMMARY, summarize(read(folder / "fits.tsv"), read(folder / "predicted.tsv")))}
 
 
 def jackknife(statistic: Callable[[np.ndarray], float], count: int) -> tuple[float, float]:
@@ -115,16 +119,16 @@ def fit_rows(results: Path, gains: Path, trained: str, people: int, made: dict[s
     for line in read(gains):
         if (line["trained"], int(line["people"])) != (trained, people):
             continue
-        for arm, (folder, densities, sees) in ARMS.items():
-            record = json.loads((results / f"{folder}_{trained}_n{people}" / f"{line['trait']}_s{line['seed']}" / "result.json").read_text())
+        for arm, (method, variants) in ARMS.items():
+            record = json.loads((results / f"{method}_{'truth' if variants == WITH else 'without_svs'}_{trained}_n{people}" / f"{line['trait']}_s{line['seed']}" / "result.json").read_text())
             there = record if line["scored"] == "all" or record.get("failed") else record["ancestry"][line["scored"]]
             if abs(there["r2"] - float(line[f"r2_{arm}"])) > 1e-4:
-                raise ValueError(f"{folder} {line['trait']} {line['seed']} {line['scored']}: r2 {there['r2']} here and {line[f'r2_{arm}']} in {gains}")
+                raise ValueError(f"{method} {variants} {line['trait']} {line['seed']} {line['scored']}: r2 {there['r2']} here and {line[f'r2_{arm}']} in {gains}")
             scenario, heritability = line["trait"].rsplit("_h", 1)
-            rows.append({"scenario": scenario, "heritability": heritability, "seed": line["seed"], "trained": trained, "people": people, "variants": record["records"], "arm": folder,
-                         "densities": densities, "sees_svs": sees, "scored": line["scored"], "r2": there["r2"], "slope": there.get("slope"), "sv_share": line["sv_share"],
-                         "converged": "failed" if record.get("failed") else "yes" if record["converged"] else "no", "seconds": record["fit_seconds"],
-                         "fitted_together": record["fitted_together"], "cores": record["cores"], "peak_gb": record["peak_rss_gb"], **made})
+            rows.append({"scenario": scenario, "heritability": heritability, "seed": line["seed"], "trained": trained, "people": people, "records": record["records"], "variants": variants, "method": method,
+                         "scored": line["scored"], "r2": there["r2"], "slope": there.get("slope"), "converged": "yes" if record["converged"] and not record.get("failed") else "no",
+                         "seconds": record["fit_seconds"], "peak_gb": record["peak_rss_gb"], "cores": record["cores"], "note": "failed, counts as 0" if record.get("failed") else "",
+                         "fitted_together": record["fitted_together"], "sv_share": line["sv_share"], **made})
     return rows
 
 
@@ -134,12 +138,12 @@ def summarize(fits: list[dict], predicted: list[dict]) -> list[dict]:
         members = [row for row in fits if (row["scenario"], row["heritability"], row["people"]) == setting]
         times, often = SV_SCENARIOS[setting[0]]
         known = [row for row in predicted if (int(row["people"]), float(row["heritability"]), float(row["svs_causal"]), float(row["times"])) == (int(setting[2]), float(setting[1]), often, times)]
-        for densities, pair in PRIORS.items():
-            table = {(row["scored"], int(row["seed"]), row["sees_svs"]): row for row in members if row["densities"] == densities}
-            seeds = sorted({seed for _scored, seed, _sees in table})
-            settled = [seed for seed in seeds if all(table["all", seed, sees]["converged"] == "yes" for sees in ("no", "yes"))]
-            head = dict(zip(("scenario", "heritability", "people"), setting)) | {"densities": densities}
-            parts = [{**head, "traits": name, **row} for name, chosen in (("all", seeds), ("converged", settled)) for row in judged(table, chosen, known, densities, len(seeds) - len(chosen))]
+        for method in ("full", "one_density"):
+            table = {(row["scored"], int(row["seed"]), row["variants"]): row for row in members if row["method"] == method}
+            seeds = sorted({seed for _scored, seed, _variants in table})
+            settled = [seed for seed in seeds if all(table["all", seed, variants]["converged"] == "yes" for variants in (WITHOUT, WITH))]
+            head = dict(zip(("scenario", "heritability", "people"), setting)) | {"method": method}
+            parts = [{**head, "traits": name, **row} for name, chosen in (("all", seeds), ("converged", settled)) for row in judged(table, chosen, known, method, len(seeds) - len(chosen))]
             out += parts
             for row in (row for row in parts if row["traits"] == "converged" and row["verdict"]):
                 other = next(one for one in parts if one["traits"] == "all" and all(one[name] == row[name] for name in ("scored", "quantity", "prediction")))
@@ -148,20 +152,20 @@ def summarize(fits: list[dict], predicted: list[dict]) -> list[dict]:
     return out
 
 
-def judged(table: dict[tuple[str, int, str], dict], seeds: list[int], known: list[dict], densities: str, left_out: int) -> list[dict]:
+def judged(table: dict[tuple[str, int, str], dict], seeds: list[int], known: list[dict], method: str, left_out: int) -> list[dict]:
     """What the traits ``seeds`` say, each quantity once for every prediction of it."""
     if len(seeds) < 2:
         return []
-    groups = sorted({scored for scored, _seed, _sees in table}, key=lambda name: (name != "all", name != HOME, name))
-    without, with_svs = ({group: np.array([float(table[group, seed, sees]["r2"]) for seed in seeds]) for group in groups} for sees in ("no", "yes"))
-    share = {group: np.array([float(table[group, seed, "no"]["sv_share"]) for seed in seeds]) for group in groups}
+    groups = sorted({scored for scored, _seed, _variants in table}, key=lambda name: (name != "all", name != HOME, name))
+    without, with_svs = ({group: np.array([float(table[group, seed, variants]["r2"]) for seed in seeds]) for group in groups} for variants in (WITHOUT, WITH))
+    share = {group: np.array([float(table[group, seed, WITHOUT]["sv_share"]) for seed in seeds]) for group in groups}
     count, reach = len(seeds), float(student.ppf(0.975, len(seeds) - 1))
 
     def per_share(group: str, gain: np.ndarray, stay: np.ndarray, size: np.ndarray | None = None) -> float:
         return gain[stay].sum() / (share[group] if size is None else size)[stay].sum()
 
     def by_trait(name: str, group: str, quantity: str) -> np.ndarray:
-        rows = {int(row["seed"]): float(row["value"]) for row in known if (row["prediction"], row["scored"], row["quantity"]) == (name, group, quantity) and row["densities"] in ("", densities)}
+        rows = {int(row["seed"]): float(row["value"]) for row in known if (row["prediction"], row["scored"], row["quantity"]) == (name, group, quantity) and row["method"] in ("", method)}
         return np.array([rows[seed] for seed in seeds])
 
     out = []
@@ -209,13 +213,15 @@ def main() -> None:
     parser.add_argument("--trained", default=HOME)
     parser.add_argument("--people", type=int, default=10_000)
     for name in ("commit", "python", "processor"):
-        parser.add_argument(f"--{name}", default="not recorded", help="of the fits")
+        parser.add_argument(f"--{name}", default="", help="of the fits; empty if it isn't known")
     args = parser.parse_args()
+    args.folder.mkdir(parents=True, exist_ok=True)
     if args.trees and args.traits:
-        write(args.folder / "predicted.tsv", PREDICTED, predicted_rows(args.trees, args.traits))
+        (args.folder / "predicted.tsv").write_text(text(PREDICTED, predicted_rows(args.trees, args.traits)))
     if args.results and args.gains:
-        write(args.folder / "fits.tsv", FITS, fit_rows(args.results, args.gains, args.trained, args.people, {name: getattr(args, name) for name in ("commit", "python", "processor")}))
-    write(args.folder / "summary.tsv", SUMMARY, summarize(read(args.folder / "fits.tsv"), read(args.folder / "predicted.tsv")))
+        (args.folder / "fits.tsv").write_text(text(FITS, fit_rows(args.results, args.gains, args.trained, args.people, {name: getattr(args, name) for name in ("commit", "python", "processor")})))
+    for name, contents in tables(args.folder).items():
+        (args.folder / name).write_text(contents)
 
 
 if __name__ == "__main__":

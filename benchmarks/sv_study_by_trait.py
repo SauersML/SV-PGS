@@ -1,43 +1,56 @@
-"""The prediction of ``sv_study_prediction`` trait by trait, on the study's own SVs: which of its assumptions fails?
+"""What will the fits find on the study's own SVs? Calculated trait by trait from genotypes and true effects, without a fit.
 
-It takes the study's genotypes, causal records and true effects, and no fit. Every causal record is learned as in
-``sv_abroad``: the exact posterior of the record and one tag, given the training people. Two things are varied:
+Every causal record is learned with the exact posterior under the prior its effect was drawn from, as if all other causal
+records were known. The versions differ in what the score may choose from:
 
-- What stands for an SV that isn't typed: ``sum``, the best sum of all other records as if it were one known record, or
-  ``single``, the one record closest to it. A real score has to learn from the trait which records carry the effect.
-- ``rest``: whether the small weights on records without an effect count. A posterior mean is calibrated where it was
-  learned: its covariance with the genetic value equals its own variance on average. What the causal records' weights lack
-  of that variance lies on the others.
+- ``best sum``: the record and the best sum of all others, taken as one known record. This is what
+  ``sv_study_prediction`` assumed. A real score has to learn from the trait which records carry the effect.
+- ``closest record``: the record and the one closest to it.
+- ``all neighbours``: every record within 500 kb with a correlation above .1, one of which has the effect.
+
+``other weights counted``: a score also puts small weights on records without an effect. A posterior mean is calibrated
+where it was learned: its covariance with the genetic value equals its own variance on average. What the weights around
+the causal records lack of that variance lies on the others. The first prediction left it out.
 
 Printed per scored group: r2 without the SVs, the gain with one prior for each class and with one density for all
 records, per share of the genetic variance in SVs, and beside them what the fits gave (``sv_gain``'s seeds.tsv).
 
-    python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --tagging <tagging.npz> --seeds 9 --out <folder> [--measured seeds.tsv]
+    python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --seeds 0 1 2 --out <folder> [--tagging <tagging.npz>] [--measured seeds.tsv]
+    python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --draw 24 --out <folder> --trained all
 
-``predicted.tsv`` in ``--out`` has the same trait by trait, for ``theory_score``.
+With ``--draw`` it draws that many traits of its own by the study's recipe, seeds 1000 and up, to predict traits that
+nobody has seen. The best sum needs ``--tagging``. ``predicted.tsv`` in ``--out`` has everything trait by trait, for ``theory_score``.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import multiprocessing
 from pathlib import Path
 
 import numpy as np
 
-from benchmarks.prior_study.arms import Cohort
+from benchmarks.prior_study.arms import ALL, Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import beyond
-from benchmarks.prior_study.traits import SV_SCENARIOS
+from benchmarks.prior_study.traits import SV_SCENARIOS, draw_effects
 from benchmarks.sv_abroad import Slabs, posterior
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 CAUSAL = 0.01
-DRAWS = 2_000
+DRAWS, NOISES = 2_000, 40
+NEIGHBOUR, WINDOW = 0.1, 500_000
+OWN_SEEDS = 1_000
+BLOCK = 2_048
 ARMS = ("without", "classes", "one density")
-VERSIONS = {("sum", False): "these traits, best sum", ("sum", True): "these traits, best sum, other weights counted",
-            ("single", False): "these traits, closest record", ("single", True): "these traits, closest record, other weights counted"}
+VERSIONS = {("sum", False): "best sum", ("sum", True): "best sum, other weights counted", ("single", False): "closest record",
+            ("single", True): "closest record, other weights counted", ("all", True): "all neighbours, other weights counted"}
+Placed = dict[str, np.ndarray]
+WORK: tuple
+"""The study and the traits, for the processes that share them."""
 
 
-def learned(effect: float, link: float, priors: list[Slabs], typed: bool, where: dict[str, tuple[float, float, float]]) -> dict[str, np.ndarray]:
+def learned(effect: float, link: float, priors: list[Slabs], typed: bool, where: dict[str, tuple[float, float, float]]) -> Placed:
     """Per place the score's covariance with a causal record's part of the trait and the variance of its weights on the
     record and its tag. Units: standard deviations in the training people, with the noise of an estimate as 1. ``link`` is
     the correlation with the tag there. ``where`` gives each place's variance of the record, its covariance with the tag
@@ -50,99 +63,159 @@ def learned(effect: float, link: float, priors: list[Slabs], typed: bool, where:
             for place, (variance, shared, loose) in where.items()}
 
 
-class Study:
-    """The genotypes: each record's variance and its closest tag in the training people, and what both are elsewhere."""
+def one_of_many(estimates: np.ndarray, chances: np.ndarray, variances: np.ndarray) -> np.ndarray:
+    """[records, draws]: the posterior mean effects if at most one record has one. ``estimates`` [records, draws] have
+    noise 1; record j's effect is normal with variance ``variances[j, k]`` with probability ``chances[j, k]``."""
+    kept, odds = variances / (1.0 + variances), chances / (1.0 - chances.sum(axis=1, keepdims=True))
+    logs = np.log(np.maximum(odds, 1e-300))[:, :, None] - 0.5 * np.log1p(variances)[:, :, None] + 0.5 * kept[:, :, None] * np.square(estimates)[:, None]
+    top = np.maximum(logs.max(axis=(0, 1)), 0.0)
+    weights = np.exp(logs - top)
+    return np.einsum("jkd,jk->jd", weights, kept) * estimates / (np.exp(-top) + weights.sum(axis=(0, 1)))
 
-    def __init__(self, cohort: Cohort, tagging: dict[str, np.ndarray], scenario: str, heritability: float):
-        self.cohort, self.is_sv = cohort, cohort.table["is_sv"]
+
+class Study:
+    """The genotypes beyond ancestry in the training people and in each group of held-out people."""
+
+    def __init__(self, cohort: Cohort, scenario: str, heritability: float, trained: str, tagging: dict[str, np.ndarray] | None = None):
+        self.is_sv, self.home = cohort.table["is_sv"], "all" if trained == ALL else trained
         self.ratio, self.often = SV_SCENARIOS[scenario]
-        self.places = {name: held for name, held in held_out_groups(cohort).items() if name != "all"}
-        records = np.arange(len(cohort.codes))
-        self.taught = beyond(cohort.dosages(records, cohort.training), cohort.covariates[cohort.training])
-        self.held = {name: beyond(cohort.dosages(records, cohort.test[held]), cohort.covariates[cohort.test[held]]) for name, held in self.places.items()}
-        self.variance = np.square(self.taught, dtype=np.float64).mean(axis=1)
+        self.places = {name: held for name, held in held_out_groups(cohort).items() if name != "all" or self.home == "all"}
+        position = cohort.variants["pos"]
+        self.windows = np.column_stack([np.searchsorted(position, position - WINDOW), np.searchsorted(position, position + WINDOW, side="right")])
+        people = {"": cohort.training, **{name: cohort.test[held] for name, held in self.places.items()}}
+        values = {name: np.empty((len(cohort.codes), chosen.size), dtype=np.float32) for name, chosen in people.items()}
+        for first in range(0, len(cohort.codes), BLOCK):
+            codes = np.asarray(cohort.codes[first:first + BLOCK])
+            for name, chosen in people.items():
+                values[name][first:first + BLOCK] = beyond(codes[:, chosen].astype(np.float32) / CODES_PER_DOSAGE, cohort.covariates[chosen])
+        self.taught = values.pop("")
+        self.held = values
+        self.variance = square_mean(self.taught)
         self.variance[self.variance < 1e-8] = 0.0
-        self.elsewhere = {name: np.square(values, dtype=np.float64).mean(axis=1) for name, values in self.held.items()}
-        self.predicted = {name: beyond(tagging["predicted_european"][:, held].astype(np.float32), cohort.covariates[cohort.test[held]]) for name, held in self.places.items()}
-        self.place_of = {int(row): index for index, row in enumerate(tagging["row"])}
+        self.elsewhere = {name: square_mean(there) for name, there in self.held.items()}
+        self.predicted, self.place_of = {}, {}
+        if tagging is not None:
+            sums = tagging["predicted" if self.home == "all" else "predicted_european"].astype(np.float32)
+            self.predicted = {name: beyond(sums[:, held], cohort.covariates[cohort.test[held]]) for name, held in self.places.items()}
+            self.place_of = {int(row): index for index, row in enumerate(tagging["row"])}
+        self.kinds = ("sum", "single", "all") if self.predicted else ("single", "all")
         self.precision = cohort.training.size / (1.0 - 0.6 * heritability)
-        self.tags: dict[tuple[int, str], tuple[float, int, dict[str, tuple[float, float, float]]]] = {}
+        half = np.random.default_rng(1).standard_normal((cohort.training.size, NOISES // 2)).astype(np.float32)
+        self.noise = np.concatenate([half, -half], axis=1) / np.sqrt(np.float32(cohort.training.size))
 
     def set_prior(self, truth: dict[str, np.ndarray]) -> None:
-        """Every arm's prior of every record, from the one the effects were drawn from."""
+        """Every arm's prior of every record, from the one the effects were drawn from: chances and variances [records, 2]."""
         self.per_allele = np.exp(truth["nodes"][-1] + truth["log_scale"])
         drawn = self.per_allele * self.variance * self.precision
-        plain = np.maximum(np.where(self.is_sv, drawn / self.ratio, drawn), 1e-12)
+        self.plain = np.maximum(np.where(self.is_sv, drawn / self.ratio, drawn), 1e-12)
         svs, others = int(self.is_sv.sum()), int((~self.is_sv).sum())
-        self.plain, self.hidden = plain, svs * self.often / others
-        both = others * CAUSAL / plain.size, svs * self.often / plain.size
-        self.priors: dict[str, list[Slabs]] = {
-            "without": [((CAUSAL, size), (self.hidden, self.ratio * size)) for size in plain],
-            "classes": [((self.often, self.ratio * size),) if sv else ((CAUSAL, size),) for size, sv in zip(plain, self.is_sv)],
-            "one density": [((both[0], size), (both[1], self.ratio * size)) for size in plain],
-        }
+        self.hidden = svs * self.often / others
+        both = np.column_stack([self.plain, self.ratio * self.plain])
+        own = np.column_stack([np.where(self.is_sv, 0.0, CAUSAL), np.where(self.is_sv, self.often, 0.0)])
+        self.priors = {"without": (np.tile([CAUSAL, self.hidden], (self.is_sv.size, 1)), both), "classes": (own, both),
+                       "one density": (np.tile([others * CAUSAL / self.is_sv.size, svs * self.often / self.is_sv.size], (self.is_sv.size, 1)), both)}
 
-    def tag(self, row: int, kind: str) -> tuple[float, int, dict[str, tuple[float, float, float]]]:
+    def slabs(self, arm: str, row: int) -> Slabs:
+        chances, variances = self.priors[arm]
+        return tuple((float(chance), float(variance)) for chance, variance in zip(chances[row], variances[row]) if chance > 0.0)
+
+    def links(self, row: int) -> np.ndarray:
+        """The record's correlation in the training people with every record of its window, and 0 with the others."""
+        links, window = np.zeros(self.variance.size), slice(*self.windows[row])
+        links[window] = (self.taught[window] @ self.taught[row]).astype(np.float64) / self.taught.shape[1] / np.maximum(np.sqrt(self.variance[window] * self.variance[row]), 1e-12)
+        return links
+
+    def tag(self, row: int, kind: str, links: np.ndarray) -> tuple[float, int, dict[str, tuple[float, float, float]]]:
         """The correlation of a record with its tag at home, the tag's record (-1: the sum) and both of them elsewhere."""
-        if (row, kind) not in self.tags:
-            self.tags[row, kind] = self.find_tag(row, kind)
-        return self.tags[row, kind]
-
-    def find_tag(self, row: int, kind: str) -> tuple[float, int, dict[str, tuple[float, float, float]]]:
         own = np.sqrt(self.variance[row])
         if kind == "sum" and row in self.place_of:
             sums = {name: values[self.place_of[row]].astype(np.float64) for name, values in self.predicted.items()}
-            size = sums["EUR"].std()
-            if size > 1e-6 and self.elsewhere["EUR"][row] > 0:
-                link = float((sums["EUR"] * self.held["EUR"][row]).mean() / size / np.sqrt(self.elsewhere["EUR"][row]))
+            size = sums[self.home].std()
+            if size > 1e-6 and self.elsewhere[self.home][row] > 0:
+                link = float((sums[self.home] * self.held[self.home][row]).mean() / size / np.sqrt(self.elsewhere[self.home][row]))
                 return min(max(link, 0.0), 0.9999), -1, {name: (self.elsewhere[name][row] / own**2, float((values * self.held[name][row]).mean()) / own / size, float(np.square(values).mean()) / size**2) for name, values in sums.items()}
-        links = (self.taught @ self.taught[row]).astype(np.float64) / self.taught.shape[1] / np.maximum(np.sqrt(self.variance) * own, 1e-12)
-        links[self.is_sv | (self.variance == 0.0)] = 0.0
-        links[row] = 0.0
-        best = int(np.argmax(np.abs(links)))
+        others = np.where(self.is_sv | (self.variance == 0.0), 0.0, links)
+        others[row] = 0.0
+        best = int(np.argmax(np.abs(others)))
         size = np.sqrt(self.variance[best])
-        return float(np.clip(links[best], -0.9999, 0.9999)), best, {
+        return float(np.clip(others[best], -0.9999, 0.9999)), best, {
             name: (self.elsewhere[name][row] / own**2, float((values[best].astype(np.float64) * values[row]).mean()) / own / size, self.elsewhere[name][best] / size**2) for name, values in self.held.items()}
 
-    def trait(self, truth: dict[str, np.ndarray]) -> tuple[dict, dict[str, np.ndarray]]:
-        """(arm, tag, place) -> covariance and variance, summed over the causal records; place -> genetic variance and SVs'."""
-        sums = {(arm, kind, name): np.zeros(2) for arm in ARMS for kind in ("sum", "single") for name in self.places}
+    def among_all(self, effect: float, row: int, links: np.ndarray) -> dict[str, Placed]:
+        """``learned`` for every arm if the score looks for the one causal record among all neighbours."""
+        near = np.flatnonzero((np.abs(links) > NEIGHBOUR) & (self.variance > 0.0))
+        size = np.sqrt(self.variance[near]).astype(np.float32)[:, None]
+        estimates = effect * links[near][:, None] + (self.taught[near] @ self.noise / size).astype(np.float64)
+        out = {}
+        for arm, (chances, variances) in self.priors.items():
+            seen = np.flatnonzero((arm != "without") | ~self.is_sv[near])
+            if not seen.size:
+                out[arm] = {name: np.zeros(2) for name in self.held}
+                continue
+            weights = one_of_many(estimates[seen], chances[near[seen]], variances[near[seen]])
+            largest = np.abs(weights).max(axis=1)
+            heavy = largest > 1e-3 * largest.max()
+            rows, scaled = near[seen][heavy], (weights[heavy] / size[seen][heavy]).astype(np.float32)
+            out[arm] = {}
+            for name, values in self.held.items():
+                score = values[rows].T @ scaled
+                part = values[row] * np.float32(effect / np.sqrt(self.variance[row]))
+                out[arm][name] = np.array([float((part @ score).mean()) / part.size, float(np.square(score, dtype=np.float64).mean())])
+        return out
+
+    def trait(self, truth: dict[str, np.ndarray]) -> tuple[dict, Placed]:
+        """(arm, kind, place) -> covariance and variance, summed over the causal records; place -> genetic variance and SVs'."""
+        sums = {(arm, kind, name): np.zeros(2) for arm in ARMS for kind in self.kinds for name in self.places}
         genetic = {name: np.zeros(2) for name in self.places}
         for row, per_allele in zip(truth["causal"], truth["per_allele"].astype(np.float64)):
             for name in self.places:
                 genetic[name] += per_allele**2 * self.elsewhere[name][row] * self.precision * np.array([1.0, self.is_sv[row]])
             if self.variance[row] == 0.0:
                 continue
-            effect = per_allele * np.sqrt(self.variance[row] * self.precision)
-            for kind in ("sum", "single"):
-                link, best, where = self.tag(row, kind)
-                for arm in ARMS:
-                    typed = arm != "without" or not self.is_sv[row]
-                    summed: Slabs = ((CAUSAL, self.plain[row]), (self.hidden, max(self.ratio * self.plain[row] * link**2, 1e-12))) if arm == "without" else ((CAUSAL, self.plain[row]),)
-                    found = learned(effect, link, [self.priors[arm][row], summed if best < 0 else self.priors[arm][best]], typed, where)
-                    for name in self.places:
-                        sums[arm, kind, name] += found[name]
+            effect, links = per_allele * np.sqrt(self.variance[row] * self.precision), self.links(row)
+            found = {"all": self.among_all(effect, row, links)}
+            for kind in self.kinds[:-1]:
+                link, best, where = self.tag(row, kind, links)
+                summed = ((CAUSAL, self.plain[row]), (self.hidden, max(self.ratio * self.plain[row] * link**2, 1e-12)))
+                found[kind] = {arm: learned(effect, link, [self.slabs(arm, row), (summed if arm == "without" else summed[:1]) if best < 0 else self.slabs(arm, best)], arm != "without" or not self.is_sv[row], where) for arm in ARMS}
+            for arm, kind, name in sums:
+                sums[arm, kind, name] += found[kind][arm][name]
         return sums, genetic
 
     def spill(self, arm: str) -> dict[str, float]:
         """How much more or less the weights on records without an effect vary in each place than in the training people."""
         grid = np.linspace(0.0, 7.0, 71)
         density = np.exp(-0.5 * grid**2)
-        weights = np.zeros(self.variance.size)
-        for row in np.flatnonzero((self.variance > 0.0) & ((arm != "without") | ~self.is_sv)):
-            weights[row] = density @ np.square(posterior(grid[:, None], np.eye(1), [self.priors[arm][row]])[:, 0]) / density.sum()
-        return {name: float((weights * np.divide(self.elsewhere[name], self.variance, out=np.zeros_like(weights), where=self.variance > 0)).sum() / weights.sum()) for name in self.places}
+        chances, variances = self.priors[arm]
+        rows = np.flatnonzero((self.variance > 0.0) & ((arm != "without") | ~self.is_sv))
+        weights = np.array([density @ np.square(one_of_many(grid[None], chances[[row]], variances[[row]])[0]) for row in rows])
+        return {name: float((weights * self.elsewhere[name][rows] / self.variance[rows]).sum() / weights.sum()) for name in self.places}
 
 
-def accuracies(study: Study, truths: list[dict[str, np.ndarray]]) -> tuple[dict, dict[str, np.ndarray]]:
+def square_mean(values: np.ndarray) -> np.ndarray:
+    return np.array([float(row @ row) for row in values], dtype=np.float64) / values.shape[1]
+
+
+def one_trait(index: int) -> tuple[dict, Placed]:
+    study, truths = WORK
+    return study.trait(truths[index])
+
+
+def accuracies(study: Study, truths: list[dict[str, np.ndarray]], workers: int = 1) -> tuple[dict, Placed]:
     """(version, arm, place) -> [traits] r2, and place -> [traits] the SVs' share of the genetic variance."""
+    global WORK
     study.set_prior(truths[0])
-    found = [study.trait(truth) for truth in truths]
+    WORK = study, truths
+    if workers > 1:
+        with multiprocessing.get_context("fork").Pool(workers) as pool:  # the genotypes are shared, not copied
+            found = pool.map(one_trait, range(len(truths)), chunksize=1)
+    else:
+        found = [one_trait(index) for index in range(len(truths))]
     spill = {arm: study.spill(arm) for arm in ARMS}
     out = {}
     for kind, rest in VERSIONS:
-        for arm in ARMS:
-            home = np.array([sums[arm, kind, "EUR"] for sums, _genetic in found])
+        for arm in ARMS if kind in study.kinds else ():
+            home = np.array([sums[arm, kind, study.home] for sums, _genetic in found])
             missing = max(float((home[:, 0] - home[:, 1]).mean()), 0.0) if rest else 0.0
             for name in study.places:
                 shared, spread = np.array([sums[arm, kind, name] for sums, _genetic in found]).T
@@ -151,69 +224,81 @@ def accuracies(study: Study, truths: list[dict[str, np.ndarray]]) -> tuple[dict,
     return out, {name: np.array([genetic[name][1] / genetic[name][0] for _sums, genetic in found]) for name in study.places}
 
 
-def by_trait(found: dict, shares: dict[str, np.ndarray]) -> list[dict]:
+def by_trait(found: dict, shares: Placed, seeds: list[int]) -> list[dict]:
     """A row per version, trait, scored group and quantity."""
     rows = []
     for version, name in VERSIONS.items():
-        for place, share in shares.items():
+        for place, share in shares.items() if (version, "without", next(iter(shares))) in found else ():
             without = found[version, "without", place]
-            columns = {("", "sv_share"): share, ("", "r2_without_svs"): without, ("one per class", "gain"): found[version, "classes", place] - without, ("one for all", "gain"): found[version, "one density", place] - without}
-            rows += [{"prediction": name, "seed": seed, "scored": place, "densities": densities, "quantity": quantity, "value": f"{value:.5g}"} for (densities, quantity), values in columns.items() for seed, value in enumerate(values)]
+            columns = {("", "sv_share"): share, ("", "r2_without_svs"): without, ("full", "gain"): found[version, "classes", place] - without, ("one_density", "gain"): found[version, "one density", place] - without}
+            rows += [{"prediction": name, "seed": seed, "scored": place, "method": method, "quantity": quantity, "value": f"{value:.5g}"} for (method, quantity), values in columns.items() for seed, value in zip(seeds, values)]
     return rows
 
 
-def report(study: Study, found: dict, shares: dict[str, np.ndarray], measured: list[dict] | None) -> str:
-    seeds = np.arange(len(next(iter(shares.values()))))
-
+def report(study: Study, found: dict, shares: Placed, seeds: list[int], measured: list[dict] | None) -> str:
     def ratio(difference: np.ndarray, share: np.ndarray) -> str:
-        value, error = pooled_ratio(difference, share, seeds)
+        value, error = pooled_ratio(difference, share, np.arange(len(seeds)))
         return f"{value:.2f} ({error:.2f})"
 
     lines = ["Per share of the genetic variance in SVs, mean over the traits (jackknife error).", "",
-             "| for an untyped SV | other weights | scored in | r2 without SVs | gain, a prior for each class | gain, one density | by trait |", "|---|---|---|---|---|---|---|"]
-    for kind, rest in VERSIONS:
-        for name in study.places:
-            without, classes, single = (found[(kind, rest), arm, name] for arm in ARMS)
-            lines.append(f"| {kind} | {'counted' if rest else 'left out'} | {name} | {without.mean():.2f} | {ratio(classes - without, shares[name])} | {ratio(single - without, shares[name])} | " + " ".join(f"{value:.2f}" for value in classes - without) + " |")
+             "| version | scored in | r2 without SVs | gain, a prior for each class | gain, one density | by trait |", "|---|---|---|---|---|---|"]
+    for version, label in VERSIONS.items():
+        for name in study.places if version[0] in study.kinds else ():
+            without, classes, single = (found[version, arm, name] for arm in ARMS)
+            lines.append(f"| {label} | {name} | {without.mean():.3f} | {ratio(classes - without, shares[name])} | {ratio(single - without, shares[name])} | " + " ".join(f"{value:.2f}" for value in classes - without) + " |")
     if measured:
         for name in study.places:
-            rows = [next(row for row in measured if row["trained"] == "EUR" and row["scored"] == name and int(row["seed"]) == seed and row["trait"] == measured[0]["trait"]) for seed in seeds]
+            rows = [next(row for row in measured if row["scored"] == name and int(row["seed"]) == seed) for seed in seeds]
             share, gain, single, without = (np.array([float(row[column]) for row in rows]) for column in ("sv_share", "C-A", "B-D", "r2_A"))
-            lines.append(f"| the fits | | {name} | {without.mean():.2f} | {ratio(gain, share)} | {ratio(single, share)} | " + " ".join(f"{value:.2f}" for value in gain) + " |")
+            lines.append(f"| the fits | {name} | {without.mean():.3f} | {ratio(gain, share)} | {ratio(single, share)} | " + " ".join(f"{value:.2f}" for value in gain) + " |")
     lines += ["", "Share of the SVs' expected variance in SVs that no training person carries; the SVs' share of these traits' genetic variance:"]
     weight = study.per_allele * study.is_sv
     for name in study.places:
         there = weight * study.elsewhere[name]
-        lines.append(f"{name}: {there[study.variance == 0.0].sum() / there.sum():.2f}; {shares[name].mean():.2f}")
+        lines.append(f"{name}: {there[study.variance == 0.0].sum() / there.sum():.2f}; {shares[name].mean():.3f}")
     return "\n".join(lines)
+
+
+def draw(cohort: Cohort, scenario: str, heritability: float, seeds: list[int]) -> list[dict[str, np.ndarray]]:
+    """Traits by the study's recipe, whose level depends on the genotypes' variances in everyone who isn't held out."""
+    everyone = np.setdiff1d(np.arange(cohort.codes.shape[1]), cohort.test)
+    variance = np.concatenate([(np.asarray(cohort.codes[first:first + BLOCK])[:, everyone].astype(np.float32) / CODES_PER_DOSAGE).var(axis=1) for first in range(0, len(cohort.codes), BLOCK)])
+    truths = [draw_effects(scenario, seed, cohort.table, variance, heritability) for seed in seeds]
+    return [{**truth, "causal": np.flatnonzero(truth["effects"]), "per_allele": truth["effects"][np.flatnonzero(truth["effects"])]} for truth in truths]
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    for name in ("cohort", "tagging"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument("--cohort", type=Path, required=True)
+    parser.add_argument("--tagging", type=Path)
     parser.add_argument("--measured", type=Path, help="seeds.tsv of sv_gain")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scenario", choices=[name for name in SV_SCENARIOS if name != "sv_0"], default="sv_10_often")
     parser.add_argument("--heritability", type=float, default=0.05)
+    parser.add_argument("--trained", default="EUR", help="one ancestry group, or all")
     parser.add_argument("--people", type=int, default=10_000)
-    parser.add_argument("--seeds", type=int, default=9)
+    parser.add_argument("--workers", type=int, default=1, help="traits at the same time")
+    traits = parser.add_mutually_exclusive_group(required=True)
+    traits.add_argument("--seeds", type=int, nargs="+", help="of the study's traits")
+    traits.add_argument("--draw", type=int, help="so many traits of its own")
     args = parser.parse_args()
-    study = Study(Cohort.open(args.cohort, "truth", args.people, "EUR"), dict(np.load(args.tagging)), args.scenario, args.heritability)
-    truths = [dict(np.load(args.cohort / "study" / f"{args.scenario}_h{args.heritability:g}_s{seed}" / "truth.npz")) for seed in range(args.seeds)]
-    found, shares = accuracies(study, truths)
+    cohort = Cohort.open(args.cohort, "truth", args.people, args.trained)
+    seeds = args.seeds or list(range(OWN_SEEDS, OWN_SEEDS + args.draw))
+    truths = draw(cohort, args.scenario, args.heritability, seeds) if args.draw else [dict(np.load(args.cohort / "study" / f"{args.scenario}_h{args.heritability:g}_s{seed}" / "truth.npz")) for seed in seeds]
+    study = Study(cohort, args.scenario, args.heritability, args.trained, dict(np.load(args.tagging)) if args.tagging else None)
+    found, shares = accuracies(study, truths, args.workers)
     args.out.mkdir(parents=True, exist_ok=True)
     relative, often = SV_SCENARIOS[args.scenario]
     with open(args.out / "predicted.tsv", "w", newline="") as handle:
-        writer = csv.DictWriter(handle, ("people", "heritability", "svs_causal", "times", "prediction", "seed", "scored", "densities", "quantity", "value"), delimiter="\t", lineterminator="\n")
+        writer = csv.DictWriter(handle, ("trained", "people", "records", "heritability", "svs_causal", "times", "prediction", "seed", "scored", "method", "quantity", "value"), delimiter="\t", lineterminator="\n")
         writer.writeheader()
-        writer.writerows({"people": args.people, "heritability": args.heritability, "svs_causal": often, "times": relative, **row} for row in by_trait(found, shares))
+        writer.writerows({"trained": args.trained, "people": args.people, "records": len(cohort.codes), "heritability": args.heritability, "svs_causal": often, "times": relative, **row} for row in by_trait(found, shares, seeds))
     measured = None
     if args.measured:
         with open(args.measured) as handle:
-            measured = [row for row in csv.DictReader(handle, delimiter="\t") if row["trait"] == f"{args.scenario}_h{args.heritability:g}" and int(row["people"]) == args.people]
-    print(f"{args.people:,} Europeans, {args.scenario}, h2 {args.heritability:g}, {args.seeds} traits")
-    print(report(study, found, shares, measured))
+            measured = [row for row in csv.DictReader(handle, delimiter="\t") if row["trained"] == args.trained and row["trait"] == f"{args.scenario}_h{args.heritability:g}" and int(row["people"]) == args.people]
+    print(f"{args.people:,} people of {args.trained} teach, {len(cohort.codes):,} records, {args.scenario}, h2 {args.heritability:g}, traits {seeds[0]} to {seeds[-1]}")
+    print(report(study, found, shares, seeds, measured))
 
 
 if __name__ == "__main__":

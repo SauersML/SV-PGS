@@ -4,7 +4,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, learned, report
+from benchmarks.sv_abroad import posterior
+from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, learned, one_of_many, report
 
 
 def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything():
@@ -17,6 +18,14 @@ def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything
     np.testing.assert_allclose(typed["away"] / 200.0**2, [2.0, 2.0], atol=0.04)
 
 
+def test_one_of_many_is_the_exact_posterior_of_one_record_and_shares_the_effect_between_two_copies():
+    estimates, chances, variances = np.array([[2.5, -4.0]]), np.array([[0.1, 0.02]]), np.array([[4.0, 40.0]])
+    alone = one_of_many(estimates, chances, variances)
+    np.testing.assert_allclose(alone[0], posterior(estimates.T, np.eye(1), [((0.1, 4.0), (0.02, 40.0))])[:, 0], rtol=1e-12)
+    several = one_of_many(np.array([[9.0], [9.0], [0.1]]), np.array([[0.1], [0.01], [0.01]]), np.full((3, 1), 25.0))
+    assert several[0] / several[1] == pytest.approx((0.1 / 0.9) / (0.01 / 0.99)) and abs(several[2, 0]) < 1e-9
+
+
 def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     rng = np.random.default_rng(3)
     count, people, sv = 40, 9_000, 7
@@ -26,18 +35,21 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     dosages[8, group == 1] = rng.permutation(dosages[8, group == 1])
     np.savez(tmp_path / "samples.npz", group=group, group_names=np.array(["EUR", "EAS", "AFR_admixed"]))
     test = np.flatnonzero(np.arange(people) % 3_000 >= 2_000)
-    cohort = SimpleNamespace(root=tmp_path, codes=np.zeros((count, 1)), table={"is_sv": np.arange(count) == sv}, training=np.arange(2_000), test=test,
-                             covariates=np.ones((people, 1)), dosages=lambda rows, chosen: dosages[np.ix_(rows, chosen)])
+    cohort = SimpleNamespace(root=tmp_path, codes=(127 * dosages).astype(np.uint8), table={"is_sv": np.arange(count) == sv}, training=np.arange(2_000), test=test,
+                             covariates=np.ones((people, 1)), variants={"pos": np.arange(count) * 1_000})
     tagging = {"row": np.array([sv]), "predicted_european": 0.9 * dosages[8:9][:, test]}
-    study = Study(cohort, tagging, "sv_10_often", 0.05)
+    study = Study(cohort, "sv_10_often", 0.05, "EUR", tagging)
     truth = {"nodes": np.array([-40.0, 0.0]), "log_scale": np.where(np.arange(count) == sv, np.log(10.0), 0.0), "causal": np.array([2, sv]), "per_allele": np.array([1.0, 3.0])}
     found, shares = accuracies(study, [truth, truth])
     assert shares["EUR"][0] == pytest.approx(0.9, abs=0.02)
-    for version in (("sum", False), ("single", True)):
+    for version in (("sum", False), ("single", True), ("all", True)):
         assert found[version, "classes", "EUR"][0] == pytest.approx(1.0, abs=0.03)
         assert found[version, "classes", "EAS"][0] == pytest.approx(1.0, abs=0.03)
         assert found[version, "without", "EUR"][0] == pytest.approx(0.1 + 0.9 * 0.81, abs=0.06)
         assert found[version, "without", "EAS"][0] < 0.1
-    assert study.tag(sv, "single")[1] == 8
-    assert "| single | counted | AFR_admixed |" in report(study, found, shares, None)
-    assert len(by_trait(found, shares)) == 4 * 3 * 4 * 2
+    assert study.tag(sv, "single", study.links(sv))[1] == 8
+    assert "| closest record | AFR_admixed |" in report(study, found, shares, [4, 5], None)
+    assert len(by_trait(found, shares, [4, 5])) == 5 * 3 * 4 * 2
+    shared, _shares = accuracies(study, [truth, truth], workers=2)
+    for key, values in found.items():
+        np.testing.assert_allclose(shared[key], values, rtol=1e-5)
