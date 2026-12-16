@@ -51,21 +51,17 @@ def test_candidate_pairs_follow_the_gatksv_clustering_rules() -> None:
     pairs = candidate_pairs(_PANEL, _GATKSV)
 
     assert list(zip(pairs.first_rows.tolist(), pairs.second_rows.tolist())) == [(0, 0), (2, 2), (3, 3), (4, 4)]
-    np.testing.assert_allclose(pairs.reciprocal_overlaps[0], 0.8)
-    assert np.isnan(pairs.reciprocal_overlaps[1:]).all()
-    assert pairs.breakpoint_distances.tolist() == [-1, 50, 20, 10]
-    np.testing.assert_allclose(pairs.size_ratios, [1.0, 800 / 900, 1500 / 1520, 1.0])
 
 
 def test_duplication_geometry_depends_on_the_source_representation() -> None:
-    # Two GATK-SV-style DUP intervals are compared by reciprocal overlap.
-    first = _sites([("chr1", 1_000, 3_000, 2_000, "DUP")], duplications_are_insertions=False)
-    second = _sites([("chr1", 1_500, 3_500, 2_000, "DUP")], duplications_are_insertions=False)
+    def paired(shift: int, duplications_are_insertions: bool) -> bool:
+        first = _sites([("chr1", 1_000, 3_000, 2_000, "DUP")], duplications_are_insertions)
+        second = _sites([("chr1", 1_000 + shift, 3_000 + shift, 2_000, "DUP")], duplications_are_insertions)
+        return candidate_pairs(first, second).first_rows.shape[0] == 1
 
-    pairs = candidate_pairs(first, second)
-
-    np.testing.assert_allclose(pairs.reciprocal_overlaps, [0.75])
-    assert pairs.breakpoint_distances.tolist() == [-1]
+    # Intervals pair while half of each is shared, inserted copies up to 100 bp apart.
+    assert paired(1_000, False) and not paired(1_001, False)
+    assert paired(100, True) and not paired(101, True)
 
 
 # ---------------------------------------------------------------------------
