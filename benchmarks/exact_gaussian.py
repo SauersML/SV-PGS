@@ -56,8 +56,8 @@ def negative_evidence(parameters, kind, grams, scores, classes, count, square, d
     return -value, -gradient
 
 
-def fit(kind, start, *data):
-    result = minimize(negative_evidence, start, args=(kind, *data), jac=True, method="L-BFGS-B", bounds=[(-40.0, 0.0)] * (start.shape[0] - 1) + [(-5.0, 5.0)],
+def fit(kind, start, noise_range, *data):
+    result = minimize(negative_evidence, start, args=(kind, *data), jac=True, method="L-BFGS-B", bounds=[(-40.0, 0.0)] * (start.shape[0] - 1) + [noise_range],
                       options={"maxiter": 200, "ftol": 1e-12, "gtol": 1e-3})
     return result.x, -result.fun
 
@@ -94,18 +94,18 @@ def main() -> None:
                     # e'e: its part in the columns' span, and a chi-square for the rest of the people.
                     inside = sum(float(np.sum((vectors.T @ part)[values > 1e-6 * size] ** 2 / values[values > 1e-6 * size])) for (values, vectors), part in zip(roots, noise_scores))
                     rank = sum(int(np.sum(values > 1e-6 * size)) for values, _vectors in roots)
-                    if rank >= degrees:
-                        inside, rest = float(rng.chisquare(degrees)), 0.0
-                    else:
-                        rest = float(rng.chisquare(degrees - rank))
+                    # Blocks taken as orthogonal span more than n dimensions at small n; the noise is then held at its true value.
+                    held = rank >= degrees
+                    rest = 0.0 if held else float(rng.chisquare(degrees - rank))
                     square = noise * (inside + rest) + sum(
                         float(effect @ (gram @ effect)) + 2.0 * np.sqrt(noise) * float(effect @ part) for gram, effect, part in zip(grams, effects, noise_scores)
                     )
                     data = grams, scores, classes, 2, square, degrees, pool
-                    start = np.append(np.log(np.full(2, heritability / shares.sum())), np.log(square / degrees * (1.0 - heritability)))
+                    start = np.append(np.log(np.full(2, heritability / shares.sum())), np.log(noise))
+                    noise_range = (np.log(noise), np.log(noise)) if held else (-5.0, 5.0)
                     best = None
                     for kind in ("exact", "bound", "truth"):
-                        found = np.append(truth, np.log(noise)) if kind == "truth" else fit(kind, start, *data)[0]
+                        found = np.append(truth, np.log(noise)) if kind == "truth" else fit(kind, start, noise_range, *data)[0]
                         evidence = -negative_evidence(found, "exact", *data)[0]
                         best = evidence if best is None else best
                         means = [solve(gram, score, np.exp(found[:-1])[member], float(np.exp(found[-1])))[0] for gram, score, member in zip(grams, scores, classes)]
