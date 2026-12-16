@@ -361,8 +361,8 @@ def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_stat
     search = full_data_fit.fit_hyperparameters
     refused = []
 
-    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
-        fits = search(prior, starts, oracle, working_bytes, tolerance)
+    def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance, courses):
+        fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
         with monkeypatch.context() as patch:
             patch.setattr(engine, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
@@ -393,7 +393,7 @@ def test_an_empirical_bayes_ended_by_its_allowance_returns_its_best_state_where_
     monkeypatch.setattr(full_data_fit, "EB_PASSES", 1)
     refused: list[list] = []
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, one trial further (refused: the allowance is spent), then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         refused.append(list(oracle([dataclasses.replace(start, coefficients=np.asarray(start.coefficients) + 0.1) for start in starts])))
@@ -422,7 +422,7 @@ def test_a_fit_from_the_prior_whose_outer_loop_makes_no_certified_progress_retur
 
     fit = _mean_field_fit(tmp_path)
 
-    def walking(prior, starts, oracle, working_bytes, tolerance):
+    def walking(prior, starts, oracle, working_bytes, tolerance, courses):
         # The start's solve, then the loop's error.
         assert all(point is not None for point in oracle(list(starts)))
         raise NoCertifiedProgress("the Newton-B step makes no certified progress at the EP fixed point (the test's)")
@@ -569,7 +569,7 @@ def test_a_kept_ep_fit_is_scored_at_its_own_posterior_after_a_refit_moved_the_so
 
     from sv_pgs import full_data_fit
 
-    def once(_prior, starts, oracle, _working_bytes, tolerance):
+    def once(_prior, starts, oracle, _working_bytes, tolerance, _courses):
         assert all(point is not None for point in oracle(list(starts)))
         ended = oracle if isinstance(oracle, full_data_fit._FullDataMeanField) else SimpleNamespace(best_hyperparameters=list(starts), unresolved=np.zeros(1))
         return full_data_fit._ended_fits(ended, tolerance)
@@ -1355,7 +1355,7 @@ def test_a_quadratic_failure_returns_a_scored_uncertified_fit_from_the_prior(tmp
 
     fit = _mean_field_fit(tmp_path)
 
-    def failing(prior, starts, oracle, working_bytes, tolerance):
+    def failing(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         raise np.linalg.LinAlgError("the test's quadratic failed")
 
