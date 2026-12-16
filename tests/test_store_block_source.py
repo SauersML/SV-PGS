@@ -94,33 +94,16 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
-def test_cpu_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, codec: str) -> None:
-    _write_store(tmp_path / "store", _two_half_dosage(), codec)
-    source, signed, means, scales = _source(tmp_path / "store", "cpu")
-    rng = np.random.default_rng(1)
-    left = rng.standard_normal((source.sample_count, 3))
-    offsets = np.cumsum([0] + [block.shape[0] for block in BLOCK_ROWS])
-    seen = []
-    for block_index, tile in source.iter_tiles():
-        columns = slice(int(offsets[block_index]), int(offsets[block_index + 1]))
-        expected = CodeBlockTile(signed[BLOCK_ROWS[block_index]], means[columns], scales[columns], np, WORKSPACE_BYTES)
-        right = rng.standard_normal((tile.variant_count, 2))
-        assert np.array_equal(_bits(tile.rmatmat(left)), _bits(expected.rmatmat(left)))
-        assert np.array_equal(_bits(tile.matmat(right)), _bits(expected.matmat(right)))
-        seen.append(block_index)
-    assert seen == [0, 1, 2]
-    assert source.sample_count == signed.shape[1]
-
-
-@pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
-def test_training_sample_tiles_keep_exact_codes_and_products(tmp_path, codec, device):
+@pytest.mark.parametrize("every", [1, 2])
+def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_path, codec, device, every):
+    """For the whole store (no selection) and for every second sample."""
     if device == "cuda" and cupy is None:
         pytest.skip("needs a CUDA device")
     _write_store(tmp_path / "store", _two_half_dosage(), codec)
     all_signed = _signed_store_codes(_two_half_dosage())
-    selected = np.arange(all_signed.shape[1], dtype=np.int64)[::2]
-    source, signed, means, scales = _source(tmp_path / "store", device, selected)
+    selected = np.arange(all_signed.shape[1], dtype=np.int64)[::every]
+    source, signed, means, scales = _source(tmp_path / "store", device, None if every == 1 else selected)
     xp = source.array_module
     rng = np.random.default_rng(56)
     left = xp.asarray(rng.normal(size=(selected.size, 3)))
@@ -129,13 +112,16 @@ def test_training_sample_tiles_keep_exact_codes_and_products(tmp_path, codec, de
     padded_samples = -(-selected.size // INT8_GEMM_ALIGNMENT) * INT8_GEMM_ALIGNMENT
     assert all(slot.shape[1] == padded_samples for slot in source._signed)
     for _ in range(2):  # also exercise a resident CUDA read after the initial upload
+        seen = []
         for block, tile in source.iter_tiles():
+            seen.append(block)
             span = slice(offsets[block], offsets[block + 1])
             expected = CodeBlockTile(xp.asarray(signed[BLOCK_ROWS[block]][:, selected]), xp.asarray(means[span]),
                                      xp.asarray(scales[span]), xp, WORKSPACE_BYTES)
             right = xp.asarray(rng.normal(size=(tile.variant_count, 2)))
             assert np.array_equal(_bits(tile.rmatmat(left)), _bits(expected.rmatmat(left)))
             assert np.array_equal(_bits(tile.matmat(right)), _bits(expected.matmat(right)))
+        assert seen == [0, 1, 2]
     source._reader._store.close()
 
 
@@ -190,34 +176,10 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-def test_cuda_reads_after_the_first_come_from_the_resident_codes(tmp_path: Path, monkeypatch) -> None:
-    # The first read keeps every block's signed codes on the device; a second read builds the same tiles from them
-    # without touching the store.
-    _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
-    source, _signed, _means, _scales = _source(tmp_path / "store", "cuda")
-    rng = np.random.default_rng(4)
-    rights = [cupy.asarray(rng.standard_normal((block.shape[0], 2))) for block in BLOCK_ROWS]
-
-    def image() -> np.ndarray:
-        total = cupy.zeros((source.sample_count, 2))
-        for block_index, tile in source.iter_tiles():
-            tile.accumulate_matmat(rights[block_index], total, FLOAT64_ROUNDING)
-        return cupy.asnumpy(total)
-
-    first = image()
-    assert source._resident_complete and source._resident is not None
-
-    def no_read(*_args, **_kwargs):
-        raise AssertionError("a resident read touched the store")
-
-    monkeypatch.setattr(source._reader._store, "read_codes", no_read)
-    assert np.array_equal(_bits(image()), _bits(first))
-
-
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-def test_cuda_resident_codes_evicted_mid_read_stream_the_blocks_left(tmp_path: Path) -> None:
-    # The resident codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read
-    # from the store, the image is the same, and the next read admits the set again.
+def test_cuda_reads_come_from_the_resident_codes_until_they_are_evicted(tmp_path: Path, monkeypatch) -> None:
+    # The first read keeps every block's signed codes on the device, and the next one doesn't touch the store. The
+    # codes are a cache of the shared ledger: evicted during a read, the blocks not yet reached are read from the
+    # store, the image is the same, and the next read admits the set again.
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     source, _signed, _means, _scales = _source(tmp_path / "store", "cuda")
     rng = np.random.default_rng(5)
@@ -232,8 +194,14 @@ def test_cuda_resident_codes_evicted_mid_read_stream_the_blocks_left(tmp_path: P
                 source._broker._evict(lease)
         return cupy.asnumpy(total)
 
+    def no_read(*_args, **_kwargs):
+        raise AssertionError("a resident read touched the store")
+
     first = image()
     assert source._resident_complete and source._resident is not None
+    with monkeypatch.context() as patched:
+        patched.setattr(source._reader._store, "read_codes", no_read)
+        assert np.array_equal(_bits(image()), _bits(first))
     assert np.array_equal(_bits(image(evict_after=0)), _bits(first))
     assert source._resident is None and source._evictions == 1
     assert np.array_equal(_bits(image()), _bits(first)) and source._resident_complete and source._resident is not None
