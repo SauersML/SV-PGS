@@ -2,7 +2,7 @@
 
 Each annotation becomes one named ``AnnotationGroup`` of the scale-mixture prior (``scale_mixture_ep.scale_mixture_prior``):
 columns of the class-centred design d_j that enter the raw-unit log prior variance a_j = d_j' theta (added to the
-unit offset, ``imputation_reliability.ColumnMeasurement``), and a penalty whose weight the empirical Bayes learns with
+unit offset, ``imputation_reliability``), and a penalty whose weight the empirical Bayes learns with
 the rest of the hyperparameters. Nothing here is chosen by hand:
 
 - A continuous annotation f(x) is a cubic spline on a local-support B-spline basis over its observed range, penalized
@@ -100,8 +100,8 @@ LOG_SCALE_ANNOTATIONS = ("sv_length",)
 length, which spans 1 bp to megabases evenly. On raw base pairs the smooth was one
 cubic over [1, the longest SV], effectively linear across every SV a cohort has, so a length effect fitted between 50 bp
 and 5 kb gave a 2 Mb record hundreds of times its log-variance shift."""
-"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j), from the unit contract
-(``imputation_reliability.ColumnMeasurement.standardized_terms``)."""
+"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j)
+(``imputation_reliability.standardized_terms``)."""
 BY_CLASS = ":by_class"
 """The suffix of an annotation's class-deviation group (``annotation_design``'s ``by_class``)."""
 BY_CLASS_ANNOTATIONS = ("sv_length",)
