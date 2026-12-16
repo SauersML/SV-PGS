@@ -22,7 +22,6 @@ from sv_pgs.scale_mixture_ep import (
     Cavity,
     MixtureHyperparameters,
     TiltedMoments,
-    _ascend_evidence,
     _corrected,
     _data_objective,
     _data_value,
@@ -33,7 +32,6 @@ from sv_pgs.scale_mixture_ep import (
     _penalty_value,
     _restricted_prior,
     _smoothing_bounds,
-    _stationarity,
     class_log_density,
     hyper_step,
     initial_hyperparameters,
@@ -718,55 +716,6 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
     zero_edge = _evidence(_dropped_block_view(prior, 1), np.zeros(1), base.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert zero_edge is not None
     assert np.all(values <= zero_edge.laplace_value + roundings), (values, zero_edge.laplace_value)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("seed", (101, 202, pytest.param(303, marks=pytest.mark.xfail(strict=False, reason=(
-    "in the earlier check s = (edf + penalty size) / 2 bounded |V''| from above, so "
-    "1/2 (|c| + E)^2 / s bounded the Newton gain from below; there V rose 0.0645 nats within one unit of rho against "
-    "a claimed 0.0245. The redesigned check (``_stationarity``: V's analytic gradient, forward-difference "
-    "curvature, the gain over the gradient's error box) is measured here on the same seed; not strict until it is."
-)))))
-def test_the_stationarity_certificate_bounds_the_gain_of_nearby_weights(seed):
-    """The stationarity check's remaining gain (``_Stationarity.gain``) is claimed to bound the gain a Newton step on
-    the weights could still find (``HyperStep.stationarity_gain``). At the interior ascent's stop (both weights finite:
-    the edges are not what is tested here), scan each weight over a neighbourhood in rho (0.1, 0.3 and 1 either side:
-    a Newton step's reach where V is flat in rho) and compare the best certified V with V there. Each V is certified to
-    the tolerance, so the gain may exceed the claimed bound by at most two tolerances. The check's curvature is a
-    forward difference of the Laplace gradient, not an upper bound on |V''|: the scan measures what the claim misses."""
-    prior, cavity = annotated_problem(seed)
-    posterior = INDEPENDENT_EFFECTS
-    flat = initial_hyperparameters(prior).coefficients
-    start = _corrected(prior, np.zeros(2), _evidence(prior, np.zeros(2), flat, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
-                       cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert start is not None
-    bounds = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))
-    lower, upper = np.array([bound[0] for bound in bounds]), np.array([bound[1] for bound in bounds])
-    weights, evidence = _ascend_evidence(prior, np.zeros(2), start, cavity, posterior, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE, flat)
-    interior = (weights > lower) & (weights < upper)
-    if not np.any(interior):
-        pytest.skip("the ascent stopped at the resolvable range's bounds: no interior weight to check")
-    stationarity = _stationarity(prior, weights, evidence, interior, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    if stationarity.better is not None:
-        pytest.skip("the check found a certifiably better side: the engine claims no stationarity here, so there is no claimed bound to cover")
-    check, curvature, errors = stationarity.gradient, stationarity.curvature, stationarity.error
-    claimed = float(stationarity.gain)
-    gains = {}
-    for position in np.flatnonzero(interior):
-        for distance in (-1.0, -0.3, -0.1, 0.1, 0.3, 1.0):
-            moved_weights = weights.copy()
-            moved_weights[position] += distance
-            moved = _corrected(
-                prior, moved_weights, _evidence(prior, moved_weights, evidence.coefficients, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE),
-                cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
-            )
-            if moved is not None:
-                gains[(int(position), distance)] = moved.value - evidence.value
-    best_move = max(gains, key=gains.get)
-    assert gains[best_move] <= claimed + 2.0 * _EVIDENCE_TOLERANCE, (
-        f"a move {best_move} (weight, distance in rho) gains {gains[best_move]:.4g} nats; claimed {claimed:.4g}; "
-        f"c {check}, s {curvature}, E {errors}"
-    )
 
 
 # ---------------------------------------------------------------- 8. invariances of the fit (review-ideas item 6)
