@@ -23,7 +23,7 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 from sv_pgs.workspace_pipeline import (
-    ARMS, COMPLETE_FILE, WorkspaceConfig, _evaluated_counts, _fold_combined, _HeldOutCell, _fit_cohort, _read_scores,
+    ARMS, COMPLETE_FILE, WorkspaceConfig, _evaluated_counts, _fold_combined, _HeldOutCell, _read_cohort, _read_scores,
     _Run, _scored_folds, workspace_bindings,
 )
 
@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     if not scored:
         print(f"{config.run_directory} holds no scored arms (its driver stopped before the score step): nothing to compare", flush=True)
         return 0
-    cohort = _fit_cohort(_Run(config, bindings, budget, {}))
+    cohort = _read_cohort(_Run(config, bindings, budget, {}))
     with np.load(args.scores, allow_pickle=False) as ldpred2:
         if (
             tuple(ldpred2["regions"].tolist()) != tuple(name for name, _region in regions)

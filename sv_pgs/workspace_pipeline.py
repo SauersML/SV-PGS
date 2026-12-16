@@ -1292,7 +1292,7 @@ class _Cohort:
         return tuple(sorted(int(fold) for fold in self.model_folds[self.model_traits == trait] if fold < fold_count))
 
 
-def _fit_cohort(run: _Run) -> _Cohort:
+def _read_cohort(run: _Run) -> _Cohort:
     """The cohort step's cohort, as every later step reads it."""
     directory = run.output("cohort")
     arrays = np.load(directory / "cohort.npz")
@@ -1302,8 +1302,8 @@ def _fit_cohort(run: _Run) -> _Cohort:
     return _Cohort(research_ids=tuple(arrays["research_ids"].tolist()), **named, **names)
 
 
-_read_cohort = _fit_cohort
-"""The same, by the other name that registered analyses import."""
+_fit_cohort = _read_cohort
+"""The same, by the name that a registered analysis imports."""
 
 
 # ---------------------------------------------------------------------------
@@ -2337,7 +2337,7 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
     """The measurement model from the calibration pairs (``calibrating_pairs``), or its form without truth calls, and the store
     rewritten where it recalibrates the dosages."""
     samples = _read_samples(run)
-    cohort = _fit_cohort(run)
+    cohort = _read_cohort(run)
     store_directory = run.output("store")
     source_root = store_directory / "store"
     group_count = len(samples.legend)
@@ -2847,7 +2847,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
             "gatksv_calls": statement,
         }
     samples = _read_samples(run)
-    cohort = _fit_cohort(run)
+    cohort = _read_cohort(run)
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
     source_root = config.run_directory / measured
     root = directory / "store"
@@ -3333,7 +3333,7 @@ def _fit_models(
 def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     """Every trait's models of each arm, in models/<arm>/<trait> with a record beside each. A run given ``fit_arms`` fits only those
     and leaves its part (StepPart) while the others are missing; a finishing run fits nothing."""
-    cohort, key = _fit_cohort(run), (directory / KEY_FILE).read_text(encoding="utf-8")
+    cohort, key = _read_cohort(run), (directory / KEY_FILE).read_text(encoding="utf-8")
     problem = fit_model.problem_digest(**_fit_problem(run.config, cohort), draw_count=fit_model.DRAW_COUNT)
     records = _checked_records(run, directory, cohort, key, problem)
     missing = [arm for arm in ARMS if len(records[arm]) < len(cohort.trait_names)]
@@ -3626,7 +3626,7 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     disease models, whose logits stay NaN. A run whose fit stopped after its own arms scores those and stops too (StepPart), so
     the run that joins the arms needs no store."""
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
-    cohort = _fit_cohort(run)
+    cohort = _read_cohort(run)
     if "fit" in run.parts:
         arms = tuple(run.fit_arms or ARMS)
         columns = _score_columns(cohort, arms)
@@ -3682,7 +3682,7 @@ def _read_scores(run: _Run) -> _Scores:
     arrays = np.load(run.output("score") / "predictions.npz")
     if tuple(str(arm) for arm in arrays["arms"]) != ARMS:
         raise ValueError("the score step's arms are not this driver's.")
-    if tuple(str(name) for name in arrays["model_names"]) != _fit_cohort(run).model_names:
+    if tuple(str(name) for name in arrays["model_names"]) != _read_cohort(run).model_names:
         raise ValueError("the score step's model names or order differ from the cohort's.")
     return _Scores(**{field.name: arrays[field.name] for field in dataclasses.fields(_Scores)})
 
@@ -4249,7 +4249,7 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run with the
     parts of some arms makes theirs, hands them off and stops there (StepPart)."""
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
-    cohort = _fit_cohort(run)
+    cohort = _read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
     stored: list[_StoreRecords] = []
 
@@ -5007,7 +5007,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     """The tables of both arms' held-out accuracy, their paired comparison and every method's partial r^2 (``output_tables``),
     per trait over all held-out rows, each fold, ancestry group and half. Each fold is read with its own model and weighted by
     its rows (``_Reading``)."""
-    cohort = _fit_cohort(run)
+    cohort = _read_cohort(run)
     scores = _read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     uncertified = run.summary("score")["uncertified"]
@@ -5115,7 +5115,7 @@ stops after its own arms: each scores or summarizes those arms while the store i
 that part, which the run holding every arm finishes from with no store."""
 FINISH_INPUTS = ("samples", "cohort")
 """The steps before the fit whose files a finishing run reads: the samples step's, which the store's key reads
-(``_store_sample_layout``), and the cohort (``_fit_cohort``); of the others it reads only their COMPLETE_FILE, for
+(``_store_sample_layout``), and the cohort (``_read_cohort``); of the others it reads only their COMPLETE_FILE, for
 their keys (``run_mirror.restore``'s ``finishing``)."""
 
 

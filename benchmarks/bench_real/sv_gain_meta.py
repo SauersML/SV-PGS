@@ -473,7 +473,7 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     the runs that fitted its arms, by default ``partners_of``)."""
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
-    from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _fit_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
+    from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, _read_cohort, _held_out_rows, _read_scores, _Run, workspace_bindings
 
     config = json.load(open(f"{OPS}/{name}/run_config.json", encoding="utf-8"))
     run_directory, source = Path(f"{OPS}/{name}/run"), config.pop("accept_steps_from", None)
@@ -503,7 +503,7 @@ def read_run(name: str, contrast: str = "arms", partners: Sequence[str] | None =
     path = f"/tmp/sv_gain_meta_{name}.json"
     json.dump(config, open(path, "w", encoding="utf-8"))
     run = _Run(WorkspaceConfig.read(path), workspace_bindings(), detect_compute_budget(), {})
-    cohort, scores = _fit_cohort(run), _read_scores(run)
+    cohort, scores = _read_cohort(run), _read_scores(run)
     if scores.held_out_genetic.shape[1] != len(cohort.research_ids):
         raise ValueError(f"{name}: its scores hold {scores.held_out_genetic.shape[1]} people and its cohort {len(cohort.research_ids)}")
     (trait,) = range(len(cohort.trait_names))

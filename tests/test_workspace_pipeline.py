@@ -1583,7 +1583,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     assert all(row["value"] != "nan" for row in rows if row["cell"] == "all" and row["value"])
     # A baseline's held-out scores placed in the run make the report again with the baseline beside both arms, on the
     # same people and covariates; nothing upstream is redone, and every table the report lists passes the export check.
-    loaded = workspace_pipeline._fit_cohort(workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {}))
+    loaded = workspace_pipeline._read_cohort(workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {}))
     genetic = np.load(run / "score" / "predictions.npz")["held_out_genetic"]
     noise = np.random.default_rng(3).normal(size=genetic.shape[1])
     (run / workspace_pipeline.BASELINE_DIRECTORY).mkdir()
@@ -2168,7 +2168,7 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     disease = config.diseases[0]
     assert summaries["score"][flagged][disease]
     assert disease not in summaries["score"]["quarantined" if flagged == "uncertified" else "uncertified"]
-    cohort = workspace_pipeline._fit_cohort(workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {}))
+    cohort = workspace_pipeline._read_cohort(workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {}))
     run = workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {})
     with DosageStore.open(workspace_pipeline._final_store(run)) as store:
         signed = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float64) - 127.0
@@ -2475,7 +2475,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     bindings = _bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="score")
     run = workspace_pipeline._Run(config, bindings, BUDGET, {})
-    cohort = workspace_pipeline._fit_cohort(run)
+    cohort = workspace_pipeline._read_cohort(run)
     cohort.held_out[:] = False
     # These are report inputs alone: no retraining, and no changes to a keyed cohort on disk.
     from unittest.mock import patch
@@ -2483,7 +2483,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     directory.mkdir()
     panel = workspace_pipeline.PanelInputs(0, tuple((name, 1.0) for name in cohort.trait_names))
     run.config = dataclasses.replace(config, panel=panel)
-    with patch.object(workspace_pipeline, "_fit_cohort", return_value=cohort):
+    with patch.object(workspace_pipeline, "_read_cohort", return_value=cohort):
         summary = workspace_pipeline._report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
     with (directory / "accuracy.tsv").open() as handle:
