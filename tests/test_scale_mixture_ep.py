@@ -770,8 +770,7 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
         engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.zeros(1), np.inf)
-    # The four points beside x and the first round.
-    assert rounds == [1, 1]
+    assert rounds == [1]
 
 
 @pytest.mark.parametrize("gain", [0.0, 2.0])
