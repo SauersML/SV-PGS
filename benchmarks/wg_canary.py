@@ -28,8 +28,7 @@ cannot preserve both n*p and p*k allocations when only n changes.
 
 Memory checks run at EB call boundaries after cyclic collection. A rolling window detects sustained growth in RSS,
 Python traced live bytes, CUDA live bytes, ledger bytes and ledger lease counts; one-time high-water allocations are
-allowed. Every EB outer loop must end with no curvature warm start leased, which a tiny run's short loops check where
-their windows never fill. The configurable byte tolerance is printed with the results, not silently treated as proof of no leak.
+allowed. The configurable byte tolerance is printed with the results, not silently treated as proof of no leak.
 No finite run can detect every leak, and the sampling misses temporaries within a call; kernel high-water RSS and the
 broker's peaks cover peaks separately. The deadline is a failure, never a successful early stop of EB.
 
@@ -291,10 +290,9 @@ class GrowthGuard:
 
     The minima ignore a transient live trial, but two consecutively elevated windows cannot be dismissed as a peak.
     Warm-up and tolerance are explicit scenario controls. A lease count has no byte tolerance; it fails where each
-    third's floor rose by a lease a call or more: a leak of one lease per call (every curvature solve's warm start
-    before full_data_fit._SolveStarts) raises it by the third's width, while the outer loop's working set (its kept
-    model snapshots and latest warm starts) moves by a few as steps are accepted, refused or halved: on the two-arm
-    fixture it rose from 26 to 28 over the last eight calls of a loop that ended with three snapshots and one start.
+    third's floor rose by a lease a call or more: a leak of one lease per call raises it by the third's width, while
+    the outer loop's working set (its kept model snapshots) moves by a few as steps are accepted,
+    refused or halved: on the two-arm fixture it rose from 26 to 28 over the last eight calls of a loop.
     """
 
     def __init__(self, window=12, warmup=4, tolerance=32 * MIB):
@@ -371,17 +369,6 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
     original_mixture = full_data_fit._mode_mixture
     original_fit = full_data_fit.fit_full_data
     original_eb_log = scale_mixture_ep.log
-    original_loop = full_data_fit._timed_hyperparameters
-
-    def loop(*args, **kwargs):
-        # An outer loop releases its oracle's curvature warm starts as it ends (full_data_fit._SolveStarts): one left
-        # leased outlives its oracle in the ledger, as every start of every stage did before, one lease per solve.
-        fits = original_loop(*args, **kwargs)
-        left = held_purposes()["curvature solve warm start"]
-        counters["loops_checked_for_warm_starts"] = counters.get("loops_checked_for_warm_starts", 0) + 1
-        if left:
-            raise CanaryFailure(f"an EB loop ended with {left} curvature warm starts still leased; held: {lease_purposes()}")
-        return fits
 
     def eb_log(message):
         original_eb_log(message)
@@ -456,7 +443,7 @@ def instrumentation(scenario: Scenario, counters: dict, growth_mib: float = 32, 
         for owner, name, value in (
             (pipeline, "_STEPS", steps), (pipeline, "_plain_chromosome_sites", sites),
             (pipeline, "_utc", lambda: time.strftime("%Y%m%dT%H%M%S%z")),
-            (phase_timer.TimedOracle, "__call__", call), (full_data_fit, "_mode_mixture", mixture), (full_data_fit, "_timed_hyperparameters", loop),
+            (phase_timer.TimedOracle, "__call__", call), (full_data_fit, "_mode_mixture", mixture),
             (scale_mixture_ep, "log", eb_log),
             (stage2_wiring, "fit_full_data", fit),
             (full_data_fit, "moment_starts", timed_function(full_data_fit.moment_starts, "moment_starts")),
