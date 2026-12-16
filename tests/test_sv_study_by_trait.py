@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from benchmarks.sv_study_by_trait import Study, accuracies, learned, report
+from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, learned, report
 
 
 def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything():
@@ -40,3 +40,4 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
         assert found[version, "without", "EAS"][0] < 0.1
     assert study.tag(sv, "single")[1] == 8
     assert "| single | counted | AFR_admixed |" in report(study, found, shares, None)
+    assert len(by_trait(found, shares)) == 4 * 3 * 4 * 2

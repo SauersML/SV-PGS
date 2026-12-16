@@ -12,7 +12,9 @@ It takes the study's genotypes, causal records and true effects, and no fit. Eve
 Printed per scored group: r2 without the SVs, the gain with one prior for each class and with one density for all
 records, per share of the genetic variance in SVs, and beside them what the fits gave (``sv_gain``'s seeds.tsv).
 
-    python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --tagging <tagging.npz> --seeds 9 [--measured seeds.tsv]
+    python -m benchmarks.sv_study_by_trait --cohort <cohort/chr22> --tagging <tagging.npz> --seeds 9 --out <folder> [--measured seeds.tsv]
+
+``predicted.tsv`` in ``--out`` has the same trait by trait, for ``theory_score``.
 """
 from __future__ import annotations
 
@@ -31,7 +33,8 @@ from benchmarks.sv_abroad import Slabs, posterior
 CAUSAL = 0.01
 DRAWS = 2_000
 ARMS = ("without", "classes", "one density")
-VERSIONS = (("sum", False), ("sum", True), ("single", False), ("single", True))
+VERSIONS = {("sum", False): "these traits, best sum", ("sum", True): "these traits, best sum, other weights counted",
+            ("single", False): "these traits, closest record", ("single", True): "these traits, closest record, other weights counted"}
 
 
 def learned(effect: float, link: float, priors: list[Slabs], typed: bool, where: dict[str, tuple[float, float, float]]) -> dict[str, np.ndarray]:
@@ -148,6 +151,17 @@ def accuracies(study: Study, truths: list[dict[str, np.ndarray]]) -> tuple[dict,
     return out, {name: np.array([genetic[name][1] / genetic[name][0] for _sums, genetic in found]) for name in study.places}
 
 
+def by_trait(found: dict, shares: dict[str, np.ndarray]) -> list[dict]:
+    """A row per version, trait, scored group and quantity."""
+    rows = []
+    for version, name in VERSIONS.items():
+        for place, share in shares.items():
+            without = found[version, "without", place]
+            columns = {("", "sv_share"): share, ("", "r2_without_svs"): without, ("one per class", "gain"): found[version, "classes", place] - without, ("one for all", "gain"): found[version, "one density", place] - without}
+            rows += [{"prediction": name, "seed": seed, "scored": place, "densities": densities, "quantity": quantity, "value": f"{value:.5g}"} for (densities, quantity), values in columns.items() for seed, value in enumerate(values)]
+    return rows
+
+
 def report(study: Study, found: dict, shares: dict[str, np.ndarray], measured: list[dict] | None) -> str:
     seeds = np.arange(len(next(iter(shares.values()))))
 
@@ -179,6 +193,7 @@ def main() -> None:
     for name in ("cohort", "tagging"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--measured", type=Path, help="seeds.tsv of sv_gain")
+    parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scenario", choices=[name for name in SV_SCENARIOS if name != "sv_0"], default="sv_10_often")
     parser.add_argument("--heritability", type=float, default=0.05)
     parser.add_argument("--people", type=int, default=10_000)
@@ -187,6 +202,12 @@ def main() -> None:
     study = Study(Cohort.open(args.cohort, "truth", args.people, "EUR"), dict(np.load(args.tagging)), args.scenario, args.heritability)
     truths = [dict(np.load(args.cohort / "study" / f"{args.scenario}_h{args.heritability:g}_s{seed}" / "truth.npz")) for seed in range(args.seeds)]
     found, shares = accuracies(study, truths)
+    args.out.mkdir(parents=True, exist_ok=True)
+    relative, often = SV_SCENARIOS[args.scenario]
+    with open(args.out / "predicted.tsv", "w", newline="") as handle:
+        writer = csv.DictWriter(handle, ("people", "heritability", "svs_causal", "times", "prediction", "seed", "scored", "densities", "quantity", "value"), delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows({"people": args.people, "heritability": args.heritability, "svs_causal": often, "times": relative, **row} for row in by_trait(found, shares))
     measured = None
     if args.measured:
         with open(args.measured) as handle:
