@@ -642,7 +642,7 @@ def test_the_corrected_evidence_matches_the_exact_integral_over_the_penalized_di
     assert corrected is not None
     # For the failure message: the engine's per-direction corrections (straight lines along the first-order moved
     # directions) and the profiled one-dimensional corrections along the same standardized axes, from the grid.
-    engine_corrections, terms, _directions = _laplace_corrections(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    engine_corrections, terms = _laplace_corrections(prior, log_smoothing, laplace, cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE)[:2]
     profiled_lines = [
         float(logsumexp([values[(index, 0) if axis == 0 else (0, index)] for index in range(-int(extent[axis, 0]), int(extent[axis, 1]) + 1)]))
         + np.log(spacing) - 0.5 * np.log(2.0 * np.pi)

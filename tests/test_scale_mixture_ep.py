@@ -770,7 +770,7 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)[:3]
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
     for index in np.argsort(-np.abs(terms))[:3]:
@@ -825,7 +825,7 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     posterior = INDEPENDENT_EFFECTS
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)[:3]
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
     for index in np.argsort(-np.abs(terms))[:3]:

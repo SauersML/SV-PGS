@@ -105,7 +105,7 @@ import hashlib
 import weakref
 from dataclasses import dataclass, field, replace
 from types import ModuleType
-from typing import Callable, Iterator, Sequence
+from typing import Callable, Iterator, NamedTuple, Sequence
 
 import math
 import time
@@ -2084,23 +2084,22 @@ def curvature_correction(
 
     def columns(directions: F64Array, relative_tolerance: float) -> tuple[F64Array, float]:
         started = time.perf_counter()
-        achieved: list[float] = []
         if "derivatives" not in formed:
             formed["derivatives"] = _variant_derivatives(prior, coefficients, cavity, working_bytes)
         formed_at = time.perf_counter()
         token = solve_key.set(_digest(directions))
         try:
-            total = _total_curvature_columns(
-                prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions, achieved,
+            total, reached = _total_curvature_columns(
+                prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions,
                 derivatives=formed["derivatives"], fixed_cavity=fixed,
             )
         finally:
             solve_key.reset(token)
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
-            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, response {time.perf_counter() - formed_at:.1f} s to {achieved[0]:.2g} of {relative_tolerance:.2g} asked"
+            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, response {time.perf_counter() - formed_at:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
         )
-        return total, achieved[0]
+        return total, reached
 
     return CurvatureCorrection(
         mapping=prior.coefficient_map, columns=columns, fixed_curvature=0.5 * (fixed + fixed.T), relative_tolerance=relative_tolerance,
@@ -2403,10 +2402,9 @@ def _total_curvature_columns(
     working_bytes: int,
     relative_tolerance: float,
     directions: F64Array,
-    achieved: list[float] | None = None,
     derivatives: _VariantDerivatives | None = None,
     fixed_cavity: F64Array | None = None,
-) -> F64Array:
+) -> tuple[F64Array, float]:
     """B_z E for the given z-space directions E (columns): B is the evidence's negative curvature with the fixed point solved
     anew at every z, found without solving it; B in x on a view is (M K)' B_z (M K). ``derivatives`` and
     ``fixed_cavity`` (the variants' derivatives and A at this x and cavity) are formed here when not given: a lazy
@@ -2414,7 +2412,7 @@ def _total_curvature_columns(
 
     B_z E = A E - m_x' dh + s2_x' dP / 2 (d grad_x log Z_j / dh_j = m_x and d grad_x log Z_j / dP_j = -s2_x / 2, with
     B the negative derivative), (dh, dP) the cavities' response to a direction E (``GaussianPosterior.cavity_response``),
-    to ``relative_tolerance``. ``achieved``, when given, receives the relative error it is charged (``_charged_resolution``).
+    to ``relative_tolerance``. With it comes the relative error it is charged (``_charged_resolution``).
     """
     if derivatives is None:
         derivatives = _variant_derivatives(prior, coefficients, cavity, working_bytes)
@@ -2426,13 +2424,12 @@ def _total_curvature_columns(
         - 2.0 * derivatives.mean[:, None] * mean_by_z
     )
     shift_step, precision_step = posterior.cavity_response(mean_by_z, variance_by_z, relative_tolerance)
-    if achieved is not None:
-        achieved.append(_charged_resolution(posterior, relative_tolerance))
-    return (
+    total = (
         fixed_cavity @ directions
         - _through_z_transposed(prior, derivatives.density_blocks("mean_by_density", prior), derivatives.mean_by_log_scale, shift_step)
         + 0.5 * _through_z_transposed(prior, derivatives.density_blocks("second_by_density", prior), derivatives.second_by_log_scale, precision_step)
     )
+    return total, _charged_resolution(posterior, relative_tolerance)
 
 
 # ------------------------------------------------------- the Laplace evidence for the weights
@@ -3250,9 +3247,21 @@ def _repeated(name: str, cavity: Cavity, inputs: tuple[object, ...], compute: Ca
     return repeats[key]
 
 
+class _LineCorrections(NamedTuple):
+    """Per standardized direction (``directions``, columns in x): its correction and the Tierney-Kadane term that decided
+    it. ``replaced``: the directions integrated, each to ``share`` in its log; ``remainder`` what the rest leaves."""
+
+    corrections: F64Array
+    terms: F64Array
+    directions: F64Array
+    replaced: NDArray[np.intp]
+    share: float
+    remainder: float
+
+
 def _laplace_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int, tolerance: float
-) -> tuple[F64Array, F64Array, F64Array]:
+) -> _LineCorrections:
     """``_laplace_corrections_once``, each distinct input once per cavity (and per correction, held by identity). The
     corrections depend on the evidence's -H and responses, which come from the correction, so those are keyed too:
     equal coefficients can come with a different -H once a lazy correction has grown."""
@@ -3265,7 +3274,7 @@ def _laplace_corrections(
 
 def _laplace_corrections_once(
     prior: ScaleMixturePrior, log_smoothing: F64Array, evidence: _Evidence, cavity: Cavity, working_bytes: int, tolerance: float
-) -> tuple[F64Array, F64Array, F64Array]:
+) -> _LineCorrections:
     """Per integrated direction, the correction from the Laplace term to the exact one-dimensional integral, the
     Tierney-Kadane term that decided it, and the standardized directions themselves (columns, in x).
 
@@ -3290,11 +3299,11 @@ def _laplace_corrections_once(
     # Remaining sums from the smallest term up: the replaced set is the shortest prefix of ``order`` whose
     # complement sums to at most tolerance / 2.
     remaining = np.concatenate([np.cumsum(np.abs(terms[order])[::-1])[::-1], [0.0]])
-    replaced = order[: int(np.argmax(remaining <= 0.5 * tolerance))]
-    share = 0.5 * tolerance / max(replaced.shape[0], 1)
-    if replaced.shape[0]:
+    count = int(np.argmax(remaining <= 0.5 * tolerance))
+    replaced, share = order[:count], 0.5 * tolerance / max(count, 1)
+    if count:
         corrections[replaced] = _line_log_integrals(prior, log_smoothing, evidence.coefficients, directions[:, replaced], value, cavity, working_bytes, share)
-    return corrections, terms, directions
+    return _LineCorrections(corrections, terms, directions, replaced, share, float(remaining[count]) + count * max(share, _HALF_PRECISION))
 
 
 def _standardized(
@@ -3455,22 +3464,15 @@ def _corrected(
     rest = tolerance - evidence.error
     for budget in (rest, tolerance) if whole and rest > 0.0 else (tolerance,):
         try:
-            corrections, _terms, _directions = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, budget)
+            lines = _laplace_corrections(prior, log_smoothing, evidence, cavity, correction, working_bytes, budget)
             break
         except FloatingPointError:
             continue
     else:
         return None
-    # The replaced set is _laplace_corrections' own: the largest terms until the rest sum to at most tolerance / 2.
-    order = np.argsort(-np.abs(_terms))
-    remaining = np.concatenate([np.cumsum(np.abs(_terms[order])[::-1])[::-1], [0.0]])
-    replaced = int(np.argmax(remaining <= 0.5 * budget))
-    share = 0.5 * budget / max(replaced, 1)
-    remainder = float(remaining[replaced]) + replaced * max(share, _HALF_PRECISION)
     return replace(
-        evidence, value=evidence.laplace_value + float(np.sum(corrections)), error=evidence.error - evidence.correction_remainder + remainder,
-        correction_remainder=remainder,
-        replaced_directions=_directions[:, order[:replaced]], replaced_share=share,
+        evidence, value=evidence.laplace_value + float(np.sum(lines.corrections)), error=evidence.error - evidence.correction_remainder + lines.remainder,
+        correction_remainder=lines.remainder, replaced_directions=lines.directions[:, lines.replaced], replaced_share=lines.share,
     )
 
 
