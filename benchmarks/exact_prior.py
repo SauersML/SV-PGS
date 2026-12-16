@@ -34,6 +34,7 @@ from scipy.stats import wishart
 from threadpoolctl import threadpool_limits
 
 from benchmarks.block_fit import BYTES, BlockPoints, _sweep_block
+from benchmarks.ep_dense import solve as ep_dense
 from benchmarks.exact_blocks import TEST_PEOPLE, mosaic_blocks, simulated_blocks
 from benchmarks.exact_gaussian import fit, negative_evidence, solve
 from benchmarks.gibbs import log_evidence, sample
@@ -938,13 +939,45 @@ def mixtures(problem: Problem, rows: dict) -> dict:
             for name, row in rows.items() if isinstance(row, dict) and "parameters" in row}
 
 
+def priors_of(problem: Problem, shape: str, evidences) -> list[tuple[str, MixtureHyperparameters]]:
+    """The priors that each of ``evidences`` learns, and the true one."""
+    family = SHAPES[shape](problem)
+    starts = family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0]))
+    learned = {name: learn(problem, family, name, starts)[1] for name in evidences}
+    return [(name, family.hyperparameters(parameters)) for name, parameters in learned.items() if parameters is not None] + [("true_prior", problem.true_density)]
+
+
+def by_ep(problem: Problem, shape: str, evidences) -> dict:
+    """EP's means and evidence under the same priors as ``by_posterior``, region by region in exact algebra (``ep_dense``). Where
+    it does not settle, one mean-field solution stands in for the means, and the region is named with its reason."""
+    found = {}
+    for name, values in priors_of(problem, shape, evidences):
+        started = time.time()
+        log_density = np.ascontiguousarray(class_log_density(problem.prior, values.coefficients))
+        log_node_variance = log_scale(problem.prior, values.coefficients)[:, None] + problem.prior.log_variance_grid[None, :]
+
+        def one(block):
+            gram, score = problem.grams[block], problem.scores[block]
+            end = ep_dense(gram, score, problem.noise, log_density, problem.classes[block], log_node_variance[problem.spans[block]], most=1_000)
+            alone = solution(problem, block, np.arange(score.size), np.zeros(score.size), log_density, log_node_variance)
+            return end, alone[0]
+
+        ends = list(problem.pool.map(one, range(len(problem.grams))))
+        mean = np.concatenate([end["mean"] if end["settled"] else alone for end, alone in ends])
+        alone = np.concatenate([alone for _end, alone in ends])
+        found[name] = {
+            "ep_r2_slope": problem.accuracy(mean), "one_solution_r2_slope": problem.accuracy(alone), "ep_error_by_block": rounded(problem.errors(mean)),
+            "ep_evidence_by_block": rounded(end["log_evidence"] for end, _alone in ends), "largest_gap": max(end["gap"] for end, _alone in ends if end["settled"]) if any(end["settled"] for end, _alone in ends) else None,
+            "unsettled": {block: end["reason"] for block, (end, _alone) in enumerate(ends) if not end["settled"]}, "seconds": time.time() - started,
+        }
+    return found
+
+
 def by_posterior(problem: Problem, sweeps: int, shape: str, evidences) -> dict:
     """What the posterior's approximation costs, apart from the choice of the prior: one mean-field solution and mixtures of
     them against the exact posterior, under the prior that each of ``evidences`` learns and under the true one."""
-    family = SHAPES[shape](problem)
-    starts, found = family.starts(np.log((1.0 - problem.noise) / problem.class_index.shape[0])), {}
-    learned = {name: learn(problem, family, name, starts)[1] for name in evidences}
-    for name, values in [(name, family.hyperparameters(parameters)) for name, parameters in learned.items() if parameters is not None] + [("true_prior", problem.true_density)]:
+    found = {}
+    for name, values in priors_of(problem, shape, evidences):
         mean, errors = problem.posterior(values, sweeps, 601)
         found[name] = {"exact_r2_slope": problem.accuracy(mean), "exact_error_real_and_claimed": errors, "exact_error_by_block": rounded(problem.errors(mean)),
                        **problem.summary(values), **weighed_solutions(problem, values)}
@@ -1230,7 +1263,7 @@ def compact(setting, rows: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--part", choices=["fixed", "solutions", "posterior", "learned", "again", "add", "mixture", "engine"], required=True)
+    parser.add_argument("--part", choices=["fixed", "solutions", "posterior", "ep", "learned", "again", "add", "mixture", "engine"], required=True)
     parser.add_argument("--results", help="for ``again``, ``add``, ``mixture`` and ``engine``: the log of a ``learned`` run with the same blocks and records")
     parser.add_argument("--people", type=int, nargs="+", default=[100_000, 20_000])
     parser.add_argument("--blocks", type=int, default=32)
@@ -1311,6 +1344,12 @@ def main() -> None:
                 print(compact_mixtures(setting, found), flush=True)
                 by_kind.setdefault(setting[1:], []).append(found)
                 print(posterior_table(by_kind), flush=True)
+            elif arguments.part == "ep":
+                found = by_ep(problem_of(setting), arguments.shape, arguments.evidences)
+                print("BY_EP", json.dumps({"setting": setting, "shape": arguments.shape, **found}, default=float), flush=True)
+                for name, row in found.items():
+                    print(f"  {name}: r2 and slope of EP {row['ep_r2_slope'][0]:.4f} {row['ep_r2_slope'][1]:.2f}, of one solution {row['one_solution_r2_slope'][0]:.4f} {row['one_solution_r2_slope'][1]:.2f}; EP's log evidence "
+                          f"{sum(row['ep_evidence_by_block']):.3f}; {len(row['unsettled'])} regions unsettled; {row['seconds']:.0f} s", flush=True)
             else:
                 rows = learned_prior(problem_of(setting), arguments.sweeps, arguments.newton_steps, None, arguments.shape, arguments.evidences)
                 show(setting, rows)
