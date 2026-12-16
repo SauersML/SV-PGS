@@ -48,3 +48,40 @@ def test_the_oracle_holds_the_true_density():
     )
     density = np.exp(class_log_density(prior, density_hyperparameters(prior, weights).coefficients))
     np.testing.assert_allclose(density, weights, atol=1e-9)
+
+
+def test_exact_gaussian_is_the_dense_posterior():
+    from scipy.optimize import minimize_scalar
+
+    from benchmarks.bench_sim.exact_gaussian import fit_exact_gaussian
+
+    rng = np.random.default_rng(3)
+    records, people, draws = 300, 500, 400
+    genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people)).astype(np.float64)
+    genotypes[1::2] = np.where(rng.random((records // 2, people)) < 0.9, genotypes[::2], genotypes[1::2])  # neighbours in LD
+    genotypes -= genotypes.mean(axis=1, keepdims=True)
+    covariates = np.column_stack([np.ones(people), rng.standard_normal((people, 2))])
+    variance = np.array([0.6, 0.2]) / genotypes.var(axis=1).sum()
+    phenotypes = genotypes.T @ (rng.standard_normal((records, 2)) * np.sqrt(variance)) + rng.standard_normal((people, 2)) + covariates[:, 1:]
+    fitted = fit_exact_gaussian(genotypes.astype(np.float32), covariates, phenotypes, draws, 1)
+
+    complement = np.linalg.svd(covariates)[0][:, 3:]
+    values, vectors = np.linalg.eigh(complement.T @ genotypes.T @ genotypes @ complement)
+    rotated = vectors.T @ complement.T @ phenotypes
+    for trait in range(2):
+        def objective(log_noise):
+            spread = values + np.exp(log_noise)
+            return values.size * np.log(np.sum(rotated[:, trait] ** 2 / spread)) + np.log(spread).sum()
+
+        best = minimize_scalar(objective, bounds=(0.0, 12.0), method="bounded").x
+        noise = fitted.noise_variance[trait] / fitted.variance[trait]
+        assert objective(np.log(noise)) - objective(best) < 0.05  # twice the log likelihood; the determinant is an estimate
+        assert np.isclose(fitted.variance[trait], np.sum(rotated[:, trait] ** 2 / (values + noise)) / values.size, rtol=1e-3)
+        precision = genotypes @ complement @ complement.T @ genotypes.T + noise * np.eye(records)
+        mean = np.linalg.solve(precision, genotypes @ complement @ complement.T @ phenotypes[:, trait])
+        np.testing.assert_allclose(fitted.effects[:, trait, 0], mean, atol=2e-3 * np.abs(mean).max())
+        covariance = fitted.noise_variance[trait] * np.linalg.inv(precision)
+        sample = fitted.effects[:, trait, 1:].astype(np.float64) - mean[:, None]
+        scaled = np.einsum("ij,ij->j", sample, np.linalg.solve(covariance, sample)) / records
+        assert abs(scaled.mean() - 1.0) < 5.0 * np.sqrt(2.0 / (records * draws))
+        assert np.linalg.norm(sample.mean(axis=1)) < 1.5 * np.sqrt(np.trace(covariance) / draws)

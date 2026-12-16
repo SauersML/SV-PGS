@@ -1,13 +1,16 @@
 """The learned prior against simpler priors and the true one, in one engine, on ``prior_truth``'s traits.
 
-Arms (all by ``stage2_wiring.fit_models``, the same genotypes, covariates, inference, mode mixture and scoring):
+Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genotypes, covariates, inference, mode mixture
+and scoring):
 
 - ``full``: the production prior: a density per variant class, smooths of length, frequency and every annotation.
 - ``one_density``: one learned density for all records; no class, frequency or annotation enters.
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
+- ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
+  likelihood (``exact_gaussian``). Its difference from ``one_gaussian`` is what the engine's inference costs.
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
 
-The last two replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
+``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 Outside methods run through ``harness.run`` on the same scenario folders.
 
     python -m benchmarks.bench_sim.prior_arms fit --cohort <cohort/chr22> --arm full --train 5000 --scenarios sparse --out <results>
@@ -30,8 +33,10 @@ from types import SimpleNamespace
 from typing import Iterator
 
 import numpy as np
+from scipy.stats import norm
 
 from benchmarks.bench_sim import harness, prior_truth
+from benchmarks.bench_sim.exact_gaussian import fit_exact_gaussian
 from benchmarks.svpgs_method import _HarnessCodes, _restricted, write_store
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
@@ -44,7 +49,7 @@ from sv_pgs.scale_mixture_ep import (
     HyperStep, MixtureHyperparameters, OuterFit, ScaleMixturePrior, prior_second_moment, scale_mixture_prior,
 )
 
-ARMS = ("full", "one_density", "one_gaussian", "oracle")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle")
 INTERVAL = 0.9
 RECORD = "record"
 """The store column that carries each record's row to the oracle's prior."""
@@ -142,6 +147,10 @@ def arm_prior(arm: str, truth: dict | None, table: dict, models: int) -> Iterato
     members: dict[str, np.ndarray] = {}
     production_fit = stage2_wiring.fit_full_data
 
+    def keep_variance(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
+        members["log_variance"] = log_genotype_variance
+        return {}
+
     def no_annotations(annotations, _legends, *, class_index, **_options) -> AnnotationDesign:
         members["rows"] = np.asarray(annotations[RECORD]).astype(np.int64)
         return AnnotationDesign(design=np.zeros((class_index.shape[0], 0)), groups=(), names=())
@@ -150,7 +159,9 @@ def arm_prior(arm: str, truth: dict | None, table: dict, models: int) -> Iterato
         if arm == "one_gaussian":
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
-            log_variance_offset = log_variance_offset + truth["log_scale"][members["rows"]]
+            # The engine's offsets are the log genotype variances less their largest, a level its learned densities take
+            # up (``ColumnMeasurement.standardized_terms``); the true densities have their own.
+            log_variance_offset = members["log_variance"] + truth["log_scale"][members["rows"]]
             nodes, floor, top = truth["nodes"], truth["nodes"][0], truth["nodes"][-1]
             first = np.unique(class_index, return_index=True)[1]
             members["weights"] = truth["weights"][np.asarray(table["class_index"])[members["rows"][first]]]
@@ -169,7 +180,7 @@ def arm_prior(arm: str, truth: dict | None, table: dict, models: int) -> Iterato
 
     unmoved = SimpleNamespace(refine=False, extend=False, record=lambda: "the prior is given")
     with (
-        replaced(stage2_wiring, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given,
+        replaced(stage2_wiring, frequency_annotation=keep_variance, annotation_design=no_annotations, scale_mixture_prior=simple_prior, fit_full_data=fit_given,
                  lattice_check=lambda *_arguments: unmoved),
         replaced(full_data_fit, _timed_hyperparameters=given_prior if arm == "oracle" else best_gaussian),
     ):
@@ -236,8 +247,10 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
         # The prior each model was finished on; a fit that failed has none and is scored as no genetic effect.
         prior = next((prior for learned, prior in reversed(captured) if any(item is fitted.hyperparameters[index] for item in learned)), None)
         results.append({
-            "folder": folder, "scoring": fitted.scoring[index],
+            "folder": folder, "rows": np.asarray(fitted.scoring[index].store_rows),
+            "genotype_variance": np.square(np.asarray(fitted.scoring[index].signed_scales) / harness.CODES_PER_DOSAGE),
             "prior_variance": None if prior is None else prior_second_moment(prior, fitted.hyperparameters[index]),
+            "scores": None if prior is None else engine_scores(fitted.scoring[index], test, table),
             "meta": {
                 "arm": arm, "scenario": folder.name, "train_count": int(train.n_samples), "records": int(fitted.scoring[index].store_rows.size),
                 "fit_seconds": seconds, "store_seconds": stored, "fitted_together": len(folders), "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6,
@@ -245,6 +258,59 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
                 "outer_iterations": int(certificate.outer_iterations[index]), "remaining_gain": float(certificate.remaining_gain[index]),
                 "effective_effects": float(certificate.effective_effects[index]), "mixture_components": int(certificate.mixture_components[index]),
                 "passes": int(certificate.passes), "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
+            },
+        })
+    return results, test
+
+
+def engine_scores(scoring, test, table: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The test people's posterior mean and credible interval [people, 1 + classes]: the total, then each class's part."""
+    row_class = np.asarray(table["class_index"])[np.asarray(scoring.store_rows)]
+    present = np.unique(row_class)
+    models = [scoring, *(_restricted(scoring, row_class == index) for index in present)]
+    scores = score_genetic(_HarnessCodes(test, np.arange(test.n_variants)), ScoringPlan.from_models(models), detect_compute_budget(), draws="keep")
+    result = tuple(np.zeros((test.n_samples, 1 + len(table["class_labels"]))) for _ in range(3))
+    for target, values in zip(result, (scores.means, *scores.credible_interval(INTERVAL))):
+        target[:, np.concatenate([[0], 1 + present])] = values
+    return result
+
+
+def fit_exact(cohort: Path, folders: list[Path], train_count: int, train_seed: int) -> tuple[list[dict], object]:
+    """``exact_gaussian`` on the scenarios ``folders``, as ``fit_arm``."""
+    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), "truth", (), train_count, train_seed)
+    study = np.load(cohort / "study_table.npz")
+    classes, labels = study["class_index"], study["class_labels"]
+    phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
+    genotypes, means = np.empty((train.n_variants, train.n_samples), dtype=np.float32), np.empty(train.n_variants, dtype=np.float32)
+    for first in range(0, train.n_variants, prior_truth.BLOCK):
+        rows = slice(first, first + prior_truth.BLOCK)
+        block = train.codes(np.arange(train.n_variants)[rows]).astype(np.float32) / harness.CODES_PER_DOSAGE
+        means[rows] = block.mean(axis=1)
+        genotypes[rows] = block - means[rows, None]
+    started = time.time()
+    fitted = fit_exact_gaussian(genotypes, np.column_stack([np.ones(train.n_samples), train.covariates]), phenotypes, DRAW_COUNT, prior_truth.STUDY_SEED)
+    seconds = time.time() - started
+    genotype_variance = np.square(genotypes).mean(axis=1, dtype=np.float64)
+    del genotypes
+    parts = np.zeros((test.n_samples, len(folders), 1 + DRAW_COUNT, 1 + labels.size), dtype=np.float32)
+    for index in range(labels.size):
+        members = np.flatnonzero(classes == index)
+        for first in range(0, members.size, prior_truth.BLOCK):
+            rows = members[first:first + prior_truth.BLOCK]
+            block = test.codes(rows).astype(np.float32) / harness.CODES_PER_DOSAGE - means[rows, None]
+            parts[..., 1 + index] += (block.T @ fitted.effects[rows].reshape(rows.size, -1)).reshape(parts.shape[:3])
+    parts[..., 0] = parts[..., 1:].sum(axis=-1)
+    half = norm.ppf(0.5 + 0.5 * INTERVAL) * parts[:, :, 1:].std(axis=2, ddof=1)
+    results = []
+    for index, folder in enumerate(folders):
+        mean = parts[:, index, 0].astype(np.float64)
+        results.append({
+            "folder": folder, "rows": np.arange(train.n_variants), "genotype_variance": genotype_variance, "prior_variance": fitted.variance[index] * genotype_variance,
+            "scores": (mean, mean - half[:, index], mean + half[:, index]),
+            "meta": {
+                "arm": "exact_gaussian", "scenario": folder.name, "train_count": int(train.n_samples), "records": int(train.n_variants), "fit_seconds": seconds,
+                "fitted_together": len(folders), "peak_rss_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6, "cores": train.cores,
+                "noise_variance": float(fitted.noise_variance[index]), "converged": True, "passes": fitted.steps, "residual": fitted.residual, "refusals": [],
             },
         })
     return results, test
@@ -274,81 +340,94 @@ def assess(cohort: Path, result: dict, test) -> dict:
     (``harness.genetic_accuracy``); ``trait_r2`` and ``trait_slope`` against the trait."""
     table = np.load(cohort / "study_table.npz")
     labels = table["class_labels"].tolist()
-    scoring, folder = result["scoring"], result["folder"]
+    folder, rows, genotype_variance, learned = (result[name] for name in ("folder", "rows", "genotype_variance", "prior_variance"))
     truth = np.load(folder / "truth.npz")
-    if result["prior_variance"] is None:
+    if result["scores"] is None:
         return {**result["meta"], "r2": 0.0, "slope": float("nan"), "coverage": float("nan"), "failed": True}
-    row_class = table["class_index"][np.asarray(scoring.store_rows)]
-    present = [index for index in range(len(labels)) if np.any(row_class == index)]
-    models = [scoring, *(_restricted(scoring, row_class == index) for index in present)]
-    scores = score_genetic(_HarnessCodes(test, np.arange(test.n_variants)), ScoringPlan.from_models(models), detect_compute_budget(), draws="keep")
-    lower, upper = scores.credible_interval(INTERVAL)
+    row_class = table["class_index"][rows]
+    means, lower, upper = result["scores"]
     values = class_genetic_values(cohort, folder, test._columns, table)
     group = np.load(cohort / "samples.npz")
     people = group["group"][test._columns]
     outcome = truth["phenotype"][test._columns]
     record = dict(result["meta"])
-    record["score_sd"] = float(scores.means[:, 0].std())
+    record["score_sd"] = float(means[:, 0].std())
     if folder.name.startswith("null"):
         return {**record, "r2": 0.0, "slope": float("nan"), "coverage": float(np.mean((lower[:, 0] <= 0.0) & (upper[:, 0] >= 0.0))),
-                "variance": {"true": 0.0, "learned": float(result["prior_variance"].sum())}}
-    record["r2"], record["slope"] = harness.genetic_accuracy(values[:, 0], scores.means[:, 0], test.covariates)
-    record["trait_r2"], record["trait_slope"] = harness.incremental_r2(outcome, scores.means[:, 0], test.covariates)
+                "variance": {"true": 0.0, "learned": float(learned.sum())}}
+    record["r2"], record["slope"] = harness.genetic_accuracy(values[:, 0], means[:, 0], test.covariates)
+    record["trait_r2"], record["trait_slope"] = harness.incremental_r2(outcome, means[:, 0], test.covariates)
     if np.unique(outcome).size == 2:
-        record["auc"] = harness.auc(outcome, scores.means[:, 0])
+        record["auc"] = harness.auc(outcome, means[:, 0])
     record["coverage"] = float(np.mean((values[:, 0] >= lower[:, 0]) & (values[:, 0] <= upper[:, 0])))
     record["interval_width"] = float(np.mean(upper[:, 0] - lower[:, 0]))
-    record["error_sd"] = float(np.std(values[:, 0] - scores.means[:, 0]))
+    record["error_sd"] = float(np.std(values[:, 0] - means[:, 0]))
     record["ancestry"] = {}
     for index, name in enumerate(group["group_names"]):
         members = people == index
-        r2, slope = harness.genetic_accuracy(values[members, 0], scores.means[members, 0], test.covariates[members])
+        r2, slope = harness.genetic_accuracy(values[members, 0], means[members, 0], test.covariates[members])
         inside = (values[members, 0] >= lower[members, 0]) & (values[members, 0] <= upper[members, 0])
         record["ancestry"][str(name)] = {"r2": r2, "slope": slope, "coverage": float(inside.mean())}
-    genotype_variance = np.square(np.asarray(scoring.signed_scales) / harness.CODES_PER_DOSAGE)
-    true_variance = genotype_variance * np.exp(truth["log_scale"])[np.asarray(scoring.store_rows)] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class]
+    true_variance = genotype_variance * np.exp(truth["log_scale"])[rows] * (truth["weights"] @ np.exp(truth["nodes"]))[row_class]
     effects = np.zeros(table["class_index"].size)
     effects[truth["causal"]] = truth["per_allele"]
-    realized = genotype_variance * np.square(effects[np.asarray(scoring.store_rows)])
-    learned = result["prior_variance"]
+    realized = genotype_variance * np.square(effects[rows])
     record["variance"] = {"true": float(true_variance.sum()), "learned": float(learned.sum()), "realized": float(realized.sum())}
     record["class"] = {}
-    for position, index in enumerate(present, start=1):
+    for index in np.unique(row_class):
         members = row_class == index
-        value, score = values[:, 1 + index], scores.means[:, position]
+        value, score = values[:, 1 + index], means[:, 1 + index]
         r2, slope = harness.genetic_accuracy(value, score, test.covariates) if value.std() > 0.0 and score.std() > 0.0 else (0.0, float("nan"))
-        log_true, log_learned = np.log(true_variance[members]), np.log(learned[members])
+        seen = members & (genotype_variance > 0.0)
+        log_true, log_learned = np.log(true_variance[seen]), np.log(learned[seen])
         record["class"][labels[index]] = {
-            "records": int(members.sum()), "r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[:, position]) & (value <= upper[:, position]))),
+            "records": int(members.sum()), "r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[:, 1 + index]) & (value <= upper[:, 1 + index]))),
             "true_variance": float(true_variance[members].sum()), "learned_variance": float(learned[members].sum()), "realized_variance": float(realized[members].sum()),
             # The learned curve against the true one: the log prior variance of the class's records.
-            "curve_correlation": float(np.corrcoef(log_true, log_learned)[0, 1]) if members.sum() > 2 else None,
+            "curve_correlation": float(np.corrcoef(log_true, log_learned)[0, 1]) if min(log_true.std(), log_learned.std()) > 1e-9 else None,
             "curve_error": float(np.std(log_true - log_learned)),
         }
     return record
 
 
+def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:
+    """The full prior's gain over ``base`` as a share of the oracle's, over paired seeds, with its jackknife error."""
+    def share(kept: np.ndarray) -> float:
+        return float((full - base)[kept].mean() / (oracle - base)[kept].mean())
+
+    count = full.size
+    left_out = np.array([share(np.arange(count) != seed) for seed in range(count)]) if count > 1 else np.full(1, np.nan)
+    return share(np.ones(count, dtype=bool)), float(np.sqrt((count - 1) / count * np.sum(np.square(left_out - left_out.mean())))) if count > 1 else float("nan")
+
+
 def table(out: Path) -> None:
-    """Per arm, scenario, heritability and number of people: the mean over seeds with its Monte Carlo error, and the
-    paired difference from ``full``."""
-    records = [json.loads(path.read_text()) for path in sorted(out.glob("*/*/result.json"))]
-    cells: dict[tuple, dict[tuple, dict]] = {}
-    for record in records:
+    """Per scenario, heritability, number of people and arm: the mean over seeds with its Monte Carlo error, and the
+    paired difference from ``full``. Then the full prior's share of the oracle's gain over ``one_density``, which
+    learns a density but knows no class, frequency or annotation; it means nothing where the oracle gains nothing."""
+    cells: dict[tuple, dict[str, dict[int, dict]]] = {}
+    for path in sorted(out.glob("*/*/result.json")):
+        record = json.loads(path.read_text())
         scenario, seed = record["scenario"].rsplit("_s", 1)
-        cells.setdefault((scenario, record["train_count"]), {})[(record["arm"], int(seed))] = record
+        cells.setdefault((scenario, record["train_count"]), {}).setdefault(record["arm"], {})[int(seed)] = record
+
+    def summary(sample: np.ndarray) -> str:
+        return f"{sample.mean():.4f}\t{sample.std(ddof=1) / np.sqrt(sample.size) if sample.size > 1 else float('nan'):.4f}"
+
     print("scenario\tpeople\tarm\tseeds\tr2\tse\tfull_minus_arm\tse\tslope\tcoverage\tconverged")
-    for (scenario, people), entries in sorted(cells.items()):
-        for arm in dict.fromkeys(name for name, _seed in sorted(entries)):
-            seeds = [seed for name, seed in entries if name == arm]
-            values = np.array([entries[arm, seed]["r2"] for seed in seeds])
-            paired = np.array([entries["full", seed]["r2"] - entries[arm, seed]["r2"] for seed in seeds if ("full", seed) in entries])
-
-            def error(sample: np.ndarray) -> float:
-                return float(sample.std(ddof=1) / np.sqrt(sample.size)) if sample.size > 1 else float("nan")
-
-            mean = [float(np.mean([entries[arm, seed].get(name, np.nan) for seed in seeds])) for name in ("slope", "coverage", "converged")]
-            print(f"{scenario}\t{people}\t{arm}\t{len(seeds)}\t{values.mean():.4f}\t{error(values):.4f}\t"
-                  f"{paired.mean() if paired.size else float('nan'):.4f}\t{error(paired):.4f}\t{mean[0]:.3f}\t{mean[1]:.3f}\t{mean[2]:.2f}")
+    for (scenario, people), arms in sorted(cells.items()):
+        for arm, records in arms.items():
+            paired = np.array([arms["full"][seed]["r2"] - records[seed]["r2"] for seed in records if seed in arms.get("full", {})])
+            mean = "\t".join(f"{np.mean([record.get(name, np.nan) for record in records.values()]):.3f}" for name in ("slope", "coverage", "converged"))
+            print(f"{scenario}\t{people}\t{arm}\t{len(records)}\t{summary(np.array([record['r2'] for record in records.values()]))}\t"
+                  f"{summary(paired) if paired.size else 'nan\tnan'}\t{mean}")
+    print("\nscenario\tpeople\tseeds\toracle_gain\tse\tshare\tse")
+    for (scenario, people), arms in sorted(cells.items()):
+        seeds = sorted(set.intersection(*(set(arms.get(arm, {})) for arm in ("full", "one_density", "oracle"))))
+        if seeds:
+            full, base, oracle = (np.array([arms[arm][seed]["r2"] for seed in seeds]) for arm in ("full", "one_density", "oracle"))
+            if np.any(oracle != base):
+                share, error = share_of_gain(full, base, oracle)
+                print(f"{scenario}\t{people}\t{len(seeds)}\t{summary(oracle - base)}\t{share:.2f}\t{error:.2f}")
 
 
 def main() -> None:
@@ -368,11 +447,16 @@ def main() -> None:
     if args.command == "table":
         table(args.out)
         return
+    if args.arm == "exact_gaussian" and any(name.startswith("binary") for name in args.scenarios):
+        parser.error("exact_gaussian is a linear model: it takes no binary scenario")
     # The oracle's prior is one scenario's at one heritability; a binary trait is a group of its own in any arm.
     together = [(args.scenarios, args.heritabilities)] if args.arm != "oracle" else [([name], [value]) for name in args.scenarios for value in args.heritabilities]
     for scenarios, heritabilities in together:
         folders = scenario_folders(args.cohort, scenarios, heritabilities, args.seeds)
-        results, test = fit_arm(args.cohort, folders, args.arm, args.train, args.train_seed)
+        if args.arm == "exact_gaussian":
+            results, test = fit_exact(args.cohort, folders, args.train, args.train_seed)
+        else:
+            results, test = fit_arm(args.cohort, folders, args.arm, args.train, args.train_seed)
         for result in results:
             record = assess(args.cohort, result, test)
             out = args.out / f"{args.arm}_n{args.train}" / result["folder"].name
