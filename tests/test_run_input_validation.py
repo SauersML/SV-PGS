@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from all_of_us.config import CONFIG_VALUES, WorkspaceConfig
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.workspace_pipeline import CONFIG_VALUES, WorkspaceConfig
 from tests.test_workspace_pipeline import BUDGET, workspace
 
 

@@ -25,7 +25,7 @@ the ``gs://bucket[/prefix]`` it shows. A file under one is identified by its obj
 to every write of an object and never reuses."""
 RESTORED_DIGESTS = "SVPGS_RESTORED_DIGESTS"
 """The environment variable naming a directory on this machine's own disk for restored digests: the SHA-256 of every
-file the run mirror's restore wrote, hashed as the bytes reached the disk (``run_mirror.restore``), beside the file's
+file the run mirror's restore wrote, hashed as the bytes reached the disk (``all_of_us.mirror.restore``), beside the file's
 stamp (``_stamp``) when its download closed it. It saves the second read of a whole store at a job's start. Unset, every
 digest reads every byte."""
 DIGESTS_FORMAT = "svpgs-restored-digests-v1"

@@ -19,13 +19,13 @@ from pathlib import Path
 import subprocess
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
-"""sv_pgs.workspace_pipeline.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
+"""all_of_us.run.STEP_NAMES, in its order; the app's python3 that runs this script has no sv_pgs."""
 COMPLETE_FILE = "_COMPLETE.json"
 PARTIAL = ".partial"
 STORE = "store"
 BASES = ".bases"
 CARRIED = STEP_NAMES[: STEP_NAMES.index("fit")]
-"""sv_pgs.run_mirror.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
+"""all_of_us.mirror.CARRIED: the steps a base mirror carries for the runs that name it, those before the fit."""
 ROOT = "svpgs/"
 STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
@@ -63,7 +63,7 @@ def parts_of(entries: list[tuple[str, int, str, str]]) -> tuple[dict[str, str], 
         parts = inside.split("/")
         if parts[0] == "run" and len(parts) >= 4 and parts[1] in complete and parts[2] == STORE:
             payloads[parts[1]].append(("/".join(parts[3:]), size, crc))
-    # As sv_pgs.run_mirror._replaced_stores: every completed step's store but the last one's.
+    # As all_of_us.mirror._replaced_stores: every completed step's store but the last one's.
     linked = [step for step in STEP_NAMES if step in payloads][:-1]
     part = {}
     for inside, _size, _crc, _date in entries:
@@ -108,7 +108,7 @@ def report(objects: list[dict], usd_per_gib_month: float, today: datetime.date) 
         + "".join(f"{totals[name] / 1e12:>18.3f}" for name in PARTS)
     )
     shared = sorted((group for group in holders.values() if len(group) > 1), key=lambda group: -group[0][2] * (len(group) - 1))
-    # sv_pgs.run_mirror.Base.reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
+    # all_of_us.mirror.Base.reference: run/.bases/<bucket>/<prefix>, svpgs/<base>/run for a run of this bucket.
     carried: dict[str, list[str]] = defaultdict(list)
     for run, entries in runs.items():
         for inside, _size, _crc, _date in entries:

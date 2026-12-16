@@ -36,9 +36,12 @@ import google_crc32c
 
 from sv_pgs.content_identity import record_restored
 from sv_pgs.units import RECORD, read_record, write_record
-from sv_pgs.workspace_pipeline import (
-    ARM_PARTS, ARMS, BATCHES, COMPLETE_FILE, FINISH_INPUTS, HANDOFF, KEY_FILE, REGIONS_DIRECTORY, RESTART_DIRECTORY, STEP_NAMES, arm_handoff,
-)
+from all_of_us.config import ARMS, REGIONS_DIRECTORY
+from all_of_us.effects import HANDOFF, arm_handoff
+from all_of_us.fit import RESTART_DIRECTORY
+from all_of_us.pipeline import FINISH_INPUTS
+from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES
+from all_of_us.score import BATCHES
 
 LOGGER = logging.getLogger(__name__)
 PARTIAL = ".partial"
@@ -873,7 +876,7 @@ def _adopt_arm(run_directory: Path, partner: Remote, arm: str, listed: dict, uni
 def adopt(run_directory: Path, partner: Remote) -> bool:
     """Bring the other arm's parts from ``partner``, the mirror of the run that fitted it, into this run's partials, so that this
     run can finish with no store; whether every arm's parts are then here. The partner's handoff
-    (``workspace_pipeline.arm_handoff``) names them, and each is renamed into place, the handoff last. False where the partner has
+    (``all_of_us.effects.arm_handoff``) names them, and each is renamed into place, the handoff last. False where the partner has
     no handoff: its job is not done, or has finished the run itself. Partials made under other step keys than this run's are an
     error."""
     regions = run_directory / REGIONS_DIRECTORY

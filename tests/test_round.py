@@ -21,9 +21,11 @@ import numpy as np
 
 import pytest
 
-from launcher.workspace import budget_guard
-from launcher.workspace import round as planner
-from sv_pgs import workspace_pipeline
+from all_of_us import config as study_config, run as study_run
+from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.pipeline import _STEPS
+from all_of_us.run import STEP_NAMES, STEP_VERSIONS
+from launcher.workspace import budget_guard, round as planner
 from tests.test_study_budget import _UV, _fake_cloud, _task_environment, _whole_config
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
@@ -149,8 +151,9 @@ VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes o
 def _repository(root: Path) -> tuple[Path, str]:
     """A git repository standing in for the study's: the files round.py reads of a commit."""
     files = {
-        "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n\n\nclass WorkspaceConfig:\n    " + "\n    ".join(
-            f"{field.name}: object" for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)) + "\n",
+        "all_of_us/run.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
+        "all_of_us/config.py": "class WorkspaceConfig:\n    " + "\n    ".join(
+            f"{field.name}: object" for field in dataclasses.fields(WorkspaceConfig)) + "\n",
         "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
         "pyproject.toml": "[project]\nname = 'sv-pgs'\n",
@@ -241,12 +244,12 @@ def test_round_py_runs_on_the_workspace_python_and_knows_the_pipeline_s_steps() 
     imported = {alias.name.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.Import) for alias in node.names}
     imported |= {node.module.split(".")[0] for node in ast.walk(ast.parse(source)) if isinstance(node, ast.ImportFrom) and node.module}
     assert imported <= set(sys.stdlib_module_names) | {"launcher", "budget_guard", "spend", "__future__"}
-    assert planner.ARMS == workspace_pipeline.ARMS
-    upstream = {step.name: step.upstream for step in workspace_pipeline._STEPS}
-    assert {step: tuple(upstream[step]) for step in planner.STEPS} == planner.UPSTREAM and planner.STEPS == workspace_pipeline.STEP_NAMES
-    assert planner.PREPARED == workspace_pipeline.STEP_NAMES[:workspace_pipeline.STEP_NAMES.index("fit")]
-    keys = planner.config_keys(Path(workspace_pipeline.__file__).read_text(encoding="utf-8"))
-    assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(workspace_pipeline.WorkspaceConfig)} - {"popped"} | {
+    assert planner.ARMS == ARMS
+    upstream = {step.name: step.upstream for step in _STEPS}
+    assert {step: tuple(upstream[step]) for step in planner.STEPS} == planner.UPSTREAM and planner.STEPS == STEP_NAMES
+    assert planner.PREPARED == STEP_NAMES[:STEP_NAMES.index("fit")]
+    keys = planner.config_keys(Path(study_config.__file__).read_text(encoding="utf-8"))
+    assert set(planner.CONFIG_OVERRIDES) <= keys == {field.name for field in dataclasses.fields(WorkspaceConfig)} - {"popped"} | {
         "strata_directory", "bubble_split"}
     assert {"BASE_RUN", "STAGED_SOURCE", "SHARED_RUNTIME", "RUN_DISK_TYPE", "FIT_ARMS", "PARTNER_RUN"} <= {
         word for line in (LAUNCHER / "submit.sh").read_text().splitlines() for word in line.split() if word.isupper()
@@ -465,7 +468,7 @@ def test_a_step_of_another_version_and_the_steps_reading_it_are_the_job_s_to_mak
     """A base whose cohort is of another version, and two whose store the job would convert again, which fails the plan: one of
     another version, and one whose records name none."""
     repository, commit = _repository(tmp_path / "repo")
-    assert planner.step_versions(Path(workspace_pipeline.__file__).read_text(encoding="utf-8")) == workspace_pipeline.STEP_VERSIONS
+    assert planner.step_versions(Path(study_run.__file__).read_text(encoding="utf-8")) == STEP_VERSIONS
 
     def planned(where: str, **versions):
         _bucket(tmp_path / where, repository, "l", **versions)
@@ -538,7 +541,7 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     assert {entry["BASE_RUN"] for entry in submitted[:2]} == {"aou-wl5"} and submitted[1]["FIT_ARMS"] == "with_sv"
     assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-train-1" for entry in submitted]
     # A second round of the same name is another tree: refused before anything is written.
-    with (tmp_path / "repo/sv_pgs/workspace_pipeline.py").open("a") as handle:
+    with (tmp_path / "repo/all_of_us/run.py").open("a") as handle:
         handle.write("NEXT = 1\n")
     subprocess.run(["git", "-C", str(tmp_path / "repo"), "-c", "user.name=f", "-c", "user.email=f@e.t", "commit", "-qam", "next"], check=True)
     other = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
@@ -585,11 +588,11 @@ def test_a_job_builds_from_the_round_s_staging_and_stops_on_a_source_that_is_not
         ran = subprocess.run(["bash", str(task)], env=_task_environment(), capture_output=True, text=True, timeout=120, check=False)
         markers = sorted(path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir())
         if changed:
-            assert ran.returncode == 1 and "exit-source" in markers and not (run / "sv-pgs-calls").exists()
+            assert ran.returncode == 1 and "exit-source" in markers and not (run / "all-of-us-calls").exists()
         else:
             assert ran.returncode == 0, ran.stderr
             assert (run / "source/uv.lock").read_text() == "version = 1\n" and not (ops / "source").exists()
-            assert (run / "sv-pgs-calls").read_text().splitlines()[1].startswith("workspace-run")
+            assert (run / "all-of-us-calls").read_text().splitlines()[1].startswith("workspace-run")
         shutil.rmtree(ops / "markers")
 
 

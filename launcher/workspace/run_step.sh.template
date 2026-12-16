@@ -155,16 +155,18 @@ mkdir -p "$TMPDIR"
 # status: 3 too little memory, any other the check failed.
 [ "${MERGE}" = 1 ] || "$RUN/venv/bin/python" -c '
 import pathlib, sys
-from sv_pgs import compute_budget, workspace_pipeline
-config, budget = workspace_pipeline.WorkspaceConfig.read(sys.argv[1]), compute_budget.detect_compute_budget()
+from all_of_us.config import WorkspaceConfig
+from all_of_us.pipeline import check_fit_memory
+from sv_pgs.compute_budget import detect_compute_budget
+config, budget = WorkspaceConfig.read(sys.argv[1]), detect_compute_budget()
 try:
-    workspace_pipeline.check_fit_memory(config, pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1", budget)
+    check_fit_memory(config, pathlib.Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "1", budget)
 except MemoryError as error:
     print(error, file=sys.stderr)
     sys.exit(3)' "$OPS/run_config.json" "$OPS/run" "${THROUGH}" "${REFIT}" \
   || { [ $? = 3 ] && mark "exit-memory" || mark "exit-check"; exit 1; }
 # Batch cannot write to an existing disk, so this job's disk is new and the run lives in the workspace bucket
-# (sv_pgs/run_mirror.py): restored before the driver starts, pushed every minute while it runs (each push sends only
+# (all_of_us/mirror.py): restored before the driver starts, pushed every minute while it runs (each push sends only
 # what changed: the fit's new restart units, from Stage 0's LD store to each finished model, and new steps), and
 # pushed once more after it exits. A preemption loses the models under way and what was saved since the last push; a
 # push sending a large unit (Stage 0's LD store, minutes) runs beside the fit, and the next waits for it. flock keeps
@@ -178,7 +180,7 @@ base=()
 # A push is given PUSH_SECONDS (the 150 GB LD store of a whole-genome Stage 0 took 10 minutes at the 257 MB/s the
 # workspace's composite upload measured): a push hung on a stalled stream would hold the lock every later push waits
 # on. timeout signals the push's whole process group, its upload processes with it; a push cut short leaves each unit
-# whole or absent on the mirror (sv_pgs/run_mirror.py), and the next sends the rest. A push waits for the lock as long
+# whole or absent on the mirror (all_of_us/mirror.py), and the next sends the rest. A push waits for the lock as long
 # as it may run, so the last push's limit bounds its wait for one still running too. A restore is given RESTORE_SECONDS
 # (the whole-genome store and Stage 0, 700 GB, came back in under an hour) and an adoption ADOPT_SECONDS: a download
 # that retries without end would hold the VM until the job's cap.
@@ -188,7 +190,7 @@ ADOPT_SECONDS=3600
 mirror() {
   local seconds
   case "$1" in push) seconds="${PUSH_LIMIT:-$PUSH_SECONDS}" ;; restore) seconds=$RESTORE_SECONDS ;; *) seconds=$ADOPT_SECONDS ;; esac
-  flock -w "$seconds" "$RUN/mirror.lock" timeout -k 60 "$seconds" "$RUN/venv/bin/sv-pgs" run-mirror "$1" --config "$OPS/run_config.json" \
+  flock -w "$seconds" "$RUN/mirror.lock" timeout -k 60 "$seconds" "$RUN/venv/bin/all-of-us" run-mirror "$1" --config "$OPS/run_config.json" \
     --mirror "gs://${OPS_BUCKET}/svpgs/${RUN_ID}/run" ${base[@]+"${base[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} "${@:2}"
 }
 finishing=()
@@ -253,7 +255,7 @@ progressor=$!
 # not started.
 drive() {
   [ -z "$stuck" ] || return 3
-  "$RUN/venv/bin/sv-pgs" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} ${refit[@]+"${refit[@]}"} "$@" \
+  "$RUN/venv/bin/all-of-us" workspace-run --config "$OPS/run_config.json" --through "${THROUGH}" ${shard[@]+"${shard[@]}"} ${fit_arm[@]+"${fit_arm[@]}"} ${refit[@]+"${refit[@]}"} "$@" \
     2> >(tee -a "$RUN/driver.log" >&2) &
   driver=$!
   # The pusher gave up between the check above and here: the trap saw no driver to stop.
@@ -267,13 +269,14 @@ drive() {
 # An arm-only driver exits successfully with its arm's parts (StepPart): its models in fit.partial, its scores and
 # effects in score.partial and effects.partial, made while the store was on this disk. Its success is not a completed
 # run, which holds both arms and reaches the requested final step, in every region's directory when the run fits regions
-# (workspace_pipeline.completed_through). Its status: 0 completed, 3 not yet, any other the check failed.
+# (all_of_us.pipeline.completed_through). Its status: 0 completed, 3 not yet, any other the check failed.
 completed() {
   "$RUN/venv/bin/python" -c '
 import sys
-from sv_pgs import workspace_pipeline
-config = workspace_pipeline.WorkspaceConfig.read(sys.argv[1])
-sys.exit(0 if workspace_pipeline.completed_through(config, sys.argv[2]) else 3)' "$OPS/run_config.json" "${THROUGH}"
+from all_of_us.config import WorkspaceConfig
+from all_of_us.pipeline import completed_through
+config = WorkspaceConfig.read(sys.argv[1])
+sys.exit(0 if completed_through(config, sys.argv[2]) else 3)' "$OPS/run_config.json" "${THROUGH}"
 }
 # PARTNER_RUN ("${PARTNER_RUN}"): the run of this ops bucket that fits the other arm. Once this job's parts are pushed,
 # the partner's are adopted from its mirror if they are all there (run-mirror adopt), and the driver finishes the run

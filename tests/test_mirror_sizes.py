@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 
+from all_of_us import mirror
+from all_of_us.run import COMPLETE_FILE, STEP_NAMES
 from launcher.workspace import mirror_sizes
-from sv_pgs import run_mirror
-from sv_pgs.workspace_pipeline import COMPLETE_FILE, STEP_NAMES
 from tests.directory_remote import DirectoryRemote
 
 
@@ -38,9 +38,9 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
 
 def test_the_script_s_layout_is_the_pipeline_s_and_the_mirror_s() -> None:
     assert mirror_sizes.STEP_NAMES == STEP_NAMES and mirror_sizes.COMPLETE_FILE == COMPLETE_FILE
-    assert mirror_sizes.PARTIAL == run_mirror.PARTIAL and mirror_sizes.STORE == run_mirror.STORE
-    assert mirror_sizes.BASES == run_mirror.BASES and run_mirror.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
-    assert run_mirror.Base(DirectoryRemote(Path(".")), "gs://ops/svpgs/base/run").reference == f"{run_mirror.BASES}/ops/svpgs/base/run"
+    assert mirror_sizes.PARTIAL == mirror.PARTIAL and mirror_sizes.STORE == mirror.STORE
+    assert mirror_sizes.BASES == mirror.BASES and mirror.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
+    assert mirror.Base(DirectoryRemote(Path(".")), "gs://ops/svpgs/base/run").reference == f"{mirror.BASES}/ops/svpgs/base/run"
 
 
 def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once() -> None:
@@ -65,7 +65,7 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
 
 
 def test_a_base_mirror_is_named_with_the_runs_it_carries_and_flagged_once_it_holds_no_completed_step() -> None:
-    """A run whose mirror a base carries steps for names it under run/.bases/ (sv_pgs.run_mirror.Base.reference)."""
+    """A run whose mirror a base carries steps for names it under run/.bases/ (mirror.Base.reference)."""
     named = lambda run, base: _object(f"{run}/run/.bases/workspace/svpgs/{base}/run", 0, "AAAAAA==", "2026-10-19")
     objects = _whole_genome_run("hypertension", "2026-10-19") + [_object("ldl/run/fit.partial/_KEY", 1, "k==", "2026-10-19")]
     objects += [named("ldl", "hypertension"), named("gout", "hypertension"), named("asthma", "pruned")]

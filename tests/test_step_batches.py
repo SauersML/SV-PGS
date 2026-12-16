@@ -1,4 +1,4 @@
-"""The score and effects steps' batches (``workspace_pipeline._batch``) reach the run mirror whole or not at all."""
+"""The score and effects steps' batches (``all_of_us.score.batch_unit``) reach the run mirror whole or not at all."""
 from __future__ import annotations
 
 import shutil
@@ -6,16 +6,17 @@ from pathlib import Path
 
 import pytest
 
-from sv_pgs.run_mirror import PushIncomplete, push, restore
+from all_of_us.mirror import PushIncomplete, push, restore
+from all_of_us.run import COMPLETE_FILE, KEY_FILE
+from all_of_us.score import batch_unit
 from sv_pgs.units import RECORD, Unit
-from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, _batch
 from tests.directory_remote import DirectoryRemote
 
 
 def _of(partial: Path, key: str = "step", models: tuple[int, ...] = (0, 1)) -> Unit:
     partial.mkdir(parents=True, exist_ok=True)
     (partial / KEY_FILE).write_text(key)
-    return _batch(partial, key, models=list(models))
+    return batch_unit(partial, key, models=list(models))
 
 
 def _commit(batch: Unit, values: bytes = b"whole values") -> None:

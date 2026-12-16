@@ -16,23 +16,12 @@ from typing import ClassVar
 import numpy as np
 import pytest
 
-from sv_pgs import (
-    content_identity,
-    fit_model,
-    full_data_fit,
-    stage2_wiring,
-    warm_seeds,
-    workspace_pipeline,
-)
+from all_of_us.fit import _mode_seeds, _request_people
+from sv_pgs import content_identity, fit_model, full_data_fit, stage2_wiring, warm_seeds
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import (
-    VARIANT_CLASSES,
-    DosageStore,
-    open_column,
-    variant_column_directory,
-)
+from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, open_column, variant_column_directory
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.scale_mixture_ep import (
@@ -554,7 +543,7 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    ((seed,),) = workspace_pipeline._mode_seeds(run, cohort, arms.store, request, "with_sv")
+    ((seed,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
     assert seed.source == str(good) and asked == []
 
 
@@ -642,11 +631,11 @@ def test_the_fit_step_gives_every_model_both_arms_saved_models_as_mode_seeds(arm
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=patterns), budget=_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    found = {arm: workspace_pipeline._mode_seeds(run, cohort, arms.store, request, arm) for arm in ("snv_indel", "with_sv")}
+    found = {arm: _mode_seeds(run, cohort, arms.store, request, arm) for arm in ("snv_indel", "with_sv")}
     assert [[seed.digest for seed in entry] for entry in found["snv_indel"]] == [[seed.digest for seed in entry] for entry in found["with_sv"]]
     ((first, second),) = found["with_sv"]
     assert (first.source, second.source) == tuple(str(mirror / "a" / "models" / arm / "trait") for arm in ("snv_indel", "with_sv"))
-    assert workspace_pipeline._mode_seeds(SimpleNamespace(config=SimpleNamespace(mode_seed_models=()), budget=_budget()), cohort, arms.store, request, "with_sv") is None
+    assert _mode_seeds(SimpleNamespace(config=SimpleNamespace(mode_seed_models=()), budget=_budget()), cohort, arms.store, request, "with_sv") is None
 
 
 def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_alone(arms: SimpleNamespace) -> None:
@@ -664,10 +653,10 @@ def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_
         (places[key] / "model.json").write_text(json.dumps(metadata))
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    assert load_model(saved).provenance.cohort_digest == workspace_pipeline._request_people(request, 0)
+    assert load_model(saved).provenance.cohort_digest == _request_people(request, 0)
     pattern = str(mirror / "*" / "models" / "{arm}" / "{trait}")
     run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(pattern,)), budget=_budget())
-    ((only,),) = workspace_pipeline._mode_seeds(run, cohort, arms.store, request, "with_sv")
+    ((only,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
     assert only.source == str(places["own"])
     shutil.rmtree(places["own"])
-    assert workspace_pipeline._mode_seeds(run, cohort, arms.store, request, "with_sv") == ((),)
+    assert _mode_seeds(run, cohort, arms.store, request, "with_sv") == ((),)

@@ -98,7 +98,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     the last bit. (Continued from its best state alone, this fit ended at another optimum, its fitted values 0.42 noise
     variances away in squared length.) A third run finds the finished model, and a fit whose engine
     changed is made again with the change logged."""
-    from sv_pgs.run_mirror import push, restore
+    from all_of_us.mirror import push, restore
     from tests.directory_remote import DirectoryRemote
     from tests.test_full_data_fit import _store
 

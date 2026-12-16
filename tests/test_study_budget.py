@@ -102,10 +102,10 @@ else:
 ''')
     executable.chmod(0o755)
     ledger = {"cap_usd": cap_usd, "before_usd": before_usd, "opened_at": time.time() - 86400, "jobs": {}}
-    source = (LAUNCHER.parents[1] / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8")
+    source = (LAUNCHER.parents[1] / "all_of_us/run.py").read_text(encoding="utf-8")
     # Each run's staged source, as far as submit.sh reads it: the versions of what the steps write.
     versions = re.search(r"^STEP_VERSIONS = \{.*?^\}\n", source, re.M | re.S)[0]
-    staged = {f"gs://workspace/svpgs/{run}/source/sv_pgs/workspace_pipeline.py": versions for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7")}
+    staged = {f"gs://workspace/svpgs/{run}/source/all_of_us/run.py": versions for run in ("study", "other", "next", "one", "two", "dead", "alive", "unlisted", "_rounds/r7")}
     (tmp_path / "objects.json").write_text(json.dumps({LEDGER: json.dumps(ledger), **staged}))
     environment = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], FAKE_CLOUD=str(tmp_path))
     environment.update(
@@ -275,7 +275,7 @@ def test_a_failed_submission_gives_its_dollars_back_unless_batch_has_the_job(tmp
 
 def test_no_script_starts_a_job_past_the_ledger():
     root = LAUNCHER.parents[1]
-    scripts = [path for folder in ("launcher", "benchmarks", "sv_pgs") for path in (root / folder).rglob("*") if path.suffix in (".sh", ".py", ".template")]
+    scripts = [path for folder in ("launcher", "benchmarks", "all_of_us", "sv_pgs") for path in (root / folder).rglob("*") if path.suffix in (".sh", ".py", ".template")]
     assert len(scripts) > 100
     assert [path.name for path in scripts if re.search(r"batch\W+jobs\W+submit", path.read_text(encoding="utf-8"))] == ["budget_guard.py"]
 
@@ -328,7 +328,7 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
     assert len(submitted) == 1
     spec = json.loads(submitted[0])
     script = json.loads((tmp_path / "objects.json").read_text())["gs://workspace/svpgs/study/launcher/pilot/run_step.sh"]
-    assert "$RUN/venv/bin/sv-pgs" in script and "${status}" in script and "${RUN_ID}" not in script
+    assert "$RUN/venv/bin/all-of-us" in script and "${status}" in script and "${RUN_ID}" not in script
     # The sync with the GPU extras runs on every start, outside the one-time staging copy, and a GPU the job cannot
     # reach stops it before the pipeline starts.
     staging_end = script.index("\n  fi\n", script.index('if [ ! -f "$RUN/tools/staged" ]'))
@@ -438,8 +438,8 @@ def test_a_job_given_a_base_run_names_its_mirror_in_every_restore_and_push(tmp_p
         mirror = script[script.index("base=()"):script.index('mirror restore ${finishing')]
         run = tmp_path / slot
         (run / "venv/bin").mkdir(parents=True)
-        (run / "venv/bin/sv-pgs").write_text('#!/bin/bash\necho "$*" >> "$(dirname "$0")/calls"\n')
-        (run / "venv/bin/sv-pgs").chmod(0o755)
+        (run / "venv/bin/all-of-us").write_text('#!/bin/bash\necho "$*" >> "$(dirname "$0")/calls"\n')
+        (run / "venv/bin/all-of-us").chmod(0o755)
         subprocess.run(["bash", "-c", f"RUN={run}; OPS=/ops\n{mirror}\nmirror restore && mirror push"], check=True)
         calls[base] = (run / "venv/bin/calls").read_text().splitlines()
     mirrored = "--config /ops/run_config.json --mirror gs://workspace/svpgs/study/run"
@@ -539,8 +539,8 @@ _UV = """#!/bin/bash
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin" "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages"
 echo "uv $*" >> "$UV_PROJECT_ENVIRONMENT/../uv-calls"
 ln -sfn "{python}" "$UV_PROJECT_ENVIRONMENT/bin/python"
-printf '#!/bin/bash\\necho "$*" >> "$(dirname "$0")/../../sv-pgs-calls"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
-chmod +x "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
+printf '#!/bin/bash\\necho "$*" >> "$(dirname "$0")/../../all-of-us-calls"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
+chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 echo "VALUE = 1" > "$UV_PROJECT_ENVIRONMENT/lib/python3.12/site-packages/module.py"
 """
 
@@ -582,7 +582,7 @@ def test_a_shared_runtime_is_built_and_published_once_then_unpacked_instead_of_s
         task.write_text(script.replace("OPS=/mnt/disks/ops/svpgs/study\n", f"OPS={ops}\n").replace("RUN=/mnt/disks/run\n", f"RUN={run}\n"))
         ran = subprocess.run(["bash", str(task)], env=_task_environment(), capture_output=True, text=True, timeout=120)
         assert ran.returncode == 0, ran.stderr
-        calls = (run / "sv-pgs-calls").read_text().splitlines()
+        calls = (run / "all-of-us-calls").read_text().splitlines()
         assert calls[0].startswith("run-mirror restore") and calls[1].startswith("workspace-run") and calls[-1].startswith("run-mirror push")
         markers = {path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir()}
         assert {"started", "env-ready", "restored", "exit-0"} <= markers
@@ -606,15 +606,15 @@ mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
 # A wrapper, not a link: the interpreter finds its own environment (its packages) from its own path.
 printf '#!/bin/sh\\nexec PYTHON "$@"\\n' > "$UV_PROJECT_ENVIRONMENT/bin/python"
 chmod +x "$UV_PROJECT_ENVIRONMENT/bin/python"
-cat > "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs" <<'STUB'
+cat > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us" <<'STUB'
 #!/bin/bash
-echo "$*" >> "$(dirname "$0")/../../sv-pgs-calls"
+echo "$*" >> "$(dirname "$0")/../../all-of-us-calls"
 [ "$1 $2" != "run-mirror adopt" ] || printf 'partner\\t%s\\n' "$ADOPTED"
 if [ "$1" = workspace-run ] && [ -n "${EDIT_TASK:-}" ]; then
   "$(dirname "$0")/python" -c 'import sys; text = open(sys.argv[1]).read(); handle = open(sys.argv[1], "r+"); handle.write(text.replace("set -uo pipefail\\n", "set -uo pipefail\\nexport SVPGS_GPU_GUARD=sync\\n", 1)); handle.close()' "$EDIT_TASK"
 fi
 STUB
-chmod +x "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
+chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 """
 
 
@@ -646,7 +646,7 @@ def _ran_task(tmp_path: Path, script: str, name: str, adopted: str, edit: bool =
     edited = {"EDIT_TASK": str(task)} if edit else {}
     ran = subprocess.run(["bash", str(task)], env=_task_environment(ADOPTED=adopted, **edited), capture_output=True, text=True, timeout=120)
     markers = {path.name.split("_task_", 1)[1] for path in (ops / "markers").iterdir()}
-    calls = run / "sv-pgs-calls"
+    calls = run / "all-of-us-calls"
     return calls.read_text().splitlines() if calls.exists() else [], markers, ran.returncode
 
 
@@ -734,16 +734,16 @@ _UV_PUSHING = """#!/bin/bash
 # DRIVE_SECONDS, each call logged.
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
 ln -sfn "PYTHON" "$UV_PROJECT_ENVIRONMENT/bin/python"
-cat > "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs" <<'STUB'
+cat > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us" <<'STUB'
 #!/bin/bash
 run="$(dirname "$0")/../.."
-echo "$1 $2" >> "$run/sv-pgs-calls"
+echo "$1 $2" >> "$run/all-of-us-calls"
 case "$1 $2" in
   "run-mirror push") count=$(( $(cat "$run/pushes" 2>/dev/null || echo 0) + 1 )); echo "$count" > "$run/pushes"; [ "$count" -gt "$PUSH_FAILS" ] ;;
   "workspace-run "*) exec sleep "$DRIVE_SECONDS" ;;
 esac
 STUB
-chmod +x "$UV_PROJECT_ENVIRONMENT/bin/sv-pgs"
+chmod +x "$UV_PROJECT_ENVIRONMENT/bin/all-of-us"
 """
 
 
@@ -793,7 +793,7 @@ def test_failed_pushes_back_off_and_a_run_whose_pushes_keep_failing_stops(tmp_pa
         # The driver was stopped well before its 120 s, and the last push was tried once more. The time includes the task's own
         # start of Python, which imports the pipeline.
         assert took < 90
-        assert (run / "sv-pgs-calls").read_text().splitlines()[-1] == "run-mirror push"
+        assert (run / "all-of-us-calls").read_text().splitlines()[-1] == "run-mirror push"
     else:
         assert {"push-failed-1", "push-failed-2", "push-recovered-2", "exit-0"} <= markers
         assert not {"push-stuck", "exit-push-stuck", "exit-push"} & markers

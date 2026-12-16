@@ -10,7 +10,10 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from sv_pgs import held_out_comparison as comparison, output_tables, workspace_pipeline as pipeline
+from all_of_us import report as report_step
+from all_of_us.config import PanelInputs, WorkspaceConfig
+from all_of_us.report import report_step
+from sv_pgs import held_out_comparison as comparison, output_tables
 from sv_pgs.config import TraitType
 from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 
@@ -102,14 +105,14 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
     scores = SimpleNamespace(
         held_out_linear_predictor=scores_by_arm, held_out_genetic=scores_by_arm, held_out_calibrated_logits=scores_by_arm - 1.0, held_out_structural=sv - snv,
     )
-    monkeypatch.setattr(pipeline, "_read_cohort", lambda run: cohort)
-    monkeypatch.setattr(pipeline, "_read_scores", lambda run: scores)
-    panel = pipeline.PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
+    monkeypatch.setattr(report_step, "read_cohort", lambda run: cohort)
+    monkeypatch.setattr(report_step, "read_scores", lambda run: scores)
+    panel = PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
     run = SimpleNamespace(
         summary=lambda step: {"quarantined": {}}, budget=SimpleNamespace(host_bytes=1 << 28),
         config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, baselines=lambda: tmp_path / "run" / "baselines"),
     )
-    summary = pipeline._report_step(run, tmp_path)
+    summary = report_step(run, tmp_path)
     with (tmp_path / "panel.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
     return summary, rows, cohort, scores
@@ -176,12 +179,12 @@ def test_the_panel_shows_a_primary_fold_only_where_the_accuracy_table_shows_it(t
 ])
 def test_the_panel_config_is_refused_unless_frozen_and_complete(panel, message):
     with pytest.raises(ValueError, match=message):
-        pipeline.PanelInputs.from_mapping(panel, ("asthma", "gout"), 3)
+        PanelInputs.from_mapping(panel, ("asthma", "gout"), 3)
 
 
 def test_the_template_freezes_a_panel_over_every_disease():
     from tests.test_workspace_pipeline import LAUNCHER, _filled
-    config = pipeline.WorkspaceConfig.from_mapping(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())))
+    config = WorkspaceConfig.from_mapping(json.loads(_filled((LAUNCHER / "run_config.template.json").read_text())))
     assert config.panel is not None and config.panel.primary_fold == 0
     assert [name for name, _weight in config.panel.weights] == list(config.diseases + config.traits)
     assert sum(weight for _name, weight in config.panel.weights) == pytest.approx(1.0, abs=1e-5)

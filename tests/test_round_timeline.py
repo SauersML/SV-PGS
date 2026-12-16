@@ -14,9 +14,10 @@ from pathlib import Path
 
 import pytest
 
+from all_of_us.config import WorkspaceConfig
+from all_of_us.pipeline import run_pipeline
+from all_of_us.run import ARM_PARTS, STEP_NAMES
 from benchmarks import profile_log, round_timeline
-from sv_pgs import workspace_pipeline
-from sv_pgs.workspace_pipeline import STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.sources import SOURCES
 from tests.test_workspace_pipeline import (  # noqa: F401
     BUDGET,
@@ -31,7 +32,7 @@ LAUNCHER = Path(__file__).resolve().parents[1] / "launcher/workspace"
 def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     """A new timing line elsewhere fails here until the gate has a rule for it, so no phase's time is counted nowhere."""
     assert round_timeline.STEP_NAMES == STEP_NAMES
-    assert round_timeline.ARM_PARTS == workspace_pipeline.ARM_PARTS
+    assert round_timeline.ARM_PARTS == ARM_PARTS
     named = set()
     for path in SOURCES:
         text = path.read_text(encoding="utf-8")
@@ -39,10 +40,10 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
             named |= {first, second} - {""}
         for phase in re.findall(r'TimedOracle\([^)]*phase\s*=\s*"(\w+)"', text):
             named |= {phase, f"{phase}_iteration"}
-        # workspace_pipeline._each's line for each input identity it times, named after the identity function.
+        # all_of_us.run.each's line for each input identity it times, named after the identity function.
         named |= {identity.lstrip("_") for identity in re.findall(r"_each\(\s*(\w+)\s*,", text)}
     named |= {"eb", "eb_iteration"}  # TimedOracle's default phase and its rounds
-    named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # workspace_pipeline._run_step
+    named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # all_of_us.pipeline._run_step
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
     assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "bytes_digest", "genotype_file_fingerprint"} <= named
     assert named <= round_timeline.KNOWN_PHASES, sorted(named - round_timeline.KNOWN_PHASES)
@@ -206,7 +207,7 @@ def test_a_step_s_line_says_when_it_stopped_after_its_part_or_failed(workspace, 
     timeline = round_timeline.read(capsys.readouterr().err.splitlines())
     assert [step.state for step in timeline.steps] == ["reused"] * STEP_NAMES.index("fit") + ["failed"]
     # The other arm's run, on a disk restored from this run's mirror, and this run finishing from its parts.
-    from sv_pgs.run_mirror import adopt, push, restore
+    from all_of_us.mirror import adopt, push, restore
     from tests.directory_remote import DirectoryRemote
 
     root = config.run_directory.parent

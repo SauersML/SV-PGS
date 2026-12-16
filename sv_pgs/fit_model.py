@@ -9,7 +9,7 @@ module checks the cohort, adds the provenance, and splits the certificate into p
 refusals for ``artifact.FittedModel``; ``artifact.model_subset`` takes any of its models out as a model of their own.
 
 ``FitRequest`` is the whole input of one fit, checked and normalized by its own constructor. ``fit`` takes nothing
-else, so a caller that builds a request (``workspace_pipeline``'s fit step) either builds this exact object or fails
+else, so a caller that builds a request (a study's fit step) either builds this exact object or fails
 where it builds it: there is no keyword list to drift from the fitter's signature.
 """
 
@@ -104,7 +104,7 @@ class FitRequest:
     record carries no signal); None takes r^2 from the store's ``quality`` column. The fit's scratch is ``work_dir``;
     what a restart goes on from (``units``: Stage 0 and its LD store, the band, the codes and the finished models) is kept in
     ``restart_dir``, by default ``work_dir``/restart, which a caller places outside any directory an edit can set aside
-    (``workspace_pipeline``'s fit step: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
+    (a study's: the run's restart/<arm>). ``seeds`` (one per model, None for a model without one;
     ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
     certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
     identity names each seed's saved model (``Seed.digest``), so a completed model is never taken for the fit from

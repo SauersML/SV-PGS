@@ -3,7 +3,7 @@
 A unit is a folder that holds its files and one record, RECORD, written last: with the record it is whole, without it it is not
 there. The record names each fact the unit was made from by its digest, so a unit of other facts is never read as the one
 asked for, and each file's size. A name that starts with "." is work under way or being removed: no reader and no mirror
-(``run_mirror``) sees it."""
+(``all_of_us.mirror``) sees it."""
 from __future__ import annotations
 
 import gc

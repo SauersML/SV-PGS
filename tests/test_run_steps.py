@@ -20,7 +20,7 @@ def cloud(tmp_path):
 def _finish(root: Path, run: str, steps, **versions) -> None:
     """``steps`` finished in ``run``'s mirror by this source's versions but for ``versions``."""
     objects = json.loads((root / "objects.json").read_text())
-    source = next(text for name, text in objects.items() if name.endswith("workspace_pipeline.py"))
+    source = next(text for name, text in objects.items() if name.endswith("all_of_us/run.py"))
     current = {**planner.step_versions(source), **versions}
     for step in steps:
         name = step.rpartition("/")[2]

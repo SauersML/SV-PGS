@@ -6,10 +6,13 @@ import dataclasses
 import numpy as np
 import pytest
 
-from sv_pgs import all_of_us, artifact, fit_model, output_tables, stage2_wiring, workspace_pipeline
+from all_of_us import effects as effects_step
+from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.effects import prior_moments
+from all_of_us.pipeline import run_pipeline
+from sv_pgs import all_of_us, artifact, fit_model, output_tables, stage2_wiring
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.scale_mixture_ep import prior_second_moment
-from sv_pgs.workspace_pipeline import ARMS, WorkspaceConfig, run_pipeline
 from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 
@@ -18,7 +21,7 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
     saved and read back by ``artifact``: each model's prior at each record is the fit's own prior second
     moment at its fitted hyperparameters, and the effects step reads it from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
-    for module in (workspace_pipeline, output_tables, all_of_us):
+    for module in (effects_step, output_tables, all_of_us):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
     # Each model's prior second moment per record, from the fitted prior and hyperparameters, keyed by its posterior means.
     learned: list[tuple[np.ndarray, np.ndarray]] = []
@@ -50,7 +53,7 @@ def test_the_effects_step_reads_the_prior_a_full_data_fit_learned(fitting, monke
         for scoring in fitted.scoring:
             (variance,) = [variance for means, variance in learned if np.array_equal(means, scoring.coefficients)]
             unit = codes_per_unit[scoring.store_rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-            np.testing.assert_allclose(workspace_pipeline.prior_moments(scoring, unit).variance, variance, rtol=1e-12)
+            np.testing.assert_allclose(prior_moments(scoring, unit).variance, variance, rtol=1e-12)
 
     lines = output_tables.read_table(run / "effects" / output_tables.PRIOR_ENRICHMENT.name)
     structural = [line for line in lines if line["arm"] == "with_sv" and line["variant_class"] == "all_structural"]

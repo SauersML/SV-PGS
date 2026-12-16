@@ -16,30 +16,24 @@ from typing import Callable
 import numpy as np
 import pytest
 
-from sv_pgs import workspace_pipeline
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, encode_dosage_milli
+from all_of_us import direct_sv, store
+from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.pipeline import run_pipeline
+from all_of_us.run import COMPLETE_FILE, STEP_NAMES, remove_own
+from all_of_us.sites import RecordSites, read_plain_sites, store_core_spans
+from sv_pgs.dosage_store import DosageStore, VARIANT_CLASS_LEGEND, encode_dosage_milli
 from sv_pgs.store_converter import plain_batch_fields
-from sv_pgs.workspace_pipeline import (
-    ARMS,
-    COMPLETE_FILE,
-    STEP_NAMES,
-    RecordSites,
-    WorkspaceConfig,
-    read_plain_sites,
-    run_pipeline,
-    store_core_spans,
-)
 from tests.test_workspace_pipeline import (
     BUDGET,
     CHROMOSOMES,
     HALVES,
     RECORDS,
-    _bindings,
     _Recorder,
+    _Synthetic,
+    _bindings,
     _reported_info,
     _research_of,
     _sequencing_names,
-    _Synthetic,
     workspace,
 )
 
@@ -414,7 +408,7 @@ def _with_direct_calls(synthetic: _Synthetic) -> WorkspaceConfig:
 def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspace, monkeypatch, step: str, left: str) -> None:
     synthetic, client = workspace
     config = _with_direct_calls(synthetic)
-    remove = workspace_pipeline._remove_own
+    remove = remove_own
 
     def stopped(path: Path, owner: Path) -> None:
         if path == owner / left / "chr21":
@@ -422,7 +416,8 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
         remove(path, owner)
 
     with monkeypatch.context() as patch:
-        patch.setattr(workspace_pipeline, "_remove_own", stopped)
+        for module in (store, direct_sv):
+            patch.setattr(module, "remove_own", stopped)
         with pytest.raises(KeyboardInterrupt):
             run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert list((config.run_directory / f"{step}.partial" / left / "chr21").iterdir())

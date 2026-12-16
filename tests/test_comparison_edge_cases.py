@@ -8,7 +8,10 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import held_out_comparison as comparison, output_tables, workspace_pipeline as pipeline
+from all_of_us import report as report_step
+from all_of_us.config import ARMS
+from all_of_us.report import report_step
+from sv_pgs import held_out_comparison as comparison, output_tables
 from sv_pgs.config import TraitType
 from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
 
@@ -120,9 +123,9 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
     )
     both = np.stack([score, score])[:, :, None]
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both, held_out_structural=both[0])
-    monkeypatch.setattr(pipeline, "_read_cohort", lambda run: cohort)
-    monkeypatch.setattr(pipeline, "_read_scores", lambda run: scores)
-    summary = pipeline._report_step(_report_run(tmp_path, fold_count), tmp_path)
+    monkeypatch.setattr(report_step, "read_cohort", lambda run: cohort)
+    monkeypatch.setattr(report_step, "read_scores", lambda run: scores)
+    summary = report_step(_report_run(tmp_path, fold_count), tmp_path)
     with (tmp_path / "comparison.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
     assert len(rows) == 8
@@ -148,9 +151,9 @@ def test_frozen_probabilities_include_single_class_folds_without_refitting_calib
         ancestry=['group'] * n, half=['imputed'] * n, evaluated_folds=lambda trait, fold_count: tuple(range(fold_count)))
     both = np.stack([linear, linear])[:, :, None]
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both.copy(), held_out_structural=both[0])
-    monkeypatch.setattr(pipeline, '_read_cohort', lambda run: cohort)
-    monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
-    pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
+    monkeypatch.setattr(report_step, 'read_cohort', lambda run: cohort)
+    monkeypatch.setattr(report_step, 'read_scores', lambda run: scores)
+    report_step(_report_run(tmp_path, 3), tmp_path)
     with (tmp_path / 'accuracy.tsv').open() as handle:
         rows = [row for row in csv.DictReader(handle, delimiter='\t') if row['cell'] == 'all' and row['arm'] == 'with_sv']
     metrics = {row['metric']: row for row in rows}
@@ -180,14 +183,14 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
         ancestry=['group'] * n, half=['imputed'] * n, evaluated_folds=lambda trait, fold_count: tuple(range(fold_count)))
     both = np.stack([linear, linear + np.random.default_rng(4).normal(size=n)])[:, :, None]
     logits = both.copy()
-    logits[pipeline.ARMS.index('with_sv'), fold == 0] = np.nan
+    logits[ARMS.index('with_sv'), fold == 0] = np.nan
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=logits, held_out_structural=both[0])
-    monkeypatch.setattr(pipeline, '_read_cohort', lambda run: cohort)
-    monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
+    monkeypatch.setattr(report_step, 'read_cohort', lambda run: cohort)
+    monkeypatch.setattr(report_step, 'read_scores', lambda run: scores)
     run = _report_run(tmp_path, 3)
     for uncertified, said in (({}, 'yes'), ({'disease': ['with_sv (a_code)']}, 'no')):
         run.summary = lambda step, uncertified=uncertified: {'quarantined': {}, 'uncertified': uncertified}
-        pipeline._report_step(run, tmp_path)
+        report_step(run, tmp_path)
         assert {row['certified'] for row in output_tables.read_table(tmp_path / 'comparison.tsv')} == {said}
     probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}
     for name in ('accuracy.tsv', 'comparison.tsv'):
@@ -219,9 +222,9 @@ def test_a_cells_rows_show_no_small_count_by_their_difference_and_stay_exportabl
         ancestry=ancestry, half=['imputed'] * n, evaluated_folds=lambda trait, fold_count: tuple(range(fold_count)))
     both = np.stack([linear, linear])[:, :, None]
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both.copy(), held_out_structural=both[0])
-    monkeypatch.setattr(pipeline, '_read_cohort', lambda run: cohort)
-    monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
-    pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
+    monkeypatch.setattr(report_step, 'read_cohort', lambda run: cohort)
+    monkeypatch.setattr(report_step, 'read_scores', lambda run: scores)
+    report_step(_report_run(tmp_path, 3), tmp_path)
     for name in ('accuracy.tsv', 'comparison.tsv'):
         output_tables.check_exportable(tmp_path / name)
         with (tmp_path / name).open() as handle:

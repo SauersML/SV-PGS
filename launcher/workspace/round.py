@@ -17,8 +17,8 @@ What a round uses:
   env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
   run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
-  (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline.step_key``).
+  (all_of_us/mirror.py's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
+  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``all_of_us.run.step_key``).
   A run's config is its base run's, but for its marker directory and the keys only the fit and later steps read
   (CONFIG_OVERRIDES), so the inputs hold; a step whose record names another version than the commit's (STEP_VERSIONS), or that
   reads such a step, is the job's to make.
@@ -101,7 +101,7 @@ except ImportError:  # run as a script, from its own directory
 
 HERE = Path(__file__).resolve().parent
 ARMS = ("snv_indel", "with_sv")
-"""workspace_pipeline.ARMS."""
+"""all_of_us.config.ARMS."""
 ARM_DIGITS = {"snv_indel": "1", "with_sv": "2"}
 """A run's arm in its RUN_ID (aou-wl1, aou-wl2)."""
 UPSTREAM = {
@@ -109,7 +109,7 @@ UPSTREAM = {
     "direct_sv": ("samples", "cohort", "store", "measurement"), "fit": ("cohort", "measurement", "direct_sv"), "score": ("cohort", "fit"),
     "report": ("cohort", "score"), "effects": ("cohort", "fit", "score"), "export": ("report", "effects"),
 }
-"""The pipeline's steps in order, each with the steps whose keys its key holds (workspace_pipeline._STEPS; tests/test_round.py
+"""The pipeline's steps in order, each with the steps whose keys its key holds (all_of_us.pipeline._STEPS; tests/test_round.py
 checks they agree)."""
 STEPS = tuple(UPSTREAM)
 PREPARED = STEPS[: STEPS.index("fit")]
@@ -119,7 +119,7 @@ CONFIG_OVERRIDES = (
 )
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
 fit's and the export's own, which no step before the fit reads (mode_seed_models and mode_orders: the seeded mode search
-alike in both arms, workspace_pipeline.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
+alike in both arms, all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
 NULL_EFFECT = 1e-12
 """A saved model whose coefficients' mean |b| (``effect_scale``) is below this is a collapsed null: EB fitted no genetic
 signal. The two collapsed fits seen so far had 2.8e-21 and 5.4e-18, real ones 8e-7 and more."""
@@ -135,14 +135,14 @@ WORKSPACE_ENVIRONMENT = (
 )
 """submit.sh's settings that are the workspace's, the same for every job of every round: read from the environment."""
 REGIONS = "regions"
-"""A run's regional fits under run/ (workspace_pipeline.REGIONS_DIRECTORY), each with its own restart units and partials."""
+"""A run's regional fits under run/ (all_of_us.config.REGIONS_DIRECTORY), each with its own restart units and partials."""
 ROUNDS = "_rounds"
 """The ops bucket's directory under svpgs/ of each round's one staging (STAGED_SOURCE) and its record (round.json)."""
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
 """The ops bucket's svpgs/ as a job's mount shows it (run_step.sh.template)."""
 COMPLETE = "_COMPLETE.json"
 BASES = ".bases"
-"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (run_mirror.BASES)."""
+"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (all_of_us.mirror.BASES)."""
 LOCAL_SSD_GB = 375
 UV_EXTRAS = "--extra gpu"
 """A fit job's extras, which key its shared runtime (run_step.sh.template); a CPU job has none."""
@@ -450,7 +450,7 @@ def runtime_key(tree: Path, extras: str = UV_EXTRAS) -> str:
 
 def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
     """For each of ``steps``, the run whose mirror holds it completed: ``base``'s own, or a base it names (BASES), and
-    those the bases name in turn, as a job's restore reads them (run_mirror.bases_of). And the bases named in another
+    those the bases name in turn, as a job's restore reads them (all_of_us.mirror.bases_of). And the bases named in another
     bucket, which this does not follow."""
     held, elsewhere, seen, pending = {}, [], set(), [base]
     while pending and len(held) < len(steps):
@@ -472,12 +472,12 @@ def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
 
 
 def step_versions(source: str) -> dict:
-    """The version of what each step writes, from the text of sv_pgs/workspace_pipeline.py (its STEP_VERSIONS)."""
+    """The version of what each step writes, from the text of all_of_us/run.py (its STEP_VERSIONS)."""
     return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", source, re.M | re.S)[1])
 
 
 def config_keys(source: str) -> set:
-    """The keys a run config may hold, from the text of sv_pgs/workspace_pipeline.py: WorkspaceConfig's fields, a popped
+    """The keys a run config may hold, from the text of all_of_us/config.py: WorkspaceConfig's fields, a popped
     batch's two files as keys of their own."""
     config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
     return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
@@ -707,8 +707,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key != "mode_seed_models"]
             if shown:
                 plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
-    pipeline = (commit / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8")
-    wanted = step_versions(pipeline)
+    wanted = step_versions((commit / "all_of_us/run.py").read_text(encoding="utf-8"))
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
@@ -729,7 +728,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
-    foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys(pipeline))
+    foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys((commit / "all_of_us/config.py").read_text(encoding="utf-8")))
     plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
     unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
     plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
