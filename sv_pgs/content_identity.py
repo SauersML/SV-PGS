@@ -148,14 +148,18 @@ _BGZF_END = bytes.fromhex("1f8b08040000000000ff0600424302001b0003000000000000000
 """The empty block that ends every BGZF file (SAM specification, 4.1.2)."""
 
 
-def require_whole_bgzf(path: Path) -> None:
-    """Refuse a BGZF file without the empty block that ends one: cut at a block's end, it reads as a shorter file."""
+def require_whole_vcf(path: Path) -> None:
+    """Refuse a VCF or BCF without its end. Cut at a block's end, a BGZF file reads as a shorter file; cut inside its last value, a
+    text reads as another value. A text cut at a line's end looks whole."""
     with path.open("rb") as handle:
         handle.seek(max(path.stat().st_size - len(_BGZF_END), 0))
-        if handle.read() == _BGZF_END:
+        end = handle.read()
+        if end == _BGZF_END:
             return
         handle.seek(0)
         head = handle.read(len(_BGZF_END))
+    if head.startswith(b"##fileformat=VCF") and not end.endswith(b"\n"):
+        raise ValueError(f"{path}: its last line has no end; the file was cut short.")
     # A gzip member with an extra field named BC. Any other file has no end block to look for.
     if head.startswith(b"\x1f\x8b\x08\x04") and b"BC" in head:
         raise ValueError(

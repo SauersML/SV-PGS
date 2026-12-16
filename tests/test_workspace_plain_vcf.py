@@ -346,6 +346,18 @@ def test_plain_batches_all_cut_at_the_same_record_stop_the_run(workspace, lost: 
             _store_records(config, client)
 
 
+def test_a_text_batch_cut_inside_its_last_value_stops_the_run(workspace) -> None:
+    """The digits left are a dosage too, of the same record and person."""
+    synthetic, client = workspace
+    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None, imputation_reference_ids=None)
+    path = plain.root / HALVES[0][0] / f"chr21.{HALVES[0][1][0][0]}.vcf"
+    text = path.read_text()
+    assert text[-4] == "." and text[-1] == "\n"
+    path.write_text(text[:-2])
+    with pytest.raises(ValueError, match=rf"{path.name}: its last line has no end"):
+        _store_records(WorkspaceConfig.from_mapping(plain.raw), client)
+
+
 def test_a_call_set_cut_at_a_record_stops_the_run(workspace) -> None:
     """No other file lists a call set's records."""
     synthetic, client = workspace
