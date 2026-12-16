@@ -23,47 +23,58 @@ CASES = np.array([[False, False], [True, False], [False, True], [True, True]])
 """Which of the two effects, the SV's and the tag's, are not zero."""
 
 
-def posterior(estimate: np.ndarray, gram: np.ndarray, causal: np.ndarray) -> np.ndarray:
+def posterior(estimate: np.ndarray, gram: np.ndarray, causal: np.ndarray, scale: np.ndarray | None = None) -> np.ndarray:
     """[draws, records]: the exact posterior means of the effects. The data are ``estimate``, x'y over the noise's
-    standard deviation, with x'x = ``gram``. An effect is normal with variance 1 with probability ``causal``, or zero."""
+    standard deviation, with x'x = ``gram``. An effect is normal with variance ``scale``, 1 if not given, with
+    probability ``causal``, or zero."""
+    scale = np.ones(len(gram)) if scale is None else np.asarray(scale, dtype=float)
     logs, means = [], []
-    for case in CASES[:, : len(gram)] if len(gram) == 2 else CASES[:2, :1]:
+    for case in CASES if len(gram) == 2 else CASES[:2, :1]:
         on = np.flatnonzero(case)
-        prior = np.log(np.where(case, causal, 1.0 - causal)).sum()
+        weight = np.full(len(estimate), np.log(np.where(case, causal, 1.0 - causal)).sum())
         mean = np.zeros_like(estimate)
         if on.size:
-            covariance = np.linalg.inv(gram[np.ix_(on, on)] + np.eye(on.size))
+            covariance = np.linalg.inv(gram[np.ix_(on, on)] + np.diag(1.0 / scale[on]))
             mean[:, on] = estimate[:, on] @ covariance
-            prior = prior + 0.5 * np.linalg.slogdet(covariance)[1] + 0.5 * np.einsum("ij,ij->i", estimate[:, on], mean[:, on])
-        logs.append(np.broadcast_to(prior, len(estimate)))
+            weight += 0.5 * (np.linalg.slogdet(covariance)[1] - np.log(scale[on]).sum() + np.einsum("ij,ij->i", estimate[:, on], mean[:, on]))
+        logs.append(weight)
         means.append(mean)
-    logs = np.array(logs)
-    weights = np.exp(logs - logs.max(axis=0))
+    weights = np.exp(np.array(logs) - np.max(logs, axis=0))
     return np.einsum("cd,cdr->dr", weights / weights.sum(axis=0), np.array(means))
 
 
-def explained(signal: float, tagging: float, kept: float, causal: float, typed: bool, ratio: float = 1.0) -> float:
-    """The share of the SV's own variance that the score explains: 1 - Var(error) / Var(SV's part), where the score is used.
-
-    ``signal`` is people x variance the SV explains / unexplained variance, on average over SVs. The SV is ``ratio`` times
-    as likely as its tag to be causal. ``kept`` = 1 is the training ancestry."""
+def effects(signal: float, tagging: float, causal: float, typed: bool, ratio: float = 1.0, draws: int = DRAWS) -> tuple[np.ndarray, np.ndarray]:
+    """[draws] true effects of the SV and [draws, 2] the score's weights on the SV and on its tag, all per standard
+    deviation in the training ancestry. ``signal`` is people x variance the SV explains / unexplained variance, on
+    average over SVs. A causal SV's variance is ``ratio`` times a causal tag's, and the score knows that."""
     rng = np.random.default_rng(0)
     link = np.sqrt(tagging)
     gram = signal * np.array([[1.0, link], [link, 1.0]])
-    effect = np.concatenate([half := rng.standard_normal(DRAWS // 2), -half])
-    noise = rng.standard_normal((DRAWS // 2, 2)) @ np.linalg.cholesky(gram + 1e-12 * np.eye(2)).T
-    noise = np.concatenate([noise, noise])
+    half, noise = rng.standard_normal(draws // 2), rng.standard_normal((draws // 2, 2)) @ np.linalg.cholesky(gram + 1e-12 * np.eye(2)).T
+    effect, noise = np.concatenate([half, -half]), np.concatenate([noise, noise])
     data = effect[:, None] * gram[0] + noise
-    odds = np.array([min(ratio * causal, 0.5), causal])
-    abroad = link * kept
     if typed:
-        mean = posterior(data, gram, odds)
-    else:  # the tag stands for the SV: its effect is the SV's times the link, and it is as likely
-        scaled = posterior(data[:, 1:] * link, gram[1:, 1:] * link**2, odds[:1])
-        mean = np.column_stack([np.zeros(DRAWS), scaled[:, 0] * link])
-    shared = effect * (mean[:, 0] + abroad * mean[:, 1])
-    spread = np.square(mean).sum(axis=1) + 2.0 * abroad * mean[:, 0] * mean[:, 1]
-    return float((2.0 * shared - spread).mean() / np.square(effect).mean())
+        return effect, posterior(data, gram, np.full(2, causal), np.array([1.0, 1.0 / ratio]))
+    # The tag stands for the SV: its effect is the SV's times the link, and it is as likely.
+    alone = posterior(data[:, 1:] * link, gram[1:, 1:] * link**2, np.full(1, causal))
+    return effect, np.column_stack([np.zeros(draws), alone[:, 0] * link])
+
+
+def shared_and_spread(effect: np.ndarray, weights: np.ndarray, tagging: float, kept: float = 1.0, loose: float = 1.0) -> tuple[float, float]:
+    """The score's covariance with the SV's part of the trait, and the score's variance, both per variance of that part,
+    where the score is used. There the SV's covariance with its tag is ``kept`` times what it was, per variance of the
+    SV, and the tag's variance ``loose`` times."""
+    link = np.sqrt(tagging) * kept
+    size = np.square(effect).mean()
+    shared = (effect * (weights[:, 0] + link * weights[:, 1])).mean() / size
+    spread = (np.square(weights[:, 0]) + loose * np.square(weights[:, 1]) + 2.0 * link * weights[:, 0] * weights[:, 1]).mean() / size
+    return float(shared), float(spread)
+
+
+def explained(signal: float, tagging: float, kept: float, causal: float, typed: bool, ratio: float = 1.0) -> float:
+    """The share of the SV's own variance that the score explains where it is used: 1 - Var(error) / Var(SV's part)."""
+    shared, spread = shared_and_spread(*effects(signal, tagging, causal, typed, ratio), tagging, kept)
+    return 2.0 * shared - spread
 
 
 def worth(signal: float, tagging: float, kept: float = 1.0, causal: float = 0.01, ratio: float = 1.0) -> float:
