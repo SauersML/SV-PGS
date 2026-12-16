@@ -5,7 +5,7 @@ block (``genotype_statistics._project_block``), and ``marginal_variances.ld_lag_
 by the same steps, to the bit.
 
 A module of its own: Stage 0's restart unit is keyed by the source of Stage 0's modules and every module they import
-(``restart_store.module_sources``), so this arithmetic keys it, and the window algebra and certificates beside
+(``step_code.source_digest``), so this arithmetic keys it, and the window algebra and certificates beside
 ``ld_lag_profiles`` in ``marginal_variances`` do not."""
 from __future__ import annotations
 

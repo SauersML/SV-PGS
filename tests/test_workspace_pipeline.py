@@ -20,6 +20,7 @@ import logging
 import pickle
 import re
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1390,15 +1391,17 @@ def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit
 
 
 def _earlier_tree(tmp_path: Path) -> Path:
-    """A copy of this source tree that keys its steps before the fit by the earlier formula, the source of the code it
-    lists (here its roots' names, each listed string standing as its own source)."""
+    """A copy of this source tree that keys its steps by the earlier formula: a digest of the code each step lists (here
+    its roots' names stand for their source)."""
     tree = tmp_path / "earlier"
     shutil.copytree(workspace_pipeline.SOURCE_TREE / "sv_pgs", tree / "sv_pgs", ignore=shutil.ignore_patterns("__pycache__"))
     pipeline = tree / "sv_pgs" / "workspace_pipeline.py"
     text = pipeline.read_text()
-    listed = "        digest.update(inspect.getsource(item).encode())"
-    assert text.count(listed) == 1
-    pipeline.write_text(text.replace(listed, "        digest.update((item if isinstance(item, str) else inspect.getsource(item)).encode())"))
+    field = "    definitions: bool = False\n"
+    assert text.count(field) == 1
+    pipeline.write_text(text.replace(field, field + "    code: tuple = ()\n") + (
+        "\n_STEPS = tuple(dataclasses.replace(step, code=STEP_ROOTS[step.name]) for step in _STEPS)\n_source_digest = _digest\n"
+    ))
     return tree
 
 
@@ -2165,14 +2168,54 @@ def test_postfit_resumes_after_a_mirrored_batch_and_keeps_every_output(workspace
     _assert_postfit_outputs(run / step, expected)
 
 
-def test_postfit_checkpoint_code_is_keyed_only_after_the_fit() -> None:
-    """Changing the batch protocol invalidates score/effects partials without changing phenotypes, measurement or fit
-    keys: the helper is a code dependency of those two steps and never an engine import."""
-    from sv_pgs import postfit_checkpoint
+def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) -> None:
+    """Every package function a step's body calls, in this process and on any thread, is among the definitions that key
+    it (``step_code``), so no edit to what a step runs leaves its earlier output standing. The run and its config are
+    handed to every step: what a step reads of them is in its inputs and its upstream steps' keys."""
+    from sv_pgs import step_code
 
-    for step in workspace_pipeline._STEPS:
-        assert (postfit_checkpoint in step.code) == (step.name in ("score", "effects"))
-    assert postfit_checkpoint not in workspace_pipeline.module_closure(workspace_pipeline.fit_model)
+    synthetic, client = workspace
+    package = step_code.SOURCE_TREE / "sv_pgs"
+    ran: dict[str, set[tuple[str, str]]] = {}
+    current: list[str] = []
+
+    def started(code, _offset):
+        path = Path(code.co_filename)
+        name = code.co_qualname.split(".")[0]
+        if current and path.parent == package and not name.startswith("<"):
+            ran[current[-1]].add((f"sv_pgs.{path.stem}", name))
+        return sys.monitoring.DISABLE
+
+    def traced(step):
+        def body(run, directory):
+            current.append(step.name)
+            ran[step.name] = set()
+            sys.monitoring.restart_events()
+            try:
+                return step.body(run, directory)
+            finally:
+                current.pop()
+        return dataclasses.replace(step, body=body)
+
+    monkeypatch.setattr(workspace_pipeline, "_STEPS", tuple(traced(step) for step in workspace_pipeline._STEPS))
+    tool = sys.monitoring.PROFILER_ID
+    sys.monitoring.use_tool_id(tool, "step keys")
+    try:
+        sys.monitoring.register_callback(tool, sys.monitoring.events.PY_START, started)
+        sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+        run_pipeline(WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": 0.3}), _bindings(_Recorder(), client), BUDGET)
+    finally:
+        sys.monitoring.set_events(tool, 0)
+        sys.monitoring.free_tool_id(tool)
+    assert set(ran) == set(STEP_NAMES)
+    handed = {("sv_pgs.workspace_pipeline", "_Run"), ("sv_pgs.workspace_pipeline", "WorkspaceConfig")}
+    left_out = {}
+    for name, called in ran.items():
+        reached = {(label.partition(":")[0], defined) for label in step_code.closure(step_code.SOURCE_TREE, step_code.STEP_ROOTS[name]) for defined in label.partition(":")[2].split(",")}
+        missing = {entry for entry in called - reached - handed if entry[0] not in step_code.UNKEYED_MODULES}
+        if missing:
+            left_out[name] = sorted(missing)
+    assert left_out == {}
 
 
 def test_a_score_read_stopped_part_way_resumes_from_its_mirrored_kept_read_to_the_same_outputs(workspace, monkeypatch, tmp_path) -> None:

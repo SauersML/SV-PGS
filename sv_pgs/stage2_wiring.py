@@ -64,9 +64,10 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.restart_store import (
-    REQUEST, CodeCache, RestartStore, WarmStart, definition_sources, facts, load_statistics, module_sources, save_statistics, unit_key,
+    REQUEST, CodeCache, RestartStore, WarmStart, facts, load_statistics, save_statistics, unit_key,
 )
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.step_code import source_digest
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes, code_cache_on
 from sv_pgs import warm_seeds
@@ -531,7 +532,7 @@ def _stage0(
     """Stage 0's restart unit for these inputs (``_fit_group``), made where there is none this machine can use. Its key
     holds the store's content, the candidate records, the training rows, covariates and targets in their order, the
     configuration, the devices it ran on (their kind, count and compute capabilities; the host's threads on the CPU),
-    the source of Stage 0's modules with every module they import and of the unit's codec, never the engine's, and the
+    the source Stage 0's pass and the unit's codec reach, never the engine's, and the
     block cap it was cut at. The cap is a resource choice (``_block_cap``: the memory's, the disk's and the largest
     chromosome's), so a unit of these inputs is found by its other facts and serves wherever this machine's memory and
     chromosomes allow its cap, the largest such first: recomputed from the disk a restored unit already fills, the cap
@@ -543,8 +544,8 @@ def _stage0(
         "store": store_key, "candidates": candidates, "training": training_columns, "covariates": covariates, "targets": targets,
         "config": repr(config), "devices": repr((budget.device_kind, len(budget.device_ids), budget.device_compute_capabilities,
                                                  budget.cpu_threads if budget.device_kind == "cpu" else None)),
-        "source": module_sources("sv_pgs.genotype_statistics", "sv_pgs.dosage_store"),
-        "codec": definition_sources([("sv_pgs.restart_store", "save_statistics"), ("sv_pgs.restart_store", "load_statistics")]),
+        "source": source_digest("sv_pgs.genotype_statistics:compute_genotype_statistics", "sv_pgs.genotype_statistics:DosageStoreTileSource"),
+        "codec": source_digest("sv_pgs.restart_store:save_statistics", "sv_pgs.restart_store:load_statistics"),
     })
     usable = min(_cap_limits(store, candidates, training_columns, covariates.shape[1], budget))
     built = [
@@ -587,7 +588,7 @@ def _band(
     the Stage 0 unit."""
     named = facts({
         "stage0": stage0, "samples": sample_count, "level": repr(float(level)), "kappa": repr(float(kappa)),
-        "source": definition_sources([("sv_pgs.gram_space", "summary_band"), ("sv_pgs.gram_space", "BandStore")]),
+        "source": source_digest("sv_pgs.gram_space:summary_band", "sv_pgs.gram_space:BandStore"),
     })
     key = unit_key(named)
     found = restart.unit("band", key)
@@ -840,7 +841,7 @@ def _fit_group(
         stage0_linked = np.array([ld.has_adjacent(block + 1) for block in range(ld.block_count - 1)], dtype=bool)
         far_named = facts({
             "stage0": stage0_unit[1]["id"], "store": store_key, "training": training_columns, "covariates": covariates, "draws": draw_count,
-            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": definition_sources([("sv_pgs.gram_space", "far_field_scale")]),
+            "seed": str(_seed(seed, _FAR_FIELD_KEY)), "source": source_digest("sv_pgs.gram_space:far_field_scale"),
         })
         far_unit = restart.unit("farfield", unit_key(far_named))
         if far_unit is None:

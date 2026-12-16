@@ -61,7 +61,6 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-import ast
 import csv
 import dataclasses
 from dataclasses import dataclass
@@ -180,7 +179,7 @@ from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, seque
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
 from sv_pgs.restart_store import RestartStore
-from sv_pgs.step_code import STEP_ROOTS, UNKEYED_MODULES, code_digests, left_out
+from sv_pgs.step_code import BEFORE_FIT, SOURCE_TREE, STEP_ROOTS, code_digests, left_out
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
@@ -206,8 +205,6 @@ the fit step aside keeps its Stage 0, band, codes, EB starts and completed model
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
-SOURCE_TREE = Path(__file__).resolve().parent.parent
-"""The source tree this driver runs, the directory holding sv_pgs, which keys the steps before the fit (``step_code``)."""
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
 REGION_NAME = re.compile(r"[a-z0-9_]+")
 """A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
@@ -823,37 +820,6 @@ def _fit_window(window: Any, chromosomes: set[int], key: str) -> tuple[int, int,
     return int(window["chromosome"]), int(window["start"]), int(window["end"])
 
 
-def module_closure(*roots: ModuleType) -> tuple[ModuleType, ...]:
-    """The ``roots`` and every ``sv_pgs`` module they import, transitively, in name order: the package code a step
-    that runs the roots executes, read from their import statements (function-level ones included), and none it does
-    not, ``step_code.UNKEYED_MODULES`` (the log) left out. A step keyed by the whole package refitted every model on an
-    edit to the report or a docstring; a step keyed by its own functions alone reused a fit across a change to the
-    engine underneath."""
-    found: dict[str, ModuleType] = {}
-    pending = list(roots)
-    while pending:
-        module = pending.pop()
-        if module.__name__ in found or module.__name__ in UNKEYED_MODULES:
-            continue
-        found[module.__name__] = module
-        for node in ast.walk(ast.parse(inspect.getsource(module))):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module is not None and node.level == 0:
-                names = [f"{node.module}.{alias.name}" for alias in node.names] if node.module == "sv_pgs" else [node.module]
-            else:
-                continue
-            pending.extend(importlib.import_module(name) for name in names if name.startswith("sv_pgs."))
-    return tuple(found[name] for name in sorted(found))
-
-
-def _source_digest(code: Sequence[Any]) -> str:
-    digest = hashlib.sha256()
-    for item in code:
-        digest.update(inspect.getsource(item).encode())
-    return digest.hexdigest()
-
-
 def _utc() -> str:
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
@@ -913,7 +879,7 @@ class _Run:
     kept: set[str] = dataclasses.field(default_factory=set)
     """The steps this run kept as it found them (skipped or accepted), not made again."""
     codes: dict[str, str] | None = None
-    """This source tree's code digest of each step before the fit (``step_code.code_digests``), once read."""
+    """This source tree's code digest of each step (``step_code.code_digests``), once read."""
     earlier: dict[str, Any] | None = None
     """What ``_accepted`` reads of ``accept_steps_from``'s tree, once read (``_earlier``)."""
     finish: bool = False
@@ -942,9 +908,6 @@ class _Step:
     name: str
     upstream: tuple[str, ...]
     inputs: Callable[[WorkspaceConfig], Any]
-    code: tuple[Any, ...]
-    """The code the step runs: for a step before the fit, its roots (``step_code.STEP_ROOTS``), whose reach keys it;
-    for the fit and the steps after it, its functions and modules, whose source keys it (``_source_digest``)."""
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
     """Whether the step reads the run's trait definitions, which key it in the tables' place (``_definition_entries``)."""
@@ -960,10 +923,8 @@ def _definition_entries(definitions: ModuleType, diseases: Sequence[str], traits
 
 
 def _step_code(run: _Run, step: _Step) -> str:
-    """The code part of ``step``'s key: for a step before the fit, the digest of what its roots reach in this source
-    tree (``step_code``) with the trait definitions it reads; else its listed code's source (``_source_digest``)."""
-    if step.name not in STEP_ROOTS:
-        return _source_digest(step.code)
+    """The code part of ``step``'s key: the digest of what its roots reach in this source tree (``step_code``), with the
+    trait definitions it reads."""
     if run.codes is None:
         run.codes = code_digests(SOURCE_TREE, STEP_ROOTS, left_out(_list_config(run.config)))
     return _digest([run.codes[step.name], _definition_entries(all_of_us, run.config.diseases, run.config.traits) if step.definitions else None])
@@ -984,7 +945,7 @@ steps = {{}}
 for step in pipeline._STEPS:
     try:
         code = pipeline._source_digest(step.code)
-    except (TypeError, OSError):
+    except (AttributeError, TypeError, OSError):
         code = None
     steps[step.name] = {{"upstream": list(step.upstream), "code": code}}
 lists = json.loads(sys.argv[1])
@@ -1017,7 +978,7 @@ def _earlier(run: _Run) -> dict[str, Any]:
             read = json.loads(shown.stdout.strip().splitlines()[-1])
             if not Path(read["file"]).resolve().is_relative_to(tree.resolve()):
                 raise ValueError(f"its import found another sv_pgs, {read['file']}")
-            read["codes"] = code_digests(tree, STEP_ROOTS, left_out(_list_config(run.config)))
+            read["codes"] = code_digests(tree, {name: STEP_ROOTS[name] for name in BEFORE_FIT}, left_out(_list_config(run.config)))
         except (OSError, ValueError, KeyError, IndexError, LookupError, SyntaxError, subprocess.CalledProcessError) as error:
             detail = getattr(error, "stderr", None) or ""
             raise RuntimeError(f"accept_steps_from names {tree}, which this driver cannot read: {error} {detail[-2000:]}".strip()) from error
@@ -1050,7 +1011,7 @@ def _accepted(run: _Run, step: _Step, record: dict[str, Any]) -> bool:
     and direct_sv steps took other keys for an edit to another trait's definition or to ``progress``, which none of
     them runs. The record is left as it is, as the base run's mirror holds it (``run_mirror``'s BASE_RUN), so each job
     of the run decides again, from the same tree, the same way."""
-    if run.config.accept_steps_from is None or step.name not in STEP_ROOTS or not set(step.upstream) <= run.kept:
+    if run.config.accept_steps_from is None or step.name not in BEFORE_FIT or not set(step.upstream) <= run.kept:
         return False
     earlier = _earlier(run)
     if _earlier_key(run, step.name, earlier) != record["key"]:
@@ -5858,14 +5819,11 @@ def _baseline_scores(run: _Run, cohort: _Cohort) -> tuple[dict[str, F64Array], d
 
 
 def _report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
-    """What the report reads beyond its upstream steps: the pre-registered panel, its bootstrap's resamples and level,
-    and each baseline file's digest (BASELINE_DIRECTORY), so a baseline placed in the run after its report makes the
-    report again."""
+    """What the report reads beyond its upstream steps: the pre-registered panel and each baseline file's digest
+    (BASELINE_DIRECTORY), so a baseline placed in the run after its report makes the report again."""
     directory = config.baselines()
     return {
         "panel": None if config.panel is None else [config.panel.primary_fold, [list(weight) for weight in config.panel.weights]],
-        "bootstrap": [BOOTSTRAP_RESAMPLES, CONFIDENCE_LEVEL],
-        "stacking": [STACKING_SPLITS, list(STACKED_PARTS)],
         "baselines": {path.stem: _file_digest(path) for path in sorted(directory.glob("*.npz"))} if directory.is_dir() else {},
     }
 
@@ -6246,22 +6204,19 @@ def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
 
 
 _STEPS = (
-    # Each step before the fit is keyed by what its roots reach (``step_code``), not by a list of modules.
-    _Step("samples", (), _samples_inputs, STEP_ROOTS["samples"], _samples_step),
+    _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, STEP_ROOTS["store"], _store_step),
+    _Step("store", (), _store_inputs, _store_step),
     # The targets come from the occasion model (``phenotype_measurement``, on ``scale_mixture_ep``'s lattice), which the
     # step's roots reach; the trait definitions it reads key it in the tables' place.
-    _Step("phenotypes", (), _phenotype_inputs, STEP_ROOTS["phenotypes"], _phenotypes_step, definitions=True),
+    _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
-        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()),
-        STEP_ROOTS["cohort"], _cohort_step,
+        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()), _cohort_step,
     ),
-    _Step("measurement", ("samples", "cohort", "store"), lambda config: None, STEP_ROOTS["measurement"], _measurement_step),
-    _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, STEP_ROOTS["direct_sv"], _direct_sv_step),
-    # The fit runs fit_model and everything it imports (the engine, the store reader, the scorer the artifact holds).
+    _Step("measurement", ("samples", "cohort", "store"), lambda config: None, _measurement_step),
+    _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, _direct_sv_step),
     # A validation split (test_fold) names its fold in the fit's key; the final split's key is as it was.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
@@ -6270,43 +6225,16 @@ _STEPS = (
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
-    ), (_fit_step, fit_filtered, listed_sites, region_records, _final_store, _final_measurement_model, structural_records, arm_log_reliability, fit_request, model_subset, *module_closure(fit_model)), _fit_step),
-    _Step("score", ("cohort", "fit"), lambda config: None, (
-        _score_step, _arm_scores, arm_scores, _score_batch, _scored_traits, _opened_store, _fitted_model_directory, _split_cohort, _fit_verdicts,
-        _checked_trait_model, _prediction_budget, _array_bytes, _final_store, score_batches, structural_records, model_part, GatheredRows,
-        gathered_models, importlib.import_module("sv_pgs.postfit_checkpoint"),
-    ), _score_step),
+    ), _fit_step),
+    _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The live round held its held-out comparison behind the per-record effects tables [real]. The report reads
     # cohort and score alone; export still follows both report and effects.
+    _Step("report", ("cohort", "score"), _report_inputs, _report_step),
     _Step(
-        "report",
-        ("cohort", "score"),
-        _report_inputs,
-        (
-            _report_step, _read_scores, _split_cohort, _Cohort.evaluated_folds, _proper_folds, _evaluated_counts, _residualized, held_out_cells, _held_out_rows,
-            _cells, _partition_hidden, _scored_folds, _held_out_metric, _paired, _fold_combined, _fold_weighted, _partial_r2, _shown, _cases_text, _primary_influence,
-            _panel_rows, _hidden_counts, _number, HeldOutTrait, method_pairs, stacked_scores,
-            partial_r2_tables, _training_digest,
-            _held_out_models, _baseline_scores, _checked_exportable, check_exportable, ExportRule, export_rules,
-            held_out_comparison, probability_calibration,
-        ),
-        _report_step,
+        "effects", ("cohort", "fit", "score"),
+        lambda config: None if config.locus_panel is None else _file_digest(Path(config.locus_panel)), _effects_step,
     ),
-    _Step(
-        "effects", ("cohort", "fit", "score"), lambda config: {
-            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
-            "locus_panel": None if config.locus_panel is None else _file_digest(Path(config.locus_panel)),
-        },
-        (
-            _effects_step, _StoreRecords, arm_handoff, arm_scores, _score_batch, _scored_traits, _fit_verdicts, _opened_store, _fitted_model_directory,
-            _read_scores, _split_cohort, _checked_trait_model, _final_store, variant_effects, length_bins, genetic_variance_decomposition,
-            _shown, PriorMoments, prior_moments, jackknife_ratio, effect_summaries, suppressed_levels, _hidden_counts, _hidden_records, _number,
-            read_locus_panel, locus_classes, fewest_carriers, locus_variance, _checked_exportable, check_exportable, ExportRule, export_rules,
-            importlib.import_module("sv_pgs.postfit_checkpoint"),
-        ),
-        _effects_step,
-    ),
-    _Step("export", ("report", "effects"), lambda config: config.export, (_export_step, check_exportable, ExportRule, export_rules), _export_step),
+    _Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
 
 

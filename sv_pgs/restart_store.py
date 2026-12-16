@@ -17,9 +17,8 @@ keyed by exactly what determines it, so a restarted fit makes only what it lacks
 
 A key is the digest of named parts (``facts``), each part's own digest recorded in the manifest, so a unit made again
 says which part changed (``explain``). The parts are the inputs and the source of the code that produces the bytes,
-never more: ``module_sources`` for a producer module and every package module it imports, ``definition_sources`` for
-the producing definitions of a module that also holds other code (``gram_space``'s band builder beside its sweeps),
-so an engine edit keeps Stage 0 and an edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
+never more (``step_code.source_digest``: what the producer's definitions reach), so an engine edit keeps Stage 0 and an
+edit to Stage 0 never reuses a stale one. Each unit belongs to a group (the
 LD-sharing group of models it serves, or ``REQUEST`` for the request's completed models): a group's units are
 released (``release``) once its models are checkpointed, and a newer unit of a kind supersedes the group's older ones.
 
@@ -29,12 +28,9 @@ and its upload overlaps the fit. No unit holds a participant-level value outside
 """
 from __future__ import annotations
 
-import ast
 import dataclasses
 import gc
 import hashlib
-import importlib
-import inspect
 import json
 import os
 import shutil
@@ -86,101 +82,6 @@ def facts(parts: Mapping[str, Any]) -> dict[str, str]:
 def unit_key(named: Mapping[str, str]) -> str:
     """The unit's key: the digest of its facts, names and values separated so neither can run into the next."""
     return hashlib.sha256(json.dumps(dict(named), sort_keys=True).encode()).hexdigest()
-
-
-def module_sources(*roots: str) -> str:
-    """The digest of the ``roots`` modules and every ``sv_pgs`` module they import, transitively (function-level
-    imports included): the code a producer runs, as ``workspace_pipeline.module_closure`` keys a step. A relative
-    import is refused rather than silently left out."""
-    found: dict[str, str] = {}
-    pending = list(roots)
-    while pending:
-        name = pending.pop()
-        if name in found:
-            continue
-        source = inspect.getsource(importlib.import_module(name))
-        found[name] = hashlib.sha256(source.encode()).hexdigest()
-        for node in ast.walk(ast.parse(source)):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                if node.level:
-                    raise ValueError(f"{name} uses a relative import; the restart store keys absolute sv_pgs imports only")
-                names = [f"{node.module}.{alias.name}" for alias in node.names] if node.module == "sv_pgs" else [node.module or ""]
-            else:
-                continue
-            pending.extend(imported for imported in names if imported.startswith("sv_pgs."))
-    return hashlib.sha256(json.dumps(dict(sorted(found.items()))).encode()).hexdigest()
-
-
-def _definitions(module: str) -> tuple[str, dict[str, list[ast.stmt]], dict[str, tuple[str, str | None]]]:
-    """A module's source, its top-level definitions by name (functions, classes, assignments), and the names its
-    top-level ``from sv_pgs...`` imports bind, each as (module, name) (name None for a module imported whole)."""
-    source = inspect.getsource(importlib.import_module(module))
-    definitions: dict[str, list[ast.stmt]] = {}
-    imports: dict[str, tuple[str, str | None]] = {}
-    for node in ast.parse(source).body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            definitions.setdefault(node.name, []).append(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                for item in ast.walk(target):
-                    if isinstance(item, ast.Name):
-                        definitions.setdefault(item.id, []).append(node)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module is not None and node.module.startswith("sv_pgs"):
-            for alias in node.names:
-                if node.module == "sv_pgs":
-                    imports[alias.asname or alias.name] = (f"sv_pgs.{alias.name}", None)
-                else:
-                    imports[alias.asname or alias.name] = (node.module, alias.name)
-    return source, definitions, imports
-
-
-def definition_sources(roots: Iterable[tuple[str, str]]) -> str:
-    """The digest of the source of the definitions ``roots`` ((module, name) pairs) and of every definition they name,
-    followed across ``sv_pgs`` modules through each module's imports (top-level and inside the definitions): the code a
-    producer runs where its module also holds code it never runs (``gram_space``'s sweeps beside the band builder).
-    A module imported whole and named in a definition is followed whole. A method reached through an object of another
-    module's class is followed only where that class is named; the units built here name the Stage 0 unit whose
-    classes they read, whose key holds Stage 0's whole modules."""
-    cache: dict[str, tuple[str, dict[str, list[ast.stmt]], dict[str, tuple[str, str | None]]]] = {}
-    chosen: dict[tuple[str, str], str] = {}
-    pending = list(roots)
-    while pending:
-        module, name = pending.pop()
-        if (module, name) in chosen:
-            continue
-        if module not in cache:
-            cache[module] = _definitions(module)
-        source, definitions, imports = cache[module]
-        if name == "*":
-            nodes: list[ast.stmt] = [node for entries in definitions.values() for node in entries]
-            chosen[(module, name)] = source
-        else:
-            if name not in definitions:
-                raise ValueError(f"{module} defines no {name}, which a restart key names")
-            nodes = definitions[name]
-            lines = source.splitlines()
-            chosen[(module, name)] = "\n".join(
-                "\n".join(lines[min([node.lineno, *(item.lineno for item in getattr(node, "decorator_list", []))]) - 1:node.end_lineno])
-                for node in nodes
-            )
-        for node in nodes:
-            for item in ast.walk(node):
-                if isinstance(item, ast.Name):
-                    if item.id in definitions and item.id != name:
-                        pending.append((module, item.id))
-                    elif item.id in imports:
-                        target, imported = imports[item.id]
-                        pending.append((target, imported or "*"))
-                elif isinstance(item, ast.Attribute) and isinstance(item.value, ast.Name) and item.value.id in imports:
-                    target, imported = imports[item.value.id]
-                    if imported is None:
-                        pending.append((target, item.attr))
-                elif isinstance(item, ast.ImportFrom) and item.level == 0 and item.module is not None and item.module.startswith("sv_pgs."):
-                    pending.extend((item.module, alias.name) for alias in item.names)
-    return hashlib.sha256(json.dumps({f"{module}:{name}": text for (module, name), text in sorted(chosen.items())}).encode()).hexdigest()
 
 
 # ---------------------------------------------------------------------------
