@@ -5042,7 +5042,9 @@ class _Search:
         self.anchor: tuple[_Place, list[float], float] | None = None
         # The certified place an inner step left for one without a certified value.
         self.departure: _Place | None = None
-        self.planned_at: tuple[MixtureHyperparameters, bool] | None = None
+        # What the last plan was made from: the place, whether x was polished there, and the blocks held at an infinite
+        # weight and off it.
+        self.planned_at: tuple[MixtureHyperparameters, bool, frozenset[int], frozenset[int]] | None = None
         # Blocks whose move away from, or to, an infinite weight was refused: later plans hold them where they are.
         self.refused_releases: set[frozenset[int]] = set()
         self.refused_edges: set[int] = set()
@@ -5084,9 +5086,10 @@ class _Search:
         if uncertain and state.polished and self._polishes_further() and (yield from self._polish(plan.remaining)):
             return
         self.history.append(float(plan.remaining))
-        previous, self.planned_at = self.planned_at, (self.place.hyperparameters, state.polished)
-        if uncertain and previous is not None and previous[1] == state.polished and all(
-            np.array_equal(getattr(previous[0], name), getattr(self.place.hyperparameters, name)) for name in ("coefficients", "log_smoothing")
+        previous, planned = self.planned_at, (self.place.hyperparameters, state.polished, self._held(), frozenset(self.refused_edges))
+        self.planned_at = planned
+        if uncertain and previous is not None and previous[1:] == planned[1:] and all(
+            np.array_equal(getattr(previous[0], name), getattr(planned[0], name)) for name in ("coefficients", "log_smoothing")
         ):
             raise self._ends(plan.remaining, state.decrement, "planned twice from one state")
         released = _freed(plan.step.hyperparameters.log_smoothing, self.place.hyperparameters.log_smoothing)
@@ -5110,17 +5113,20 @@ class _Search:
 
     # Planning.
 
+    def _held(self) -> frozenset[int]:
+        """The blocks whose infinite weight a plan from the place may not free: all of them before x is polished, since a
+        release is judged against x's maximum."""
+        state, refused = self.place.state, frozenset().union(*self.refused_releases)
+        if state is not None and state.polished:
+            return refused
+        return refused | frozenset(int(position) for position in np.flatnonzero(self.place.hyperparameters.log_smoothing == np.inf))
+
     def _hyper_step(self) -> HyperStep | None:
-        """The weights' maximum of V's model at the place; None where that has no certified one. Only a polished place may
-        free an infinite weight, since a release is judged against x's maximum."""
-        weights, state = self.place.hyperparameters.log_smoothing, self.place.state
-        held = frozenset().union(*self.refused_releases)
-        if state is None or not state.polished:
-            held |= frozenset(int(position) for position in np.flatnonzero(weights == np.inf))
+        """The weights' maximum of V's model at the place; None where that has no certified one."""
         try:
             return hyper_step(
                 self.prior, self.place.hyperparameters, self.place.point.cavity, self.place.correction, self.working_bytes, self.weight_tolerance,
-                held_edges=held, held_finite=frozenset(self.refused_edges), release_provisional=True,
+                held_edges=self._held(), held_finite=frozenset(self.refused_edges), release_provisional=True,
             )
         except np.linalg.LinAlgError as error:
             raise self._ends(np.inf, np.inf, f"no quadratic model of the evidence at the weights: {error}")
@@ -5437,8 +5443,10 @@ class _Search:
             realized, resolution = end.value - start.value, end.error + start.error
             if np.isfinite(end.offset) and np.isfinite(start.offset):
                 realized = (end.value + end.offset) - (start.value + start.offset)
-        self.remainder = abs(realized - predicted) if np.isfinite(realized) else np.inf
+        # How far the model erred on a refused release is no error of the next plan's, which holds those blocks.
+        self.remainder = np.inf
         if end is not None and _rises(realized, resolution, end, self.tolerance):
+            self.remainder = abs(realized - predicted)
             self.place = replace(self.place, state=replace(end, polished=True))
             self._progressed()
         else:
