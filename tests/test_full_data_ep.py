@@ -66,7 +66,7 @@ def test_streamed_double_loop_reaches_the_dense_double_loops_fixed_point(tmp_pat
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
     from tests.test_full_data_fit import _SAMPLES, _TRAINING, _budget, _store
 
-    store, covariate, targets, _genetic = _store(Path(tmp_path) / "store", 7, counts=(60, 20))
+    store, covariate, targets, _genetic = _store(Path(tmp_path) / "store", 7, counts=(90, 20))
     training = np.arange(_TRAINING)
     covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     statistics = compute_genotype_statistics(
