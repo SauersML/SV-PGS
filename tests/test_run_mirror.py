@@ -60,8 +60,8 @@ def _followed(root: Path) -> dict[str, bytes]:
 
 
 def _run(root: Path) -> Path:
-    """A run directory with two completed steps, a superseded one, the fit step's partial (an engine checkpoint of the
-    old layout and one still being written, scratch, a saved model with its record and a saved model without one yet)
+    """A run directory with two completed steps, a superseded one, the fit step's partial (scratch, a saved model with
+    its record and a saved model without one yet)
     and what a stopped fit goes on from: Stage 0, a finished model and a unit still being made."""
     _write(root / "samples" / "samples.json", "{}")
     _write(root / "samples" / COMPLETE_FILE, '{"key": "a"}')
@@ -71,8 +71,6 @@ def _run(root: Path) -> Path:
     _write(root / "store.superseded-0123" / COMPLETE_FILE, '{"key": "old"}')
     partial = root / "fit.partial"
     _write(partial / KEY_FILE, "fitkey")
-    _write(partial / "work" / "with_sv" / "checkpoints" / "k" / "model0.npz", b"checkpoint")
-    _write(partial / "work" / "with_sv" / "checkpoints" / "k" / ".model1.npz.tmp.npz", b"half")
     _write(partial / "work" / "with_sv" / "scratch" / "state.npz", b"scratch")
     _write(partial / "models" / "snv_indel" / "asthma" / "model.pickle", b"model")
     _write(partial / "models" / "snv_indel" / "asthma.json", '{"fit_key": "fitkey"}')
@@ -88,11 +86,10 @@ def test_a_restore_brings_back_completed_steps_and_the_fit_s_durable_progress_on
     push(run, remote)
     restored = tmp_path / "restored"
     restore(restored, remote)
-    # The old layout's engine checkpoints are keyed by the whole package's source, which no current fit matches.
     expected = {
         name: content for name, content in _tree(run).items()
         if not name.startswith("store.superseded")
-        and "scratch" not in name and "/." not in name and "/gout/" not in name and "/work/" not in name
+        and "/." not in name and "/gout/" not in name and "/work/" not in name
     }
     assert {name for name in expected if name.startswith("restart/")} == {
         f"restart/{unit}/{name}" for unit in (STAGE0, MODEL) for name in (RECORD, "ld/gram.f32", "statistics.npz")

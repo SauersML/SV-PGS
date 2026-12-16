@@ -1,4 +1,5 @@
-"""What identifies a file's content, on this machine's disk or in a mounted bucket, and where on the mounts a bucket's address shows."""
+"""What identifies a file's content, on this machine's disk or in a mounted bucket, and where on the mounts a bucket's address shows; and
+what identifies values in memory."""
 
 from __future__ import annotations
 
@@ -9,10 +10,12 @@ import os
 import struct
 import time
 import uuid
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
+
+import numpy as np
 
 from sv_pgs.phase_timer import GB, timing
 
@@ -196,3 +199,19 @@ def require_whole_vcf(path: Path) -> None:
             f"{path}: the BGZF end-of-file block is missing. The file was cut short, or its writer left the block out, and the two look the "
             "same: compare it with its source, and write a whole one again with bgzip or bcftools, which add the block."
         )
+
+
+def named_digest(parts: Mapping[str, Any]) -> str:
+    """SHA-256 over named parts in name order: each name, then either a string's bytes or an array's dtype, shape and
+    contiguous bytes. Naming the dtype and shape keeps two different arrays with the same bytes apart."""
+    hasher = hashlib.sha256()
+    for name in sorted(parts):
+        value = parts[name]
+        hasher.update(name.encode())
+        if isinstance(value, str):
+            hasher.update(value.encode())
+            continue
+        array = np.ascontiguousarray(value)
+        hasher.update(f"{array.dtype.str}{array.shape}".encode())
+        hasher.update(array.tobytes())
+    return hasher.hexdigest()

@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_checkpoint import load_fit, save_fit
+from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_draw_laws import _law
 from tests.test_fit_model import _budget, _certificate

@@ -27,7 +27,7 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
         (f"{run}/run/direct_sv/store/dosage/half0/chr1/c/0", 500 * 10**9, final_crc),
         (f"{run}/run/direct_sv/measurement_model.npz", 10**6, "d=="),
         (f"{run}/run/fit.partial/_KEY", 1, "e=="),
-        (f"{run}/run/fit.partial/work/with_sv/checkpoints/k/model0.npz", 2 * 10**9, "f=="),
+        (f"{run}/run/fit.partial/models/with_sv/trait/arrays.npz", 2 * 10**9, "f=="),
         (f"{run}/env.tar", 5 * 10**9, "g=="),
         (f"{run}/source/pyproject.toml", 10**3, "h=="),
         (f"{run}/launcher/train-1/batch.log", 10**6, "i=="),

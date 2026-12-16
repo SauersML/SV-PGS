@@ -418,7 +418,7 @@ def test_a_saved_model_is_a_seed_of_its_mean_field_model(arms: SimpleNamespace) 
     assert (seed.sites_digest, seed.problem_digest, seed.offset_digest) == (
         saved.provenance.sites_digest, saved.provenance.problem_digest, saved.provenance.offset_digest,
     )
-    # The saved file's digest, for the engine's checkpoint key, and the mode mixture's components, the main one first.
+    # The saved file's digest, for the fit's identity, and the mode mixture's components, the main one first.
     assert seed.digest == hashlib.sha256((arms.root / "models" / "with_sv" / "trait" / "model.json").read_bytes()).hexdigest()
     count = int(saved.certificate["mixture_components"][0])
     assert seed.components is not None and seed.components.shape == (count, seed.store_rows.shape[0])
@@ -452,8 +452,8 @@ def test_a_model_saved_before_the_whole_budget_search_seeds_no_settled_search(ar
 @_hook
 def test_a_fit_hands_on_a_settled_search_only_for_the_seed_s_own_problem(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """``fit_model.fit`` gives the wiring each seed with its settled mode search where the request is the seed's own
-    problem, offsets and store sites, and with it cleared where any differs, here the targets. Its
-    checkpoints name an in-memory seed by its content, so a seed with other means is another fit."""
+    problem, offsets and store sites, and with it cleared where any differs, here the targets. The fit's
+    identity names an in-memory seed by its content, so a seed with other means is another fit."""
     (seed,) = read_seeds(arms.root / "models" / "with_sv" / "trait", _WORKING_BYTES).values()
     assert seed.settled
     handed = []
@@ -605,7 +605,7 @@ def test_both_arms_search_their_modes_from_both_arms_saved_modes_alike(arms: Sim
         assert int(model.certificate["budget_unresolved"][0]) == 0 and not bool(model.certificate["mixture_settled"][0])
         assert any("its own hyperparameters" in refusal for refusal in model.refusals)
     assert np.corrcoef(_held_out_scores(arms, found["with_sv"]), _held_out_scores(arms, arms.fits["with_sv"]))[0, 1] > 0.99
-    # The mode seeds name the fit: other starts or orders are another fit's checkpoint.
+    # The mode seeds name the fit: other starts or orders are another fit.
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
     names = {
         fit_model.fit_identity(dataclasses.replace(request, **changes), "store").get("modes")

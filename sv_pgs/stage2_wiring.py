@@ -36,8 +36,8 @@ from typing import Callable, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
-from sv_pgs.artifact import named_digest
-from sv_pgs.fit_checkpoint import load_fit, save_fit
+from sv_pgs.content_identity import named_digest
+from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -61,9 +61,9 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from sv_pgs.units import UNIT_VERSIONS, CodeCache, Unit, clean, discard, facts
+from sv_pgs.units import Unit, clean, discard, facts
 from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
@@ -474,6 +474,12 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
+UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "band": 1}
+"""The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
+and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
+model's facts hold the package's source instead (``fit_model.fit_identity``)."""
+
+
 def _stage0(
     store: DosageStore, candidates: I64Array, training_columns: I64Array, covariates: F64Array, targets: F64Array,
     budget: ComputeBudget, work_dir: Path, units: Path, store_key: str,
@@ -518,7 +524,7 @@ def _band(ld: LdGramStore, sample_count: int, level: float, kappa: float, units:
     ``make`` asks (else None): its facts are the build of the Stage 0 unit it is cut from (whose lag profiles set its extents),
     the samples, the test's level, kappa and the band's version. Only the band route makes one (``_fit_group``). The sample route
     prices a pass over the band laid out in the group's scratch, with only what ``pass_costs`` reads written, and releases it,
-    so it neither writes nor mirrors the 82-98 GB [real] of a whole band; a restart lays it out again in seconds from
+    so it neither writes nor mirrors a whole band; a restart lays it out again in seconds from
     the Stage 0 unit."""
     unit = Unit(units / "band", facts({
         "stage0": stage0, "samples": int(sample_count), "level": float(level), "kappa": float(kappa), "version": UNIT_VERSIONS["band"],

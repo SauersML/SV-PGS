@@ -17,7 +17,9 @@ from __future__ import annotations
 import time
 import weakref
 from concurrent.futures import Future, wait
-from typing import Any, Iterator, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -31,6 +33,7 @@ from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
+from sv_pgs.units import Unit, digest, facts
 
 
 def _aligned(count: int) -> int:
@@ -54,6 +57,33 @@ def reduced_block_layout(
         means.append(statistics.means[representatives])
         scales.append(statistics.scales[representatives])
     return block_rows, block_indices, means, scales
+
+
+UNIT_VERSIONS = {"codes": 1}
+"""As ``stage2_wiring.UNIT_VERSIONS``."""
+
+
+@dataclass(frozen=True)
+class CodeCache:
+    """Where ``StoreGenotypeBlockSource`` keeps each LD block's signed codes of the store whose content digest is
+    ``store_key``: a unit a block in ``folder``. A unit holds no device, mean or scale, so it serves every card."""
+
+    folder: Path
+    store_key: str
+
+    def names(self, block_rows: Sequence[NDArray[Any]], samples: NDArray[Any], padded_samples: int) -> list[dict[str, str]]:
+        """Each block's facts."""
+        shared = facts({"store": self.store_key, "samples": samples, "padded_samples": padded_samples, "version": UNIT_VERSIONS["codes"]})
+        return [{**shared, "rows": digest(rows)} for rows in block_rows]
+
+    def file(self, named: Mapping[str, str]) -> Path | None:
+        """The block's file of codes where its unit is whole."""
+        unit = Unit.named(self.folder, named)
+        return None if unit.record() is None else unit.place / "codes.npy"
+
+    def save(self, named: Mapping[str, str], codes: NDArray[Any]) -> None:
+        with Unit.named(self.folder, named).make() as folder:
+            np.save(folder / "codes.npy", codes, allow_pickle=False)
 
 
 class StoreGenotypeBlockSource:
@@ -397,7 +427,7 @@ class StoreGenotypeBlockSource:
                 lease.release()
 
     def _iter_prepared(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on from their prepared codes, where ``code_cache`` (``units.CodeCache``)
+        """The blocks from ``first_block`` on from their prepared codes, where ``code_cache`` (``CodeCache``)
         has a file for every one of them, else as ``_iter_read`` reads them, each block that misses its file then saved.
         A restarted fit so fills its resident set from the compact codes on the local disk, not from a read of the whole
         store. A file holds no device placement, means or scales, so it serves either device and every tile takes its

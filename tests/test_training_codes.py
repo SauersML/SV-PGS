@@ -18,9 +18,8 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.memory_broker import HOST, memory_scope
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
-from sv_pgs.units import CodeCache
 from tests.test_dosage_store import _two_half_dosage, _write_store
 from tests.test_full_data_fit import _BLOCK_CAP, _TRAINING, _store
 from tests.test_full_data_fit import _budget as _fit_budget
@@ -250,7 +249,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
 @pytest.mark.parametrize("route", ["samples", "gram"])
 def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """A fit with the codes kept is bit for bit the fit on a machine without room for them: every oracle
-    call's ELBO, noise and hyperparameters, its checkpoint (key, path and content) and its saved model. And with them
+    call's ELBO, noise and hyperparameters, the finished model it keeps and its saved model. And with them
     kept, nothing after Stage 0 reads the store in the group's fit (the block source's reads, the far field's columns),
     where without them both read it."""
     from sv_pgs import dosage_store, fit_model, full_data_fit, stage2_wiring

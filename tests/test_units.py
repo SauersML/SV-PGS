@@ -15,7 +15,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import units
-from sv_pgs.units import RECORD, CodeCache, Unit, clean, discard, empty, facts, remove_tree
+from sv_pgs.units import RECORD, Unit, clean, empty, facts, remove_tree
 
 
 def _make(unit: Unit, content: str) -> None:
@@ -149,20 +149,6 @@ def test_an_emptied_folder_stays_and_work_under_way_is_removed(tmp_path: Path) -
     assert arm.is_dir() and not list(arm.iterdir())
     empty(tmp_path / "no such arm")
     clean(tmp_path / "no such arm")
-
-
-def test_a_block_s_codes_are_found_by_the_store_the_rows_the_samples_and_their_padding(tmp_path: Path) -> None:
-    rows, samples = [np.arange(3), np.arange(3, 5)], np.arange(4)
-    cache = CodeCache(tmp_path / "codes", "store")
-    first, second = cache.names(rows, samples, 8)
-    codes = np.arange(24, dtype=np.int8).reshape(3, 8)
-    cache.save(first, codes)
-    file = cache.file(first)
-    assert file is not None and np.array_equal(np.load(file), codes) and cache.file(second) is None
-    for other in (CodeCache(cache.folder, "another store").names(rows, samples, 8), cache.names(rows, samples[::-1], 8), cache.names(rows, samples, 16)):
-        assert cache.file(other[0]) is None
-    discard(file.parent)
-    assert cache.file(first) is None
 
 
 def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

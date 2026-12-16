@@ -589,7 +589,7 @@ def workspace_bindings() -> WorkspaceBindings:
 
 
 # ---------------------------------------------------------------------------
-# Checkpoints and markers
+# Records and markers
 # ---------------------------------------------------------------------------
 
 
@@ -2814,7 +2814,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     """The direct read-based SV/CNV channel: every kept GATK-SV record a store row of its own
     beside the imputed records, and the measurement model over the merged store's rows.
 
-    Each chromosome is a sub-checkpoint, merged in a process of its own with its share of the host, its blocks of rows
+    Each chromosome is kept once it is whole, and merged in a process of its own with its share of the host, its blocks of rows
     removed once it is written. A direct row's reliability is
     the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY). The two records of a pair stay columns
     of their own, in one unbreakable group (``group_first``), so that no engine block splits them.
@@ -5140,7 +5140,7 @@ def run_pipeline(
     config: WorkspaceConfig, bindings: WorkspaceBindings, budget: ComputeBudget, *, through: str | None = None, store_shard: int | None = None,
     fit_arms: Sequence[str] | None = None, finish: bool = False, refit: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Run every step in order, through ``through`` when given, resuming from the run directory's checkpoints.
+    """Run every step in order, through ``through`` when given, resuming from what the run directory holds.
 
     With ``store_shard`` the run is one of a fan-out over the config's chromosomes: its store step converts only the
     chromosome at that index, and the run stops there unless the store is then whole. The store step's key does not

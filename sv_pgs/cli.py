@@ -52,7 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
         "workspace-run",
         help=(
             "Run the in-workspace pipeline from its JSON config, resuming "
-            "from the run directory's checkpoints. Nothing is sent anywhere; outputs stay in the run directory."
+            "from what its run directory holds. Nothing is sent anywhere; outputs stay in the run directory."
         ),
     )
     workspace_parser.add_argument("--config", required=True, help="The run config JSON supplied inside the workspace.")
@@ -106,7 +106,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     mirror_parser.add_argument(
         "--finishing", action="store_true",
-        help="restore: only what a finishing run reads (workspace-run --finish): no store and no fit checkpoint.",
+        help="restore: only what a finishing run reads (workspace-run --finish): no store and nothing of a stopped fit.",
     )
     mirror_parser.add_argument(
         "--partner", default=None,

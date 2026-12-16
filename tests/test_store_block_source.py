@@ -10,7 +10,8 @@ from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
+from sv_pgs.units import discard
 from tests.test_dosage_store import _two_half_dosage, _write_store
 
 cupy = _try_import_cupy()
@@ -56,6 +57,20 @@ def _bits(array) -> np.ndarray:
     return np.ascontiguousarray(host).view(np.uint64)
 
 
+def test_a_block_s_codes_are_found_by_the_store_the_rows_the_samples_and_their_padding(tmp_path: Path) -> None:
+    rows, samples = [np.arange(3), np.arange(3, 5)], np.arange(4)
+    cache = CodeCache(tmp_path / "codes", "store")
+    first, second = cache.names(rows, samples, 8)
+    codes = np.arange(24, dtype=np.int8).reshape(3, 8)
+    cache.save(first, codes)
+    file = cache.file(first)
+    assert file is not None and np.array_equal(np.load(file), codes) and cache.file(second) is None
+    for other in (CodeCache(cache.folder, "another store").names(rows, samples, 8), cache.names(rows, samples[::-1], 8), cache.names(rows, samples, 16)):
+        assert cache.file(other[0]) is None
+    discard(file.parent)
+    assert cache.file(first) is None
+
+
 def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A job's device arrays do not survive a preemption; the gathered codes do, as units (``sv_pgs.units``). A
     fresh source over a store whose every block has its unit reads them, with its own means and scales, and gives
@@ -64,8 +79,6 @@ def test_prepared_codes_fill_a_new_device_source_without_reading_the_store(tmp_p
     if cupy is None:
         pytest.skip("needs a CUDA device")
     import shutil
-
-    from sv_pgs.units import CodeCache
 
     _write_store(tmp_path / "store", _two_half_dosage(), "zstd")
     selected = np.arange(_signed_store_codes(_two_half_dosage()).shape[1], dtype=np.int64)[::2]

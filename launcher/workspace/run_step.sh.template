@@ -172,7 +172,7 @@ except MemoryError as error:
 # that run's mirror carries this run's completed steps before the fit where this run's mirror holds none of a step, and
 # no push copies them here.
 # MERGE ("${MERGE}"), when 1: this job only finishes the run from its arms' parts (see PARTNER_RUN below), on any machine:
-# its restore takes no store and no fit checkpoint (run-mirror restore --finishing).
+# its restore takes no store and nothing of a stopped fit (run-mirror restore --finishing).
 base=()
 [ -z "${BASE_RUN}" ] || base=(--base "gs://${OPS_BUCKET}/svpgs/${BASE_RUN}/run")
 # A push is given PUSH_SECONDS (the 150 GB LD store of a whole-genome Stage 0 took 10 minutes at the 257 MB/s the

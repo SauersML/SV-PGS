@@ -1,9 +1,9 @@
-"""Finished work that a stopped run goes on from. A unit is a folder that holds its files and one record, RECORD, written last: with
-the record it is whole, without it it is not there. The record names each fact the unit was made from by its digest, so a
-unit of other facts is never read as the one asked for, and each file's size. A name that starts with "." is work under way or being removed: no reader and no mirror (``run_mirror``) sees it.
+"""Finished work that a stopped run goes on from.
 
-The fit keeps its units outside the fit step, a folder an arm: models/<model>/, each finished model, and for the group of models being
-fitted <group>/stage0/, farfield/, band/ and codes/, the products it can make again exactly but only in hours."""
+A unit is a folder that holds its files and one record, RECORD, written last: with the record it is whole, without it it is not
+there. The record names each fact the unit was made from by its digest, so a unit of other facts is never read as the one
+asked for, and each file's size. A name that starts with "." is work under way or being removed: no reader and no mirror
+(``run_mirror``) sees it."""
 from __future__ import annotations
 
 import gc
@@ -12,23 +12,18 @@ import json
 import os
 import shutil
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from numpy.typing import NDArray
 
-from sv_pgs.artifact import named_digest
+from sv_pgs.content_identity import named_digest
 from sv_pgs.progress import log
 
 RECORD = "_COMPLETE.json"
-UNIT_VERSIONS = {"stage0": 1, "farfield": 1, "band": 1, "codes": 1}
-"""The version of what each producer of the fit's units makes. Raise it in the commit that makes the producer give something else for
-the same inputs, and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A
-finished model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
 def digest(value: Any) -> str:
@@ -163,26 +158,3 @@ def remove_tree(directory: Path) -> None:
     shutil.rmtree(directory, onexc=lambda _call, path, error: left.append(f"{path} ({error})"))
     if left:
         log(f"could not remove {directory}, which is no longer needed; still there: {left[0]}")
-
-
-@dataclass(frozen=True)
-class CodeCache:
-    """Where ``store_block_source.StoreGenotypeBlockSource`` keeps each LD block's signed codes of the store whose content digest is
-    ``store_key``: a unit a block in ``folder``. A unit holds no device, mean or scale, so it serves every card."""
-
-    folder: Path
-    store_key: str
-
-    def names(self, block_rows: Sequence[NDArray[Any]], samples: NDArray[Any], padded_samples: int) -> list[dict[str, str]]:
-        """Each block's facts."""
-        shared = facts({"store": self.store_key, "samples": samples, "padded_samples": padded_samples, "version": UNIT_VERSIONS["codes"]})
-        return [{**shared, "rows": digest(rows)} for rows in block_rows]
-
-    def file(self, named: Mapping[str, str]) -> Path | None:
-        """The block's file of codes where its unit is whole."""
-        unit = Unit.named(self.folder, named)
-        return None if unit.record() is None else unit.place / "codes.npy"
-
-    def save(self, named: Mapping[str, str], codes: NDArray[Any]) -> None:
-        with Unit.named(self.folder, named).make() as folder:
-            np.save(folder / "codes.npy", codes, allow_pickle=False)
