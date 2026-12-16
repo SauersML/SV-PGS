@@ -17,7 +17,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import averaged_sweeps, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import GIBBS_CHAINS, GIBBS_SWEEPS, averaged_reads, block_grams, covariate_residual_variance, fit_full_data, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -110,7 +110,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
         assert np.isnan(certificate.remaining_gain[0]) and not certificate.outer_criterion_met[0]
     else:
         assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
-    assert certificate.budget_unresolved[0] == 0 and certificate.averaged_sweeps[0] == averaged_sweeps(_DRAWS)
+    assert certificate.budget_unresolved[0] == 0 and certificate.averaged_sweeps[0] == averaged_reads(_DRAWS) * GIBBS_CHAINS * GIBBS_SWEEPS
     assert certificate.mean_move[0] <= certificate.draw_tolerance[0]
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     from sv_pgs.full_data_fit import state_digest
