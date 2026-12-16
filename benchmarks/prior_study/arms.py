@@ -387,6 +387,11 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
                 "converged": bool(certificate.outer_criterion_met[index]) and all(stage.fits[index].certified for stage in stages),
                 "certified": bool(certificate.outer_criterion_met[index]), "stages": [stage.fits[index].refusal or "certified" for stage in stages],
                 "untried": stages[-1].untried[index] if stages and arm not in ("one_gaussian", "oracle") else None,
+                # A release whose trial had no fixed point counts as tried although nothing judged it: it is among these.
+                "unresolved": sum(stage.fits[index].unresolved for stage in stages),
+                "weights": None if prior is None else {
+                    block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
+                },
                 "learning_seconds": sum(stage.seconds for stage in stages), "outer_iterations": int(certificate.outer_iterations[index]),
                 "remaining_gain": float(certificate.remaining_gain[index]), "effective_effects": float(certificate.effective_effects[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
@@ -603,7 +608,7 @@ def main() -> None:
             if result["scores"] is not None:
                 np.save(out / "scores.npy", result["scores"][0][:, 0])
             (out / "result.json").write_text(json.dumps(record, indent=1))
-            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "untried", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
+            print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "stages", "untried", "unresolved", "weights", "score_sd", "fit_seconds", "learning_seconds", "peak_rss_gb") if name in record}), flush=True)
 
 
 if __name__ == "__main__":
