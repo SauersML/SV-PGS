@@ -319,8 +319,6 @@ class Stage:
     """The penalty weights no plan of this stage or an earlier one was free to move."""
     bounds: list[float]
     """The bound on the log evidence (the ELBO) at the stage's prior."""
-    evidences: list[float]
-    """V, the log evidence with the density integrated out, on the bound's scale; NaN where a stage formed none."""
 
 
 @contextlib.contextmanager
@@ -345,12 +343,7 @@ def learning_watched() -> Iterator[list[Stage]]:
         fits = learn(prior, starts, oracle, *arguments)
         untried = [[block.name for block in prior.smoothing_blocks if block.name not in tried.get(model, ())] for model in range(len(fits))]
         outcomes = ["certified" if fit.certified else fit.refusal or "uncertified" for fit in fits]
-        # A fixed point carries what V lacks of the bound's constant.
-        offsets = [oracle._held[model][2].evidence_offset if oracle._held[model] else np.nan for model in range(len(fits))]
-        stages.append(Stage(
-            time.time() - started, outcomes, [fit.unresolved for fit in fits], untried,
-            [float(bound) for bound in oracle.elbo], [float(fit.step.evidence + offset) for fit, offset in zip(fits, offsets)],
-        ))
+        stages.append(Stage(time.time() - started, outcomes, [fit.unresolved for fit in fits], untried, [float(bound) for bound in oracle.elbo]))
         return fits
 
     def begun(**arguments):
@@ -426,7 +419,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 "weights": None if prior is None else {
                     block.name: float(weight) if np.isfinite(weight) else None for block, weight in zip(prior.smoothing_blocks, fitted.hyperparameters[index].log_smoothing)
                 },
-                "bounds": [stage.bounds[index] for stage in stages], "evidences": [stage.evidences[index] for stage in stages],
+                "bounds": [stage.bounds[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
                 "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],

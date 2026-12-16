@@ -197,7 +197,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     from types import SimpleNamespace
 
     class Fit:
-        certified, refusal, unresolved, step = False, "", 1, SimpleNamespace(evidence=-3.0)
+        certified, refusal, unresolved = False, "", 1
 
     made = []
 
@@ -213,7 +213,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_full_data", lambda **_arguments: None)
-    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]), _held=[(None, None, SimpleNamespace(evidence_offset=1.0)), None])
+    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
         arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
@@ -225,7 +225,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
-    np.testing.assert_equal((stages[0].bounds, stages[0].evidences), ([-5.0, -6.0], [-2.0, np.nan]))
+    assert stages[0].bounds == [-5.0, -6.0]
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 
