@@ -37,7 +37,7 @@ def one_fixed_point(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every fit ends at its starts' fixed point: the wiring around the fit is under test, not the empirical Bayes loop."""
     from sv_pgs import full_data_fit
 
-    def ended(prior, starts, oracle, working_bytes, tolerance):
+    def ended(prior, starts, oracle, working_bytes, tolerance, courses):
         assert all(point is not None for point in oracle(list(starts)))
         return full_data_fit._ended_fits(oracle, tolerance)
 
@@ -850,6 +850,48 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
             assert any("the lattice refit's quadratic failed" in reason for reason in refusals)
         elif not first_certified:
             assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
+
+
+@pytest.mark.parametrize("gives_up", [None, 0, 1])
+def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
+    """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
+    ones certify, none is run again and the model is converged; its certificate counts the stage and its reasons name it."""
+    from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
+
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    training = (np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None]
+    stages: list[tuple[bool, int]] = []
+    tried: list[int] = []
+
+    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
+        assert all(point is not None for point in oracle(list(starts)))
+        met = len(stages) != gives_up
+        # Only the first stage tries a weight, and only it ends below a place it had.
+        fell = 0.0 if stages else 2.5
+        if not stages:
+            courses[0].tried.add(prior.smoothing_blocks[0].name)
+        tried.append(len(courses[0].tried))
+        stages.append((bool(prior.annotation_groups), prior.grid_size))
+        return [
+            dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
+            for model, fit in enumerate(full_data_fit._ended_fits(oracle, tolerance))
+        ]
+
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
+    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
+    fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
+    assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
+    certificate = fitted.certificate
+    assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
+    # The stage with annotations keeps what the first one tried; on another lattice every weight is a new one.
+    assert tried == [1, 1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
+    named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
+    if gives_up is None:
+        assert not named
+    else:
+        (reason,) = named
+        assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
 
 
 def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
