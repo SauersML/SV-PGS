@@ -460,6 +460,23 @@ _CUBLAS_COMPUTE_32I = 72
 _CUBLAS_GEMM_DEFAULT = -1
 
 
+def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
+    """``output[c, r] = sum_k left[r, k] right[c, k]`` in int32, exact while the sum fits, on the current stream.
+
+    The one form cuBLAS multiplies int8 in (``CUBLAS_OP_T``, ``CUBLAS_OP_N``): both factors hold the summed dimension
+    contiguously. Each array may be a view with longer rows; every size and offset is a multiple of 4."""
+    cublas, (rows, depth), columns = cupy.cuda.cublas, left.shape, right.shape[0]
+    handle = cupy.cuda.device.get_cublas_handle()
+    cublas.setStream(handle, cupy.cuda.get_current_stream().ptr)
+    one, zero = np.ones(1, dtype=np.int32), np.zeros(1, dtype=np.int32)
+    # An array of one row may have any stride, so none is taken below its row.
+    cublas.gemmEx(
+        handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, rows, columns, depth,
+        one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
+        zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
+    )
+
+
 class CudaGenotypeBuffer:
     """The genotype buffer on one CUDA device (see the module docstring).
 
@@ -501,8 +518,6 @@ class CudaGenotypeBuffer:
         self._square_sum = cupy.ReductionKernel(
             "T value", "int64 total", "(long long)value * value", "a + b", "total = a", "0", "stage0_square_sum"
         )
-        self._one = np.ones(1, dtype=np.int32)
-        self._zero = np.zeros(1, dtype=np.int32)
 
     def close(self) -> None:
         with self._device:
@@ -577,22 +592,6 @@ class CudaGenotypeBuffer:
             if int(self._invalid.get(stream=self._compute)[0]):
                 raise ValueError(f"a dosage code above {MAXIMUM_CODE} (missing) reached Stage 0")
 
-    def _gemm(self, left_row: int, left_rows: int, right_row: int, right_rows: int, sample_low: int, samples: int,
-              output: Any, output_offset: int, output_lead: int) -> None:
-        """Column-major ``output[r + c * lead] = sum_k s[left_row + r, k] s[right_row + c, k]``."""
-        cublas = self._cupy.cuda.cublas
-        handle = self._cupy.cuda.device.get_cublas_handle()
-        cublas.setStream(handle, self._compute.ptr)
-        width = self.layout.width
-        base = self._buffer.data.ptr
-        cublas.gemmEx(
-            handle, cublas.CUBLAS_OP_T, cublas.CUBLAS_OP_N, left_rows, right_rows, samples,
-            self._one.ctypes.data, base + left_row * width + sample_low, _CUDA_R_8I, width,
-            base + right_row * width + sample_low, _CUDA_R_8I, width,
-            self._zero.ctypes.data, output.data.ptr + 4 * output_offset,
-            _CUDA_R_32I, output_lead, _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
-        )
-
     def pair_weights(
         self, window_slot: int, tile_slot: int, tile_rows: int, maximum_distance: int
     ) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
@@ -603,7 +602,8 @@ class CudaGenotypeBuffer:
         padded_window, padded_tile = _aligned_rows(window_rows), _aligned_rows(tile_rows)
         with self.context():
             band = cupy.empty((padded_tile, padded_window), dtype=cupy.int32)
-            self._gemm(window_slot, padded_window, tile_slot, padded_tile, 0, self.layout.profile_width, band, 0, padded_window)
+            profile = self._buffer[:, : self.layout.profile_width]
+            int8_products(cupy, profile[window_slot : window_slot + padded_window], profile[tile_slot : tile_slot + padded_tile], band)
             weights = cupy.empty((tile_rows, window_rows), dtype=cupy.int64)
             threads = 256
             self._pair_weights(
@@ -628,9 +628,9 @@ class CudaGenotypeBuffer:
             output = cupy.empty((padded, padded), dtype=cupy.int32)
             total = None
             for low in range(0, width, _CUDA_SAMPLE_CHUNK):
+                codes = self._buffer[slot : slot + padded, low : low + _CUDA_SAMPLE_CHUNK]
                 for panel_row in range(0, padded, _CUDA_GRAM_PANEL):
-                    self._gemm(slot + panel_row, min(_CUDA_GRAM_PANEL, padded - panel_row), slot + panel_row, padded - panel_row,
-                               low, min(_CUDA_SAMPLE_CHUNK, width - low), output, panel_row * padded + panel_row, padded)
+                    int8_products(cupy, codes[panel_row : panel_row + _CUDA_GRAM_PANEL], codes[panel_row:], output[panel_row:, panel_row:])
                 if long:
                     total = output.astype(cupy.int64) if total is None else total + output
             lower = (output if total is None else total)[:rows, :rows]
@@ -648,11 +648,11 @@ class CudaGenotypeBuffer:
         cupy = self._cupy
         first_padded, second_padded, width = _aligned_rows(first_rows), _aligned_rows(second_rows), self.layout.width
         with self.context():
-            # column-major [first_padded, second_padded]: entry (r, c) at c * first_padded + r
             output = cupy.empty((second_padded, first_padded), dtype=cupy.int32)
             total = None
             for low in range(0, width, _CUDA_SAMPLE_CHUNK):
-                self._gemm(first_slot, first_padded, second_slot, second_padded, low, min(_CUDA_SAMPLE_CHUNK, width - low), output, 0, first_padded)
+                codes = self._buffer[:, low : low + _CUDA_SAMPLE_CHUNK]
+                int8_products(cupy, codes[first_slot : first_slot + first_padded], codes[second_slot : second_slot + second_padded], output)
                 if width > _CUDA_SAMPLE_CHUNK:
                     total = output.astype(cupy.int64) if total is None else total + output
             return cupy.ascontiguousarray((output if total is None else total)[:second_rows, :first_rows].T)

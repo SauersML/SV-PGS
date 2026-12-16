@@ -165,7 +165,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('genotype_buffers.py', '_CUDA_R_8I'): ('spec', frozenset({3}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
     ('genotype_buffers.py', '_CUDA_R_32I'): ('spec', frozenset({10}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
     ('genotype_buffers.py', '_CUBLAS_COMPUTE_32I'): ('spec', frozenset({72}), 'cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h)'),
-    ('genotype_buffers.py', 'CudaGenotypeBuffer._gemm'): ('derived', frozenset({4}), "byte accounting of this module's allocations: 4-byte int32/float32, 8-byte int64/float64, two int64 row sums, three block matrices"),
     ('genotype_statistics.py', 'TIE_CORRELATION_SCREEN'): ('derived', frozenset({6.0}), '1 - gamma_6: six fp64 roundings after an exact integer (Higham, Accuracy and Stability, gamma_n)'),
     ('ld_partition.py', '_UNREACHABLE'): ('definitional', frozenset({61}), 'a quarter of the int64 range: a sum of two reachable costs stays representable'),
     ('marginal_variances.py', '_edgeworth_correction'): ('math', frozenset({6.0}), 'one-term Edgeworth polynomial of the studentized mean, q1(x) = g (2 x^2 + 1) / 6 (Hall 1992, The Bootstrap and Edgeworth Expansion, section 2.6)'),

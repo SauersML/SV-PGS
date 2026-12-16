@@ -48,13 +48,7 @@ from typing import Any
 import numpy as np
 import numba
 
-from sv_pgs.genotype_buffers import (
-    SIGNED_CODE_OFFSET,
-    _CUBLAS_COMPUTE_32I,
-    _CUBLAS_GEMM_DEFAULT,
-    _CUDA_R_8I,
-    _CUDA_R_32I,
-)
+from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET, int8_products
 from sv_pgs.host_kernels import HostCodes
 from sv_pgs.memory_broker import current_broker, device_pool
 
@@ -463,11 +457,7 @@ class CodeBlockTile:
         scale, offset = xp.ascontiguousarray(scale), xp.ascontiguousarray(offset)
         for start in range(0, min(samples, self._sample_count), chunk):
             stop = min(start + chunk, samples)
-            _cuda_int8_gemm(
-                xp, rows=stop - start, columns=digit_columns, depth=variants,
-                left=_transpose_codes(xp, self._codes, start, stop), left_offset=0, left_lead=variants,
-                right=digits, right_lead=variants, output=products, output_lead=chunk,
-            )
+            int8_products(xp, _transpose_codes(xp, self._codes, start, stop), digits.T, products.T)
             rows = min(stop, self._sample_count) - start
             grid, block = _launch_shape(xp, warp, rows, columns)
             kernel(
@@ -648,11 +638,7 @@ class CodeBlockTile:
         total = xp.zeros((variants, columns), dtype=xp.float64)
         products = xp.empty((variants, digit_count * columns), dtype=xp.int32, order="F")
         for start, stop, digits, scale in chunks:
-            _cuda_int8_gemm(
-                xp, rows=variants, columns=digit_count * columns, depth=stop - start,
-                left=left_codes, left_offset=start, left_lead=samples,
-                right=digits, right_lead=stop - start, output=products, output_lead=variants,
-            )
+            int8_products(xp, left_codes[:, start:stop], digits.T, products.T)
             total += recombine_digit_products(products, scale, xp)
         return total
 
@@ -713,37 +699,6 @@ class CodeBlockTile:
         out = xp.empty((samples, columns), dtype=xp.float64)
         for start in range(0, samples, chunk):
             stop = min(start + chunk, samples)
-            _cuda_int8_gemm(
-                xp, rows=stop - start, columns=digit_columns, depth=variants,
-                left=_transpose_codes(xp, self._codes, start, stop), left_offset=0, left_lead=variants,
-                right=digits, right_lead=variants, output=products, output_lead=chunk,
-            )
+            int8_products(xp, _transpose_codes(xp, self._codes, start, stop), digits.T, products.T)
             out[start:stop] = recombine_digit_products(products[: stop - start], scale, xp)
         return out[: self._sample_count]
-
-
-def _cuda_int8_gemm(
-    cupy: ModuleType, *, rows: int, columns: int, depth: int,
-    left: Any, left_offset: int, left_lead: int, right: Any, right_lead: int, output: Any, output_lead: int,
-) -> None:
-    """Column-major ``output[rows, columns] = left^T @ right`` in exact int32 (the TN form).
-
-    cuBLAS supports int8 GEMMs only as TN: both operands keep the reduction dimension ``depth``
-    contiguous. ``left`` is column-major ``[depth, rows]`` with lead ``left_lead`` starting
-    ``left_offset`` bytes in; ``right`` is column-major int8 ``[depth, columns]``.
-    """
-    cublas = cupy.cuda.cublas
-    handle = cupy.cuda.device.get_cublas_handle()
-    cublas.setStream(handle, cupy.cuda.get_current_stream().ptr)
-    one = np.ones(1, dtype=np.int32)
-    zero = np.zeros(1, dtype=np.int32)
-    cublas.gemmEx(
-        handle,
-        cublas.CUBLAS_OP_T,
-        cublas.CUBLAS_OP_N,
-        rows, columns, depth,
-        one.ctypes.data, left.data.ptr + left_offset, _CUDA_R_8I, left_lead,
-        right.data.ptr, _CUDA_R_8I, right_lead,
-        zero.ctypes.data, output.data.ptr, _CUDA_R_32I, output_lead,
-        _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
-    )
