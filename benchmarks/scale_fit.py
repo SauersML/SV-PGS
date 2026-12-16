@@ -53,7 +53,7 @@ def keep_rounds(folder: Path) -> None:
     search, in the order the fit runs them ("base1" before the annotations, "annotated1" with them, "annotated2" the band
     fit's closing pass), and begins at that file's place where there is one. A search that goes on so has the place alone: which
     moves were refused before, its trust radius and its budget of trials begin anew, and its end is judged as any other's. Every V a
-    search reads is also printed in its parts."""
+    search reads is also printed in its parts, and every joint trial refused at a fixed point is kept beside its start, one file each."""
     from sv_pgs import full_data_fit, scale_mixture_ep
 
     folder.mkdir(parents=True, exist_ok=True)
@@ -65,6 +65,10 @@ def keep_rounds(folder: Path) -> None:
     def made(search, *given, **named) -> None:
         make(search, *given, **named)
         current["search"] = search
+
+    def placed(hyperparameters, point) -> dict:
+        noise = float(np.median(current["oracle"].member_squares[:, 0] / point.cavity.precision))
+        return {"hyperparameters": hyperparameters, "mean": np.array(point.mean), "noise": noise}
 
     def write(timed) -> None:
         search = current.get("search")
@@ -86,9 +90,8 @@ def keep_rounds(folder: Path) -> None:
             file.write(line + "\n")
         if current.get("saved") is place:
             return
-        noise = float(np.median(oracle.member_squares[:, 0] / place.point.cavity.precision))
         partial = folder / f"{current['name']}.partial"
-        partial.write_bytes(pickle.dumps({"hyperparameters": place.hyperparameters, "mean": np.array(place.point.mean), "noise": noise}))
+        partial.write_bytes(pickle.dumps(placed(place.hyperparameters, place.point)))
         partial.replace(folder / f"{current['name']}.pickle")
         current["saved"] = place
 
@@ -105,7 +108,7 @@ def keep_rounds(folder: Path) -> None:
         kind = "annotated" if prior.annotation_groups else "base"
         counts[kind] = counts.get(kind, 0) + 1
         current.clear()
-        current["name"] = f"{kind}{counts[kind]}"
+        current["name"], current["oracle"] = f"{kind}{counts[kind]}", oracle
         file = folder / f"{current['name']}.pickle"
         if file.exists():
             place = pickle.loads(file.read_bytes())
@@ -117,6 +120,17 @@ def keep_rounds(folder: Path) -> None:
             oracle._cold_noise, oracle._cold_mean, oracle._cold_residual = oracle.noise.copy(), oracle.mean.copy(), [oracle.residual[0].copy()]
             print("RESUMED", current["name"], json.dumps({"noise": place["noise"]}), flush=True)
         return loop(prior, starts, oracle, *given)
+
+    judge = scale_mixture_ep._Search._judge_joint
+
+    def judged(search, plan, trial, point, *given):
+        verdict = judge(search, plan, trial, point, *given)
+        if verdict is not None and point is not None:
+            start = search.place
+            file = folder / f"{current['name']}-refused{len(list(folder.glob('*-refused*')))}.pickle"
+            file.write_bytes(pickle.dumps({"start": placed(start.hyperparameters, start.point), "trial": placed(trial, point), "predicted": plan.predicted}))
+            print("KEPT", file.name, flush=True)
+        return verdict
 
     state_of, correct = scale_mixture_ep._outer_state, scale_mixture_ep._corrected
     reading: list = []
@@ -138,7 +152,7 @@ def keep_rounds(folder: Path) -> None:
             }), flush=True)
         return corrected
 
-    scale_mixture_ep._Search.__init__ = made
+    scale_mixture_ep._Search.__init__, scale_mixture_ep._Search._judge_joint = made, judged
     scale_mixture_ep._outer_state, scale_mixture_ep._corrected = read, split
     full_data_fit.TimedOracle = Kept
     full_data_fit._timed_hyperparameters = resumed
