@@ -127,6 +127,9 @@ from sv_pgs.output_tables import (
     values_shown,
     write_tables,
 )
+from sv_pgs.phase_timer import timing
+from sv_pgs.postfit_checkpoint import BatchCheckpoint
+from sv_pgs.probability_calibration import FrozenCalibration
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples, store_research_ids
 from sv_pgs.sample_ids import ResearchId
 from sv_pgs.store_converter import (
@@ -630,8 +633,6 @@ def _each(identity: Callable[[Path], Any], paths: Sequence[Path]) -> list[Any]:
     mount each file is a request. The ``timing`` line gives the files and the slowest one's seconds."""
     from requests.adapters import DEFAULT_POOLSIZE
 
-    from sv_pgs.phase_timer import timing
-
     if not paths:
         return []
 
@@ -819,8 +820,6 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     state=<reused|computed|part|failed>`` (``phase_timer``) says so, its seconds from before its key: a step reused costs
     its key's input digests, and a step made again where a copy of it was meant to be reused shows as computed. So a
     run's progress log names each step it passed, and benchmarks/round_timeline.py checks that no step went unlogged."""
-    from sv_pgs.phase_timer import timing
-
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``_each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
@@ -3441,8 +3440,6 @@ def _fit_models(run: _Run, directory: Path) -> dict[str, Any]:
     their store passes; each trait's models are then saved in a directory of their own, renamed into place whole. The arms run in
     ARMS order; a run given ``fit_arms`` fits only those. An arm's restart units (``restart_store``) lie outside this step's
     directory."""
-    from sv_pgs.phase_timer import timing
-
     opened = time.perf_counter()
     cohort = _fit_cohort(run)
     # The measurement model reaches the fit as the records' log reliabilities (its scales already rewrote the store's
@@ -3605,14 +3602,14 @@ def _array_bytes(value: Any) -> int:
     return size(value)
 
 
-def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[Any], columns: Mapping[str, Any], structural: Any) -> ComputeBudget:
-    """What the host has left for scoring beside the loaded arrays, the scorer's plan (a concatenation, a unique copy, the union
-    and the models' positions) and the prediction's covariates and linear predictors: half of it, since the scorer and the
-    store's reader each keep a ledger of their own."""
+def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[Any], held: Any) -> ComputeBudget:
+    """What the host has left for scoring beside the arrays already ``held``, the loaded models, the scorer's plan (a
+    concatenation, a unique copy, the union and the models' positions) and the prediction's covariates and linear predictors:
+    half of it, since the scorer and the store's reader each keep a ledger of their own."""
     scorings = [scoring for model in models for scoring in model.scoring]
     plan_bytes = 4 * sum(scoring.store_rows.nbytes for scoring in scorings)
     wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (len(scorings) + cohort.covariates.shape[1])
-    remaining = budget.host_bytes - _array_bytes((cohort, models, columns, structural)) - plan_bytes - wrapper_bytes
+    remaining = budget.host_bytes - _array_bytes((cohort, models, held)) - plan_bytes - wrapper_bytes
     if remaining <= 0:
         raise MemoryError("loaded models and prediction arrays leave no host memory for scoring; use a smaller model batch.")
     return dataclasses.replace(budget, host_bytes=remaining // 2)
@@ -3634,20 +3631,18 @@ def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[s
     return found
 
 
-SCORE_COLUMNS = ("linear_predictor", "genetic_mean")
-"""The columns the score step keeps for every model of each arm: posterior means, which draw nothing."""
+SCORE_COLUMNS = ("linear_predictor", "genetic_mean", "structural_mean")
+"""What the score step keeps of every model of each arm: posterior means, which draw nothing. ``structural_mean`` is the part of
+a ``with_sv`` model's genetic score that its structural records carry, and NaN in the other arm."""
 ARM_SCORES = "arm.json"
 """An arm's record in the score step's partial (``arm_scores``)."""
 
 
-def arm_scores(directory: Path, step_key: str, arm: str, traits: Sequence[str], shape: Sequence[int]) -> Any:
-    """The record of one arm's scores in the score step's ``directory`` (a ``postfit_checkpoint.BatchCheckpoint`` with
-    ARM_SCORES), keyed by the step, the arm, its scored ``traits`` and the [cohort rows, models] ``shape``: the arm's model
-    batches in the order they were made, each by its traits, its traits whose predictions were not finite, and its
-    count of prediction batches. Written once every batch of the arm is, it is the arm's part of the step (ARM_PARTS):
-    a run holding the other arm joins them from the batches it lists, with no store."""
-    from sv_pgs.postfit_checkpoint import BatchCheckpoint
-
+def arm_scores(directory: Path, step_key: str, arm: str, traits: Sequence[str], shape: Sequence[int]) -> BatchCheckpoint:
+    """The record of one arm's scores in the score step's ``directory``, keyed by the step, the arm, its scored ``traits`` and
+    the [cohort rows, models] ``shape``: the arm's batches in the order they were made, each by its traits, its traits whose
+    predictions were not finite, and how many batches were tried. Written once every batch of the arm is, it is the arm's
+    part of the step (ARM_PARTS): a run holding the other arm joins them from the batches it lists, with no store."""
     return BatchCheckpoint(directory, step_key, {"arm": arm, "traits": list(traits), "shape": list(shape)}, (ARM_SCORES,))
 
 
@@ -3659,20 +3654,17 @@ def _scored_traits(run: _Run, cohort: _Cohort, arm: str) -> list[int]:
     return [trait for trait, name in enumerate(cohort.trait_names) if name not in unscorable]
 
 
-def _score_batch(directory: Path, step_key: str, cohort: _Cohort, arm: str, traits: Sequence[int]) -> tuple[Any, list[int], list[int], list[int]]:
-    """One batch of ``arm``'s models, those of ``traits``: its checkpoint in the score step's ``directory`` (a
-    ``postfit_checkpoint.BatchCheckpoint``), keyed by its ordered traits and their columns, and those columns: the traits'
-    models, the traits whose structural parts it scores (``with_sv``'s, by trait) and their models that hold someone out."""
-    from sv_pgs.postfit_checkpoint import BatchCheckpoint
+def _models_of(cohort: _Cohort, traits: Sequence[int]) -> list[int]:
+    return [int(model) for trait in traits for model in cohort.trait_models(trait)]
 
-    targets = [int(index) for trait in traits for index in cohort.trait_models(trait)]
-    part_traits = list(traits) if arm == "with_sv" else []
-    part_models = [int(index) for trait in part_traits for index in cohort.trait_models(trait) if cohort.held_out[:, index].any()]
-    checkpoint = BatchCheckpoint(directory, step_key, {
-        "arm": arm, "traits": [cohort.trait_names[trait] for trait in traits], "targets": targets, "parts": part_traits,
-        "model_parts": part_models, "shape": [cohort.store_columns.shape[0], len(cohort.model_names)],
+
+def _score_batch(directory: Path, step_key: str, cohort: _Cohort, arm: str, traits: Sequence[int]) -> BatchCheckpoint:
+    """The checkpoint in the score step's ``directory`` of one batch of ``arm``'s models, those of ``traits``: their
+    SCORE_COLUMNS [cohort rows, models]."""
+    return BatchCheckpoint(directory, step_key, {
+        "arm": arm, "traits": [cohort.trait_names[trait] for trait in traits], "models": _models_of(cohort, traits),
+        "columns": list(SCORE_COLUMNS), "shape": [cohort.store_columns.size, len(cohort.model_names)],
     }, ("predictions.npz",))
-    return checkpoint, targets, part_traits, part_models
 
 
 def _opened_store(run: _Run, needed: str) -> DosageStore:
@@ -3689,134 +3681,128 @@ def _opened_store(run: _Run, needed: str) -> DosageStore:
     return run.store
 
 
-def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm: str) -> tuple[dict[str, F64Array], tuple[F64Array, F64Array], list[str], int]:
-    """One arm's scores: each of SCORE_COLUMNS [cohort rows, models]; of ``with_sv`` the structural parts (STRUCTURAL_PART) by
-    trait and by model, NaN elsewhere; the traits whose predictions were not finite; and its number of batches. As many traits
-    share a read of the store as the host's memory holds models (``score_batches``); a batch with a score that is not finite is
-    made again a trait at a time. Whole batches are kept and the arm's record lists them, so a later run joins them without the
-    store. Each arm is batched alone, so two runs of one arm each give the same values as one run of both."""
-    from sv_pgs.phase_timer import timing
+def _score_models(run: _Run, cohort: _Cohort, arm: str, traits: Sequence[int], held: Any, checkpoint: BatchCheckpoint) -> None:
+    """Score ``arm``'s models of ``traits``, and the structural part of each ``with_sv`` one, from one read of the store beside
+    the arrays already ``held``, and commit them to ``checkpoint``. A score that is not finite raises NonFinitePredictions."""
+    names = [cohort.trait_names[trait] for trait in traits]
+    store = _opened_store(run, f"the {arm} scores of {names}")
+    started = time.perf_counter()
+    models = [_checked_trait_model(run, cohort, arm, trait, _fitted_model_directory(run, arm, name)) for trait, name in zip(traits, names)]
+    for model in models:
+        require_scorable(model)
+    count = sum(len(model.model_names) for model in models)
+    if arm == "with_sv":
+        structural = structural_records(store.variant_table)
+        models += [model_part(model, name, structural, f"{name}/{STRUCTURAL_PART}") for model in models for name in model.model_names]
+    budget = _prediction_budget(run.budget, cohort, models, held)
+    loaded = time.perf_counter()
+    prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget)
+    # Production prediction checks its arrays too; every binding obeys the same contract.
+    linear, genetic = (np.asarray(values, dtype=np.float64) for values in (prediction.linear_predictor, prediction.genetic))
+    if not linear.shape == genetic.shape == (cohort.store_columns.size, sum(len(model.model_names) for model in models)):
+        raise ValueError("misaligned prediction columns")
+    if not (np.all(np.isfinite(linear)) and np.all(np.isfinite(genetic))):
+        raise NonFinitePredictions("the predictions are not finite.")
+    predicted = time.perf_counter()
+    parts = genetic[:, count:] if arm == "with_sv" else np.full((genetic.shape[0], count), np.nan)
+    with checkpoint.write() as temporary:
+        np.savez(temporary / "predictions.npz", **dict(zip(SCORE_COLUMNS, (linear[:, :count], genetic[:, :count], parts))))
+    timing("score_batch", time.perf_counter() - started, models=len(traits), load=loaded - started, predict=predicted - loaded)
 
+
+def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm: str) -> tuple[dict[str, F64Array], dict[str, Any]]:
+    """One arm's SCORE_COLUMNS, each [cohort rows, models], and its record (``arm_scores``). As many traits share a read of the
+    store as the host's memory holds models (``score_batches``); a batch that does not fit after all, or has a score that is not
+    finite, is made again a trait at a time. Whole batches are kept and the record lists them, so a later run joins them without
+    the store. Each arm is batched alone, so two runs of one arm each give the same values as one run of both."""
     begun = time.perf_counter()
     traits = _scored_traits(run, cohort, arm)
-    shape = (cohort.store_columns.shape[0], len(cohort.model_names))
+    shape = (cohort.store_columns.size, len(cohort.model_names))
     record = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], shape)
     recorded = record.read()
     plan = None if recorded is None else json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
-    columns = {name: np.full(shape, np.nan) for name in SCORE_COLUMNS}
-    structural_genetic = np.full((shape[0], len(cohort.trait_names)), np.nan)
-    # [cohort rows, models]: the structural part of each with_sv model that holds someone out.
-    model_structural = np.full(shape, np.nan)
-    directories = [_fitted_model_directory(run, arm, cohort.trait_names[trait]) for trait in traits]
     if plan is None:
-        batches = [list(batch) for batch in score_batches([sum(path.stat().st_size for path in folder.iterdir()) for folder in directories], run.budget.host_bytes)]
-        invalid: list[str] = []
+        folders = [_fitted_model_directory(run, arm, cohort.trait_names[trait]) for trait in traits]
+        sizes = [sum(path.stat().st_size for path in folder.iterdir()) for folder in folders]
+        batches = [[traits[position] for position in batch] for batch in score_batches(sizes, run.budget.host_bytes)]
     else:
-        batches = [[traits.index(cohort.trait_names.index(name)) for name in batch] for batch in plan["batches"]]
-        invalid = list(plan["invalid_predictions"])
-    made: list[list[int]] = []
-    restored_batches = 0
-    structural = None
+        batches = [[cohort.trait_names.index(name) for name in batch] for batch in plan["batches"]]
+    invalid = [] if plan is None else list(plan["invalid_predictions"])
+    columns = {name: np.full(shape, np.nan) for name in SCORE_COLUMNS}
+    made: list[list[str]] = []
+    reused = 0
     for batch in batches:
-        batch_traits = [traits[position] for position in batch]
-        checkpoint, targets, part_traits, part_models = _score_batch(directory, step_key, cohort, arm, batch_traits)
-        saved = checkpoint.read()
-        if saved is not None:
-            with np.load(saved / "predictions.npz", allow_pickle=False) as arrays:
-                for name in columns:
-                    columns[name][:, targets] = arrays[name]
-                structural_genetic[:, part_traits] = arrays["structural_genetic"]
-                model_structural[:, part_models] = arrays["model_structural"]
-            made.append(batch)
-            restored_batches += 1
-            continue
-        store = _opened_store(run, f"the {arm} scores of {[cohort.trait_names[trait] for trait in batch_traits]}")
-        started = time.perf_counter()
-        fitted = [_checked_trait_model(run, cohort, arm, traits[position], directories[position]) for position in batch]
-        # Each fitted model's column in the arm's models, from its own names.
-        for position, model in zip(batch, fitted):
-            require_scorable(model)
-            trait = traits[position]
-            expected = tuple(cohort.model_names[index] for index in cohort.trait_models(trait))
-            if tuple(model.model_names) != expected:
-                raise ValueError(f"the {arm} model of {cohort.trait_names[trait]} holds {model.model_names}, not its trait's models {expected}.")
-        if structural is None:
-            structural = structural_records(store.variant_table)
-        # The structural part of each trait's all-rows with_sv model, by trait, and of each of its models that
-        # holds someone out, by model, scored in the same read as the models themselves, after them.
-        parts = {}
-        for position, model in zip(batch, fitted):
-            trait = traits[position]
-            if arm == "with_sv":
-                all_rows_name = cohort.model_names[cohort.all_rows_model(trait)]
-                parts[trait] = model_part(model, all_rows_name, structural, f"{all_rows_name}/{STRUCTURAL_PART}")
-        held_parts = {}
-        for position, model in zip(batch, fitted):
-            for index in part_models:
-                if cohort.model_traits[index] == traits[position]:
-                    held_parts[index] = model_part(model, cohort.model_names[index], structural, f"{cohort.model_names[index]}/{STRUCTURAL_PART}")
-        models = [*fitted, *parts.values(), *held_parts.values()]
-        try:
-            budget = _prediction_budget(run.budget, cohort, models, columns, (structural_genetic, model_structural))
-        except MemoryError:
-            if len(batch) == 1:
-                raise
-            batches.extend([position] for position in batch)
-            del fitted, parts, held_parts, models, model
-            continue
-        try:
-            loaded = time.perf_counter()
-            prediction = run.bindings.predict(models, store, cohort.store_columns, cohort.covariates[:, 1:], budget)
-            # Production prediction checks these too; bindings must obey the same contract. A failed fused read
-            # is retried one trait at a time so one overflow cannot hide the other traits' valid predictions.
-            values_to_check = (prediction.linear_predictor, prediction.genetic)
-            expected_shape = (shape[0], sum(len(model.model_names) for model in models))
-            if any(np.shape(values) != expected_shape for values in values_to_check):
-                raise ValueError("misaligned prediction columns")
-            if any(not np.all(np.isfinite(values)) for values in values_to_check):
-                raise NonFinitePredictions("the predictions are not finite.")
-            predicted = time.perf_counter()
-        except NonFinitePredictions:
-            if len(batch) > 1:
-                batches.extend([position] for position in batch)
-            else:
-                invalid.append(cohort.trait_names[batch_traits[0]])
-            # A previous successful iteration must not keep a model or prediction alive into the retry.
-            prediction, values_to_check = None, ()
-            del fitted, parts, held_parts, models, model
-            continue
-        means = np.asarray(prediction.genetic, dtype=np.float64)
-        columns["genetic_mean"][:, targets] = means[:, : len(targets)]
-        columns["linear_predictor"][:, targets] = np.asarray(prediction.linear_predictor, dtype=np.float64)[:, : len(targets)]
-        structural_genetic[:, list(parts)] = means[:, len(targets) : len(targets) + len(parts)]
-        model_structural[:, list(held_parts)] = means[:, len(targets) + len(parts) :]
-        del fitted, parts, held_parts, prediction, models, model, values_to_check, means
-        with checkpoint.write() as temporary:
-            np.savez(temporary / "predictions.npz", **{name: values[:, targets] for name, values in columns.items()},
-                     structural_genetic=structural_genetic[:, part_traits], model_structural=model_structural[:, part_models])
-        made.append(batch)
-        # The batch's models loaded (and checked), then read from the store in one prediction, then committed.
-        timing("score_batch", time.perf_counter() - started, models=len(batch), load=loaded - started, predict=predicted - loaded)
-    outcome = {
-        "batches": [[cohort.trait_names[traits[position]] for position in batch] for batch in made], "invalid_predictions": invalid,
-        "prediction_batches": len(batches) if plan is None else plan["prediction_batches"],
-    }
-    if plan is None or (plan["batches"], plan["invalid_predictions"]) != (outcome["batches"], outcome["invalid_predictions"]):
+        names = [cohort.trait_names[trait] for trait in batch]
+        checkpoint = _score_batch(directory, step_key, cohort, arm, batch)
+        if checkpoint.read() is not None:
+            reused += 1
+        else:
+            try:
+                _score_models(run, cohort, arm, batch, columns, checkpoint)
+            except (MemoryError, NonFinitePredictions) as error:
+                if len(batch) > 1:
+                    batches.extend([trait] for trait in batch)
+                elif isinstance(error, MemoryError):
+                    raise
+                else:
+                    invalid += names
+                continue
+        with np.load(checkpoint.path / "predictions.npz", allow_pickle=False) as arrays:
+            for name, values in columns.items():
+                values[:, _models_of(cohort, batch)] = arrays[name]
+        made.append(names)
+    outcome = {"batches": made, "invalid_predictions": invalid, "prediction_batches": len(batches) if plan is None else plan["prediction_batches"]}
+    if outcome != plan:
         with record.write() as temporary:
             _write_json(temporary / ARM_SCORES, outcome)
-    # The arm's whole, its batches made here (each with its line above) or read back: a run joining arms scored in their
-    # own runs has only these lines in its score step.
-    timing("score_arm", time.perf_counter() - begun, arm=arm, models=sum(len(cohort.trait_models(trait)) for trait in traits),
-           batches=len(batches), reused=restored_batches)
-    return columns, (structural_genetic, model_structural), invalid, int(outcome["prediction_batches"])
+    # A run that joins arms scored in their own runs has only these lines in its score step.
+    timing("score_arm", time.perf_counter() - begun, arm=arm, models=len(_models_of(cohort, traits)), batches=len(batches), reused=reused)
+    return columns, outcome
+
+
+def _own_fold(cohort: _Cohort, values: F64Array) -> F64Array:
+    """Each person's value by the model of their trait that held them out [arms, cohort rows, traits], NaN without one, from
+    every model's ``values`` [arms, cohort rows, models]."""
+    own = np.full((*values.shape[:2], len(cohort.trait_names)), np.nan)
+    for model, trait in enumerate(cohort.model_traits.tolist()):
+        rows = cohort.held_out[:, model]
+        own[:, rows, trait] = values[:, rows, model]
+    return own
+
+
+def _calibrated_logits(
+    run: _Run, cohort: _Cohort, linear_predictor: F64Array, quarantined: Mapping[str, Any],
+) -> tuple[F64Array, list[dict[str, Any]], dict[str, list[str]]]:
+    """The disease models' ``linear_predictor`` calibrated on their reserved families, NaN elsewhere; each calibration; and the
+    arms of every model whose reserved families give no finite one."""
+    logits = np.full_like(linear_predictor, np.nan)
+    calibrators: list[dict[str, Any]] = []
+    uncalibrated: dict[str, list[str]] = {}
+    for model, trait in enumerate(cohort.model_traits.tolist() if run.config.calibration_fraction else ()):
+        if cohort.trait_types[trait] != TraitType.BINARY or cohort.trait_names[trait] in quarantined:
+            continue
+        reserved = cohort.calibration[:, model]
+        if np.any(reserved & (cohort.training[:, model] | cohort.held_out[:, model])):
+            raise ValueError("Calibration overlaps training or evaluation")
+        for index, arm in enumerate(ARMS):
+            try:
+                calibration = FrozenCalibration.fit(linear_predictor[index, reserved, model], cohort.targets[reserved, trait])
+            except held_out_comparison.RecalibrationSeparationError as error:
+                LOGGER.warning("workspace pipeline: %s has no probabilities in %s: %s", cohort.model_names[model], arm, error)
+                uncalibrated.setdefault(cohort.model_names[model], []).append(arm)
+                continue
+            logits[index, :, model] = calibration.logits(linear_predictor[index, :, model])
+            calibrators.append({"arm": arm, "model": cohort.model_names[model], **dataclasses.asdict(calibration),
+                                "source": "independent_development_families", "evaluation_labels_used": False})
+    return logits, calibrators, uncalibrated
 
 
 def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
     """Every model of both arms scored for the whole cohort (``_arm_scores``), each person's own-fold values, and the diseases'
     calibrated logits. The summary names the traits without scores (``quarantined``: ``_fit_verdicts``' unscorable ones and
     those with predictions that are not finite), the ``uncertified`` ones, scored like the rest, and the ``uncalibrated``
-    disease models, whose reserved families give no finite calibration and whose logits stay NaN. A run whose fit stopped after
-    its own arms scores those and stops too (StepPart), so the run that joins the arms needs no store."""
+    disease models, whose logits stay NaN. A run whose fit stopped after its own arms scores those and stops too (StepPart), so
+    the run that joins the arms needs no store."""
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
     cohort = _fit_cohort(run)
     if "fit" in run.parts:
@@ -3824,89 +3810,50 @@ def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
         for arm in arms:
             _arm_scores(run, directory, step_key, cohort, arm)
         raise StepPart(f"the score step holds the scores of {list(arms)}; the run that holds every arm joins them.")
-    quarantined = _fit_verdicts(run, cohort, unscorable=True)
-    uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in quarantined}
+    unscorable = _fit_verdicts(run, cohort, unscorable=True)
+    quarantined = {name: list(arms) for name, arms in unscorable.items()}
+    uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in unscorable}
     for trait_name, arms in quarantined.items():
         LOGGER.warning("workspace pipeline: %s is not scored or reported: its %s fit cannot be scored", trait_name, "; ".join(arms))
     for trait_name, arms in uncertified.items():
         LOGGER.warning("workspace pipeline: %s is scored and reported, uncertified: %s", trait_name, "; ".join(arms))
-    unscorable = set(quarantined)
-    shape = (len(ARMS), cohort.store_columns.shape[0], len(cohort.model_names))
-    columns = {name: np.full(shape, np.nan) for name in SCORE_COLUMNS}
-    structural_genetic = np.full((shape[1], len(cohort.trait_names)), np.nan)
-    model_structural = np.full((shape[1], shape[2]), np.nan)
+    columns = {name: np.full((len(ARMS), cohort.store_columns.size, len(cohort.model_names)), np.nan) for name in SCORE_COLUMNS}
     prediction_batches = 0
-    for arm_index, arm in enumerate(ARMS):
-        arm_columns, (arm_structural, arm_model_structural), invalid, batches = _arm_scores(run, directory, step_key, cohort, arm)
-        for name in SCORE_COLUMNS:
-            columns[name][arm_index] = arm_columns[name]
-        if arm == "with_sv":
-            structural_genetic, model_structural = arm_structural, arm_model_structural
-        for trait_name in invalid:
+    for index, arm in enumerate(ARMS):
+        scored, outcome = _arm_scores(run, directory, step_key, cohort, arm)
+        for name, values in scored.items():
+            columns[name][index] = values
+        for trait_name in outcome["invalid_predictions"]:
             if trait_name not in unscorable:
                 quarantined.setdefault(trait_name, []).append(f"{arm} (invalid_predictions)")
                 uncertified.pop(trait_name, None)
-        prediction_batches += batches
-    # Comparisons need the same trait in both arms. If one arm cannot be scored or failed during prediction, erase the
-    # other arm's computed columns too; every downstream table uses this trait-wide quarantine.
-    for trait, name in enumerate(cohort.trait_names):
-        if name in quarantined:
-            for values in columns.values():
-                values[:, :, cohort.trait_models(trait)] = np.nan
-            structural_genetic[:, trait] = np.nan
-            model_structural[:, cohort.trait_models(trait)] = np.nan
+        prediction_batches += outcome["prediction_batches"]
+    # Every comparison needs the trait in both arms, so one arm without it takes the other's scores along.
+    for values in columns.values():
+        values[:, :, _models_of(cohort, [cohort.trait_names.index(name) for name in quarantined])] = np.nan
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
-    LOGGER.info("workspace pipeline: the arms' %d reported models were scored in %d prediction batches",
-                len(ARMS) * sum(len(cohort.trait_models(trait)) for trait in reported), prediction_batches)
-
-    def held_out(values: F64Array) -> F64Array:
-        own = np.full((len(ARMS), shape[1], len(cohort.trait_names)), np.nan)
-        for model, trait in enumerate(cohort.model_traits.tolist()):
-            rows = cohort.held_out[:, model]
-            own[:, rows, trait] = values[:, rows, model]
-        return own
-
-    linear_predictor = columns["linear_predictor"]
-    genetic_mean = columns["genetic_mean"]
-    calibrated_logits = np.full_like(linear_predictor, np.nan)
-    calibrators = []
-    uncalibrated: dict[str, list[str]] = {}
-    from sv_pgs.probability_calibration import FrozenCalibration
-    if run.config.calibration_fraction:
-        for model, trait in enumerate(cohort.model_traits):
-            if cohort.trait_types[trait] != TraitType.BINARY or cohort.trait_names[trait] in quarantined:
-                continue
-            reserved = cohort.calibration[:, model]
-            if np.any(reserved & (cohort.training[:, model] | cohort.held_out[:, model])):
-                raise ValueError("Calibration overlaps training or evaluation")
-            for arm_index, arm in enumerate(ARMS):
-                try:
-                    calibration = FrozenCalibration.fit(linear_predictor[arm_index, reserved, model], cohort.targets[reserved, trait])
-                except held_out_comparison.RecalibrationSeparationError as error:
-                    LOGGER.warning("workspace pipeline: %s has no probabilities in %s: %s", cohort.model_names[model], arm, error)
-                    uncalibrated.setdefault(cohort.model_names[model], []).append(arm)
-                    continue
-                calibrated_logits[arm_index, :, model] = calibration.logits(linear_predictor[arm_index, :, model])
-                calibrators.append({"arm": arm, "model": cohort.model_names[model], **dataclasses.asdict(calibration),
-                                    "source": "independent_development_families", "evaluation_labels_used": False})
+    models = len(ARMS) * len(_models_of(cohort, reported))
+    LOGGER.info("workspace pipeline: the arms' %d reported models were scored in %d prediction batches", models, prediction_batches)
+    linear_predictor, genetic_mean, structural_mean = columns.values()
+    calibrated_logits, calibrators, uncalibrated = _calibrated_logits(run, cohort, linear_predictor, quarantined)
     _write_json(directory / "calibrators.json", calibrators)
+    structural = structural_mean[ARMS.index("with_sv")]
     np.savez(
         directory / "predictions.npz",
         arms=np.array(ARMS),
         model_names=np.array(cohort.model_names),
         linear_predictor=linear_predictor,
         genetic_mean=genetic_mean,
-        held_out_linear_predictor=held_out(linear_predictor),
-        held_out_genetic=held_out(genetic_mean),
-        structural_genetic=structural_genetic,
-        held_out_structural=held_out(model_structural[None])[0],
+        held_out_linear_predictor=_own_fold(cohort, linear_predictor),
+        held_out_genetic=_own_fold(cohort, genetic_mean),
+        structural_genetic=structural.take([cohort.all_rows_model(trait) for trait in range(len(cohort.trait_names))], axis=1),
+        held_out_structural=_own_fold(cohort, structural[None])[0],
         calibrated_logits=calibrated_logits,
-        held_out_calibrated_logits=held_out(calibrated_logits),
+        held_out_calibrated_logits=_own_fold(cohort, calibrated_logits),
     )
     return {
-        "arms": list(ARMS), "models": len(ARMS) * sum(len(cohort.trait_models(trait)) for trait in reported), "prediction_batches": prediction_batches,
-        "scored_rows": int(cohort.store_columns.shape[0]), "quarantined": quarantined, "uncertified": uncertified,
-        "uncalibrated": uncalibrated,
+        "arms": list(ARMS), "models": models, "prediction_batches": prediction_batches, "scored_rows": int(cohort.store_columns.size),
+        "quarantined": quarantined, "uncertified": uncertified, "uncalibrated": uncalibrated,
     }
 
 
@@ -4388,14 +4335,11 @@ HANDOFF = "handoff.json"
 """An arm's handoff in the effects step's partial (``arm_handoff``)."""
 
 
-def arm_handoff(directory: Path, step_key: str, arm: str) -> Any:
-    """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory`` (a ``postfit_checkpoint.
-    BatchCheckpoint`` with HANDOFF), keyed by the step and the arm. The arm's run writes it last, once the arm's models,
-    scores and effects are all in their partials, and it names them for a run holding the other arm to adopt
-    (``run_mirror.adopt``): the traits whose models and records are the arm's in the fit's partial, and the arm's batch
-    directories in the score step's partial and in this step's."""
-    from sv_pgs.postfit_checkpoint import BatchCheckpoint
-
+def arm_handoff(directory: Path, step_key: str, arm: str) -> BatchCheckpoint:
+    """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory``, keyed by the
+    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their partials, and it
+    names them for a run holding the other arm to adopt (``run_mirror.adopt``): the traits whose models and records are the
+    arm's in the fit's partial, and the arm's batch directories in the score step's partial and in this step's."""
     return BatchCheckpoint(directory, step_key, {"handoff": arm}, (HANDOFF,))
 
 
@@ -4432,8 +4376,6 @@ def _effects_batch(
 ) -> Path:
     """The effects step's batch of one arm and trait, made where the partial in ``directory`` does not hold it whole: its
     per-record table and its already formatted summary rows, committed together."""
-    from sv_pgs.postfit_checkpoint import BatchCheckpoint
-
     trait_name = cohort.trait_names[trait]
     table_name = f"{trait_name}.{arm}.tsv.gz"
     checkpoint = BatchCheckpoint(directory, step_key, {"arm": arm, "trait": trait_name}, (table_name, "summary.json"))
@@ -4483,7 +4425,7 @@ def _hand_off_effects(run: _Run, directory: Path, step_key: str, cohort: _Cohort
         raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
     plan = json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
     made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
-    scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names])[0].path for names in plan["batches"]]
+    scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).path for names in plan["batches"]]
     with handoff.write() as temporary:
         _write_json(temporary / HANDOFF, {
             "arm": arm, "models": list(cohort.trait_names), "score": [recorded.name, *(path.name for path in scored)],

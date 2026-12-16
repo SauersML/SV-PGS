@@ -2445,10 +2445,10 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
     assert workspace_pipeline._array_bytes([values, values[::2], {"again": values}]) == values.nbytes
     cohort = SimpleNamespace(store_columns=np.arange(50), covariates=np.zeros((50, 3)))
     model = SimpleNamespace(scoring=[SimpleNamespace(store_rows=np.arange(100), draw_count=64)])
-    budget = workspace_pipeline._prediction_budget(BUDGET, cohort, [model], {"output": values}, values)
+    budget = workspace_pipeline._prediction_budget(BUDGET, cohort, [model], {"output": values})
     assert 0 < budget.host_bytes < BUDGET.host_bytes // 2
     with pytest.raises(MemoryError, match="no host memory"):
-        workspace_pipeline._prediction_budget(dataclasses.replace(BUDGET, host_bytes=values.nbytes), cohort, [model], {"output": values}, values)
+        workspace_pipeline._prediction_budget(dataclasses.replace(BUDGET, host_bytes=values.nbytes), cohort, [model], {"output": values})
 
 
 @pytest.mark.parametrize("damage", ["other_arm", "other_problem"])
