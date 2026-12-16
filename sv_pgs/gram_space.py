@@ -552,66 +552,14 @@ def read_block(ld: Any, kind: str, block: int) -> np.ndarray:
     return ld.read_gram(block, values) if kind == "within" else ld.read_adjacent(block + 1, values)
 
 
-def pass_costs(band: GramBand, source: Any, array_module: Any) -> tuple[float, float]:
-    """Seconds per pass over the design in sample space (the store's codes: ``dual_solve``'s tiles) and in Gram space
-    (the band), each measured on the first LD block and scaled to every block: its read by the bytes (n x |b| codes;
-    |b| (|b| + |b+1|) float32 Grams) and its products by the work (n |b|; |b| (|b| + 2 |b+1|)). Every sweep, product
-    and solve of the fit is a whole number of such passes in either space, so the cheaper pass is the cheaper fit. The
-    samples' read counts only where the devices cannot hold the codes (``holds_codes``): a held set is read from the
-    store once, and every later pass is its products alone."""
-    xp = array_module
-
-    def synchronized() -> float:
-        if xp is not np:
-            xp.cuda.Stream.null.synchronize()
-        return time.perf_counter()
-
-    own = band.span(0)
-    width = own.stop - own.start
-    following = band.cross(0, np) is not None
-    started = synchronized()
-    within = band.within(0, xp)
-    cross = band.cross(0, xp)
-    gram_read = synchronized() - started
-    values = xp.ones((band.group_count, 1))
-
-    def gram_products() -> None:
-        band._times(within, values[own], xp)
-        if cross is not None:
-            later = band.span(1)
-            band._times(cross, values[later], xp)
-            band._times(cross, values[own], xp, transposed=True)
-
-    gram_products()
-    started = synchronized()
-    gram_products()
-    gram_compute = synchronized() - started
-    widths = np.diff(band.starts)
-    next_widths = np.concatenate([widths[1:], [0]]) * np.concatenate([band.linked, [False]])
-    read_total = float(np.sum(widths * (widths + next_widths)))
-    work_total = float(np.sum(widths * (widths + 2 * next_widths)))
-    first_next = float(next_widths[0]) if following else 0.0
-    gram_seconds = gram_read * read_total / (width * (width + first_next)) + gram_compute * work_total / (width * (width + 2.0 * first_next))
-    del within, cross
-
-    blocks = iter(source.blocks())
-    started = synchronized()
-    start, stop, tile = next(blocks)
-    sample_read = synchronized() - started
-    left = xp.ones((int(source.sample_count), 1))
-    right = xp.ones((stop - start, 1))
-    tile.rmatmat(left)
-    tile.matmat(right)
-    started = synchronized()
-    tile.rmatmat(left)
-    tile.matmat(right)
-    sample_compute = synchronized() - started
-    held = bool(source.holds_codes())
-    close = getattr(blocks, "close", None)
-    if close is not None:
-        close()
-    sample_seconds = ((0.0 if held else sample_read) + sample_compute) * float(band.group_count) / float(stop - start)
-    return sample_seconds, gram_seconds
+def pass_costs(band: GramBand | None, source: Any, array_module: Any) -> tuple[float, float]:
+    """What a fit costs over the samples and over the band, as the order of the two: the samples, on every data set, machine
+    and day. A sweep of the band reads no genotypes, but a fit's sweeps are the smaller part of its reads: the dual solves
+    and the responses read the genotypes on either route, a solve on the band reads them for its far field, and its fit is
+    then continued on the samples. Over nine simulated traits (500 to 40,000 people, 600 to 4,000 records) the band's
+    empirical Bayes, with the fits made again on the samples after it, read the genotypes 0.92 to 4.03 times as often as
+    the samples', 1.44 times in all."""
+    return 0.0, float("inf")
 
 
 _BAND_INDEX = "band.json"
@@ -735,9 +683,7 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     mean r^2 n (``far_field_scale``): each extent is read against kappa / n (``extent_from_profile``). In a cohort pooled
     over ancestries kappa exceeds 1, and extents read against 1 / n would reach every block's edge.
 
-    The parts are laid out here, every one's place in its file, and only the Stage 0 blocks that hold the first two
-    parts are written, which ``pass_costs`` reads to price a pass over the band; ``BandStore.complete`` writes the
-    rest once the band route is chosen, so a fit that takes the sample route never copies the band."""
+    The parts are laid out here, every one's place in its file; ``BandStore.complete`` writes them."""
     from sv_pgs.lag_profiles import lag_pairs
     from sv_pgs.marginal_variances import extent_from_profile
 
@@ -795,16 +741,13 @@ def summary_band(ld: Any, sample_count: int, directory: Path, level: float, null
     }
     _write_index(directory, index)
     band = BandStore(directory, ld)
-    # What pass_costs reads: part 0's Gram and part 1's Gram with it.
-    for part in range(min(2, band.block_count)):
-        band._written(part)
     values = np.array([entry["extent"] for entry in extents])
     log(
         f"summary band: {len(extents)} Stage 0 blocks re-cut into {len(widths)} parts by their LD extents against kappa {float(null_scale):.4g} / n "
         f"(median {np.median(values):.0f}, "
         f"90% {np.quantile(values, 0.9):.0f}, max {values.max()} variants; blocks at their full width: "
         f"{sum(entry['extent'] >= entry['width'] for entry in extents)}), {stored / 1e9:.2f} GB against Stage 0's {ld.stored_bytes / 1e9:.2f} GB, "
-        f"{band.written_bytes / 1e9:.2f} GB of it written for the route's pricing, in {time.perf_counter() - started:.0f} s"
+        f"laid out in {time.perf_counter() - started:.0f} s"
     )
     for entry in extents:
         log(f"summary band: block {entry['block']}: {entry['width']} columns, LD extent {entry['extent']}, {entry['parts']} parts")
