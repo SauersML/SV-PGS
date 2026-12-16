@@ -7,6 +7,7 @@ INFO/CM, SV records carrying SVTYPE/SVLEN/END) and Minimac4 (R2, which can excee
 from __future__ import annotations
 
 import dataclasses
+import os
 import struct
 import zlib
 from pathlib import Path
@@ -15,13 +16,13 @@ from typing import Callable
 import numpy as np
 import pytest
 
+from sv_pgs import workspace_pipeline
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, encode_dosage_milli
 from sv_pgs.store_converter import plain_batch_fields
-from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, read_plain_sites, run_pipeline
+from sv_pgs.workspace_pipeline import ARMS, COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, read_plain_sites, run_pipeline
 from tests.test_workspace_pipeline import (
     BUDGET,
     CHROMOSOMES,
-    DIRECT_SV_NULL,
     HALVES,
     RECORDS,
     _bindings,
@@ -223,6 +224,37 @@ def test_a_glimpse2_style_plain_store_reads_gp_cm_and_sv_fields(workspace) -> No
         np.testing.assert_array_equal(store.read_codes(start, start + len(RECORDS), columns), encode_dosage_milli(half_b))
 
 
+UNTRIMMED_AND_UNSTATED = {0: ("CAG", "CTG", ""), 3: ("G", "<DEL>", "SVTYPE=DEL;END=3500"), 8: ("T", "<INS>", "SVTYPE=INS;SVLEN=-1;END=6000")}
+"""By record: an SNV with the unchanged bases a multi-allelic site split without trimming keeps, a deletion that states only its END,
+and an insertion of unknown length as GATK-SV writes it. REF, ALT and INFO."""
+SPLIT_GLIMPSE2 = dataclasses.replace(
+    GLIMPSE2,
+    info=lambda chromosome, batch, record: ";".join([
+        f"RAF=0.3;AF=0.3;INFO={_reported_info(record):.3f};CM={0.002 * RECORDS[record][0]:.4f}",
+        *filter(None, UNTRIMMED_AND_UNSTATED.get(record, ())[2:]),
+    ]),
+    alleles=lambda record: UNTRIMMED_AND_UNSTATED[record][:2] if record in UNTRIMMED_AND_UNSTATED else (RECORDS[record][1], RECORDS[record][2]),
+)
+
+
+def split_glimpse2(synthetic: _Synthetic) -> _Synthetic:
+    """``synthetic`` as plain batches with the records of UNTRIMMED_AND_UNSTATED, and no long-read calls."""
+    return _plain(synthetic, {"A": SPLIT_GLIMPSE2, "B": SPLIT_GLIMPSE2}, truth_calls=None, imputation_reference_ids=None, genetic_map=None)
+
+
+def test_a_plain_store_types_untrimmed_snvs_and_svs_without_a_stated_length(workspace) -> None:
+    """CAG>CTG is an SNV of length 1; a <DEL> at 3000 with END 3500 deletes 500 bases; an <INS> with SVLEN -1 and END at its
+    POS has no length."""
+    synthetic, client = workspace
+    plain = split_glimpse2(synthetic)
+    run_pipeline(WorkspaceConfig.from_mapping(plain.raw), _bindings(_Recorder(), client), BUDGET, through="store")
+    with DosageStore.open(Path(plain.raw["run_directory"]) / "store" / "store") as store:
+        table = store.variant_table
+        typed = {row: (VARIANT_CLASS_LEGEND[table.variant_class[row]], float(table.annotations["sv_length"][row])) for row in UNTRIMMED_AND_UNSTATED}
+    assert typed[0] == ("snv", 1.0) and typed[3] == ("deletion", 500.0)
+    assert typed[8][0] == "insertion" and np.isnan(typed[8][1])
+
+
 MINIMAC4 = _Tool(
     info_lines=(
         '##INFO=<ID=AF,Number=1,Type=Float,Description="Estimated Alternate Allele Frequency">',
@@ -346,6 +378,65 @@ def test_plain_batches_all_cut_at_the_same_record_stop_the_run(workspace, lost: 
             _store_records(config, client)
 
 
+def _with_direct_calls(synthetic: _Synthetic) -> WorkspaceConfig:
+    return WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
+
+
+@pytest.mark.parametrize("step, left", [("store", "batches"), ("direct_sv", "blocks")])
+def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspace, monkeypatch, step: str, left: str) -> None:
+    synthetic, client = workspace
+    config = _with_direct_calls(synthetic)
+    remove = workspace_pipeline._remove_own
+
+    def stopped(path: Path, owner: Path) -> None:
+        if path == owner / left / "chr21":
+            raise KeyboardInterrupt
+        remove(path, owner)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(workspace_pipeline, "_remove_own", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
+    assert list((config.run_directory / f"{step}.partial" / left / "chr21").iterdir())
+    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
+    assert not list((config.run_directory / step).glob(f"{left}/*"))
+
+
+def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(workspace, monkeypatch) -> None:
+    """At each batch's, chromosome's and step's record, up to the direct step: every file it stands for, and the record itself,
+    was synced after its last change. A power cut then leaves no record of a file with missing bytes."""
+    synthetic, client = workspace
+    config = _with_direct_calls(synthetic)
+    sync, replace, synced, seen, early = os.fsync, os.replace, {}, set(), []
+
+    def noted(descriptor: int) -> None:
+        sync(descriptor)
+        status = os.fstat(descriptor)
+        synced[status.st_ino] = status.st_mtime_ns
+
+    def checked(source: Path, target: Path) -> None:
+        source, target = Path(source), Path(target)
+        if target.name.endswith(".statistics.npz"):
+            kind, files = "batch", [target.with_name(target.name.replace(".statistics.npz", ".npy"))]
+        elif target.parent.name == "chromosomes":
+            held = [path for path in target.parent.parent.rglob("*") if path.is_file()]
+            names = {target.stem, f"{target.stem}.npy", f"{target.stem}.npz"}
+            kind, files = "chromosome", [path for path in held if names & {*path.parts} and not {"batches", "blocks"} & {*path.parts}]
+        elif target.name == COMPLETE_FILE:
+            kind, files = "step", [path for path in target.parent.rglob("*") if path.is_file()]
+        else:
+            return replace(source, target)
+        assert files
+        seen.add(kind)
+        early.extend(f"{target}: {path}" for path in {source, *files} if synced.get(path.stat().st_ino) != path.stat().st_mtime_ns)
+        replace(source, target)
+
+    monkeypatch.setattr(os, "fsync", noted)
+    monkeypatch.setattr(os, "replace", checked)
+    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
+    assert seen == {"batch", "chromosome", "step"} and not early
+
+
 def test_a_text_batch_cut_inside_its_last_value_stops_the_run(workspace) -> None:
     """The digits left are a dosage too, of the same record and person."""
     synthetic, client = workspace
@@ -363,6 +454,5 @@ def test_a_call_set_cut_at_a_record_stops_the_run(workspace) -> None:
     synthetic, client = workspace
     path = Path(synthetic.gatksv_pattern.format(chromosome="chr21"))
     path.write_bytes(b"".join(_bgzf_blocks(path.read_text())[:-2]))
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
     with pytest.raises(ValueError, match="the BGZF end-of-file block is missing"):
-        run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
+        run_pipeline(_with_direct_calls(synthetic), _bindings(_Recorder(), client), BUDGET, through="direct_sv")

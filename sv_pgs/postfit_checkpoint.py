@@ -14,10 +14,12 @@ import logging
 import os
 import shutil
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from sv_pgs.restart_store import discard
 
 LOGGER = logging.getLogger(__name__)
 BATCHES = "batches"
@@ -28,6 +30,11 @@ FORMAT = "score-effects-batches-v1"
 def _digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def intact(directory: Path, files: Mapping[str, Mapping[str, Any]]) -> bool:
+    """Whether every file of a batch's record is in ``directory`` at its recorded size and digest."""
+    return all(expected == {"bytes": (directory / name).stat().st_size, "sha256": _digest(directory / name)} for name, expected in files.items())
 
 
 class BatchCheckpoint:
@@ -50,10 +57,8 @@ class BatchCheckpoint:
             record = json.loads((self.path / RECORD).read_text(encoding="utf-8"))
             if record["identity"] != self.identity or set(record["files"]) != set(self.files):
                 raise ValueError("batch identity or files differ")
-            for name in self.files:
-                path = self.path / name
-                if record["files"][name] != {"bytes": path.stat().st_size, "sha256": _digest(path)}:
-                    raise ValueError(f"batch file {name} differs")
+            if not intact(self.path, record["files"]):
+                raise ValueError("a batch file differs")
         except (OSError, ValueError, KeyError, TypeError) as error:
             if self.path.exists():
                 LOGGER.warning("post-fit checkpoint: %s is incomplete or mismatched; doing it again (%s)", self.path.name, error)
@@ -62,9 +67,9 @@ class BatchCheckpoint:
 
     @contextmanager
     def write(self) -> Iterator[Path]:
-        """Write the caller's files aside, then record and publish them together. The previous generation, if any,
-        is hidden before it is removed; a mirror racing the replacement either loses its path or carries a payload
-        whose digest the next reader rejects. No partially written generation is accepted by ``read``."""
+        """Write the caller's files aside, then record and publish them together. The previous generation, if any, is
+        hidden before it is removed (``discard``); a mirror racing the replacement either loses its path or carries a
+        payload whose digest the next reader rejects. No partially written generation is accepted by ``read``."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
         generation = uuid.uuid4().hex
         temporary = self.path.with_name(f".{self.path.name}-{generation}")
@@ -77,9 +82,7 @@ class BatchCheckpoint:
             }
             (temporary / RECORD).write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8")
             if self.path.exists():
-                previous = self.path.with_name(f".{self.path.name}-replaced-{generation}")
-                os.rename(self.path, previous)
-                shutil.rmtree(previous)
+                discard(self.path)
             os.rename(temporary, self.path)
         finally:
             if temporary.exists():

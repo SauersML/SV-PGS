@@ -3,9 +3,10 @@ reserved or submitted; and a yes asked of a person where a finished fit would ha
 
 A step is kept where the run's mirror (or a base's, for a step before the fit) holds it finished by the version the
 staged source writes (workspace_pipeline.STEP_VERSIONS) and every step it reads is kept. A changed config or input file
-also makes a step again, which only the job can see: it then stops before it converts a finished store or repeats a
-finished fit (workspace_pipeline._stop_before_repeating). Submitted again with REFIT=1, the question is asked whatever
-this list says of the fit, and the yes lets the job repeat it.
+also makes a step again, and so can what a store of version 1 holds (_first_store_stands), which only the job can see,
+once it has restored the run onto its disk: it then stops before it converts a finished store or repeats a finished fit
+(workspace_pipeline._stop_before_repeating). The list says of which steps the records leave that open. Submitted again
+with REFIT=1, the question is asked whatever this list says of the fit, and the yes lets the job repeat it.
 
 It reads submit.sh's variables, prints the list on stderr and, after a yes, 1 on stdout. It changes nothing.
 """
@@ -24,8 +25,9 @@ except ImportError:  # run as a script, from its own directory
 
 
 def steps_of(cloud, run: str, base: str, source: str) -> tuple:
-    """Each finished step's holder; and for each step in order why the job runs it, or None where it is kept. With
-    fit_regions in the run's config the fit and the steps after it are each region's own, as regions/<region>/<step>."""
+    """Each finished step's holder; for each step in order why the job runs it, or None where it is kept; and why a kept step
+    is only taken on trust (``round.on_trust``), where it is. With fit_regions in the run's config the fit and the steps
+    after it are each region's own, as regions/<region>/<step>."""
     text = cloud.read(f"{source}/source/sv_pgs/workspace_pipeline.py")
     if text is None:
         raise planner.RoundError(f"svpgs/{source}/source is not staged")
@@ -36,7 +38,9 @@ def steps_of(cloud, run: str, base: str, source: str) -> tuple:
     for named in filter(None, (base, run)):
         held.update(planner.holders(cloud, named, planner.PREPARED)[0])
     held.update(dict.fromkeys(cloud.completed(run, within), run))
-    same = {name: planner.same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in planner.records(cloud, held).items()}
+    finished_as = planner.records(cloud, held)
+    same = {name: planner.same_versions(name.rpartition("/")[2], record, wanted, config) for name, record in finished_as.items()}
+    trust = {name: reason for name, record in finished_as.items() if (reason := planner.on_trust(name.rpartition("/")[2], record, wanted))}
     begun = {path.removeprefix(f"{run}/run/").partition("fit.partial/")[0] for path in cloud.matching(f"{run}/run/{within}fit.partial/models/*/*/model.json")}
     why = {}
     for region in regions or [""]:
@@ -46,17 +50,18 @@ def steps_of(cloud, run: str, base: str, source: str) -> tuple:
         if "fit" not in finished and region in begun:
             made["fit"] += "; goes on from the models saved so far, or stops if they are of another version, config or input"
         why.update({name: made.get(step) for step, name in names.items()})
-    return held, why
+    return held, why, trust
 
 
 def main() -> None:
     job = os.environ
     run, steps = job["RUN_ID"], planner.STEPS[: planner.STEPS.index(job["THROUGH"]) + 1]
     budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
-    held, why = steps_of(planner.Gcloud(job["OPS_BUCKET"], False), run, job.get("BASE_RUN", ""), job.get("STAGED_SOURCE") or run)
+    held, why, trust = steps_of(planner.Gcloud(job["OPS_BUCKET"], False), run, job.get("BASE_RUN", ""), job.get("STAGED_SOURCE") or run)
     shown = [name for name in why if name.rpartition("/")[2] in steps]
     for name in shown:
-        print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else f"kept, finished in {held[name]}"), file=sys.stderr)
+        kept = f"kept if the job finds it unchanged, finished in {held[name]}: {trust[name]}" if name in trust else f"kept, finished in {held.get(name)}"
+        print(f"  {name:<{max(map(len, shown))}}  " + (f"runs: {why[name]}" if why[name] else kept), file=sys.stderr)
     again = [name for name in why if why[name] and name in held]
     if "store" in again:
         sys.exit(f"svpgs/{held['store']}/run/store is finished, and this source writes another version: the job would stop at it. Submit the source it was made by, or "

@@ -24,7 +24,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sv_pgs._typing import I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.variant_typing import sequence_resolved_kind_and_length, trimmed_allele_cores
 
 MINIMUM_SIZE_RATIO = 0.5
@@ -50,7 +50,7 @@ class SvSites:
     chromosomes: NDArray
     starts: I64Array
     ends: I64Array
-    sizes: I64Array
+    sizes: I64Array | F64Array
     kinds: NDArray
     duplications_are_insertions: bool
 
@@ -154,9 +154,7 @@ def candidate_pairs(first: SvSites, second: SvSites) -> SvCandidatePairs:
 # ---------------------------------------------------------------------------
 #
 # A candidate pair is one event when its two genotypes agree beyond chance. The
-# evidence is the Fisher z of their correlation over the samples both call; the
-# pairs are fused by the measurement model from truth pairs
-# (``measurement_model.LdBlock`` with the direct call absorbed), never here.
+# evidence is the Fisher z of their correlation over the samples both call.
 
 MINIMUM_PAIRING_Z = 5.0
 # Fisher's z needs n > 3 for its standard error 1 / sqrt(n - 3).

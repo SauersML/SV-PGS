@@ -1,11 +1,6 @@
-"""The cohort every fit shares: genotype rows, kinship-grouped folds, and each trait's own design.
-
-Every trait sees the same genotype rows and the same structure covariates (intercept, genetic
-PCs, the pipeline-half and cohort indicators). Its other covariates are its own, from its own
-sample table. Targets are one column per trait, NaN where a participant has no value for that
-trait. Folds are assigned once, before any phenotype is built: relatives stay inside one fold,
-and every stratum (pipeline half x ancestry) is spread evenly over the folds.
-"""
+"""The cohort every fit shares: genotype rows, kinship-grouped folds, and each trait's own design. Every trait sees the same rows
+and structure covariates (intercept, genetic PCs, the pipeline-half and source indicators); its other covariates and its target
+come from its own sample table. The folds are assigned before any phenotype is built."""
 
 from __future__ import annotations
 
@@ -17,6 +12,8 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 import numpy as np
+from scipy.sparse import coo_array
+from scipy.sparse.csgraph import connected_components
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.all_of_us import reportable_count
@@ -27,12 +24,10 @@ from sv_pgs.sample_ids import ResearchId, SequencingId
 LOGGER = logging.getLogger(__name__)
 
 SECOND_DEGREE_KINSHIP = 2.0 ** -3.5
-"""KING's lower kinship bound for second-degree relatives (Manichaikul et al. 2010,
-Bioinformatics 26:2867, Table 1). Pairs above it, duplicates included, share a fold."""
+"""KING's lower kinship bound for second-degree relatives (Manichaikul et al. 2010, Bioinformatics 26:2867, Table 1)."""
 
 DUPLICATE_KINSHIP = 2.0 ** -1.5
-"""KING's lower kinship bound for duplicate samples and monozygotic twins (Manichaikul et
-al. 2010, Table 1). Such a pair across the two halves is one genome measured twice."""
+"""KING's lower kinship bound for duplicate samples and monozygotic twins (the same table)."""
 
 LONG_READ_SOURCE = "long_read"
 IMPUTED_SOURCE = "imputed"
@@ -40,16 +35,9 @@ IMPUTED_SOURCE = "imputed"
 
 @dataclass(frozen=True, slots=True)
 class CohortRows:
-    """One genotype row per person over the union of the store's halves.
-
-    A person with a truth row and an imputed row (the crosswalk maps the imputed
-    sample to a truth research ID, or a KING pair across the halves is at
-    duplicate/MZ level) keeps the truth row: the imputed row is a leave-in imputation
-    of a panel genome. Everyone else keeps the one row they have. Rows follow store
-    order; ``store_half`` is each row's position in the halves given and
-    ``store_column`` its column within that half. ``kinship_pairs`` are the input
-    pairs with every sample in the research-ID namespace, for kinship_components.
-    """
+    """One genotype row per person over the union of the store's halves, in store order; ``store_half`` is each row's position in
+    the halves given and ``store_column`` its column within that half. A person with a truth row and an imputed row, by the
+    crosswalk or as a KING duplicate, keeps the truth row: the other is a leave-in imputation of a panel genome."""
 
     research_ids: tuple[ResearchId, ...]
     genotype_source: tuple[str, ...]
@@ -65,17 +53,9 @@ def resolve_cohort_rows(
     crosswalk: SampleCrosswalk,
     kinship_pairs: Sequence[tuple[ResearchId | SequencingId, ResearchId | SequencingId, float]],
 ) -> CohortRows:
-    """Resolve the store's halves (DosageStore.half_samples) into one row per person.
-
-    Halves named by research ID are long-read truth rows; halves named by DRAGEN
-    sample are imputed rows, mapped to research IDs through the crosswalk only
-    (sample_crosswalk.store_research_ids), never by name. ``kinship_pairs`` are KING
-    pairs over the union of the halves, each sample typed by the half that named it.
-    A person listed twice in the truth halves, a sequencing name listed in two
-    imputed halves, or a pair naming a sample in no half, is an error (the crosswalk
-    is one-to-one, so distinct sequencing names map to distinct research IDs). The number of imputed rows given up
-    is logged, with counts of 1 to 20 suppressed.
-    """
+    """Resolve the store's halves into one row per person. Halves named by research ID are long-read truth rows; the others are
+    imputed rows, mapped to research IDs through the crosswalk only, never by name. A person listed twice in the truth halves, a
+    sequencing name in two imputed halves, or a pair of ``kinship_pairs`` naming a sample in no half is an error."""
     truth_rows: list[tuple[int, int, ResearchId]] = []
     imputed_rows: list[tuple[int, int, ResearchId]] = []
     research_of_sequencing: dict[SequencingId, ResearchId] = {}
@@ -206,14 +186,9 @@ def read_kinship_pairs(
 
 
 def pipeline_half_levels(half_labels: Sequence[str], genotype_source: Sequence[str]) -> tuple[str, ...]:
-    """Each row's ``pipeline_half`` level for build_cohort: its imputation half, and the reference level for a long-read row.
-
-    A long-read row went through no imputation run. Giving it a label of its own would make
-    ``pipeline_half`` and ``genotype_source`` the same column; giving it the reference level (the
-    first imputed label, which indicator_columns drops) leaves C one mean per measurement group:
-    ``pipeline_half=h`` marks the imputed rows of half h and ``genotype_source=long_read`` the
-    long-read rows.
-    """
+    """Each row's ``pipeline_half`` level for ``build_cohort``: its imputation half, and for a long-read row, which went through
+    no imputation, the reference level (the first imputed label). A label of its own would make the column the same as
+    ``genotype_source``'s."""
     if len(half_labels) != len(genotype_source):
         raise ValueError("pipeline_half_levels needs one genotype source per row.")
     imputed = sorted({label for label, source in zip(half_labels, genotype_source) if source == IMPUTED_SOURCE})
@@ -223,12 +198,8 @@ def pipeline_half_levels(half_labels: Sequence[str], genotype_source: Sequence[s
 
 
 def indicator_columns(levels: Sequence[str]) -> tuple[tuple[str, ...], F64Array]:
-    """0/1 columns for every level but the first in sorted order.
-
-    With an intercept in C, one level must be dropped or C is rank-deficient. The
-    covariate projection is the same whichever level is dropped, so the choice only
-    fixes the column set.
-    """
+    """0/1 columns for every level but the first in sorted order: beside an intercept one level is dropped, or the columns are
+    dependent. The span is the same whichever is dropped."""
     observed = sorted(set(levels))
     kept = tuple(observed[1:])
     values = np.array([[level == name for name in kept] for level in levels], dtype=np.float64)
@@ -241,48 +212,30 @@ def kinship_components(
     second_ids: Sequence[str],
     kinship: Sequence[float],
 ) -> I64Array:
-    """A component label per sample: connected components of the pairs above second degree.
-
-    Pairs naming a sample outside ``sample_ids`` are ignored; they cannot link two samples.
-    Components are numbered in the order of their smallest sample ID, so the labels, and
-    the folds kinship_folds seeds from them, depend on who the samples are, not on the
-    order they are listed in.
-    """
+    """A component label per sample: connected components of the pairs above second degree, those naming a sample outside
+    ``sample_ids`` ignored. Components are numbered in the order of their smallest sample ID, so the labels, and the folds seeded
+    from them, do not depend on the order the samples are listed in."""
     index_of = {sample_id: index for index, sample_id in enumerate(sample_ids)}
     if len(index_of) != len(sample_ids):
         raise ValueError("sample_ids repeats a sample.")
-    parent = np.arange(len(sample_ids), dtype=np.int64)
-
-    def root(index: int) -> int:
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = int(parent[index])
-        return index
-
-    for first, second, coefficient in zip(first_ids, second_ids, kinship, strict=True):
-        if coefficient > SECOND_DEGREE_KINSHIP and first in index_of and second in index_of:
-            first_root, second_root = root(index_of[first]), root(index_of[second])
-            parent[max(first_root, second_root)] = min(first_root, second_root)
-    roots = np.array([root(index) for index in range(len(sample_ids))], dtype=np.int64)
-    smallest_member: dict[int, str] = {}
-    for sample_id, component_root in zip(sample_ids, roots.tolist(), strict=True):
-        if component_root not in smallest_member or sample_id < smallest_member[component_root]:
-            smallest_member[component_root] = sample_id
-    label_of_root = {
-        component_root: label
-        for label, component_root in enumerate(sorted(smallest_member, key=smallest_member.__getitem__))
-    }
-    return np.array([label_of_root[component_root] for component_root in roots.tolist()], dtype=np.int64)
+    links = np.array(
+        [
+            (index_of[first], index_of[second])
+            for first, second, coefficient in zip(first_ids, second_ids, kinship, strict=True)
+            if coefficient > SECOND_DEGREE_KINSHIP and first in index_of and second in index_of
+        ],
+        dtype=np.int64,
+    ).reshape(-1, 2)
+    count = len(sample_ids)
+    _count, component = connected_components(coo_array((np.ones(links.shape[0]), links.T), shape=(count, count)), directed=False)
+    by_id = component[sorted(range(count), key=sample_ids.__getitem__)]
+    _labels, smallest = np.unique(by_id, return_index=True)
+    return np.argsort(np.argsort(smallest))[component].astype(np.int64)
 
 
 def kinship_folds(components: I64Array, strata: Sequence[str], fold_count: int, seed: int) -> I64Array:
-    """A fold per sample: whole components, spread evenly over the folds within every stratum.
-
-    Components go largest first (ties in a seeded random order), each to the fold whose
-    placement least increases the sum of squared (fold, stratum) counts. For components
-    inside one stratum this is list scheduling, so that stratum's fold counts differ by at
-    most its largest component.
-    """
+    """A fold per sample: whole components, spread evenly over the folds within every stratum. Components go largest first (ties
+    in a seeded random order), each to the fold whose placement least increases the sum of squared (fold, stratum) counts."""
     if fold_count < 2:
         raise ValueError("cross-fitting needs at least two folds.")
     component_labels = np.asarray(components, dtype=np.int64)
@@ -303,11 +256,8 @@ def kinship_folds(components: I64Array, strata: Sequence[str], fold_count: int, 
 
 @dataclass(frozen=True, slots=True)
 class TraitTable:
-    """One trait's sample table, keyed by research ID: its targets and its own covariates.
-
-    ``numeric`` maps each covariate to a value per person with a target; ``categorical`` maps each
-    categorical covariate to a level per person with a target.
-    """
+    """One trait's sample table: per person with a target, by research ID, the target, each numeric covariate's value and each
+    categorical one's level."""
 
     targets: Mapping[str, float]
     numeric: Mapping[str, Mapping[str, float]]
@@ -316,13 +266,8 @@ class TraitTable:
 
 @dataclass(frozen=True, slots=True)
 class Cohort:
-    """Every trait's design over one set of genotype rows.
-
-    ``covariates`` holds the structure columns every trait shares (intercept, pipeline-half and
-    genotype-source indicators, PCs), then each trait's own columns, named ``<trait>:<column>``.
-    ``covariate_columns[t]`` marks trait t's columns: the structure columns and its own. A trait's
-    own columns are 0 off the rows it observes, which none of its models weights or predicts.
-    """
+    """Every trait's design over one set of genotype rows: ``covariates`` holds the structure columns, then each trait's own,
+    named ``<trait>:<column>`` and 0 off the rows it observes, and ``covariate_columns[t]`` marks trait t's (structure and own)."""
 
     research_ids: tuple[ResearchId, ...]
     covariate_names: tuple[str, ...]
@@ -344,15 +289,10 @@ def build_cohort(
     genotype_source: Sequence[str],
     traits: Mapping[str, TraitTable],
 ) -> Cohort:
-    """Assemble every trait's covariates and the target matrix for ``research_ids``.
-
-    ``pipeline_half`` (the imputation half, from pipeline_half_levels) and ``genotype_source``
-    (imputed or long-read-called rows) become indicators over the cohort. Each trait's own
-    covariates come from its own table: numeric columns as they are, categorical ones as
-    indicators over the rows the trait observes.
-    No rank is required: a trait's rows can take a column's rank away (a sex-restricted disease),
-    and each model projects onto its own columns' span (dual_solve.covariate_whitener).
-    """
+    """Assemble every trait's covariates and the target matrix for ``research_ids``. ``pipeline_half`` (from
+    ``pipeline_half_levels``) and ``genotype_source`` become indicators over the cohort, a trait's categorical covariates
+    indicators over the rows it observes. A trait's rows can take a column's rank away (a sex-restricted disease): each model
+    projects onto its own columns' span."""
     research_id_values = _research_id_values(research_ids)
     sample_count = len(research_ids)
     if len(set(research_id_values)) != sample_count:

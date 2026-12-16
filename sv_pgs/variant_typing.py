@@ -112,13 +112,14 @@ def sequence_resolved_kind_and_length(ref: str, alt: str) -> tuple[str, float]:
 def sequence_resolved_class_and_length(ref: str, alt: str) -> tuple[VariantClass, float]:
     """Prior class and length of a sequence-resolved allele pair.
 
-    Single bases are an SNV. Any other pair is a deletion, an insertion or a
+    A single changed base, whatever unchanged bases a split multi-allelic
+    record keeps around it, is an SNV. Any other pair is a deletion, an insertion or a
     complex event by the near-pure core rule at any size: a 1 bp indel and a
     1 kb SV of the same kind share a class, and length is the continuous
     annotation. (Telling a DUP or an INV apart needs the reference sequence;
     supply it as variant_class in the variant metadata.)
     """
-    if len(ref) == 1 and len(alt) == 1:
+    if trimmed_allele_cores(ref, alt)[1:] == (1, 1):
         return VariantClass.SNV, 1.0
     kind, length = _core_kind_and_length(ref, alt, 1)
     if kind == "CPX":
@@ -142,8 +143,10 @@ def variant_class_and_length(
     with SVTYPE, and symbolic/breakend ALTs, are typed from the SVTYPE (else
     the symbolic ALT) token, refined by a mobile-element marker in the symbolic
     ALT; the token scan never runs on raw sequence.
-    Length is |SVLEN| when present; symbolic alleles otherwise fall back to
-    END - POS + 1, then the longest allele.
+    A sequence-resolved length is |SVLEN| when present. A symbolic or breakend
+    record's is |SVLEN|, or END - POS (POS is the base before the event and END
+    its last base), the first above one base, and NaN where neither is: GATK-SV
+    writes SVLEN -1 for an insertion of unknown length, whose END is its anchor.
     """
     sequence_resolved = not alt_is_symbolic_or_breakend(alt) and is_sequence_allele(ref) and is_sequence_allele(alt)
     if sequence_resolved:
@@ -151,10 +154,11 @@ def variant_class_and_length(
         length = float(abs(svlen)) if svlen is not None else sequence_length
         if svtype is None or sequence_class == VariantClass.SNV:
             return sequence_class, length
+    elif alt_is_symbolic_or_breakend(alt):
+        stated = (abs(svlen or 0.0), (info_end or pos) - pos)
+        length = next((float(size) for size in stated if size > 1), float("nan"))
     elif svlen is not None:
         length = float(abs(svlen))
-    elif info_end is not None and info_end >= pos:
-        length = float(info_end - pos + 1)
     else:
         length = float(max(len(ref), len(alt)))
     if svtype is not None:

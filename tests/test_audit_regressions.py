@@ -73,11 +73,10 @@ def test_real_stage0_tie_moment_start(tmp_path):
 
 
 def test_calibration_does_not_square_the_design_condition_number():
-    from sv_pgs.measurement_model import calibration_moments, fit_calibration_curve
+    from sv_pgs.measurement_model import calibration_moments, pooled_calibration
     dosage = np.tile(np.array([0., 1., 2.]), (4, 1))
     design = np.column_stack([np.ones(4), 1e-9 * np.array([-1., 0., 1., 2.])])
     slope = np.array([1., 2., 3., 4.])
-    moments = calibration_moments(dosage, slope[:, None] * dosage)
-    curve = fit_calibration_curve(moments, np.zeros(4, dtype=int), design)
-    fitted, _ = curve.predict(np.zeros(4, dtype=int), design)
+    fitted, between = pooled_calibration(calibration_moments(dosage, slope[:, None] * dosage), design)
     np.testing.assert_allclose(fitted, slope, atol=1e-12)
+    assert between < 1e-20

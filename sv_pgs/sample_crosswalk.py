@@ -1,12 +1,6 @@
-"""Join genotype sources to the store's samples through the CDR crosswalk.
-
-The imputed BCFs name samples by their DRAGEN sequencing IDs; the GATK-SV call
-set, phenotypes and covariates use AoU research IDs. The two namespaces are
-joined only through the program's crosswalk, a one-to-one table of
-(research ID, sequencing ID) pairs. Two IDs are never matched because their
-strings are equal: an ID that happens to appear in both namespaces but has no
-crosswalk row is not joined.
-"""
+"""Join genotype sources to the store's samples through the CDR crosswalk, a one-to-one table of (research ID, sequencing ID)
+pairs: the imputed BCFs name samples by their DRAGEN sequencing IDs, everything else by AoU research IDs. Two IDs are never
+matched because their strings are equal."""
 
 from __future__ import annotations
 
@@ -70,11 +64,8 @@ def source_columns_for_store_samples(
     source_research_ids: Sequence[str],
     crosswalk: SampleCrosswalk,
 ) -> I64Array:
-    """For each sample of an imputed store half, its column in a research-ID-keyed source, or ABSENT_COLUMN.
-
-    A store sample is absent when the crosswalk has no row for it or the source does not carry
-    its participant.
-    """
+    """For each sample of an imputed store half, its column in a research-ID-keyed source, or ABSENT_COLUMN where the crosswalk
+    has no row for it or the source does not carry its participant."""
     store_sequencing_ids = _sequencing_names(store_half)
     if len(set(source_research_ids)) != len(source_research_ids):
         raise ValueError("the genotype source repeats a research ID.")
@@ -89,12 +80,8 @@ def source_columns_for_store_samples(
 
 
 def store_research_ids(store_half: HalfSamples, crosswalk: SampleCrosswalk) -> tuple[ResearchId, ...]:
-    """The research ID of each sample of an imputed store half, in store column order.
-
-    Fails on a sample the crosswalk has no row for. A half named by research ID (the long-read
-    half) is refused: its names are already research IDs, and looking them up among sequencing
-    names would join any that collide by chance to the wrong person.
-    """
+    """The research ID of each sample of an imputed store half, in store column order; a sample without a crosswalk row is an
+    error, and so is a half named by research ID."""
     half_sequencing_ids = _sequencing_names(store_half)
     research_of_sequencing = dict(zip(crosswalk.sequencing_ids, crosswalk.research_ids))
     unmapped = [sequencing_id for sequencing_id in half_sequencing_ids if sequencing_id not in research_of_sequencing]

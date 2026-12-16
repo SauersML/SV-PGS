@@ -532,9 +532,21 @@ def records(cloud: Gcloud, held: dict) -> dict:
 
 def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool:
     """Whether a finished step's ``record`` is of the versions a commit writes (``wanted``, its ``step_versions``). One
-    finished before steps had versions is taken as version 1 of what the run's ``config`` lists."""
+    finished before steps had versions is taken as version 1 of what the run's ``config`` lists. A store of popped batches of
+    version 1 counts as version 2: the job keeps it where the two are the same, which only it can see, and else stops."""
     names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
-    return record.get("versions", dict.fromkeys(names, 1)) == {name: wanted[name] for name in names}
+    versions, now = record.get("versions", dict.fromkeys(names, 1)), {name: wanted[name] for name in names}
+    return versions == now or bool(config.get("strata_directory")) and (versions, now) == ({"store": 1}, {"store": 2})
+
+
+def on_trust(step: str, record: dict, wanted: dict) -> str | None:
+    """Why only the job can tell whether a finished step that ``same_versions`` keeps is one of the commit's versions; None
+    where its ``record`` says so."""
+    versions = record.get("versions")
+    if step == "store" and (versions is None or versions.get("store") != wanted["store"]):
+        finished = "finished before steps had versions" if versions is None else f"of version {versions.get('store')}"
+        return f"{finished}, kept where version {wanted['store']} writes the same"
+    return "finished before steps had versions and taken as version 1" if versions is None else None
 
 
 class _Ranged(io.RawIOBase):
@@ -815,11 +827,11 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                     plan.notes.append(f"the base {base} names bases in other buckets, not followed: {', '.join(elsewhere)}")
                 found[base] = held, records(cloud, held)
             held, finished = found[base]
-            older = [step for step, record in finished.items() if "versions" not in record]
-            if older:
-                plan.check(False, f"{run_id}: {', '.join(older)} of {base} were finished before steps had versions and are taken as version 1: the job "
-                           "makes again each that is not (workspace_pipeline.FIRST_VERSIONS), and stops before it converts a store", failure="warn")
             taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
+            trusted = [f"{step} ({reason})" for step in taken if (reason := on_trust(step, finished[step], wanted))]
+            if trusted:
+                plan.check(False, f"{run_id}: the job still has to check these steps of {base}: {', '.join(trusted)}. It makes again each that "
+                           "is not what this commit writes, and stops before it converts a store", failure="warn")
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
             if spec["warm_start"] and "warm_start_models" not in spec["config"]:

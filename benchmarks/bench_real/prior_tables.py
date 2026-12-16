@@ -22,7 +22,7 @@ Inputs: these files, relative to the run directory (the run config's ``run_direc
   effects step; without it, a model ``model_acceptance.require_scorable`` refuses is still left out.
 
 Outputs: ``--out`` (default ``<run>/prior_tables``) gets the four tables, each through
-``workspace_pipeline.check_exportable``; a table it refuses is removed and its rule printed. Nothing else is written,
+``output_tables.check_exportable``; a table it refuses is removed and its rule printed. Nothing else is written,
 and stdout names the tables, the models read and how many held a prior (every model of the full-data fit's default,
 mean-field inference does; a dense law, from its EP inference, has none and adds no line), never a record. No step
 runner, step key or run config is read, so a run made by older code works as long as this tree's
@@ -53,25 +53,18 @@ from sv_pgs.dosage_store import (
     read_manifest,
 )
 from sv_pgs.model_acceptance import require_scorable
+from sv_pgs.output_tables import EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT, check_exportable
 from sv_pgs.workspace_pipeline import (
     ALL_ROWS_MODEL,
     ARMS,
     COMPLETE_FILE,
-    EFFECT_BY_FREQUENCY_COLUMNS,
-    FREQUENCY_ALPHA_COLUMNS,
-    PRIOR_BY_LENGTH_COLUMNS,
-    PRIOR_ENRICHMENT_COLUMNS,
-    check_exportable,
     effect_summaries,
     length_bins,
     prior_moments,
     variant_effects,
 )
 
-TABLES = {
-    "prior_by_length.tsv": PRIOR_BY_LENGTH_COLUMNS, "prior_enrichment.tsv": PRIOR_ENRICHMENT_COLUMNS,
-    "effect_by_frequency.tsv": EFFECT_BY_FREQUENCY_COLUMNS, "frequency_alpha.tsv": FREQUENCY_ALPHA_COLUMNS,
-}
+TABLES = {table.name: table.columns for table in (PRIOR_BY_LENGTH, PRIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA)}
 
 
 def store_path(run_directory: Path) -> Path:
