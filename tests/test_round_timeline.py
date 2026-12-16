@@ -146,13 +146,13 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     failed = _run_log()
     failed[-1] = failed[-1].replace("state=computed", "state=failed")
     assert any("export failed" in problem for problem in _problems(failed))
-    # A merge's fit finds every arm's models on disk and fits nothing; a fit that filtered an arm for the fitter and
+    # A merge's fit finds every arm's models on disk and fits nothing; a fit that made an arm's request and
     # logged no group skipped its work.
     merged = [line for line in _run_log() if not any(marker in line for marker in ("stage2 wiring", "stage0", "far_field", "summary_band", "mean_field_solve", "eb"))]
     fit_at = next(index for index, line in enumerate(merged) if "step_fit " in line)
     merged.insert(fit_at, _line(30, "timing: fit_open 0.1 s load=0.1"))
     assert _problems(merged) == []
-    merged.insert(fit_at + 1, _line(30, "timing: fit_filter 0.1 s"))
+    merged.insert(fit_at + 1, _line(30, "timing: fit_request 0.1 s"))
     assert any("no group fitted or resumed" in problem for problem in _problems(merged))
     # A driver that stopped inside a step leaves its phases after the last step's line.
     assert any("after the last step" in problem for problem in _problems(_run_log() + [_line(59, "timing: stage0 1.0 s")]))

@@ -184,7 +184,11 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=logits, held_out_structural=both[0])
     monkeypatch.setattr(pipeline, '_fit_cohort', lambda run: cohort)
     monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
-    pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
+    run = _report_run(tmp_path, 3)
+    for uncertified, said in (({}, 'yes'), ({'disease': ['with_sv (a_code)']}, 'no')):
+        run.summary = lambda step, uncertified=uncertified: {'quarantined': {}, 'uncertified': uncertified}
+        pipeline._report_step(run, tmp_path)
+        assert {row['certified'] for row in output_tables.read_table(tmp_path / 'comparison.tsv')} == {said}
     probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}
     for name in ('accuracy.tsv', 'comparison.tsv'):
         output_tables.check_exportable(tmp_path / name)

@@ -40,7 +40,8 @@ MEASUREMENT = (
 
 
 def _arrays(directory: Path, of_the_run: Sequence[str]) -> Iterator[tuple[str, np.ndarray]]:
-    """Every array under a step's output, a text file as its words without those ``of_the_run`` (its directory, its keys);
+    """Every array under a step's output, a text file as its words without those ``of_the_run`` (its directory, its keys, and
+    the digests of its floats, which another processor rounds otherwise);
     not the stand-in's models (``model.pickle``), nor the checkpoints (``batches``) the step's own files are made from."""
     for path in sorted(path for path in directory.rglob("*") if path.is_file()):
         name = path.relative_to(directory).as_posix()
@@ -95,7 +96,8 @@ def _outputs(directory: Path) -> dict[str, dict[str, list[Any]]]:
         plain = WorkspaceConfig.from_mapping({**split_glimpse2(synthetic).raw, "run_directory": str(directory / "plain")})
         run_pipeline(plain, _bindings(_Recorder(), client), BUDGET, through="store")
     made = {**{step: config.run_directory / step for step in STEP_NAMES}, "store of plain_batches": plain.run_directory / "store"}
-    of_the_run = [str(directory), *((output / KEY_FILE).read_text() for output in made.values())]
+    model_record = json.loads(next((config.run_directory / "fit/models").glob("*/*.json")).read_text())
+    of_the_run = [str(directory), *((output / KEY_FILE).read_text() for output in made.values()), *model_record["offset_digests"].values()]
     return {name: {part: _described(array) for part, array in _arrays(output, of_the_run)} for name, output in made.items()}
 
 

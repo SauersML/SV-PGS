@@ -11,7 +11,7 @@ order, so everything between one step's line and the next is the next step's wor
 interleaved, cannot be read this way). It prints:
 1. each step: its state, its start as an offset from the log's start (never a clock time), its seconds, the phases
    inside it with their counts and seconds, and its unattributed seconds, the part of the step no phase line covers
-   (a fit's set-up before its first Stage 0 that fit_open and fit_filter do not cover);
+   (a fit's set-up before its first Stage 0 that fit_open and fit_request do not cover);
 2. every phase's count and seconds over the log, with its sweeps, rounds or models where the phase has them;
 3. the problems: a driver run (``Timeline.drivers``) with a step missing between its first and its last, a step that
    failed, a phase no rule here knows, an engine phase outside the fit, a scoring batch outside the score step or a
@@ -74,8 +74,8 @@ iterate, the response's posterior solves and its genotype products."""
 ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
-FIT_PHASES = ("fit_open", "fit_filter")
-"""The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's filter (``fit_filter``)."""
+FIT_PHASES = ("fit_open", "fit_request")
+"""The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
 KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "file_digest", "genotype_file_fingerprint")
 """A step's key (``timing: <step>_key``, ``workspace_pipeline._run_step``) and its inputs' identities (``_each``): every
 step pays them, a reused one too, so they are its key's work, not the step's."""
@@ -208,9 +208,9 @@ def problems(timeline: Timeline) -> list:
             for name in LOOP_PHASES:
                 if names.count(name) < step.groups:
                     found.append(f"fit: {step.groups} groups fitted, {names.count(name)} {name} lines")
-            # A fit that set out to fit an arm (its filter line, just before the fitter) fits or resumes a group; one
-            # whose every model was on disk (a merge of the arms' runs) has no filter line and fits nothing.
-            if step.groups + step.resumed == 0 and step.state == "computed" and "fit_filter" in names:
+            # A fit that set out to fit an arm (its request line, just before the fitter) fits or resumes a group; one
+            # whose every model was on disk (a merge of the arms' runs) has no request line and fits nothing.
+            if step.groups + step.resumed == 0 and step.state == "computed" and "fit_request" in names:
                 found.append("fit: computed with no group fitted or resumed")
         if step.name == "score" and step.state == "computed" and "score_batch" not in names and "score_arm" not in names:
             found.append("score: computed with no scoring batch and no arm's scores")

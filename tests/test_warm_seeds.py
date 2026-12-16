@@ -562,7 +562,7 @@ def test_the_fit_step_starts_each_arm_from_the_best_saved_model_its_patterns_fin
     assert workspace_pipeline._warm_seeds(SimpleNamespace(config=SimpleNamespace(warm_start_models=()), budget=_budget()), cohort, arms.store, request, "with_sv") is None
     assert warm_seeds.seeds_from_model(load_model(saved["with_sv"]), "x", _WORKING_BYTES)["trait/fold0"].offset_digest == fit_model.offset_digest(arms.offsets["with_sv"])
     # The problem the fit step ranks by is the one fit_model.fit records.
-    assert workspace_pipeline._request_problem(request) == load_model(saved["with_sv"]).provenance.problem_digest
+    assert fit_model.request_problem(request) == load_model(saved["with_sv"]).provenance.problem_digest
 
 
 def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:

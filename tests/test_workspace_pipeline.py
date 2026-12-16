@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sv_pgs import all_of_us, held_out_comparison, output_tables
+from sv_pgs import all_of_us, artifact, fit_model, held_out_comparison, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.compute_budget import ComputeBudget
@@ -453,6 +453,7 @@ class _Fitted:
     refusals: tuple[str, ...] = ()
     covariate_columns: np.ndarray | None = None
     hyperparameters: tuple = ()
+    provenance: artifact.Provenance | None = None
 
     def __post_init__(self):
         if self.covariate_columns is None:
@@ -497,7 +498,11 @@ class _Recorder:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
-        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns))
+        return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), {"outer_criterion_met": np.ones(len(models), dtype=bool), "unresolved": np.zeros(len(models)), "budget_unresolved": np.zeros(len(models)), "restored_best": np.zeros(len(models)), "far_field_scale": np.zeros(len(models))}, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
+            code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
+            cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
+            problem_digest=fit_model.request_problem(request), prior_digest="synthetic prior",
+        ))
 
 
 def _save_model(path: Path, model: _Fitted) -> None:
@@ -577,7 +582,7 @@ def _completed_at(run: Path, step: str) -> float:
 def test_the_production_bindings_hand_the_fit_step_s_request_to_the_real_fitter() -> None:
     """No stand-in: the modules the run imports are the real ones, and ``fit`` takes the ``FitRequest`` the fit step
     builds, so the step's call cannot drift from the fitter's input."""
-    from sv_pgs import artifact, fit_model, measurement_model
+    from sv_pgs import measurement_model
     from sv_pgs.workspace_pipeline import workspace_bindings
 
     bindings = workspace_bindings()
@@ -2047,7 +2052,6 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     """The synthetic fitter with production artifacts and prediction, so a dry run crosses the actual saved-model
     boundary. The certificate can miss convergence or refuse a model; the scorer's numerical parameters stay finite.
     Neither a failed nor an uncertified fit is simulated by corrupting an array that the artifact cannot load."""
-    from sv_pgs import artifact, fit_model
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
     def fit(request: FitRequest):
@@ -2056,20 +2060,11 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
             fitted.certificate["outer_criterion_met"][0] = False
         elif flagged == "quarantined":
             fitted.refusals = ("model 0: the fit failed: synthetic refusal",)
-        problem = artifact.problem_digest(
-            research_ids=request.research_ids, store_columns=request.store_columns, model_names=request.model_names,
-            trait_types=request.trait_types, covariate_names=request.covariate_names, covariate_columns=request.covariate_columns,
-            covariates=request.covariates, targets=request.targets, training=request.training, draw_count=fit_model.DRAW_COUNT, seed=request.seed,
-        )
         return artifact.FittedModel(
             model_names=fitted.model_names, covariate_names=fitted.covariate_names, covariate_columns=request.covariate_columns,
             scoring=fitted.scoring, noise_variance=fitted.noise_variance, certificate=fitted.certificate, refusals=fitted.refusals,
             hyperparameters=tuple(MixtureHyperparameters(np.zeros(1), np.zeros(1)) for _ in fitted.scoring), fit_counts={},
-            provenance=artifact.Provenance(
-                code_digest="synthetic fitter", store_digest=artifact.store_digest(request.store.root), sites_digest=artifact.sites_digest(request.store.root),
-                cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(request.log_variance_offset),
-                problem_digest=problem, prior_digest="synthetic prior",
-            ),
+            provenance=fitted.provenance,
         )
 
     return dataclasses.replace(_bindings(recorder, client), fit=fit, save_model=artifact.save_model, load_model=artifact.load_model, predict=artifact.predict_models)
@@ -2084,7 +2079,6 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     """The expensive handoff: independent arm runs with one fit key, their mirrors merged by copying a whole arm,
     then restored to a fresh disk. Real artifact loading and prediction take the result through effects and report,
     including a reordered saved fold axis, a binary and a quantitative trait, and an uncertified or refused arm."""
-    from sv_pgs import artifact
     from sv_pgs.run_mirror import push, restore
     from tests.directory_remote import DirectoryRemote
 
@@ -2349,6 +2343,11 @@ def test_records_carry_the_arms_offsets_and_a_disagreement_or_their_absence_stop
     records[0].write_text(json.dumps(disagreeing))
     with pytest.raises(ValueError, match="disagree on the arms' record offsets"):
         run_pipeline(config, bindings, BUDGET, through="fit", fit_arms=(ARMS[0],))
+    # Alike in every record, the missing arm's is compared with the store's before anything is fitted.
+    for record, content in zip(records, contents):
+        record.write_text(json.dumps({**content, "offset_digests": {**content["offset_digests"], ARMS[1]: "another store"}}))
+    with pytest.raises(ValueError, match="fitted on another store"):
+        run_pipeline(config, dataclasses.replace(bindings, fit=_fail), BUDGET, through="fit")
     for record, content in zip(records, contents):
         content.pop("offset_digests")
         record.write_text(json.dumps(content))
@@ -2453,8 +2452,6 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
 
 @pytest.mark.parametrize("damage", ["other_arm", "other_problem"])
 def test_saved_provenance_rejects_an_arm_or_training_problem_swap(fitting, damage) -> None:
-    from sv_pgs import artifact
-
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     bindings = _artifact_bindings(_Recorder(), client)

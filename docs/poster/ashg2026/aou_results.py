@@ -213,13 +213,15 @@ def read_table(path: Path) -> list[dict[str, str]]:
     a value."""
     with path.open(newline="", encoding="utf-8") as handle:
         lines = list(csv.reader(handle, delimiter="\t"))
-    if not lines or tuple(lines[0]) != SCHEMAS[path.name] or any(len(line) != len(lines[0]) for line in lines[1:]):
+    # A comparison.tsv exported before it had the column certified says nothing of it: blank, not known.
+    earlier = tuple(column for column in SCHEMAS[path.name] if column != "certified")
+    if not lines or tuple(lines[0]) not in (SCHEMAS[path.name], earlier) or any(len(line) != len(lines[0]) for line in lines[1:]):
         raise ValueError(f"{path}: its columns are not those of the pipeline's {path.name}; refused.")
     try:
         output_tables.check_exportable(path)
     except ValueError as error:
         raise ValueError(f"{path}: refused by the export check ({str(error).rsplit(': ', 1)[-1].rstrip('.')}).") from None
-    rows = [dict(zip(lines[0], line)) for line in lines[1:]]
+    rows = [{**dict.fromkeys(SCHEMAS[path.name], ""), **dict(zip(lines[0], line))} for line in lines[1:]]
     if any(row.get("metric") in DISEASE_METRICS and not row.get("cases") for row in rows):
         raise ValueError(f"{path}: a disease metric is shown without its case count; refused.")
     return rows

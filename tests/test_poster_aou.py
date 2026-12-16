@@ -170,6 +170,19 @@ def test_a_trait_in_two_runs_is_refused_and_a_figure_without_data_is_removed(tmp
 
 
 
+def test_a_comparison_from_before_the_certified_column_is_read_with_the_mark_unknown(tmp_path: Path) -> None:
+    columns = output_tables.COMPARISON.columns
+    row = ("asthma", "all", "all", "600", "200", "delta_auc", "0.01", "0.004", "2.5", "0.012", "conditional_on_fitted_models", "yes")
+    path = tmp_path / "comparison.tsv"
+    _write(path, [columns, row])
+    assert aou_results.read_table(path) == [dict(zip(columns, row))]
+    _write(path, [columns[:-1], row[:-1]])
+    assert aou_results.read_table(path) == [{**dict(zip(columns, row)), "certified": ""}]
+    _write(path, [columns[:-2], row[:-2]])
+    with pytest.raises(ValueError, match="its columns are not"):
+        aou_results.read_table(path)
+
+
 def _compare(directory: Path, lines) -> None:
     _write(directory / "compare.tsv", [COMPARE_COLUMNS, *lines])
     output_tables.check_exportable(directory / "compare.tsv")

@@ -259,6 +259,15 @@ class FitRequest:
         return len(self.model_names)
 
 
+def request_problem(request: FitRequest) -> str:
+    """The digest of ``request``'s training problem, which its fitted model carries (``artifact.Provenance``)."""
+    return problem_digest(
+        research_ids=request.research_ids, store_columns=request.store_columns, model_names=request.model_names, trait_types=request.trait_types,
+        covariate_names=request.covariate_names, covariate_columns=request.covariate_columns, covariates=request.covariates, targets=request.targets,
+        training=request.training, draw_count=DRAW_COUNT, seed=request.seed,
+    )
+
+
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the
     package's source (a checkpoint lives from a stopped fit to the next try: after an update the model is fitted again,
@@ -273,13 +282,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
         "source": code_digest(),
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
-        "problem": problem_digest(
-            research_ids=request.research_ids, store_columns=request.store_columns,
-            model_names=request.model_names, trait_types=request.trait_types,
-            covariate_names=request.covariate_names, covariate_columns=request.covariate_columns,
-            covariates=request.covariates, targets=request.targets, training=request.training,
-            draw_count=DRAW_COUNT, seed=request.seed,
-        ),
+        "problem": request_problem(request),
         "prior_form": f"annotated_prior={request.annotated_prior}",
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
