@@ -486,10 +486,9 @@ def _founder_segments(root: Path):
     return DosageStore.open(root), covariates, targets
 
 
-@pytest.mark.slow
 def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An earlier line search went round between two states here in some runs and ended in others; it did so with all of a
-    machine's threads. Fits that end needed up to 9 plans a model, that one was at 42 when it was stopped."""
+    """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
+    Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
 
@@ -500,7 +499,7 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
         engine_log(message)
         if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
             plans.append(int(found.group(1)))
-            assert plans[-1] <= 20, "the outer loop does not end"
+            assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
 
     monkeypatch.setattr(scale_mixture_ep, "log", counted)
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
