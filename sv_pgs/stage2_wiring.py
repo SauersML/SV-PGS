@@ -895,13 +895,12 @@ def _fit_group(
         # The EB monitor's view of these models (their positions in the group).
         watched = None if monitor is None else monitor.view([genetic[column] for column in columns])
 
-        # What the stages of these models' fit share, beside each one's own start. Stage 0's unit names the store, the rows,
-        # the covariates and the targets.
-        keep = None if inference != "mean_field" else Kept(restart, group, value_digest((
-            stage0_unit[1]["id"], tuple(int(genetic[column]) for column in columns), trait_type, draw_count, str(seed), repr(float(kappa)),
-        )))
-
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
+            # What the stages of this fit share, beside each one's own start: Stage 0's unit (the store, the rows, the
+            # covariates and the targets), the models, and the route, so a fit on the other one starts cleanly.
+            keep = None if inference != "mean_field" else Kept(restart, group, value_digest((
+                stage0_unit[1]["id"], tuple(int(genetic[column]) for column in columns), trait_type, draw_count, str(seed), repr(float(kappa)), on_band,
+            )))
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                 inference=inference, sites=fit_sites, band=None, null_scale=kappa, monitor=watched, mode_orders=mode_orders, keep=keep,
