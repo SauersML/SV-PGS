@@ -41,41 +41,54 @@ class Problem:
         self.class_index = np.concatenate(self.classes)
         ends = np.cumsum([gram.shape[0] for gram in self.grams])
         self.spans = [slice(int(end - gram.shape[0]), int(end)) for end, gram in zip(ends, self.grams)]
-        count = self.class_index.shape[0]
-        relative = np.where(self.class_index == 1, ENRICHMENT, 1.0)
-        # The log variances' law relative to the class scale: a point, a wide log-normal, or 1% of records with nearly everything.
-        spread = {"gaussian": np.zeros(count), "lognormal": 2.0 * rng.normal(size=count), "sparse": np.where(rng.random(count) < 0.01, 0.0, -9.0)}[truth]
-        mean = {"gaussian": 1.0, "lognormal": np.exp(2.0), "sparse": 0.01 + 0.99 * np.exp(-9.0)}[truth]
-        self.base = heritability / (mean * float(relative.sum()))
-        self.effects = np.sqrt(self.base * relative * np.exp(spread)) * rng.normal(size=count)
         self.noise, self.people = 1.0 - heritability, people
-        self.scores = []
-        for gram, span in zip(self.grams, self.spans):
-            values, vectors = np.linalg.eigh(gram)
-            self.scores.append(gram @ self.effects[span] + np.sqrt(self.noise) * (vectors @ (np.sqrt(np.maximum(values, 0.0)) * rng.normal(size=values.shape[0]))))
         squares = np.concatenate([np.diag(gram) for gram in self.grams])
+        count = squares.shape[0]
+        # The engine's lattice depends on the trait, so a first trait of equal effects sets it, and the trait's effects are
+        # then drawn from the lattice density itself: the prior given to every method is exactly the true one.
+        self._draw(np.sqrt(np.full(count, heritability / count)) * rng.normal(size=count), rng)
         nodes, floor, top = derived_lattice(squares / self.noise, np.concatenate(self.scores) / self.noise, np.zeros(count), 0.5 / DRAWS)
         self.prior = scale_mixture_prior(class_index=self.class_index, log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(),
                                          nodes=nodes, floor=floor, top=top)
-        self.true_density = self._projected(truth)
+        density = self._density(truth, heritability, nodes)
+        rows = np.log(density + 1e-300) - np.log(density + 1e-300).mean(axis=1, keepdims=True)
+        self.true_density = MixtureHyperparameters(
+            coefficients=np.linalg.lstsq(self.prior.coefficient_map, rows.ravel(), rcond=None)[0], log_smoothing=np.full(len(self.prior.smoothing_blocks), np.inf),
+        )
+        drawn = np.array([rng.choice(nodes.size, p=density[kind]) for kind in self.class_index])
+        self._draw(np.exp(0.5 * nodes[drawn]) * rng.normal(size=count), rng)
         print(f"lattice of {nodes.size} nodes from {nodes[0]:.1f} to {nodes[-1]:.1f}, kernels from {floor:.1f} to {top:.1f}; {count} records, {int(self.class_index.sum())} structural", flush=True)
 
-    def _projected(self, truth: str) -> MixtureHyperparameters:
-        """The true density on the lattice, as coefficients: normal bumps two nodes wide where the truth has points."""
-        nodes = self.prior.log_variance_grid
-        width = 1.5 * (nodes[1] - nodes[0])
+    def _draw(self, effects, rng) -> None:
+        self.effects, self.scores = effects, []
+        for gram, span in zip(self.grams, self.spans):
+            values, vectors = np.linalg.eigh(gram)
+            self.scores.append(gram @ effects[span] + np.sqrt(self.noise) * (vectors @ (np.sqrt(np.maximum(values, 0.0)) * rng.normal(size=values.shape[0]))))
+
+    def _density(self, truth: str, heritability: float, nodes: np.ndarray) -> np.ndarray:
+        """(classes x nodes), with a mean variance ``ENRICHMENT`` times larger for structural variants: "gaussian" has one
+        variance, "sparse" one for 1% of the records and e^-9 times it for the rest, "lognormal" a spread of 2 in its log."""
+        scale = np.array([1.0, ENRICHMENT])
+        base = heritability / float(np.bincount(self.class_index) @ scale)
+
+        def point(log_variance):
+            """All mass at one variance: the two nodes around it, weighted to give it as their mean."""
+            above = int(np.searchsorted(nodes, log_variance))
+            low, high = np.exp(nodes[above - 1]), np.exp(nodes[above])
+            share = (np.exp(log_variance) - low) / (high - low)
+            return np.where(np.arange(nodes.size) == above, share, np.where(np.arange(nodes.size) == above - 1, 1.0 - share, 0.0))
+
         rows = []
-        for scale in (1.0, ENRICHMENT):
-            centre = np.log(self.base * scale)
-
-            def bump(at, wide):
-                return np.exp(-0.5 * ((nodes - at) / wide) ** 2) / wide
-
-            density = {"gaussian": lambda: bump(centre, width), "lognormal": lambda: bump(centre, 2.0),
-                       "sparse": lambda: 0.01 * bump(centre, width) + 0.99 * bump(centre - 9.0, width)}[truth]()
-            rows.append(np.log(density + 1e-30))
-        coefficients = np.linalg.lstsq(self.prior.coefficient_map, np.concatenate([row - row.mean() for row in rows]), rcond=None)[0]
-        return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(self.prior.smoothing_blocks), np.inf))
+        for centre in np.log(base * scale):
+            if truth == "gaussian":
+                rows.append(point(centre))
+            elif truth == "sparse":
+                large = centre - np.log(0.01 + 0.99 * np.exp(-9.0))
+                rows.append(0.01 * point(large) + 0.99 * point(large - 9.0))
+            else:
+                row = np.exp(-0.5 * ((nodes - centre + 2.0) / 2.0) ** 2)
+                rows.append(row / row.sum())
+        return np.array(rows)
 
     def points(self, inference: str) -> BlockPoints:
         return BlockPoints(self.prior, self.grams, self.scores, self.noise, inference, self.pool)
