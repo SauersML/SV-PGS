@@ -616,6 +616,15 @@ class _DeviceState:
     metrics: dict[int, tuple[Any, Any]] = field(default_factory=dict)
 
 
+def _standardized(xp: Any, tile: Any, rows: Any, signs: Any, samples: int) -> Any:
+    """The signed standardized codes of ``rows`` of ``tile``, a row each, zero rows after them up to whole panels."""
+    count = int(rows.shape[0])
+    members = xp.zeros((-(-count // PANEL) * PANEL, samples))
+    xp.subtract(tile.aligned_codes[rows][:, :samples], tile.means[rows][:, None], out=members[:count])
+    members[:count] *= (signs / tile.scales[rows])[:, None]
+    return members
+
+
 def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tuple[Any, Any, Any]], columns: int) -> list[tuple[Any, Any]]:
     """The panel Grams Xp_P' Xp_P and couplings A = (C'M^2 C)^+ C'M^2 X_P of a piece (members ``rows`` of ``tile``,
     signed) for each of ``metrics``, a model's (M, M C, F) with F F' = (C'M^2 C)^+: (panels, PANEL, PANEL) and (panels, k,
@@ -627,15 +636,11 @@ def _piece_grams(xp: Any, tile: Any, rows: Any, signs: Any, metrics: Sequence[tu
     width, samples = int(rows.shape[0]), int(metrics[0][0].shape[0])
     panels = -(-width // PANEL)
     built = [(xp.empty((panels, PANEL, PANEL)), xp.empty((panels, int(factor.shape[0]), PANEL))) for _mask, _covariates, factor in metrics]
-    means, factors = tile.means[rows], signs / tile.scales[rows]
     for first in range(0, width, columns):
         last = min(first + columns, width)
         part = slice(first // PANEL, -(-last // PANEL))
         shape = part.stop - part.start, PANEL, -1
-        members = xp.zeros((shape[0] * PANEL, samples))
-        held = members[: last - first]
-        xp.subtract(tile.aligned_codes[rows[first:last]][:, :samples], means[first:last, None], out=held)
-        held *= factors[first:last, None]
+        members = _standardized(xp, tile, rows[first:last], signs[first:last], samples)
         for (mask, covariates, factor), (grams, couplings) in zip(metrics, built):
             masked = members * mask
             whitened = (masked @ covariates @ factor).reshape(shape)
@@ -661,11 +666,13 @@ class PanelSweeps:
     def __init__(
         self, xp: Any, kernels: Any, layout: SweepLayout, *, grams: PanelGrams, keys: Sequence[tuple], masks: np.ndarray, residuals: np.ndarray,
         log_density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, squares: np.ndarray, mean: np.ndarray, covariate_factors: Sequence[Any],
-        gram_columns: Callable[[], int],
+        gram_columns: Callable[[], int], every_panel: bool = False,
     ) -> None:
         self._xp, self._kernels, self._layout, self._grams, self._keys = xp, kernels, layout, grams, keys
         self._covariate_factors, self._gram_columns = covariate_factors, gram_columns
         self._residual: Any = np.array(residuals, dtype=np.float64)
+        # How many of each block's first members the next sweep checks (``_shift_errors``): all (None), a panel's, or 0.
+        self._checking: int | None = None if every_panel else PANEL
         models, samples = masks.shape
         nodes, covariates = int(grid.shape[0]), int(layout.devices[0].covariates.shape[1])
 
@@ -693,8 +700,13 @@ class PanelSweeps:
         """One sweep of each model at its ``noise`` sigma^2: (the residuals (M, n), the ELBO pieces' totals (M,
         PIECE_COLUMNS)), on the host. ``tiles`` yields (start, stop, tile, device) per block in order
         (``device_plan.native_blocks``), each tile a ``code_products.CodeBlockTile`` on its device. Each block's work runs
-        on its device's current stream, the residuals handed from one block's device to the next (``moved``)."""
+        on its device's current stream, the residuals handed from one block's device to the next (``moved``). The
+        first sweep checks the kernels' products (``_shift_errors``) in ``every_panel``, or in each block's first, which
+        tells of kernels that are wrong at this number of models and were right at that of the fit's first sweep:
+        RuntimeError where one is off by more than half the digits."""
         xp, layout = self._xp, self._layout
+        most, self._checking = self._checking, 0
+        errors: list[Any] = []
         for device, state in zip(layout.devices, self._states):
             with _cupy_device_context(xp, device.device_id):
                 state.noise = xp.asarray(np.ascontiguousarray(noise))
@@ -706,7 +718,20 @@ class PanelSweeps:
                 raise ValueError("a block's tile is not where the sweep's layout places it")
             with _cupy_device_context(xp, device.device_id):
                 self._residual = moved(xp, self._residual, device.device_id)
+                count = block.members[:most].shape[0]
+                residuals, means = (self._residual.copy(), self._states[block.device].mean[block.offset:block.offset + count].copy()) if count else (None, None)
                 self._sweep_block(block, tile)
+                if count:
+                    errors.append(self._shift_errors(block, tile, residuals, means))
+        if errors:
+            worst = np.max([_to_host(values) for values in errors], axis=0)
+            for key, error in zip(self._keys, worst):
+                # False where means or residuals are not finite: the sweeps' own refusal.
+                if error > np.sqrt(np.finfo(np.float64).eps):
+                    raise RuntimeError(
+                        f"model {key[0]}: the device sweep's products are not those of its codes (off by {error:.3g} of their size). "
+                        "Its kernels or the card are at fault: run tests/test_sweep_models_cuda.py there"
+                    )
         totals = np.zeros((noise.shape[0], PIECE_COLUMNS))
         for device, state in zip(layout.devices, self._states):
             with _cupy_device_context(xp, device.device_id):
@@ -714,6 +739,49 @@ class PanelSweeps:
                     # Each model's own column summed alone, in one order whichever models share the sweep.
                     totals[model] += _to_host(xp.ascontiguousarray(state.pieces[:, model]).sum(axis=0))
         return self.residuals(), totals
+
+    def _shift_errors(self, block: _BlockLayout, tile: Any, residuals: Any, means: Any) -> Any:
+        """Each model's largest error among the shifts of a block's first members, as many as ``means``; both are from before the
+        block's sweep, and ``residuals`` is moved. h_j sigma^2 = xp_j' r_(j) + ||xp_j||^2 m_j, r_(j) the residual after the moves
+        of the members before j: here all from dense columns, on the same device and codes, in which no kernel and no Gram
+        they read has a part. An error is relative to the norms of its terms' factors, as rounding is, so more passes in
+        a variant the covariates nearly span: 1.5 % of its product at ||xp_j|| = 1e-6 ||M x_j||. The device's codes, means and
+        scales are taken as given. The moments as functions of their shifts are not seen, nor is a fault beyond a block's
+        first panel that begins after the model's first sweep in the fit, as in Grams built anew when a binary model's sites
+        move."""
+        xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
+        (models, samples), count = residuals.shape, means.shape[0]
+        worst, reach = xp.zeros(models), xp.sqrt(xp.sum(residuals * residuals, axis=1))
+        # Half a Gram build's members: beside their columns stand the residuals before each of their panels.
+        width = max(PANEL, self._gram_columns() // (2 * PANEL) * PANEL)
+        for first in range(0, count, width):
+            last = min(first + width, count)
+            members = slice(block.offset + first, block.offset + last)
+            columns = _standardized(xp, tile, device.rows[members], device.signs[members], samples)
+            for model in range(models):
+                mask, covariates, factor = self._metric(block.device, model)
+                masked, basis, steps = columns * mask, covariates @ factor, xp.zeros((columns.shape[0], 1))
+                steps[: last - first, 0] = state.mean[members, model] - means[first:last, model]
+                norms = xp.sqrt(xp.sum(masked * masked, axis=1))
+                reach[model] += norms @ xp.abs(steps[:, 0])
+                panels, spans, steps = (values.reshape(-1, PANEL, values.shape[1]) for values in (masked, masked @ basis, steps))
+                moves = (steps.transpose(0, 2, 1) @ panels)[:, 0] - (steps.transpose(0, 2, 1) @ spans)[:, 0] @ basis.T
+                before = residuals[model] - xp.cumsum(moves, axis=0) + moves
+                grams = xp.tri(PANEL, k=-1) * (panels @ panels.transpose(0, 2, 1) - spans @ spans.transpose(0, 2, 1))
+                products = (panels @ before[:, :, None] - grams @ steps).reshape(-1)[: last - first]
+                own = state.squares[members, model] * means[first:last, model]
+                size = norms[: last - first] * reach[model] + xp.abs(own) + np.finfo(np.float64).tiny
+                worst[model] = xp.maximum(worst[model], xp.max(xp.abs(state.shift[members, model] * state.noise[model] - own - products) / size))
+                residuals[model] = before[-1] - moves[-1]
+        return worst
+
+    def _metric(self, position: int, model: int) -> tuple[Any, Any, Any]:
+        """A model's (M, M C, F) on the layout's device ``position``."""
+        device, state = self._layout.devices[position], self._states[position]
+        mask = state.masks[model]
+        if model not in state.metrics:
+            state.metrics[model] = device.covariates * mask[:, None], moved(self._xp, self._covariate_factors[model], device.device_id)
+        return mask, *state.metrics[model]
 
     def _sweep_block(self, block: _BlockLayout, tile: Any) -> None:
         """The sweep's members of one block, on its device (the current one), which holds the residuals."""
@@ -744,19 +812,13 @@ class PanelSweeps:
     def _grams_of(self, block: _BlockLayout, first: int, last: int, tile: Any) -> tuple[Any, Any]:
         """The Grams (panels, M, PANEL, PANEL) and couplings (panels, M, k, PANEL) of a block's piece, kept from an earlier
         sweep (``PanelGrams``) or built from its codes."""
-        xp, device, state = self._xp, self._layout.devices[block.device], self._states[block.device]
+        xp, device = self._xp, self._layout.devices[block.device]
         positions = slice(block.offset + first, block.offset + last)
         members = np.ascontiguousarray(block.members[first:last], dtype=np.int64).tobytes()
         models = {(*key, members): model for model, key in enumerate(self._keys)}
 
-        def metric(model: int) -> tuple[Any, Any, Any]:
-            mask = state.masks[model]
-            if model not in state.metrics:
-                state.metrics[model] = device.covariates * mask[:, None], moved(xp, self._covariate_factors[model], device.device_id)
-            return mask, *state.metrics[model]
-
         def build(missing: list[tuple]) -> list[tuple[Any, Any]]:
-            metrics = [metric(models[key]) for key in missing]
+            metrics = [self._metric(block.device, models[key]) for key in missing]
             return _piece_grams(xp, tile, device.rows[positions], device.signs[positions], metrics, self._gram_columns())
 
         kept = self._grams.get([(*key, members) for key in self._keys], build, pool=device_pool(device.device_id))

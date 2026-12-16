@@ -116,7 +116,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns], grid=problem["grid"], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            gram_columns=lambda: _GRAM_COLUMNS,
+            gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
         )
 
     def tiles():
@@ -250,21 +250,27 @@ def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: P
 
 
 class _Faulty(HostPanelKernels):
-    """The numpy kernels with a ``fault`` of relative ``size`` in model 0's part of the third launch that projects three
-    members or more, or of every one (``always``)."""
+    """The numpy kernels with a ``fault`` of relative ``size`` in the launches that move the residual and project three members
+    or more, so never a block's first panel: in each (``always``), or in the 12th alone, after the first sweep."""
 
     def __init__(self, fault: str, size: float, always: bool = False) -> None:
         super().__init__(2 * PANEL)
         self.fault, self.size, self.always, self.launches = fault, size, always, 0
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
-        self.launches += projected[1] > 2
-        faulty = projected[1] > 2 and (self.always or self.launches == 3)
+        later = applied[1] > 0 and projected[1] > 2
+        self.launches += later
+        faulty = later and (self.always or self.launches == 12)
         if faulty and self.fault == "residual":  # one training sample's residual
             residuals[0, np.flatnonzero(state.masks[0])[0]] += self.size * np.max(np.abs(residuals[0]))
         if faulty and self.fault == "gram":  # what one member's step takes from another's product
             grams = grams.copy()
             grams[panel_first // PANEL, 0, 1, 0] *= 1.0 + self.size
+        if faulty and self.fault == "product":  # one member's product, not its move
+            super().panel_step(device, state, codes, residuals, applied, (0, 0), panel_first, grams, couplings)
+            applied, scales = (0, 0), codes[2].copy()
+            scales[device.rows[projected[0] + 1]] /= 1.0 + self.size
+            codes = codes[0], codes[1], scales
         super().panel_step(device, state, codes, residuals, applied, projected, panel_first, grams, couplings)
         if faulty and self.fault == "mean":  # one member's mean, not its step
             state.mean[projected[0] + 2, 0] *= 1.0 + self.size
@@ -283,15 +289,20 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     def outcome():
         return contextlib.nullcontext() if fault == "none" else pytest.raises(RuntimeError, match="model 0: the device sweeps' residual is not that of their means")
 
-    kernels = _Faulty(fault, size)
+    kernels, checked, errors_of = _Faulty(fault, size), [], PanelSweeps._shift_errors
     monkeypatch.setattr(_FullDataMeanField, "_sweeps", lambda self, requests: self._panel_sweeps(requests, kernels))
     monkeypatch.setattr(_FullDataMeanField, "_sweep", lambda self, model, prior: self._panel_sweeps({model: prior}, kernels)[model])
+    monkeypatch.setattr(PanelSweeps, "_shift_errors", lambda self, *state: checked.append(state[-1].shape[0]) or errors_of(self, *state))
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
         fit_full_data(
             gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13,
             inference="mean_field",
         )
+    # Every panel's products are checked once in the fit, its other solves' and orders' in each block's first panel only.
+    members = [block.shape[0] for block in oracle_of([0]).member_blocks]
+    assert checked[: len(members)] == members and max(members) > PANEL
+    assert fault != "none" or (len(checked) > len(members) and max(checked[len(members):]) == PANEL)
     kernels.launches = 0
     with outcome():
         assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
@@ -324,24 +335,46 @@ def test_a_residual_that_is_not_finite_beside_finite_means_ends_the_fit(tmp_path
     oracle._check_residuals([0])
 
 
-def test_a_wrong_gram_moves_no_fixed_point(tmp_path: Path) -> None:
-    """A Gram entry a tenth too large in every launch: its error goes with the steps, which are zero at the fixed point,
-    so the sweeps take another path to the same means. The check at a solve's end passes such a fault, and may."""
+@pytest.mark.parametrize("fault, size", [("product", 1e-4), ("product", 1e-2), ("gram", 1e-2)])
+def test_a_product_wrong_in_every_launch_ends_the_fit_at_its_first_sweep(tmp_path: Path, fault: str, size: float) -> None:
+    """One member of each panel but a block's first. The sweeps would reach other means, or stop on the way to theirs, and
+    their residual would be that of these means: the check at a solve's end passes it."""
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    first, last = [], []
-    for kernels in (HostPanelKernels(2 * PANEL), _Faulty("gram", 0.1, always=True)):
-        oracle, means = oracle_of([0]), []
-        while len(means) < 2 or np.max(np.abs(means[-1] - means[-2])) > 1e-12 * np.max(np.abs(means[-1])):
-            assert len(means) < 500
-            oracle._panel_sweeps({0: starts[0]}, kernels)
-            oracle._fetch_moments()
-            means.append(oracle.mean[:, 0].copy())
-        oracle._check_residuals([0])
-        first.append(means[0])
-        last.append(means[-1])
-    size = np.max(np.abs(last[0]))
-    assert np.max(np.abs(first[1] - first[0])) > 1e-6 * size
-    np.testing.assert_allclose(last[1], last[0], rtol=0.0, atol=1e-9 * size)
+    oracle = oracle_of([0, 1])
+    means = oracle.mean.copy()
+    with pytest.raises(RuntimeError, match="model 0: the device sweep's products are not those of its codes"):
+        oracle._panel_sweeps({0: starts[0], 1: starts[1]}, _Faulty(fault, size, always=True))
+    np.testing.assert_array_equal(oracle.mean, means)
+
+
+def test_each_model_s_own_first_sweep_checks_its_panels(tmp_path: Path) -> None:
+    """A group's first sweep may hold one model only. The other's Grams, wrong beyond a block's first panel, end the fit at
+    that model's own first sweep."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle = oracle_of([0, 1])
+    oracle._panel_sweeps({0: starts[0]}, HostPanelKernels(2 * PANEL))
+    assert oracle.gaussian.panels_checked.tolist() == [True, False]
+    with pytest.raises(RuntimeError, match="model 1: the device sweep's products are not those of its codes"):
+        oracle._panel_sweeps({1: starts[1]}, _Faulty("gram", 1e-2, always=True))
+
+
+def test_kernels_wrong_for_one_model_alone_end_a_later_solve(tmp_path: Path) -> None:
+    """The fit's first sweep, of two models, is right in every panel. A later solve's sweeps of one model read a wrong Gram
+    in every panel: their residual would be that of their means, and only the first panels tell."""
+
+    class Alone(HostPanelKernels):
+        def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
+            if residuals.shape[0] == 1 and projected[1] > 2:
+                grams = grams.copy()
+                grams[panel_first // PANEL, 0, 1, 0] *= 1.01
+            super().panel_step(device, state, codes, residuals, applied, projected, panel_first, grams, couplings)
+
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle, kernels = oracle_of([0, 1]), Alone(2 * PANEL)
+    oracle._panel_sweeps({0: starts[0], 1: starts[1]}, kernels)
+    assert oracle.gaussian.panels_checked.all()
+    with pytest.raises(RuntimeError, match="model 1: the device sweep's products are not those of its codes"):
+        oracle._panel_sweeps({1: starts[1]}, kernels)
 
 
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

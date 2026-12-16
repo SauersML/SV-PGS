@@ -2224,12 +2224,15 @@ class _FullDataMeanField:
                 squares=self.member_squares[:, models], mean=self.mean[:, models],
                 # The host sweep's own whiteners (``dual_solve.covariate_whitener``), so its rank cutoff and its rounding.
                 covariate_factors=[self.models.covariate_factor[model] for model in models], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
+                every_panel=not self.gaussian.panels_checked[models].all(),
             )
         # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
         swept, self._swept = self._swept, None
         with contextlib.closing(native_blocks(source, xp)) as tiles:
             residuals, totals = swept[1].sweep(tiles, self.noise[models])
         self._swept = swept
+        # A model whose sweep is not finite is refused, and its check says nothing.
+        self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
         self.passes += 1
         self.model_passes[models] += 1
         return {
