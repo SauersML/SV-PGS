@@ -35,6 +35,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Does a fit miss parts of its prior because it never tries them? | Not known yet. | [`prior_untried`](results/prior_untried) |
 | What do structural variants add when every variant is there and the signal is as weak as in a real trait? | Not known yet. | [`sv_gain_all_records`](results/sv_gain_all_records) |
 | How well do nearby SNPs and short indels predict each structural variant, over the whole genome? | Not known yet. | [`sv_tagging`](results/sv_tagging) |
+| Where does a weak signal get lost? | Not known yet. | [`weak_signal`](results/weak_signal) |
 <!-- /results -->
 
 ## Where things are

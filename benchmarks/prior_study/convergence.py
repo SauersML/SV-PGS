@@ -110,6 +110,8 @@ def tables(folder: Path) -> dict[str, str]:
     one Gaussian says whether there was something to find. For ``weak_signal`` also ``traits.tsv`` (``by_trait``)."""
     kinds: dict[tuple[str, ...], Counter] = {}
     rows = summarize.read_table(folder / "fits.tsv", FIELDS)
+    if not rows:
+        return {}
     exact = {tuple(row[name] for name in (*TRAIT, "people", "records")) for row in rows if row["method"] == "exact_gaussian" and row["found_nothing"] == "no"}
     for row in rows:
         if row["method"] == "highest_bound":
@@ -121,7 +123,7 @@ def tables(folder: Path) -> dict[str, str]:
             "found_nothing_but_last_stage_certified": nothing and row["last_stage_certified"] == "yes", "cut_off": "cut off" in row["note"], "without_a_result": not row["learned_variance"],
         })
     found = {"summary.tsv": summarize.table_text(SUMMARY, [dict(zip(SUMMARY, kind)) | {name: count[name] for name in COUNTS} for kind, count in kinds.items()])}
-    return found | ({"traits.tsv": by_trait(rows)} if folder.name == "weak_signal" and rows else {})
+    return found | ({"traits.tsv": by_trait(rows)} if folder.name == "weak_signal" else {})
 
 
 def by_trait(rows: list[summarize.Row]) -> str:
