@@ -7,12 +7,12 @@ docstring says what it measures, which arguments it takes and which packages it 
 | Question | Where | Data |
 |---|---|---|
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
+| Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
 | How accurate is SV-PGS beside LDpred2-auto and SBayesRC where the truth is known? | `bench_sim/` | public 1000 Genomes haplotypes |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/` | public 1000 Genomes haplotypes |
 | How much can structural variants add, and what can the study detect? | `power/` | a calculation, and the cohort of `bench_sim/` |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
-| Is the fit as accurate as stored earlier fits on small polygenic and sparse traits? | `polygenic_traits.py` | simulated |
 | Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
 
 **In `bench_sim/`**, `harness.py` runs a method from `submissions/` that sees only the observed genotypes, and scores it
