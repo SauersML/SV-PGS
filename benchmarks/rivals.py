@@ -280,36 +280,37 @@ RIVALS = {
 
 
 def main() -> None:
-    """With 8 people a record and 1 causal record in 20, a method that reads its inputs right and has its effects read
-    back right predicts new people on the right scale and better than least squares, which knows no prior."""
+    """Every record has an effect, all from one Gaussian, so the best possible score is known: the ridge regression with
+    the true variances. A method that reads its inputs right and has its effects read back right comes close to it, on
+    the right scale."""
     rng = np.random.default_rng(1)
-    people, new, count, cores = 4_000, 4_000, 500, len(os.sched_getaffinity(0))
+    people, new, count, heritability, cores = 4_000, 4_000, 2_000, 0.3, len(os.sched_getaffinity(0))
     frequency = np.repeat(rng.uniform(0.05, 0.5, count // 2), 2)[:, None]
     haplotypes = rng.random((count, 2 * (people + new))) < frequency
     haplotypes[1::2] = np.where(rng.random(haplotypes[1::2].shape) < 0.8, haplotypes[::2], haplotypes[1::2])  # neighbours correlate
     genotypes = (haplotypes[:, ::2] + haplotypes[:, 1::2].astype(np.uint8)).astype(np.uint8)
-    effects = np.where(np.arange(count) % 20 == 3, rng.normal(size=count), 0.0) / np.sqrt(genotypes.var(axis=1))
-    genetic = effects @ genotypes
-    effects, genetic = effects / genetic.std(), genetic / genetic.std()
+    deviations = genotypes[:, :people].std(axis=1)
+    genetic = (rng.normal(size=count) * np.sqrt(heritability / count) / deviations) @ genotypes
     covariates = rng.normal(size=(people, 2))
-    outcome = 3 + covariates @ [0.5, -0.5] + (genetic + rng.normal(size=people + new))[:people]
+    outcome = 3 + covariates @ [0.5, -0.5] + genetic[:people] + rng.normal(size=people) * np.sqrt(1 - heritability)
     records = {"chromosome": np.repeat([1, 2], count // 2), "position": 1 + 50_000 * np.tile(np.arange(count // 2), 2), "centimorgans": 0.05 * np.tile(np.arange(count // 2), 2),
                "kind": np.arange(count) % 3, "class_names": np.array(["snv", "str_vntr_repeat", "sv_deletion"]), "sv_length": 1 + np.arange(count) % 97,
-               "annotation_names": np.array(["log_tss_distance", "in_gene", "in_exon"]), "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
-    design = np.column_stack([np.ones(people), covariates, genotypes[:, :people].T])
+               "log_tss_distance": rng.uniform(0, 6, count), "in_gene": rng.random(count) < 0.4, "in_exon": rng.random(count) < 0.05}
+    projected = np.column_stack([residual(covariates, dosage) for dosage in genotypes[:, :people]]) / deviations
+    best = np.linalg.solve(projected.T @ projected + np.eye(count) * count * (1 - heritability) / heritability, projected.T @ outcome) / deviations
 
     def held_out(values: np.ndarray) -> tuple[float, float]:
         score, truth = values @ genotypes[:, people:], genetic[people:]
         return float(np.corrcoef(score, truth)[0, 1] ** 2), float(np.cov(score, truth)[0, 1] / score.var(ddof=1))
 
-    least_squares, _ = held_out(np.linalg.lstsq(design, outcome, rcond=None)[0][3:])
-    print(f"least squares: r2 with the genetic value {least_squares:.4f}")
+    reachable, slope = held_out(best)
+    print(f"the best possible: r2 with the genetic value {reachable:.4f}, slope {slope:.4f}")
     wrong = []
     for name in sys.argv[1:] or RIVALS:
         _, found = RIVALS[name][0](lambda rows: 127 * genotypes[rows, :people], records, covariates, outcome, cores)
         r2, slope = held_out(found)
         print(f"{name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
-        if r2 <= least_squares or abs(slope - 1) > 0.1:
+        if r2 < 0.9 * reachable or abs(slope - 1) > 0.1:
             wrong.append(name)
     if wrong:
         raise SystemExit(f"wrong on the known case: {', '.join(wrong)}")

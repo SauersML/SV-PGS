@@ -225,22 +225,24 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     codes = np.load(cohort / "codes.npy", mmap_mode="r")
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
-    rows = np.arange(codes.shape[0])
+    varies = np.concatenate([np.ptp(codes[start : start + CHUNK, :fitted], axis=1) > 0 for start in range(0, codes.shape[0], CHUNK)])
+    rows = np.flatnonzero(varies)  # a record that is the same in all training people has no effect to estimate
     outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR), **rivals()}
     outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR)
     if method in outside:
         fit, floor = outside[method]
-        frequency = np.concatenate([codes[start : start + CHUNK, :fitted].mean(axis=1) for start in range(0, rows.size, CHUNK)]) / 254
-        rows = np.flatnonzero(np.minimum(frequency, 1 - frequency) >= floor)
+        frequency = np.concatenate([codes[start : start + CHUNK, :fitted].mean(axis=1) for start in range(0, codes.shape[0], CHUNK)]) / 254
+        rows = np.flatnonzero(varies & (np.minimum(frequency, 1 - frequency) >= floor))
         kept = {name: values if name in ("class_names", "annotation_names") else values[rows] for name, values in records.items()}
     intercept = None
     if method in outside:
         means, effects = fit(lambda part: codes[rows[part], :fitted], kept, covariates, outcome[:fitted], cores)
     elif method == "lasso":
+        rows = np.arange(codes.shape[0])  # bigstatsr leaves the constant ones out itself
         effects, intercept = lasso(codes[:, :fitted], covariates, outcome[:fitted], kind == "binary", cores)
         means = np.zeros(rows.size)
     else:
-        means, effects = ridge(codes[:, :fitted], covariates, outcome[:fitted])
+        means, effects = ridge(codes[rows, :fitted], covariates, outcome[:fitted])
     score = np.zeros(test_covariates.shape[0])
     for start in range(0, rows.size, CHUNK):
         part = slice(start, start + CHUNK)

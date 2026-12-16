@@ -56,7 +56,7 @@ if (method == "ldpred2") {
   fitted <- regression(genotypes, outcome, covar.train = covariates, pf.covar = rep(0, ncol(covariates)), alphas = c(1, 0.01, 1e-4), K = 10, ncores = cores)
   best <- summary(fitted, best.only = TRUE)
   effects <- best$beta[[1]]; kept <- attr(fitted, "ind.col"); records <- length(kept)
-  cat("lasso: alpha", best$alpha, "records with an effect", best$nb_var, "message", best$message, "\n")
+  cat("lasso: alpha", best$alpha, "records with an effect", best$nb_var, "message", unlist(best$message), "\n")
   beta <- numeric(p); beta[kept] <- effects[seq_len(records)]
   save_effects(beta)
   save_effects(c(best$intercept, effects[-seq_len(records)]), "intercept.bin")
