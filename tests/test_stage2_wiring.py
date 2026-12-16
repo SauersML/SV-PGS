@@ -466,11 +466,7 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
 
 # Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
 # correlation 0.951 against the sample-route reference. The sample-only comparison remains an extended check.
-@pytest.mark.parametrize("route", [
-    pytest.param("samples", marks=[pytest.mark.slow, pytest.mark.xfail(strict=True, raises=AssertionError, reason=(
-        "model 1's coefficients in its group correlate 0.984 with its fit alone, not above 0.99; the cause is not found yet"))]),
-    "gram",
-])
+@pytest.mark.parametrize("route", [pytest.param("samples", marks=pytest.mark.slow), "gram"])
 def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
     """Three traits on two training sets: one fit per training set, with the traits as its columns, gives each model the
     fit it gets alone, up to the Monte Carlo error of the probes and draws it shares with its group and the start lattice
