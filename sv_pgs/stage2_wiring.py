@@ -1010,8 +1010,8 @@ def _fit_group(
                 try:
                     # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one.
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters}))
-                except (FloatingPointError, np.linalg.LinAlgError) as error:
-                    # No fit on the checked lattice: these models keep the fit they have, and each certificate says the
+                except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the fit they have, and each certificate says the
                     # quadrature check that fit failed was never resolved, so the artifact never reads as a passed check.
                     finish(fit.search(moving), fit_prior, moving, {
                         model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"

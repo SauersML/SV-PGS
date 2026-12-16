@@ -1598,7 +1598,9 @@ class _ModelState:
     """One model's q and its scalars: the snapshot the oracle keeps of a model (a candidate fixed point, the best state,
     a fixed point's restore point), and nothing of any other model. ``sites`` are a binary model's Polya-Gamma sites
     (immutable, held by reference; None for a quantitative model), which name the metric its residual and moments
-    belong to. Its arrays are charged to the shared ledger for as long as it lives (``_FullDataMeanField._charged``)."""
+    belong to. ``unresolved`` counts the solves the fit had left unresolved for this model when it was here, so a fit
+    resumed from it still reports them. Its arrays are charged to the shared ledger for as long as it lives
+    (``_FullDataMeanField._charged``)."""
 
     mean: F64Array
     variance: F64Array
@@ -1613,6 +1615,7 @@ class _ModelState:
     elbo: float
     version: int
     sites: BernoulliSites | None = None
+    unresolved: int = 0
 
     @property
     def nbytes(self) -> int:
@@ -1981,6 +1984,7 @@ class _FullDataMeanField:
             third=self.third[:, model].copy(), fourth=self.fourth[:, model].copy(), residual=self.residual[model].copy(),
             noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
             noise_gain=float(self.noise_gain[model]), elbo=float(self.elbo[model]), version=self.version, sites=self.sites[model],
+            unresolved=int(self.unresolved[model]),
         ))
 
     def _move_sites(self, model: int, sites: BernoulliSites | None) -> None:
@@ -3187,10 +3191,11 @@ def fit_empirical_bayes(
                 for model in range(gaussian.model_count)
             ]
         return key, kept[key][1]
-    # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
-    # them.
+    # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), whether a stage spent
+    # them, and the solves the stages left unresolved.
     allowance = np.full(gaussian.model_count, EB_PASSES, dtype=np.int64)
     allowance_spent = np.zeros(gaussian.model_count, dtype=bool)
+    unresolved = np.zeros(gaussian.model_count, dtype=np.int64)
 
     def solve(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
@@ -3204,8 +3209,10 @@ def fit_empirical_bayes(
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
+        oracle.unresolved[:] = unresolved
         for model, entry in enumerate(resumed):
             if entry is not None:
+                oracle.unresolved[model] = entry[1].unresolved
                 # A solver version is this process's: the saved one names nothing here. The residual is made again from
                 # the saved means by this engine's own read (``_residual_of``): q is the start, the residual a function
                 # of it, and an engine edit the key does not hold may define it otherwise. The first call's solve starts
@@ -3250,6 +3257,11 @@ def fit_empirical_bayes(
         finally:
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
+            unresolved[:] = oracle.unresolved
+            if oracle.checkpoint is not None:
+                for model, state in enumerate(oracle.best_state):
+                    if state is not None and state.unresolved < unresolved[model]:
+                        oracle.checkpoint(model, oracle.best_hyperparameters[model], replace(state, unresolved=int(unresolved[model])))
 
     # A model resumed on the fitted prior starts there (``solve``), as a continued fit does: the nested search is behind it.
     prior_key, resumed = warm_starts(prior)
@@ -3322,7 +3334,6 @@ def fit_empirical_bayes(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    unresolved = np.zeros(model_count, dtype=np.int64)
     if mean_field is not None:
         hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
         for model in np.flatnonzero(restored):
@@ -3330,9 +3341,6 @@ def fit_empirical_bayes(
                 f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
                 "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
             )
-        unresolved += np.asarray(mean_field.unresolved, dtype=np.int64)
-        if base is not None:
-            unresolved += np.asarray(base_points.unresolved, dtype=np.int64)
         # The search's oracles sweep in other orders, over other panels.
         mean_field._panel_grams.clear()
     certified = np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (unresolved == 0)
