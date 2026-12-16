@@ -186,7 +186,7 @@ def fixed_prior(problem: Problem, sweeps: int, with_evidence: bool) -> None:
               f"score variance over exact {covariance / spread:.3f}", flush=True)
     if with_evidence:
         value, error = problem.exact_evidence(values, max(200, sweeps // 10), 2)
-        print(f"exact evidence {value:.3f} +- {error:.3f} over the null model's; bound's {fields['bound'].evidence:.3f}, EP's {fields['ep'].evidence:.3f}; {time.time() - started:.0f} s", flush=True)
+        print(f"exact evidence {value:.3f} +- {error:.3f} over the null model's; {', '.join(f'{name} {points.evidence:.3f}' for name, points in fields.items())}; {time.time() - started:.0f} s", flush=True)
 
 
 def learned_prior(problem: Problem, sweeps: int, newton_steps: int) -> None:

@@ -17,11 +17,70 @@ from sv_pgs.empirical_bayes import FixedPoint
 from sv_pgs.gram_space import _gram_sweep
 from sv_pgs.prior_curvature import GaussianPosterior
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_scale, prior_second_moment
-from sv_pgs.tilted_moments import _data_value, tilted_cumulants, tilted_moments
+from sv_pgs.tilted_moments import _data_value, tilted_cumulants
 
 BYTES = 1 << 32
 # The engine's kernel, compiled again without the interpreter's lock so that blocks run side by side.
 _sweep_block = numba.njit(nogil=True, fastmath={"reassoc", "contract"})(_gram_sweep.py_func)
+EP_SWEEPS = 150
+
+
+@numba.njit(nogil=True, fastmath={"reassoc", "contract"})
+def _tilt(precision, shift, log_density, variance, weights):
+    """(log normalizer, mean, variance) of the lattice prior times exp(shift b - precision b^2 / 2), precision > 0."""
+    peak, half = -np.inf, 0.5 * shift * shift
+    for k in range(variance.shape[0]):
+        ratio = 1.0 + variance[k] * precision
+        weights[k] = log_density[k] - 0.5 * np.log(ratio) + half * variance[k] / ratio
+        peak = max(peak, weights[k])
+    total = first = second = 0.0
+    for k in range(variance.shape[0]):
+        weight, c = np.exp(weights[k] - peak), variance[k] / (1.0 + variance[k] * precision)
+        total += weight
+        first += weight * c
+        second += weight * c * c
+    first, second = first / total, second / total
+    return peak + np.log(total), shift * first, first + shift * shift * (second - first * first)
+
+
+@numba.njit(nogil=True)
+def _site_gaps(cavity, mean, marginal, class_index, log_density, node_variance):
+    """Each effect's log normalizer, and the summed KL between its tilted law's Gaussian and q's marginal; infinite where
+    a cavity is improper."""
+    weights, normalizer, gap = np.empty(log_density.shape[1]), np.empty(mean.shape[0]), 0.0
+    for j in range(mean.shape[0]):
+        if cavity[0, j] <= 0.0:
+            return normalizer, np.inf
+        normalizer[j], tilted_mean, tilted_variance = _tilt(cavity[0, j], cavity[1, j], log_density[class_index[j]], node_variance[j], weights)
+        ratio = tilted_variance / marginal[j]
+        gap += 0.5 * ((tilted_mean - mean[j]) ** 2 / marginal[j] + ratio - 1.0 - np.log(ratio))
+    return normalizer, gap
+
+
+@numba.njit(nogil=True, fastmath={"reassoc", "contract"})
+def _ep_sweep(covariance, mean, precision, shift, class_index, log_density, node_variance, damping):
+    """One pass of sequential EP in place: each site from its current cavity, then a rank-one update of q. A site whose
+    cavity is improper waits for the others to move."""
+    size = mean.shape[0]
+    weights, column = np.empty(log_density.shape[1]), np.empty(size)
+    for j in range(size):
+        marginal = covariance[j, j]
+        cavity_precision, cavity_shift = 1.0 / marginal - precision[j], mean[j] / marginal - shift[j]
+        if cavity_precision <= 0.0:
+            continue
+        _normalizer, tilted_mean, tilted_variance = _tilt(cavity_precision, cavity_shift, log_density[class_index[j]], node_variance[j], weights)
+        step = damping * (1.0 / tilted_variance - cavity_precision - precision[j])
+        shift_step = damping * (tilted_mean / tilted_variance - cavity_shift - shift[j])
+        precision[j] += step
+        shift[j] += shift_step
+        column[:] = covariance[j]
+        scale = step / (1.0 + step * marginal)
+        move = (shift_step - step * mean[j]) / (1.0 + step * marginal)
+        for i in range(size):
+            mean[i] += column[i] * move
+            factor = scale * column[i]
+            for k in range(size):
+                covariance[i, k] -= factor * column[k]
 
 
 class BlockPoints:
@@ -110,55 +169,43 @@ class BlockPoints:
 
     # expectation propagation
 
-    def gaussian(self, block):
-        """(mean, covariance, log|A|) of the block's Gaussian at its sites."""
-        span = self.spans[block]
-        precision = self.grams[block] / self.noise + np.diag(self.site_precision[span])
-        upper = linalg.cholesky(precision, lower=False, overwrite_a=True, check_finite=False)
-        log_determinant = 2.0 * float(np.sum(np.log(np.diag(upper))))
-        covariance = linalg.lapack.dpotri(upper, lower=0)[0]
-        covariance = np.triu(covariance) + np.triu(covariance, 1).T
-        shift = self.scores[block] / self.noise + self.site_shift[span]
-        return covariance @ shift, covariance, log_determinant
-
     def solve_ep(self, hyperparameters):
         if self.site_precision is None:
             self.site_precision = 1.0 / prior_second_moment(self.prior, hyperparameters)
-        damping, last = 1.0, np.inf
-        kept = self.site_precision.copy(), self.site_shift.copy()
-        for _iteration in range(2_000):
-            self.iterations += 1
-            try:
-                parts = self.blocks(self.gaussian)
-                mean = np.concatenate([part[0] for part in parts])
-                marginal = np.concatenate([np.diag(part[1]) for part in parts])
-                precision, shift = 1.0 / marginal - self.site_precision, mean / marginal - self.site_shift
-                if np.any(precision <= 0.0):
-                    raise np.linalg.LinAlgError("a cavity is not proper")
-            except np.linalg.LinAlgError:
-                # The last step left the domain: half of it is tried, from where it began.
-                damping *= 0.5
-                self.site_precision, self.site_shift = kept[0] + damping * step[0], kept[1] + damping * step[1]
-                continue
-            moments = tilted_moments(self.prior, hyperparameters, Cavity(precision=precision, shift=shift), BYTES)
-            # Half the KL between q's marginals and the tilted laws' Gaussians, summed.
-            ratio = moments.variance / marginal
-            gap = 0.5 * float(np.sum((moments.mean - mean) ** 2 / marginal + ratio - 1.0 - np.log(ratio)))
-            if gap <= self.tolerance:
-                self.covariances = [part[1] for part in parts]
-                self.mean, self.variance = mean, marginal
-                self.cavity = Cavity(precision=precision, shift=shift)
-                shifts = np.concatenate([score / self.noise for score in self.scores]) + self.site_shift
-                value = 0.5 * float(shifts @ mean) - 0.5 * sum(part[2] for part in parts) + float(np.sum(moments.log_normalizer - 0.5 * mean**2 / marginal - 0.5 * np.log(marginal)))
-                # The mean field's constant, so that the two evidences compare.
-                return value - 0.5 * self.degrees * np.log(2.0 * np.pi * self.noise) - 0.5 * self.square / self.noise
-            damping = min(1.0, 1.2 * damping) if gap < last else 0.5 * damping
-            last = gap
-            step = 1.0 / moments.variance - precision - self.site_precision, moments.mean / moments.variance - shift - self.site_shift
-            kept = self.site_precision, self.site_shift
-            self.site_precision, self.site_shift = kept[0] + damping * step[0], kept[1] + damping * step[1]
-        self.log.append(f"EP did not converge: {gap:.3g} nats left, damping {damping:.3g}")
-        return None
+        log_density = np.ascontiguousarray(class_log_density(self.prior, hyperparameters.coefficients))
+        node_variance = np.exp(log_scale(self.prior, hyperparameters.coefficients)[:, None] + self.prior.log_variance_grid[None, :])
+
+        def one(block):
+            """The block's fixed point: a sweep updates one site at a time, and the Gaussian is then formed afresh."""
+            span = self.spans[block]
+            precision, shift = self.site_precision[span].copy(), self.site_shift[span].copy()
+            for sweep in range(EP_SWEEPS + 1):
+                upper = linalg.cholesky(self.grams[block] / self.noise + np.diag(precision), lower=False, overwrite_a=True, check_finite=False)
+                covariance = linalg.lapack.dpotri(upper, lower=0)[0]
+                covariance = np.ascontiguousarray(np.triu(covariance) + np.triu(covariance, 1).T)
+                mean = covariance @ (self.scores[block] / self.noise + shift)
+                marginal = np.diag(covariance).copy()
+                cavity = np.vstack([1.0 / marginal - precision, mean / marginal - shift])
+                log_normalizer, gap = _site_gaps(cavity, mean, marginal, self.prior.class_index[span], log_density, node_variance[span])
+                if gap <= self.tolerance / len(self.grams):
+                    value = 0.5 * float((self.scores[block] / self.noise + shift) @ mean) - float(np.sum(np.log(np.diag(upper)))) + float(
+                        np.sum(log_normalizer - 0.5 * mean**2 / marginal - 0.5 * np.log(marginal)))
+                    return precision, shift, mean, covariance, cavity, value, sweep, gap
+                # Sites that chase each other settle under shorter steps.
+                _ep_sweep(covariance, mean, precision, shift, self.prior.class_index[span], log_density, node_variance[span], 0.5 ** (sweep // 25))
+            return precision, shift, mean, covariance, cavity, np.nan, sweep, gap
+
+        parts = self.blocks(one)
+        self.iterations += max(part[6] for part in parts)
+        if any(np.isnan(part[5]) for part in parts):
+            self.log.append(f"EP did not converge in {sum(np.isnan(part[5]) for part in parts)} of {len(parts)} blocks after {EP_SWEEPS} sweeps: up to {max(part[7] for part in parts):.3g} nats left")
+            return None
+        self.site_precision, self.site_shift, self.mean = (np.concatenate([part[index] for part in parts]) for index in range(3))
+        self.covariances = [part[3] for part in parts]
+        self.variance = np.concatenate([np.diag(covariance) for covariance in self.covariances])
+        self.cavity = Cavity(*np.hstack([part[4] for part in parts]))
+        # With the mean field's constant, so that the two evidences compare.
+        return sum(part[5] for part in parts) - 0.5 * self.degrees * np.log(2.0 * np.pi * self.noise) - 0.5 * self.square / self.noise
 
     def ep_response(self):
         covariances = self.covariances
