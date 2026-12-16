@@ -721,19 +721,6 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("seed", _SEEDS)
-def test_a_null_annotation_is_not_left_unpenalized(seed):
-    """An annotation with no effect on the variances: its fitted weight must not sit at the lower end of its
-    resolvable range, where the penalty no longer sees the data (the edge the lambda = 0 limit fell to while it was
-    evaluated as the unpenalized profile, which bounds every proper-prior V) [sim-only]."""
-    prior, cavity = annotated_problem(seed, effect=0.0)
-    start = initial_hyperparameters(prior)
-    lowest = _smoothing_bounds(prior, _data_objective(prior, start.coefficients, cavity, _WORKING_BYTES))[1][0]
-    step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert step.hyperparameters.log_smoothing[1] > lowest, (step.hyperparameters.log_smoothing, lowest)
-
-
-@pytest.mark.slow
 @pytest.mark.parametrize("seed", (101, 202, pytest.param(303, marks=pytest.mark.xfail(strict=False, reason=(
     "finding reported to e2e against the earlier check: s = (edf + penalty size) / 2 bounded |V''| from above, so "
     "1/2 (|c| + E)^2 / s bounded the Newton gain from below; there V rose 0.0645 nats within one unit of rho against "

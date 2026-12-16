@@ -617,8 +617,8 @@ def test_the_hyper_steps_evidence_is_at_least_the_exact_infinity_edges():
 @pytest.mark.parametrize("seed", (101, 202, 303))
 def test_a_null_annotation_is_penalized_at_an_interior_optimum_or_the_infinity_edge(seed):
     # The lambda = 0 "edge" profiled a block under a flat prior, whose value bounds every proper-prior V; the search
-    # took it and left a null annotation unpenalized. With the edge gone, every weight is either at
-    # the infinity edge or inside its resolvable range, never below it.
+    # took it and left a null annotation unpenalized. With the edge gone, every weight is either at the infinity edge
+    # or inside its resolvable range, never below it.
     prior, cavity = annotated_problem(seed, effect=0.0)
     step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     weights = step.hyperparameters.log_smoothing
@@ -626,6 +626,8 @@ def test_a_null_annotation_is_penalized_at_an_interior_optimum_or_the_infinity_e
     bounds = _smoothing_bounds(prior, _data_objective(prior, initial_hyperparameters(prior).coefficients, cavity, _WORKING_BYTES))
     for weight, (lower, _upper) in zip(weights, bounds):
         assert weight == np.inf or weight >= lower, (weights, bounds)
+    # The annotation's own weight stands above that end, where the penalty no longer sees the data.
+    assert weights[1] > bounds[1][0]
 
 
 def test_directional_third_and_fourth_derivatives_match_finite_differences():

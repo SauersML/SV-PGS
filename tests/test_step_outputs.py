@@ -127,13 +127,15 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
 
 def _check(recorded: dict[str, Any], found: dict[str, dict[str, list[Any]]], versions: dict[str, int]) -> None:
     assert recorded["versions"] == versions, "a version was raised: record what is held again (python -m tests.test_step_outputs)"
+    differ = {}
     for made, now in found.items():
         before = recorded["held"][made]
-        differ = sorted(before.keys() ^ now.keys()) + [
+        differ[made] = sorted(before.keys() ^ now.keys()) + [
             name for name in sorted(before.keys() & now.keys())
             if before[name][0] != now[name][0] or not np.allclose(before[name][1:], now[name][1:], rtol=0.0, atol=1e-6 * sum(before[name][1:2]))
         ]
-        assert not differ, f"{made} holds other values than its version did: raise the version if that is meant ({differ[:8]})"
+    changed = "; ".join(f"{made}: {', '.join(names[:8])}" for made, names in differ.items() if names)
+    assert not changed, f"other values than their versions held (raise the version if that is meant): {changed}"
 
 
 def test_a_step_writes_what_its_version_wrote(tmp_path: Path) -> None:
