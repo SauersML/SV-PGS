@@ -125,7 +125,8 @@ from scipy.optimize import brentq
 
 from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.host_kernels import row_kernel
+from sv_pgs.condensed_records import condense
+from sv_pgs.host_kernels import _block_side, launch_with_blas, row_kernel
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool
 from sv_pgs.krylov_recycle import block_gcro_dr
 from sv_pgs.progress import log
@@ -1284,6 +1285,30 @@ def _kernel_chunks(
             yield from pieces_of(class_position, rows, form)
 
 
+def _condensed(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity) -> tuple[ScaleMixturePrior, Cavity, F64Array]:
+    """The records of a prior without a scale design as fewer, weighted ones (``condensed_records``): their prior, their cavity and
+    their weights, whose weighted sum of log Z is the records' own at every x. Each record's log Z is kept to the rounding
+    of a sum over the nodes, K + 1 eps. Held in the open cache while the records are the ones it was formed for."""
+    scales = log_scale(prior, coefficients)
+    cache = _STEP_CACHE.get()
+    held = None if cache is None else cache.get("condensed")
+    if (
+        held is None or held[0] is not prior.class_rows or not np.array_equal(held[1], scales)
+        or not np.array_equal(held[2], cavity.precision) or not np.array_equal(held[3], cavity.shift)
+    ):
+        classes = [condense(scales[rows], cavity.precision[rows], cavity.shift[rows], (prior.grid_size + 1) * _EPSILON) for rows in prior.class_rows]
+        ends = np.cumsum([0] + [records.weight.shape[0] for records in classes])
+        few = dict(
+            class_index=np.repeat(np.arange(prior.class_count), np.diff(ends)), class_rows=tuple(np.arange(*ends[c : c + 2]) for c in range(prior.class_count)),
+            log_variance_offset=np.concatenate([records.log_scale for records in classes]), scale_design=np.zeros((ends[-1], 0)), offset_groups=None,
+        )
+        few_cavity = Cavity(np.concatenate([records.precision for records in classes]), np.concatenate([records.shift for records in classes]))
+        held = prior.class_rows, scales, cavity.precision.copy(), cavity.shift.copy(), few, few_cavity, np.concatenate([records.weight for records in classes])
+        if cache is not None:
+            cache["condensed"] = held
+    return replace(prior, **held[4]), held[5], held[6]
+
+
 def _class_terms(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int
 ) -> Iterator[tuple[int, I64Array, _Components]]:
@@ -1606,9 +1631,10 @@ def _data_objective(
     d2/deta_c2 = diag(w_j) - w_j w_j' - (diag pi_c - pi_c pi_c'), d2/deta_ck d(scale) = w_jk (g_jk - gbar_j) d_j,
     and d2/d(scale)2 = (Var_w(g_j) + E_w[dg_j/deta]) d_j d_j'. With ``array_module`` CuPy, by the fused device kernel.
     With ``hessian_too`` false the Hessian is left zero (a gradient's pass: the p x K^2 responsibility products are the
-    pass's bulk), on the host path. ``array_module`` None takes the fit's device (``device_scope``)."""
+    pass's bulk), on the host path. ``array_module`` None takes the fit's device (``device_scope``), and the host for a prior
+    without a scale design, whose records are few there (``_condensed``)."""
     if array_module is None:
-        array_module = _DEVICE.get()
+        array_module = _DEVICE.get() if prior.scale_size else np
     if array_module is not np:
         class_rows, scales, precision, shift, scale_design = _device_inputs(prior, log_scale(prior, coefficients), cavity)
         value, gradient, hessian, magnitude = engine_kernels.objective_statistics(
@@ -1627,64 +1653,44 @@ def _data_objective(
 
 
 def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, hessian_too: bool) -> _Objective:
-    """``_data_objective`` on the host from the kernel rows (``_kernel_chunks``), held across a hyper step's passes
-    while the log scales stay fixed."""
+    """``_data_objective`` on the host without a scale design, from the condensed records' kernel rows (``_condensed``,
+    ``_kernel_chunks``), held across a hyper step's passes."""
     grid_size = prior.grid_size
-    scale_span = slice(prior.density_size, prior.density_size + prior.scale_size)
-    dimension = prior.density_size + prior.scale_size
-    gradient = np.zeros(dimension)
-    hessian = np.zeros((dimension, dimension))
-    value = magnitude = rounding = 0.0
+    gradient = np.zeros(prior.density_size)
+    hessian = np.zeros((prior.density_size, prior.density_size))
+    value = magnitude = 0.0
+    rounding = prior.variant_count * (grid_size + 1) * _EPSILON
     density = np.exp(class_log_density(prior, coefficients))
-    responsibility_sum = np.zeros((prior.class_count, grid_size))
-    responsibility_outer = np.zeros((prior.class_count, grid_size, grid_size))
-    cross = np.zeros((prior.class_count, grid_size, prior.scale_size))
-    for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
-        responsibility = terms.responsibility
-        value += float(np.sum(terms.log_normalizer))
-        magnitude += float(np.sum(np.abs(terms.log_normalizer)))
-        rounding += float(np.sum(terms.rounding))
-        responsibility_sum[class_position] += responsibility.sum(axis=0)
-        if hessian_too:
-            responsibility_outer[class_position] += responsibility.T @ responsibility
-        if prior.scale_size:
-            # Without an annotation design the scale terms are empty products.
-            design = prior.scale_design[rows]
-            mean_first = np.sum(responsibility * terms.first, axis=1)
-            gradient[scale_span] += design.T @ mean_first
-            if hessian_too:
-                centred_first = terms.first - mean_first[:, None]
-                curvature = np.sum(responsibility * (np.square(centred_first) + terms.second), axis=1)
-                cross[class_position] += (responsibility * centred_first).T @ design
-                hessian[scale_span, scale_span] += design.T @ (curvature[:, None] * design)
     for class_position, class_rows in enumerate(prior.class_rows):
-        size = float(class_rows.shape[0])
-        class_density = density[class_position]
-        span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-        gradient[span] = responsibility_sum[class_position] - size * class_density
-        if not hessian_too:
-            continue
-        hessian[span, span] = (
-            np.diag(responsibility_sum[class_position])
-            - responsibility_outer[class_position]
-            - size * (np.diag(class_density) - np.outer(class_density, class_density))
-        )
-        hessian[span, scale_span] = cross[class_position]
-        hessian[scale_span, span] = cross[class_position].T
+        mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
+        gradient[span] = -class_rows.shape[0] * mass
+        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
+    records, few_cavity, weights = _condensed(prior, coefficients, cavity)
+    for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
+        weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
+        value += float(weight @ terms.log_normalizer)
+        magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
+        rounding += float(np.abs(weight) @ terms.rounding)
+        weighted = weight[:, None] * terms.responsibility
+        summed = weighted.sum(axis=0)
+        gradient[span] += summed
+        if hessian_too:
+            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
+    if not hessian_too:
+        hessian[:] = 0.0
     return _Objective(
-        value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
-        rounding=rounding + max(prior.variant_count - 1, 0) * _EPSILON * magnitude,
+        value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
     )
 
 
 def _data_value(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, array_module: ModuleType | None = None
 ) -> float:
-    """sum_j log Z_j alone: a trial point's evaluation; ``array_module`` None takes the fit's device."""
+    """sum_j log Z_j alone: a trial point's evaluation; ``array_module`` as in ``_data_objective``."""
     log_density = class_log_density(prior, coefficients)
     scales = log_scale(prior, coefficients)
     if array_module is None:
-        array_module = _DEVICE.get()
+        array_module = _DEVICE.get() if prior.scale_size else np
     if array_module is not np:
         _rows, device_scales, precision, shift, _design = _device_inputs(prior, scales, cavity)
         log_normalizer, _mean, _variance, improper = engine_kernels.tilted_moments(
@@ -1702,10 +1708,11 @@ def _data_value(
                              cavity.precision[rows], cavity.shift[rows], working_bytes, np)[0]
             for class_position, rows in enumerate(prior.class_rows) if rows.shape[0]
         ))
-    total = 0.0
-    for class_position, _rows, kernel_rows in _kernel_chunks(prior, scales, cavity, working_bytes):
-        total += float(np.sum(kernel_rows.normalizers(log_density[class_position])[0]))
-    return total
+    records, few_cavity, weights = _condensed(prior, coefficients, cavity)
+    return sum(
+        float(weights[rows] @ kernel_rows.normalizers(log_density[class_position])[0])
+        for class_position, rows, kernel_rows in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes)
+    )
 
 
 def _penalty_matrix(prior: ScaleMixturePrior, log_smoothing: F64Array) -> F64Array:
@@ -2657,16 +2664,20 @@ def _curvature_trace_gradient(
     gradient_z = np.zeros(covariance_z.shape[0])
     density_gradient = np.zeros((prior.class_count, grid_size))
     xp = _DEVICE.get()
-    for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
+    if not prior.scale_size:
+        # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with N = Sigma_eta.
+        records, few_cavity, record_weights = _condensed(prior, coefficients, cavity)
+        with device_scope(np):
+            for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
+                span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+                weights = terms.responsibility
+                inner = np.diag(covariance_z[span, span])[None, :] - 2.0 * (weights @ covariance_z[span, span])
+                inner -= np.sum(weights * inner, axis=1)[:, None]
+                density_gradient[class_position] -= record_weights[rows] @ (weights * inner)
+    for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes) if prior.scale_size else ():
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
         density_density = xp.asarray(covariance_z[span, span])
         weights = terms.responsibility
-        if not prior.scale_size:
-            # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with
-            # N = Sigma_eta, and the kernel's derivatives are never formed.
-            inner = np.diag(density_density)[None, :] - 2.0 * (weights @ density_density)
-            density_gradient[class_position] -= _host(np.sum(weights * (inner - np.sum(weights * inner, axis=1)[:, None]), axis=0))
-            continue
         density_scale = xp.asarray(covariance_z[span, scale_span])
         first, second, third = terms.first, terms.second, terms.third
         design = xp.asarray(prior.scale_design[rows])
@@ -2773,28 +2784,21 @@ def _directional_derivatives(
     fourth = np.zeros(directions.shape[1])
     density = np.exp(class_log_density(prior, coefficients))
     if not prior.scale_size:
-        xp = _DEVICE.get()
-        for class_position, _rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
-            steps = xp.asarray(directions_z[class_position * grid_size : (class_position + 1) * grid_size])
-            weights = terms.responsibility
-            modes = np.argmax(weights, axis=1)
-            third_here = xp.zeros(directions.shape[1])
-            fourth_here = xp.zeros(directions.shape[1])
-            for node in _host(np.unique(modes)).tolist():
-                offset = steps - steps[node][None, :]
-                node_weights = weights[modes == node]
-                mean = node_weights @ offset
-                second = node_weights @ np.square(offset)
-                cubed = node_weights @ offset**3
-                central_second = second - mean * mean
-                third_here += np.sum(cubed - 3.0 * mean * second + 2.0 * mean**3, axis=0)
-                fourth_here += np.sum(
-                    node_weights @ offset**4 - 4.0 * mean * cubed + 6.0 * mean * mean * second - 3.0 * mean**4 - 3.0 * central_second**2, axis=0
-                )
-            # One transfer per class for both cumulants (a read per node was a sync each).
-            both = _host(xp.stack([third_here, fourth_here]))
-            third += both[0]
-            fourth += both[1]
+        records, few_cavity, record_weights = _condensed(prior, coefficients, cavity)
+        with device_scope(np):
+            for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
+                steps = directions_z[class_position * grid_size : (class_position + 1) * grid_size]
+                modes = np.argmax(terms.responsibility, axis=1)
+                for node in np.unique(modes).tolist():
+                    offset = steps - steps[node][None, :]
+                    chosen = modes == node
+                    node_weights, counts = terms.responsibility[chosen], record_weights[rows[chosen]]
+                    mean = node_weights @ offset
+                    second = node_weights @ np.square(offset)
+                    cubed = node_weights @ offset**3
+                    central_second = second - mean * mean
+                    third += counts @ (cubed - 3.0 * mean * second + 2.0 * mean**3)
+                    fourth += counts @ (node_weights @ offset**4 - 4.0 * mean * cubed + 6.0 * mean * mean * second - 3.0 * mean**4 - 3.0 * central_second**2)
     if prior.scale_size:
         if _DEVICE.get() is not np:
             # As in ``_variant_derivatives``: the step's held kernel rows are an optional cache the allocator cannot
@@ -3173,6 +3177,97 @@ def _column_log_sums(products, lost_below, out):
     return lost
 
 
+# log(x) = n log 2 + log(m) with m in [sqrt(1/2), sqrt(2)), and log(m) = 2 artanh(f), f = (m - 1) / (m + 1): |f| <= 0.172, where the series'
+# terms past f^21 / 21 are below 1e-17. Taking n + 1023 out of the lowest bits of a float64 is ``_moving_node_terms``' way back.
+_ROOT_HALF_BITS = int(np.array(math.sqrt(0.5)).view(np.int64)[()])
+_ONE_BITS = int(np.array(1.0).view(np.int64)[()])
+_LOWEST_BITS = int(np.array(2.0**_FRACTION_BITS).view(np.int64)[()])
+_ARTANH_SERIES = np.array([2.0 / (2 * order + 1) for order in range(1, 11)])
+
+
+@numba.njit(cache=True, error_model="numpy", fastmath={"contract"})
+def _add_logs(values, value_bits, weight, fractions, fraction_bits, exponents, exponent_bits, out):
+    """out += weight log(values), for normal positive values; the ``_bits`` are the arrays' memory as integers."""
+    for s in range(values.shape[0]):
+        power = (value_bits[s] - _ROOT_HALF_BITS + _ONE_BITS) >> _FRACTION_BITS
+        exponent_bits[s] = power + _LOWEST_BITS
+        fraction_bits[s] = value_bits[s] - (power << _FRACTION_BITS) + _ONE_BITS
+    for s in range(values.shape[0]):
+        n = exponents[s] - _TO_LOWEST_BITS
+        f = (fractions[s] - 1.0) / (fractions[s] + 1.0)
+        square = f * f
+        series = _ARTANH_SERIES[-1]
+        for order in range(_ARTANH_SERIES.shape[0] - 2, -1, -1):
+            series = series * square + _ARTANH_SERIES[order]
+        out[s] += weight * (n * _LOG_2_HIGH + (n * _LOG_2_LOW + (2.0 * f + f * square * series)))
+
+
+@numba.njit(parallel=True, cache=True, error_model="numpy")
+def _fixed_line_sums(kernel, peak, exponentials, weight, log_weights, directions, column, steps, lost_below, side, out):
+    """out[s] += sum_g weight_g log Z_g where the class's log weights are eta = log_weights + steps[s] directions[column[s]]:
+    log Z_g = log sum_k exp(kernel_gk + eta_k) - log sum_k exp(eta_k), with exponentials = exp(kernel - peak). A sum below
+    ``lost_below`` is taken again from its logarithms. ``side`` steps and rows go at a time, whatever the number of threads."""
+    rows, nodes = kernel.shape
+    peaks = 0.0
+    counts = 0.0
+    for g in range(rows):
+        peaks += weight[g] * peak[g]
+        counts += weight[g]
+    for task in numba.prange(-(-steps.shape[0] // side)):
+        first = np.int64(task) * side
+        width = min(side, steps.shape[0] - first)
+        eta, scaled = np.empty((nodes, width)), np.empty((nodes, width))
+        top, mass = np.full(width, -np.inf), np.zeros(width)
+        for k in range(nodes):
+            for s in range(width):
+                eta[k, s] = log_weights[k] + steps[first + s] * directions[column[first + s], k]
+                top[s] = max(top[s], eta[k, s])
+        for k in range(nodes):
+            for s in range(width):
+                scaled[k, s] = np.exp(eta[k, s] - top[s])
+                mass[s] += scaled[k, s]
+        total, fractions, exponents = np.zeros(width), np.empty(width), np.empty(width)
+        products = np.empty((side, width))
+        for start in range(0, rows, side):
+            stop = min(start + side, rows)
+            part = products[: stop - start]
+            np.dot(exponentials[start:stop], scaled, part)
+            for g in range(stop - start):
+                for s in range(width):
+                    if not part[g, s] >= lost_below:
+                        largest = -np.inf
+                        for k in range(nodes):
+                            largest = max(largest, kernel[start + g, k] + eta[k, s])
+                        again = 0.0
+                        for k in range(nodes):
+                            again += np.exp(kernel[start + g, k] + eta[k, s] - largest)
+                        total[s] += weight[start + g] * (np.log(again) + largest - peak[start + g] - top[s])
+                        part[g, s] = 1.0
+                _add_logs(part[g], part[g].view(np.int64), weight[start + g], fractions, fractions.view(np.int64), exponents, exponents.view(np.int64), total)
+        for s in range(width):
+            out[first + s] += total[s] + peaks - counts * np.log(mass[s])
+
+
+def _fixed_lines(prior: ScaleMixturePrior, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int) -> Callable[[dict[int, F64Array]], dict[int, F64Array]]:
+    """The data's part of ``_lines`` for a prior without a scale design, over the condensed records."""
+    log_weights, _scale = _density_and_scale(prior, origin)
+    steps_z = (prior.coefficient_map @ directions).T.reshape(directions.shape[1], prior.class_count, prior.grid_size)
+    records, few_cavity, weights = _condensed(prior, origin, cavity)
+
+    def values(requests: dict[int, F64Array]) -> dict[int, F64Array]:
+        ends = np.cumsum([0] + [steps.shape[0] for steps in requests.values()])
+        column, steps = np.repeat(np.array(list(requests), dtype=np.int64), np.diff(ends)), np.concatenate(list(requests.values()), dtype=np.float64)
+        out = np.zeros(steps.shape[0])
+        for class_position, rows, terms in _kernel_chunks(records, records.log_variance_offset, few_cavity, working_bytes):
+            launch_with_blas(
+                _fixed_line_sums, terms.kernel, terms.peak, terms.exponentials, weights[rows], log_weights[class_position],
+                np.ascontiguousarray(steps_z[:, class_position]), column, steps, _LOST_BELOW, _block_side() // 2, out,
+            )
+        return {position: out[ends[at] : ends[at + 1]] for at, position in enumerate(requests)}
+
+    return values
+
+
 def _lines(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, cavity: Cavity, working_bytes: int,
 ) -> Callable[[dict[int, F64Array]], dict[int, F64Array]]:
@@ -3201,14 +3296,20 @@ def _lines(
         penalty += anchor_value
         penalty_gradient = penalty_gradient + anchor_gradient
         penalty_matrix = penalty_matrix + prior.anchor.matrix
-    density_steps, scale_slopes, penalty_slopes, penalty_curvatures = [], [], [], []
+    penalty_slopes = penalty_gradient @ directions
+    penalty_curvatures = np.sum(directions * (penalty_matrix @ directions), axis=0)
+
+    def penalties(column: int, steps: F64Array) -> F64Array:
+        return penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column]
+
+    if not prior.scale_size:
+        fixed_lines = _fixed_lines(prior, origin, directions, cavity, working_bytes)
+        return lambda requests: {column: total - penalties(column, requests[column]) for column, total in fixed_lines(requests).items()}
+    density_steps, scale_slopes = [], []
     for column in range(count):
-        direction = directions[:, column]
-        density_step, scale_step = _density_and_scale(prior, direction)
+        density_step, scale_step = _density_and_scale(prior, directions[:, column])
         density_steps.append(density_step)
         scale_slopes.append(prior.scale_design @ scale_step)
-        penalty_slopes.append(float(penalty_gradient @ direction))
-        penalty_curvatures.append(float(direction @ penalty_matrix @ direction))
     # Directions grouped by the rows whose log scale stays fixed along them (every direction of a prior without a
     # scale design has every row fixed): one group's rows share their kernels and their GEMM.
     groups: dict[bytes, list[int]] = {}
@@ -3250,7 +3351,7 @@ def _lines(
         for column, steps in steps_of.items():
             log_weights = density[None] + steps[:, None, None] * density_steps[column][None]
             log_density_of[column] = log_weights - _log_sum_exp(log_weights, axis=2, keepdims=True)
-            totals[column] = -(penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column])
+            totals[column] = -penalties(column, steps)
         xp = _DEVICE.get()
 
         def piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start: int, stop: int) -> list:

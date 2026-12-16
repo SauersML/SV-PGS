@@ -75,6 +75,13 @@ def _blas() -> ThreadpoolController:
     return ThreadpoolController()
 
 
+def launch_with_blas(kernel, *arguments):
+    """``launch`` for a kernel whose workers each call BLAS, on one thread a worker."""
+    # inside the launch lock: a limit that another thread's outlived would restore one thread for good
+    with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
+        return kernel(*arguments)
+
+
 @cache
 def _block_side() -> int:
     """The side of a square float64 block that fills a core's second-level cache (256 KiB where the system lists none), in
@@ -356,11 +363,6 @@ class HostCodes:
             raise ValueError(f"the operand must be [{rows}, K]")
         return operand
 
-    def _launch(self, kernel: Any, *arguments: Any) -> None:
-        # inside the launch lock: a limit that another thread's outlived would restore one thread for good
-        with _LAUNCH, _blas().limit(limits=1, user_api="blas"):
-            kernel(*arguments)
-
     def back(self, left: Any) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K]."""
         operand = self._operand(left, self.samples)
@@ -385,7 +387,7 @@ class HostCodes:
     def _back_product(self, operand: NDArray[np.float64], listed: NDArray[np.bool_], squared: bool) -> NDArray[np.float64]:
         operand, out = np.ascontiguousarray(operand), np.empty((self.means.shape[0], operand.shape[1]))
         side = _block_side()
-        self._launch(
+        launch_with_blas(
             _back, self.codes, self.words, self.flipped, self.minor, self.signed_scales, listed, operand, operand.sum(axis=0), squared, _task_rows(out.shape[0], side), side, out,
         )
         return out
@@ -406,7 +408,7 @@ class HostCodes:
             return
         scaled, listed, side = np.ascontiguousarray(scaled), self._listed(columns), _block_side()
         rows = -(-_task_rows(self.samples, side) // _LINE) * _LINE  # whole words of codes, which ``_carriers`` passes over
-        self._launch(
+        launch_with_blas(
             _forward, self.codes, self.words, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
         )
 
