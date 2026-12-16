@@ -146,8 +146,8 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
     with np.load(cohort / "traits.npz") as traits:
         np.savez(cohort / "renamed.npz", **{name: traits["quantitative"], f"genetic_{name}": traits["genetic"]})
     (cohort / "renamed.npz").replace(cohort / "traits.npz")
-    contest.fit(cohort, ["svpgs", "ridge"], ["sparse*"], 1, None, "HEAD", tmp_path / "out")
+    contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, None, "HEAD", tmp_path / "out")
     for method in ("svpgs", "ridge"):
         found = json.loads((tmp_path / "out/cohort" / name / f"{method}.json").read_text())
         assert found["genetic_r2"] > 0.05, found
-    assert "| 1 of 1 |" in contest.table(cohort, tmp_path / "out", ["svpgs", "ridge"], ["*"])
+    assert "| 1 of 1 |" in contest.table([cohort], tmp_path / "out", ["svpgs", "ridge"], ["*"], "genetic_r2")

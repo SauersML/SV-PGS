@@ -170,10 +170,10 @@ def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
 
 def trait_of(cohort: Path, trait: str) -> tuple[str, np.ndarray, np.ndarray]:
     """Whether a trait is quantitative or binary (0 and 1), and everyone's outcome and genetic value. A cohort of many
-    traits has a genetic value ``genetic_<trait>`` for each."""
+    traits has a genetic value ``genetic_<trait>`` for each. A measured trait has none known: it is nan for everyone."""
     traits = np.load(cohort / "traits.npz")
     outcome, own = traits[trait], f"genetic_{trait}"
-    return "binary" if np.isin(outcome, (0, 1)).all() else "quantitative", outcome, traits[own if own in traits else "genetic"]
+    return "binary" if np.isin(outcome, (0, 1)).all() else "quantitative", outcome, traits[own] if own in traits else traits["genetic"] if "genetic" in traits else np.full(outcome.shape, np.nan)
 
 
 def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | None:
@@ -196,7 +196,8 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: n
         result["auc"] = float((ranks[cases].mean() - (cases.sum() + 1) / 2) / (~cases).sum())
     else:
         result["r2"] = 0.0 if constant else float((residual @ predicted) ** 2 / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
-    result["genetic_r2"] = 0.0 if constant else float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
+    if not np.isnan(genetic).any():
+        result["genetic_r2"] = 0.0 if constant else float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result

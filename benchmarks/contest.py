@@ -5,9 +5,10 @@
     python -m benchmarks.contest table --cohort COHORT --out RESULTS
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
-``COHORT.small`` the same without structural variants and repeats. ``fit`` keeps each method's scores, seconds and
-memory, and skips what it finds in RESULTS; a method that fails is recorded as such. ``table`` gives
-each method's paired difference from the first over all scenarios with its 95% interval, and then every scenario.
+``COHORT.small`` the same without structural variants and repeats. ``benchmarks/expression.py`` does this with measured
+gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
+that fails is recorded as such. ``table`` gives each method's paired difference from the first over all scenarios with
+its 95% interval, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
 genetic value in people no method saw, both beyond the covariates. It is the share a method reaches of what the true
@@ -19,6 +20,7 @@ import argparse
 import json
 import os
 import tempfile
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from fnmatch import fnmatch
 from itertools import product
@@ -38,37 +40,46 @@ NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on whic
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
 
 
+def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray) -> dict[str, np.ndarray]:
+    """The study's fields of the records, by the names the methods read. A structural variant's class says that it is one."""
+    names = np.where(variants["cls"] == 3, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
+    class_names, kind = np.unique(names, return_inverse=True)
+    return {
+        "chromosome": np.full(kind.size, chromosome), "position": variants["pos"], "centimorgans": variants["cm"], "kind": kind, "ref_length": variants["ref_len"], "alt_length": variants["alt_len"],
+        "sv_length": table["sv_length"], "quality": quality, **{name: table[name] for name in ANNOTATIONS}, "class_names": class_names, "annotation_names": np.array(ANNOTATIONS),
+    }
+
+
+def write_cohort(folder: Path, codes_of: Callable[[np.ndarray], np.ndarray], rows: np.ndarray, records: dict[str, np.ndarray], classes: np.ndarray,
+                 covariates: np.ndarray, covariate_names: list[str], training: int, traits: dict[str, np.ndarray]) -> None:
+    """The records ``rows`` as ``folder``, and those that are no repeat or structural variant as ``folder``.small. The training people come first."""
+    people = covariates.shape[0]
+    for target, chosen in ((folder, rows), (folder.with_name(f"{folder.name}.small"), rows[classes[rows] < STRUCTURAL])):
+        target.mkdir(parents=True)
+        codes = np.lib.format.open_memmap(target / "codes.npy", mode="w+", dtype=np.uint8, shape=(chosen.size, people))
+        for start in range(0, chosen.size, methods.CHUNK):
+            codes[start : start + methods.CHUNK] = codes_of(chosen[start : start + methods.CHUNK])
+        codes.flush()
+        np.savez(target / "records.npz", **{name: values if name in ("class_names", "annotation_names") else values[chosen] for name, values in records.items()})
+        np.savez(target / "people.npz", covariates=covariates, covariate_names=np.array(covariate_names), training=np.arange(people) < training)
+        np.savez(target / "traits.npz", **traits)
+        print(f"{target}: {chosen.size} records, {training} training and {people - training} test people", flush=True)
+
+
 def prepare(source: Path, measurement: str, training: int, seed: int, out: Path) -> None:
     """The people are those the study trains on for the same number and seed, in an order that carries no ancestry."""
     samples, variants, table = np.load(source / "samples.npz"), np.load(source / "variants.npz"), np.load(source / "study_table.npz")
-    held_out = np.flatnonzero(samples["is_test"])
-    people = np.concatenate([np.random.default_rng(seed).choice(np.flatnonzero(~samples["is_test"]), size=training, replace=False), held_out])
+    people = np.concatenate([np.random.default_rng(seed).choice(np.flatnonzero(~samples["is_test"]), size=training, replace=False), np.flatnonzero(samples["is_test"])])
     observed = np.load(source / f"observed_{measurement}.npy", mmap_mode="r")
     quality = np.ones(observed.shape[0]) if measurement == "truth" else np.load(source / f"imputation_{measurement}.npz")["info"]
-    large = variants["cls"] == 3
-    names = np.where(large, [SV_NAMES.get(name, "sv_complex") for name in table["class_names"]], table["class_names"])
-    class_names, kind = np.unique(names, return_inverse=True)
-    records = {
-        "chromosome": np.full(large.size, 22), "position": variants["pos"], "centimorgans": variants["cm"], "kind": kind, "ref_length": variants["ref_len"], "alt_length": variants["alt_len"],
-        "sv_length": table["sv_length"], "quality": quality, **{name: table[name] for name in ANNOTATIONS},
-    }
-    age = samples["age"]
-    covariates = np.column_stack([samples["sex"], (age - age.mean()) / age.std(), samples["batch"], np.load(source / "pcs_truth.npz")["pcs"]])
+    age, components = samples["age"], np.load(source / "pcs_truth.npz")["pcs"]
+    covariates = np.column_stack([samples["sex"], (age - age.mean()) / age.std(), samples["batch"], components])
     traits = {}
     for folder in sorted(folder for folder in (source / "study").iterdir() if not folder.name.startswith(NOTHING_TO_FIND)):
         with np.load(folder / "truth.npz") as truth:
             traits |= {folder.name: truth["phenotype"][people], f"genetic_{folder.name}": truth["genetic_value"][people]}
-    for folder, rows in ((out, np.arange(large.size)), (out.with_name(f"{out.name}.small"), np.flatnonzero(variants["cls"] < STRUCTURAL))):
-        folder.mkdir(parents=True)
-        codes = np.lib.format.open_memmap(folder / "codes.npy", mode="w+", dtype=np.uint8, shape=(rows.size, people.size))
-        for start in range(0, rows.size, methods.CHUNK):
-            part = rows[start : start + methods.CHUNK]
-            codes[start : start + part.size] = np.asarray(observed[part])[:, people]
-        codes.flush()
-        np.savez(folder / "records.npz", class_names=class_names, annotation_names=np.array(ANNOTATIONS), **{name: values[rows] for name, values in records.items()})
-        np.savez(folder / "people.npz", covariates=covariates[people], covariate_names=np.array(["sex", "age", "batch", *[f"pc{k + 1}" for k in range(covariates.shape[1] - 3)]]), training=np.arange(people.size) < training)
-        np.savez(folder / "traits.npz", **traits)
-        print(f"{folder}: {rows.size} records, {training} training and {held_out.size} test people, {len(traits) // 2} traits", flush=True)
+    write_cohort(out, lambda rows: np.asarray(observed[rows])[:, people], np.arange(observed.shape[0]), records_of(variants, table, 22, quality), variants["cls"],
+                 covariates[people], ["sex", "age", "batch", *[f"pc{k + 1}" for k in range(components.shape[1])]], training, traits)
 
 
 def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
@@ -89,12 +100,14 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
 
 
-def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path) -> None:
+def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path) -> None:
     """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores."""
-    with np.load(cohort / "traits.npz") as traits:
-        chosen = [name for name in traits.files if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns)]
+    chosen = []
+    for cohort in cohorts:
+        with np.load(cohort / "traits.npz") as traits:
+            chosen += [(cohort, name) for name in traits.files if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns)]
     if not chosen:
-        raise SystemExit(f"no trait of {cohort} matches {' '.join(patterns)}")
+        raise SystemExit(f"no trait matches {' '.join(patterns)}")
     places: SimpleQueue[set[int]] = SimpleQueue()
     for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
         places.put(set(part.tolist()))
@@ -107,7 +120,7 @@ def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, limit
                 seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
                 print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
         with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
-            list(pool.map(lambda task: fit_one(cohort, task[1], task[0], limit, ours if task[1] == "svpgs" else None, out), product(chosen, names)))
+            list(pool.map(lambda task: fit_one(task[0][0], task[1], task[0][1], limit, ours if task[1] == "svpgs" else None, out), product(chosen, names)))
 
 
 def interval(differences: list[np.ndarray]) -> str:
@@ -122,25 +135,26 @@ def interval(differences: list[np.ndarray]) -> str:
     return f"{means.mean():+.4f} ({means.mean() - half:+.4f} to {means.mean() + half:+.4f})"
 
 
-def table(cohort: Path, out: Path, names: list[str], patterns: list[str]) -> str:
+def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str], main_measure: str) -> str:
     """First each method's difference from the first over all scenarios, then every scenario. A difference uses the seeds
     both methods have, and a mean the seeds that have the measure."""
     runs: dict[tuple[str, str, str], dict[str, dict]] = {}
-    records = {cohort.name: "all", f"{cohort.name}.small": "without SVs and repeats"}
-    for path in sorted(path for folder in records for path in (out / folder).glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
-        scenario, seed = path.parent.name.rsplit("_s", 1)
-        runs.setdefault((records[path.parents[1].name], scenario, path.stem), {})[seed] = json.loads(path.read_text())
+    records = {"": "all", ".small": "without SVs and repeats"}
+    for cohort, (ending, kind) in product(sorted({cohort.name.removesuffix(".small") for cohort in cohorts}), records.items()):
+        for path in sorted(path for path in (out / f"{cohort}{ending}").glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
+            scenario, seed = path.parent.name.rsplit("_s", 1)
+            runs.setdefault((kind, scenario, path.stem), {})[seed] = json.loads(path.read_text())
     scenarios, first = sorted({scenario for _, scenario, _ in runs}), names[0]
 
     def difference(kind: str, scenario: str, name: str) -> np.ndarray:
         own, reference = runs.get((kind, scenario, name), {}), runs.get((kind, scenario, first), {})
-        return np.array([own[seed]["genetic_r2"] - reference[seed]["genetic_r2"] for seed in own if "genetic_r2" in own[seed] and "genetic_r2" in reference.get(seed, {})])
+        return np.array([own[seed][main_measure] - reference[seed][main_measure] for seed in own if main_measure in own[seed] and main_measure in reference.get(seed, {})])
 
-    lines = [f"| Records | Method | Scenarios | genetic_r2 less {first}'s, over all scenarios |", "|---|---|---|---|"]
+    lines = [f"| Records | Method | Scenarios | {main_measure} less {first}'s, over all scenarios |", "|---|---|---|---|"]
     for kind, name in product(records.values(), names[1:]):
         differences = [values for scenario in scenarios if (values := difference(kind, scenario, name)).size]
         lines.append(f"| {kind} | {name} | {len(differences)} of {len(scenarios)} | {interval(differences)} |")
-    lines += ["", "| Scenario | Records | Method | Seeds | " + " | ".join(MEASURES) + f" | genetic_r2 less {first}'s |", "|" + "---|" * (len(MEASURES) + 5)]
+    lines += ["", "| Scenario | Records | Method | Seeds | " + " | ".join(MEASURES) + f" | {main_measure} less {first}'s |", "|" + "---|" * (len(MEASURES) + 5)]
     for scenario, kind, name in product(scenarios, records.values(), names):
         found = runs.get((kind, scenario, name), {})
         good = [run for run in found.values() if "failed" not in run]
@@ -165,7 +179,7 @@ def main() -> None:
     step.add_argument("--out", type=Path, required=True)
     for name in ("fit", "table"):
         step = steps.add_parser(name)
-        step.add_argument("--cohort", type=Path, required=True)
+        step.add_argument("--cohort", type=Path, nargs="+", required=True)
         step.add_argument("--out", type=Path, required=True)
         step.add_argument("--methods", nargs="+", default=[*methods.METHODS, *methods.rivals()])
         step.add_argument("--traits", nargs="+", default=["*"], help="names or patterns, such as '*_h0.05_s*'")
@@ -173,13 +187,15 @@ def main() -> None:
             step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
             step.add_argument("--limit", type=float, help="seconds after which a fit is stopped and recorded as failed")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
+        else:
+            step.add_argument("--measure", choices=MEASURES[:3], default=MEASURES[0], help="what the methods' differences are in")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
         fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out)
     else:
-        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits))
+        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits, arguments.measure))
 
 
 if __name__ == "__main__":
