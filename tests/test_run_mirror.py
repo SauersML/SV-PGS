@@ -4,8 +4,10 @@ import hashlib
 import json
 import multiprocessing
 import os
+import pickle
 import shutil
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -62,7 +64,7 @@ def _followed(root: Path) -> dict[str, bytes]:
 def _run(root: Path) -> Path:
     """A run directory with two completed steps, a superseded one, the fit step's partial (an engine checkpoint of the
     old layout and one still being written, scratch, a saved model with its record and a saved model without one yet)
-    and the fit's restart store: a sealed unit, an EB start's mutable unit and a unit still being built."""
+    and the fit's restart store: a sealed unit, a completed model's mutable unit and a unit still being built."""
     _write(root / "samples" / "samples.json", "{}")
     _write(root / "samples" / COMPLETE_FILE, '{"key": "a"}')
     _write(root / "store" / "store" / "chunk" / "0", np.arange(64, dtype=np.uint8).tobytes())
@@ -353,18 +355,20 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
         (run / step / "calibration").mkdir()
     mirror, restored = tmp_path / "mirror", tmp_path / "restored"
     push(run, DirectoryRemote(mirror))
-    calls, published, receipts = [], [], {}
+    # One worker, so the objects are read in the order they were queued.
+    monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
+    pools, pairs, published, receipts = [], [], [], {}
     rename = os.rename
 
     class Recording(DirectoryRemote):
-        def download_many(self, pairs):
-            if not pairs:
-                return super().download_many(pairs)
-            calls.append(list(pairs))
+        def pool(self):
+            pools.append(super().pool())
+            return pools[-1]
+
+        def download(self, name, path):
             assert not any((restored / step).exists() for step in steps)
-            digests = super().download_many(pairs)
-            assert not any((restored / step).exists() for step in steps)
-            return digests
+            pairs.append((path, name))
+            return super().download(name, path)
 
     def record(pairs):
         for path, digest in pairs:
@@ -373,7 +377,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
 
     def publish(aside, target):
         if not published:
-            assert all(path.is_file() for path, _name in calls[0])
+            assert all(path.is_file() for path, _name in pairs)
         assert (aside / COMPLETE_FILE).is_file()
         published.append(target.name)
         rename(aside, target)
@@ -382,11 +386,10 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
     monkeypatch.setattr(run_mirror.os, "rename", publish)
     remote = Recording(mirror)
     restore(restored, remote, mirror if mounted else None)
-    assert len(calls) == 1 and published == list(steps)
-    pairs = calls[0]
+    assert len(pools) == 1 and published == list(steps)
     sizes = remote.sizes("")
     names = [name for _path, name in pairs]
-    assert names == sorted(names, key=lambda name: (-sizes[name], name))
+    assert [sizes[name] for name in names] == sorted(sizes[name] for name in names)[::-1]
     assert {name.split("/")[0] for name in names} == set(steps)
     assert set(receipts) == {path for path, _name in pairs}
     assert _followed(restored / "store") == _followed(run / "store")
@@ -409,7 +412,7 @@ def test_a_restore_downloads_every_step_in_one_pool_before_publishing_any(tmp_pa
 
 
 @pytest.mark.parametrize("removed", [False, True])
-def test_a_restore_rechecks_an_earlier_step_after_downloading_later_steps(tmp_path: Path, removed) -> None:
+def test_a_restore_rechecks_an_earlier_step_after_downloading_later_steps(tmp_path: Path, monkeypatch, removed) -> None:
     """A later step's download can overlap a replacement or removal of an earlier step's marker; that step is never
     published from a mixture of the two versions."""
     run = _stores(tmp_path / "run", ("store", "measurement"))
@@ -417,19 +420,29 @@ def test_a_restore_rechecks_an_earlier_step_after_downloading_later_steps(tmp_pa
     push(run, DirectoryRemote(mirror))
 
     class Changing(DirectoryRemote):
-        def download_many(self, pairs):
-            digests = super().download_many(pairs)
-            if any(name.startswith("measurement/") for _path, name in pairs):
+        def download(self, name, path):
+            digest = super().download(name, path)
+            if name == "measurement/summary.json":
                 if removed:
                     self.delete([f"store/{COMPLETE_FILE}"])
                 else:
                     self.write(f"store/{COMPLETE_FILE}", b'{"key": "replaced"}')
-            return digests
+            return digest
 
+    # One worker: the marker, queued before the smaller summary, is read before it changes.
+    monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
     restored = tmp_path / "restored"
     with pytest.raises(RuntimeError, match="store changed on this run's mirror"):
         restore(restored, Changing(mirror))
     assert not (restored / "store").exists() and not (restored / "measurement").exists()
+
+
+_SERVED: dict[str, DirectoryRemote] = {}
+"""What a worker process opens at each mirror URL, in place of the bucket."""
+
+
+def _served(url: str) -> DirectoryRemote:
+    return _SERVED[url]
 
 
 class _GcsOverDirectory(GcsRemote):
@@ -438,47 +451,58 @@ class _GcsOverDirectory(GcsRemote):
     def __init__(self, url: str, directory: DirectoryRemote) -> None:
         self._url = url
         self.sizes, self.read, self.version = directory.sizes, directory.read, directory.version
+        _SERVED[url] = directory
 
 
-@pytest.mark.parametrize("regional", [False, True])
-def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, monkeypatch, regional) -> None:
-    """Carried steps and this run's steps share one spawned pool, including mirrors under a region prefix; each worker
-    reads the object's own mirror and the digests remain in submission order."""
+@pytest.fixture
+def spawned(monkeypatch) -> tuple[list[str], list[tuple[str, str]]]:
+    """The start method of each process pool made, and the (method, object name) of each call sent to one: every call is
+    pickled as for a process and made by what it unpickles to there."""
+    contexts, calls = [], []
+
+    class Pool(ThreadPoolExecutor):
+        def __init__(self, max_workers, mp_context):
+            assert max_workers == len(os.sched_getaffinity(0))
+            contexts.append(mp_context.get_start_method())
+            super().__init__(max_workers)
+
+        def submit(self, function, name, *arguments):
+            there = pickle.loads(pickle.dumps(function))
+            assert type(function.__self__) is _GcsOverDirectory and type(there.__self__) is DirectoryRemote
+            calls.append((function.__name__, name))
+            return super().submit(there, name, *arguments)
+
+    monkeypatch.setattr(run_mirror, "_process_remote", _served)
+    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
+    return contexts, calls
+
+
+def test_a_restore_pools_gcs_objects_from_the_run_and_its_bases(tmp_path: Path, spawned) -> None:
+    """Carried steps and this run's steps share one spawned pool, in which each worker reads the object's own mirror."""
     base_run = _stores(tmp_path / "base-run", ("store", "measurement"))
     own_run = tmp_path / "own-run"
     _write(own_run / "cohort" / "cohort.npz", b"cohort")
     _write(own_run / "cohort" / COMPLETE_FILE, '{"key": "cohort"}')
-    prefix = "regions/window/" if regional else ""
-    local = DirectoryRemote(tmp_path / "own-mirror")
-    carried = DirectoryRemote(tmp_path / "base-mirror")
-    push(own_run, run_mirror._Within(local, prefix))
-    push(base_run, run_mirror._Within(carried, prefix))
-    pools, queues = [], []
-
-    class Pool(ThreadPoolExecutor):
-        def __init__(self, max_workers, mp_context):
-            pools.append((max_workers, mp_context.get_start_method()))
-            super().__init__(max_workers)
-
-        def map(self, function, urls, names, paths):
-            queues.append(list(zip(urls, names, paths)))
-            return super().map(function, urls, names, paths)
-
-    own_url, base_url = "gs://ops/run", "gs://ops/base"
-    monkeypatch.setitem(run_mirror._PROCESS_REMOTES, own_url, local)
-    monkeypatch.setitem(run_mirror._PROCESS_REMOTES, base_url, carried)
-    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
-    own, base = _GcsOverDirectory(own_url, local), _GcsOverDirectory(base_url, carried)
-    restored = tmp_path / "restored"
-    restore(restored, run_mirror._Within(own, prefix), bases=[Base(run_mirror._Within(base, prefix), base_url)])
-    assert pools == [(len(os.sched_getaffinity(0)), "spawn")]
-    assert len(queues) == 1
+    local, carried = DirectoryRemote(tmp_path / "own-mirror"), DirectoryRemote(tmp_path / "base-mirror")
+    push(own_run, local)
+    push(base_run, carried)
+    own, base = _GcsOverDirectory("gs://ops/run", local), _GcsOverDirectory("gs://ops/base", carried)
+    restore(tmp_path / "restored", own, bases=[Base(base, "gs://ops/base")])
+    contexts, calls = spawned
     sizes = {**local.sizes(""), **carried.sizes("")}
-    names = [name for _url, name, _path in queues[0]]
-    assert names == sorted(names, key=lambda name: (-sizes[name], name))
-    assert {url for url, _name, _path in queues[0]} == {own_url, base_url}
-    assert all(name.startswith(prefix) for name in names)
-    assert _tree(restored) == {**_tree(base_run), **_tree(own_run)}
+    assert contexts == ["spawn"] and {method for method, _name in calls} == {"download"}
+    assert [sizes[name] for _method, name in calls] == sorted((sizes[name] for _method, name in calls), reverse=True)
+    assert _tree(tmp_path / "restored") == {**_tree(base_run), **_tree(own_run)}
+
+
+def test_a_region_s_mirror_in_a_bucket_is_the_one_at_its_own_url(monkeypatch) -> None:
+    opened = []
+    monkeypatch.setattr(run_mirror, "_process_remote", opened.append)
+    for url in ("gs://ops/svpgs/run", "gs://ops/svpgs/run/"):
+        remote = GcsRemote.__new__(GcsRemote)
+        remote._url = url
+        remote.within("regions/apoe/")
+    assert opened == ["gs://ops/svpgs/run/regions/apoe/"] * 2
 
 
 def _pieced_run(root: Path) -> Path:
@@ -512,9 +536,9 @@ def test_a_large_file_is_restored_in_pieces_queued_by_their_place_in_it_and_hash
             ranges.append((name.split("/")[4], start, stop, generation))
             super().download_range(name, path, start, stop, generation)
 
-        def download_many(self, pairs):
-            whole.extend(name for _path, name in pairs)
-            return super().download_many(pairs)
+        def download(self, name, path):
+            whole.append(name)
+            return super().download(name, path)
 
     def record(pairs):
         # Recorded before the step's rename, at its place aside.
@@ -587,29 +611,39 @@ def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_m
         remote.download_range("store/chr1", target, 3, 8, 1712)
 
 
-def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(tmp_path: Path, monkeypatch) -> None:
+def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(tmp_path: Path, monkeypatch, spawned) -> None:
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
     monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
-    contexts, submitted = [], []
-
-    class Pool(ThreadPoolExecutor):
-        def __init__(self, max_workers, mp_context):
-            contexts.append(mp_context.get_start_method())
-            super().__init__(max_workers)
-
-        def submit(self, function, *arguments):
-            submitted.append(function)
-            return super().submit(function, *arguments)
-
-    url = "gs://ops/svpgs/run"
-    monkeypatch.setitem(run_mirror._PROCESS_REMOTES, url, DirectoryRemote(mirror))
-    monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
-    restore(tmp_path / "restored", _GcsOverDirectory(url, DirectoryRemote(mirror)))
+    restore(tmp_path / "restored", _GcsOverDirectory("gs://ops/svpgs/run", DirectoryRemote(mirror)))
     assert _tree(tmp_path / "restored") == _tree(run)
-    # The small file's pool and the pieces' pool, both spawned; every piece through its process's own client.
-    assert contexts == ["spawn", "spawn"] and submitted.count(run_mirror._download_range_in_process) == 14
-    assert set(submitted) == {run_mirror._download_in_process, run_mirror._download_range_in_process}
+    # The small files and the pieces share one spawned pool.
+    contexts, calls = spawned
+    methods = [method for method, _name in calls]
+    assert contexts == ["spawn"] and methods.count("download_range") == 14 and set(methods) == {"download", "download_range"}
+
+
+def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) -> None:
+    """With one worker, a file whose first piece fails is reported before any later piece is read."""
+    run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    monkeypatch.setattr(run_mirror, "_piece_bytes", lambda _total, _workers: 100)
+    monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
+    failing, read = threading.Event(), []
+
+    class Failing(DirectoryRemote):
+        def download_range(self, name, path, start, stop, generation):
+            if start == 0 and "/chr1/" in name:
+                failing.set()
+                raise ConnectionError("preempted")
+            if failing.is_set():
+                time.sleep(0.05)
+            read.append((name, start))
+            super().download_range(name, path, start, stop, generation)
+
+    with pytest.raises(ConnectionError, match="preempted"):
+        restore(tmp_path / "restored", Failing(mirror))
+    assert len(read) < 12 and not (tmp_path / "restored" / "store").exists()
 
 
 def test_the_mirror_is_found_on_the_bucket_mount_that_shows_it(monkeypatch) -> None:
@@ -634,9 +668,9 @@ def test_a_gcs_download_retries_a_broken_read_without_a_deadline_and_hashes_the_
 
     remote = GcsRemote.__new__(GcsRemote)
     remote._bucket, remote._root = type("Bucket", (), {"blob": lambda self, name: Blob(name)})(), "svpgs/run/"
-    digest = remote.download("store/chr1.codes", tmp_path / "a" / "chr1.codes")
+    digest = remote.download("store/chr1.codes", tmp_path / "chr1.codes")
     (name, options), = calls
-    assert name == "svpgs/run/store/chr1.codes" and (tmp_path / "a" / "chr1.codes").read_bytes() == b"chr1 codes"
+    assert name == "svpgs/run/store/chr1.codes" and (tmp_path / "chr1.codes").read_bytes() == b"chr1 codes"
     assert options["retry"].timeout is None and digest == hashlib.sha256(b"chr1 codes").hexdigest()
 
 
@@ -795,10 +829,11 @@ def test_a_restore_stops_when_a_step_changes_where_it_lies_while_it_is_downloade
     class Pushed(DirectoryRemote):
         """The base's run pushes its measurement again, under another key, while this restore downloads it."""
 
-        def download_many(self, pairs: list[tuple[Path, str]]) -> None:
-            super().download_many(pairs)
-            if any(name == f"measurement/{COMPLETE_FILE}" for _path, name in pairs):
-                self.write(f"measurement/{COMPLETE_FILE}", b'{"key": "made again"}')
+        def download(self, name: str, path: Path) -> str | None:
+            digest = super().download(name, path)
+            if name == f"measurement/{COMPLETE_FILE}":
+                self.write(name, b'{"key": "made again"}')
+            return digest
 
     run = tmp_path / "run"
     with pytest.raises(RuntimeError, match="measurement changed on the base gs://ops/svpgs/base/run"):
@@ -966,20 +1001,22 @@ def test_a_push_removes_only_the_build_of_a_unit_its_disk_held(tmp_path: Path) -
     assert (tmp_path / "mirror" / "restart" / "with_sv" / "stage0" / unit.name / "ld" / "gram.f32").read_bytes() == b"another build"
 
 
-def test_a_unit_changed_on_the_mirror_during_its_restore_is_left_behind_and_kept_there(tmp_path: Path) -> None:
+def test_a_unit_changed_on_the_mirror_during_its_restore_is_left_behind_and_kept_there(tmp_path: Path, monkeypatch) -> None:
     mirror = tmp_path / "mirror"
     unit = _unit(tmp_path / "origin", "with_sv", "u")
     push(tmp_path / "origin", DirectoryRemote(mirror))
     _unit(tmp_path / "rebuilt", "with_sv", "u", b"another, longer build")
 
     class Changing(DirectoryRemote):
-        def download_parts(self, name: str, path: Path) -> None:
+        def download(self, name: str, path: Path) -> str | None:
             if name.endswith("gram.f32"):
                 # Between the listing and this read, another job removed the unit and pushed its own build of the key.
                 shutil.rmtree(mirror / "restart" / "with_sv" / "stage0" / unit.name)
                 push(tmp_path / "rebuilt", DirectoryRemote(mirror))
-            super().download_parts(name, path)
+            return super().download(name, path)
 
+    # One worker: nothing else of the unit is read while it is replaced.
+    monkeypatch.setattr(run_mirror.os, "sched_getaffinity", lambda _pid: {0})
     job = tmp_path / "job"
     restore(job, Changing(mirror))
     assert RestartStore(job / "restart" / "with_sv").units("stage0") == [] and not list((job / "restart").rglob("gram.f32"))
@@ -1116,7 +1153,6 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     monkeypatch.setattr(transfer_manager, "TM_DEFAULT_CHUNK_SIZE", 2)
     remote = GcsRemote.__new__(GcsRemote)
     remote._bucket, remote._root, remote._url = Bucket(), "svpgs/run/", "gs://bucket/svpgs/run"
-    monkeypatch.setitem(run_mirror._PROCESS_REMOTES, remote._url, remote)
     monkeypatch.setattr(run_mirror, "ProcessPoolExecutor", Pool)
     whole: list[str] = []
     monkeypatch.setattr(remote, "upload", lambda path, name: whole.append(name))
@@ -1133,52 +1169,6 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
     # Parts of at least the default chunk, and no more than compose takes: 4 of 7 bytes, 32 of 768.
     assert sum(name.split("/")[-1].startswith("small.part") for name in deleted) == 4
     assert sum(name.split("/")[-1].startswith("large.part") for name in deleted) == run_mirror.COMPOSE_SOURCES
-
-
-def test_a_gcs_restart_file_is_restored_in_parallel_ranges_with_its_checksum(tmp_path: Path, monkeypatch) -> None:
-    transfer_manager = pytest.importorskip("google.cloud.storage.transfer_manager")
-    calls, whole = [], []
-    monkeypatch.setattr(transfer_manager, "download_chunks_concurrently", lambda *args, **kwargs: calls.append((args, kwargs)))
-    monkeypatch.setattr(transfer_manager, "TM_DEFAULT_CHUNK_SIZE", 2)
-
-    class Blob:
-        def __init__(self, name: str) -> None:
-            self.name, self.size = name, None
-
-        def reload(self) -> None:
-            self.size = 2 if self.name.endswith("tiny") else 64
-
-    remote = GcsRemote.__new__(GcsRemote)
-    remote._bucket, remote._root = type("Bucket", (), {"blob": lambda self, name: Blob(name)})(), "svpgs/run/"
-    monkeypatch.setattr(remote, "download", lambda name, path: whole.append(name))
-    remote.download_parts("restart/snv_indel/stage0/key/tiny", tmp_path / "tiny")
-    remote.download_parts("restart/snv_indel/stage0/key/ld/ld_grams.f32", tmp_path / "ld" / "ld_grams.f32")
-    # A file within one range is read whole; a larger one in ranges, one process per CPU, its CRC32C checked.
-    assert whole == ["restart/snv_indel/stage0/key/tiny"]
-    ((blob, filename), options), = calls
-    assert blob.name == "svpgs/run/restart/snv_indel/stage0/key/ld/ld_grams.f32" and filename == str(tmp_path / "ld" / "ld_grams.f32")
-    assert (tmp_path / "ld").is_dir() and options["worker_type"] == transfer_manager.PROCESS and options["crc32c_checksum"] is True
-    assert options["max_workers"] == len(os.sched_getaffinity(0)) and "retry" in options["download_kwargs"]
-
-
-def test_a_restore_reads_a_sealed_unit_s_files_in_parts_largest_first_and_a_mutable_unit_s_in_one_pass(tmp_path: Path) -> None:
-    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
-    push(run, DirectoryRemote(mirror))
-    parts, many = [], []
-
-    class Recording(DirectoryRemote):
-        def download_parts(self, name: str, path: Path) -> None:
-            parts.append(name)
-            super().download_parts(name, path)
-
-        def download_many(self, pairs: list[tuple[Path, str]]) -> None:
-            many.extend(name for _path, name in pairs if name.startswith("restart/"))
-            super().download_many(pairs)
-
-    restore(tmp_path / "job", Recording(mirror))
-    sizes = DirectoryRemote(mirror).sizes("restart/")
-    assert parts and all("/stage0/" in name for name in parts) and [sizes[name] for name in parts] == sorted((sizes[name] for name in parts), reverse=True)
-    assert many and all("/checkpoints/" in name for name in many)
 
 
 def test_a_released_unit_stays_on_the_mirror_while_another_unit_is_not_pushed(tmp_path: Path) -> None:

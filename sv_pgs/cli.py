@@ -7,15 +7,8 @@ import subprocess
 import sys
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
-from collections.abc import Callable
 from pathlib import Path
 
-from sv_pgs.all_of_us import (
-    prepare_all_of_us_disease_sample_table,
-    prepare_all_of_us_measurement_sample_table,
-    resolve_disease_definition,
-    resolve_measurement_definition,
-)
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
@@ -24,48 +17,9 @@ from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
 from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, run_pipeline, workspace_bindings
 
 
-def _named(resolve: Callable[[str], object]) -> Callable[[str], str]:
-    """An argument that ``resolve`` knows; its message for any other lists the names there are."""
-
-    def name(value: str) -> str:
-        try:
-            resolve(value)
-        except ValueError as error:
-            raise argparse.ArgumentTypeError(str(error)) from error
-        return value
-
-    return name
-
-
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="sv-pgs")
     subparsers = parser.add_subparsers(dest="command", required=True)
-    aou_parser = subparsers.add_parser(
-        "prepare-all-of-us-disease",
-        help="Query All of Us EHR condition data for a built-in disease phenotype and write a pre-fit sample table.",
-    )
-    aou_parser.add_argument(
-        "--disease",
-        required=True,
-        type=_named(resolve_disease_definition),
-        help="Built-in disease phenotype or alias; an unknown one lists them.",
-    )
-    aou_parser.add_argument("--output", required=True, help="Output TSV path for the prepared sample table.")
-
-    aou_trait_parser = subparsers.add_parser(
-        "prepare-all-of-us-trait",
-        help=(
-            "Query the All of Us measurement table for a built-in quantitative trait and write a pre-fit "
-            "sample table (target = per-person empirical BLUP)."
-        ),
-    )
-    aou_trait_parser.add_argument(
-        "--trait",
-        required=True,
-        type=_named(resolve_measurement_definition),
-        help="Built-in trait or alias; an unknown one lists them.",
-    )
-    aou_trait_parser.add_argument("--output", required=True, help="Output TSV path for the prepared sample table.")
 
     fit_parser = subparsers.add_parser(
         "fit",
@@ -233,16 +187,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
             push(run_directory, remote, bases=bases, arms=args.fit_arm)
         else:
             restore(run_directory, remote, mounted(args.mirror), bases=bases, arms=args.fit_arm, finishing=args.finishing)
-        return 0
-
-    if args.command in ("prepare-all-of-us-trait", "prepare-all-of-us-disease"):
-        if args.command == "prepare-all-of-us-trait":
-            prepared_outputs = prepare_all_of_us_measurement_sample_table(trait=args.trait, output_path=Path(args.output))
-        else:
-            prepared_outputs = prepare_all_of_us_disease_sample_table(disease=args.disease, output_path=Path(args.output))
-        print("sample_table\t" + str(prepared_outputs.sample_table_path))
-        print("sql\t" + str(prepared_outputs.sql_path))
-        print("metadata\t" + str(prepared_outputs.metadata_path))
         return 0
 
     raise AssertionError(f"unhandled command {args.command!r}")

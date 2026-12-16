@@ -5,7 +5,7 @@ popped GT:DS:GP batches in two imputation halves, long-read hard calls on the sa
 strata sidecar v2 with its chrK.json manifest of md5s and its _done marker, bubble.split path records, a repeat BED, the
 CDR crosswalk, ancestry and relatedness tables, and OMOP rows through a fake BigQuery client. The
 measurement model, fit, model files and prediction are bound to doubles with the production
-signatures; they are other lanes' modules.
+signatures.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from sv_pgs import all_of_us, held_out_comparison
+from sv_pgs import all_of_us, held_out_comparison, output_tables
 from sv_pgs.all_of_us import DISEASE_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, build_all_of_us_measurement_sql
 from sv_pgs.cohort import pipeline_half_levels
 from sv_pgs.compute_budget import ComputeBudget
@@ -41,8 +41,10 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.fit_model import FitRequest
 from tests.oracles import fit_at_exponent
+from tests.test_store_converter import recalibrated_codes
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
-from sv_pgs.store_converter import linear_recalibration, refalt_digest, tr_loci, value_matched_background
+from sv_pgs.output_tables import check_exportable
+from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs import workspace_pipeline
 from sv_pgs.workspace_pipeline import (
     ARMS,
@@ -51,7 +53,6 @@ from sv_pgs.workspace_pipeline import (
     StrataSites,
     WorkspaceBindings,
     WorkspaceConfig,
-    check_exportable,
     fit_filtered,
     path_counts,
     run_pipeline,
@@ -101,7 +102,6 @@ GATKSV_RECORDS = (
 # People the call set does not carry: their store columns are no-calls, filled like any other.
 GATKSV_ABSENT = ("5001", "5045")
 GATKSV_QUALITY = 30
-DIRECT_SV_NULL = {"gatksv_calls": None, "read_depth_cnv_calls": None, "ctyper_copy_numbers": None, "cn_estimator_copy_numbers": None, "truth_copy_numbers": None}
 BUDGET = ComputeBudget(
     device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 29, cpu_threads=1
 )
@@ -395,38 +395,39 @@ def _calibration_moments(dosage: np.ndarray, truth: np.ndarray) -> _Moments:
         )
 
 
-def _fit_measurement_model(calibration, cohort_dosage_variance, strata, design=None, reported_reliability=None):
-    """A stand-in with the production signature: kappa = Cov(T, D) / Var(D) where there are three pairs, else 1."""
-    assert strata.shape == cohort_dosage_variance.shape and set(strata) <= set(VARIANT_CLASS_LEGEND)
-    assert reported_reliability is not None and np.all((reported_reliability >= 0.0) & (reported_reliability <= 1.0))
+def _fit_measurement_model(calibration, cohort_dosage_mean, cohort_dosage_variance, strata, reported_reliability):
+    """A stand-in with the production signature: kappa = Cov(T, D) / Var(D) where there are three pairs, else 1, and
+    the reported r^2 as every record's reliability."""
+    assert strata.shape == cohort_dosage_mean.shape == cohort_dosage_variance.shape and set(strata) <= set(VARIANT_CLASS_LEGEND)
+    assert np.all((reported_reliability >= 0.0) & (reported_reliability <= 1.0))
     scales = np.ones_like(cohort_dosage_variance)
     if calibration is not None:
         moments = calibration.moments
         usable = (moments.pair_counts >= 3) & (moments.dosage_variance > 0.0) & (moments.covariance > 0.0)
         scales[usable] = moments.covariance[usable] / moments.dosage_variance[usable]
     certificate = {"recalibration": "not applied: no truth genotypes were supplied" if calibration is None else "applied"}
-    return SimpleNamespace(scales=scales, residual_variance=np.zeros_like(scales), log_reliability=np.zeros_like(scales), certificate=certificate)
+    return SimpleNamespace(
+        scales=scales, residual_variance=np.zeros_like(scales), log_reliability=np.log(reported_reliability), certificate=certificate,
+    )
 
 
 @dataclasses.dataclass(frozen=True)
 class _MeasurementModel:
-    """A stand-in for measurement_model.MeasurementModel's arrays, its maps and certificate, and its npz save and load."""
+    """A stand-in for measurement_model.MeasurementModel's arrays and certificate, and its npz save and load."""
 
     scales: np.ndarray
     residual_variance: np.ndarray
     log_reliability: np.ndarray
-    leakage_maps: tuple = ()
     certificate: dict = dataclasses.field(default_factory=dict)
 
     def save(self, path: Path) -> None:
-        assert not self.leakage_maps
         np.savez(path, scales=self.scales, residual_variance=self.residual_variance, log_reliability=self.log_reliability,
                  certificate=json.dumps(self.certificate))
 
     @classmethod
     def load(cls, path: Path) -> _MeasurementModel:
         with np.load(path) as archive:
-            return cls(archive["scales"], archive["residual_variance"], archive["log_reliability"], (), json.loads(str(archive["certificate"])))
+            return cls(archive["scales"], archive["residual_variance"], archive["log_reliability"], json.loads(str(archive["certificate"])))
 
 
 def _pooled_measurement_model(models, cohort_dosage_mean, cohort_dosage_variance, group_counts) -> _MeasurementModel:
@@ -640,9 +641,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     assert summaries["measurement"]["recalibrated"] and np.any(measurement["scales"] != 1.0)
     with DosageStore.open(run / "store" / "store", half_indices=[0]) as before, DosageStore.open(run / "measurement" / "store", half_indices=[0]) as after:
         groups = np.load(run / "samples" / "groups_half0.npy")
-        stored_milli = ((before.read_codes(0, before.n_variants).astype(np.int64) * 2000 + 127) // 254).astype(np.uint16)
-        expected = linear_recalibration(stored_milli, groups, measurement["scales"][:, : groups.max() + 1]).dosage_milli
-        np.testing.assert_array_equal(after.read_codes(0, after.n_variants), encode_dosage_milli(expected))
+        expected = recalibrated_codes(before.read_codes(0, before.n_variants), groups, measurement["scales"])
+        np.testing.assert_array_equal(after.read_codes(0, after.n_variants), expected)
         assert after.manifest_attributes["recalibrated"] is True
     # direct_sv is null here: the step adds no row, and the fit reads the measurement step's store and model.
     assert summaries["direct_sv"]["direct_rows"] == 0 and summaries["direct_sv"]["store"] == "measurement/store"
@@ -726,7 +726,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # The structural records' share of each with_sv score's variance over the trait's observed rows is the split of
     # beta' Sigma beta, Sigma the covariance of the standardized genotypes the all-rows model scores, LD terms included.
     variance = pd.read_csv(run / "effects" / "genetic_variance.tsv", sep="\t")
-    assert list(variance.columns) == list(workspace_pipeline.GENETIC_VARIANCE_COLUMNS)
+    assert list(variance.columns) == list(output_tables.GENETIC_VARIANCE.columns)
     with DosageStore.open(run / "measurement" / "store") as store:
         for trait_index, trait in enumerate(traits):
             observed = np.isfinite(cohort["targets"][:, trait_index])
@@ -750,13 +750,13 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
 
     # The report suppresses cells of 1-20 people; export stages the approved files and nothing is sent.
     report = [line.split("\t") for line in (run / "report" / "accuracy.tsv").read_text().splitlines()]
-    assert report[0] == list(workspace_pipeline.ACCURACY_COLUMNS)
+    assert report[0] == list(output_tables.ACCURACY.columns)
     long_read = [line for line in report if line[2:4] == ["half", "long_read"]]
     assert long_read and all(line[4] == "1-20 (suppressed)" and line[7] == "" for line in long_read)
     assert any(line[2] == "fold" and line[7] for line in report[1:])
     assert {line[1] for line in report[1:]} == set(ARMS)
     comparison = [line.split("\t") for line in (run / "report" / "comparison.tsv").read_text().splitlines()]
-    assert comparison[0] == list(workspace_pipeline.COMPARISON_COLUMNS)
+    assert comparison[0] == list(output_tables.COMPARISON.columns)
     assert any(line[0] == "total_bilirubin" and line[5] == "delta_pgs_partial_r2" and line[6] for line in comparison[1:])
     for name in synthetic.raw["export"]:
         source = run / ("report" if name in ("accuracy.tsv", "comparison.tsv") else "effects") / name
@@ -844,8 +844,8 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
         traits = {line.split("\t")[0] for line in (run / "report" / table).read_text().splitlines()[1:]}
         assert flagged in traits and cohort["trait_names"][1] in traits
     named = [line.split("\t") for line in (run / "report" / "uncertified.tsv").read_text().splitlines()]
-    assert named[0] == list(workspace_pipeline.UNCERTIFIED_COLUMNS) and [line[0] for line in named[1:]] == [flagged]
-    assert (run / "report" / "quarantined.tsv").read_text().splitlines() == ["\t".join(workspace_pipeline.QUARANTINE_COLUMNS)]
+    assert named[0] == list(output_tables.UNCERTIFIED.columns) and [line[0] for line in named[1:]] == [flagged]
+    assert (run / "report" / "quarantined.tsv").read_text().splitlines() == ["\t".join(output_tables.QUARANTINED.columns)]
     assert list((run / "effects").glob(f"{flagged}.*.tsv.gz"))
     assert (run / "export" / "_COMPLETE.json").is_file()
 
@@ -909,10 +909,10 @@ def _store_research_ids() -> list[str]:
 
 def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> None:
     """The direct read-based channel on the dry-run cohort: every kept GATK-SV record a store row in coordinate order,
-    filled no-calls, its reported r^2 from the hard-call rule or the CNQ bound, left out of snv_indel and fitted by
+    filled no-calls, its reported r^2 from its calls' and fills' errors, left out of snv_indel and fitted by
     with_sv, and carried by the effects tables with its class and length; a rerun skips every completed step."""
     synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
     recorder = _Recorder()
     # Two threads: the chromosomes are merged in two processes.
     summaries = run_pipeline(config, _bindings(recorder, client), dataclasses.replace(BUDGET, cpu_threads=2), through="effects")
@@ -924,13 +924,14 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
     assert direct["skipped_records"] == {"FILTER UNRESOLVED": len(CHROMOSOMES), "FILTER HIGH_NCR": len(CHROMOSOMES)}
     # The insertion is imputed record 8's own event: it pairs one to one and fills its no-calls from that DS.
     assert direct["pairs"] == len(CHROMOSOMES) and direct["filled_from_paired_imputed_ds"] == len(CHROMOSOMES)
-    assert direct["reliability_rules"]["hard_call"] == 3 * len(CHROMOSOMES) and direct["reliability_rules"]["cnq_bound"] == len(CHROMOSOMES)
-    assert all(value == "null: not implemented, not read" for value in direct["optional_sources"].values())
+    assert direct["pairs_in_conflict"] == 0
+    assert direct["reliability_rules"]["hard_call"] == 3 * len(CHROMOSOMES) and direct["reliability_rules"]["copy_number_quality"] == len(CHROMOSOMES)
     certificate = json.loads((run / "direct_sv" / "certificate.json").read_text())
     assert certificate["uncalibrated_records"] == direct["direct_rows"] and certificate["direct_calls_fused"] == 0
     assert "hard-call ALT count" in certificate["reliability_source"] and "CNQ" in certificate["reliability_source"]
 
     store_ids = _store_research_ids()
+    parity = np.array([int(person) % 2 for person in store_ids])
     with DosageStore.open(run / "measurement" / "store") as before, DosageStore.open(run / "direct_sv" / "store") as after:
         table = after.variant_table
         assert after.n_variants == before.n_variants + direct["direct_rows"]
@@ -962,15 +963,35 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
             assert unit == (254 // values[called].max() if kind == "copy_number" else 127)
             np.testing.assert_array_equal(codes[row][called], values[called] * unit)
             if kind != "paired":
-                # An unpaired record's no-calls (absent people's included) take its observed mean, never zero.
-                assert set(codes[row][~called].tolist()) == {int(np.floor(values[called].mean() * unit + 0.5))}
+                # An unpaired record's no-calls (absent people's included) take their ancestry group's observed mean.
+                for group in (0, 1):
+                    mean = values[called & (parity == group)].mean()
+                    np.testing.assert_array_equal(codes[row][~called & (parity == group)], int(np.floor(mean * unit + 0.5)))
         assert int(table.value_origin[rows[2]]) == -2
-        # The copy number's reported r^2 is the CNQ bound over the store's called samples.
-        record = GATKSV_RECORDS.index(kept[2])
-        calls = np.array([value for person in store_ids if (value := synthetic.gatksv_calls.get(("chr21", person), (None,) * 6)[record]) is not None])
+        # The reported r^2: the filled row's variance within the groups, of which the calls' error (CNQ; none for a hard
+        # call) is no part of the genotype's, against the fills' error (their group's called variance, shrunk to the pooled
+        # one by its sampling error, less the calls' error). A paired record's DS adds to it.
         reported = np.load(run / "direct_sv" / "rows" / "chr21.npz")["reported_reliability"]
-        assert reported.tolist()[:2] == [1.0, 1.0] and reported[3] == 1.0
-        assert reported[2] == pytest.approx(1.0 - 10.0 ** (-GATKSV_QUALITY / 10.0) / calls.var())
+        for row, record in enumerate(kept):
+            calls = [synthetic.gatksv_calls.get(("chr21", person), (None,) * len(GATKSV_RECORDS))[GATKSV_RECORDS.index(record)] for person in store_ids]
+            values = np.array([np.nan if value is None else value for value in calls])
+            miscall = 10.0 ** (-GATKSV_QUALITY / 10.0) if record[-1] == "copy_number" else 0.0
+            called = [values[(parity == group) & np.isfinite(values)] for group in (0, 1)]
+            missing = np.array([np.count_nonzero((parity == group) & ~np.isfinite(values)) for group in (0, 1)])
+            squares = [own.size * own.var() for own in called]
+            signal, counted = sum(squares), sum(own.size for own in called)
+            pooled = signal / (counted - 2)
+            fourth = sum(np.sum((own - own.mean()) ** 4) for own in called) / counted
+            variances = np.array([own.var(ddof=1) for own in called])
+            noise = (fourth - pooled**2) / np.array([own.size for own in called])
+            between = max(variances.var(ddof=1) - noise.mean(), 0.0)
+            unexplained = missing @ np.maximum(pooled + between / (between + noise) * (variances - pooled) - miscall, 0.0)
+            shared = signal - counted * miscall
+            expected = shared**2 / (signal * (shared + unexplained))
+            if record[-1] == "paired":
+                assert expected < reported[row] <= 1.0
+            else:
+                assert reported[row] == pytest.approx(expected)
 
     # snv_indel leaves every direct row out, the 40 bp duplication included; with_sv fits them.
     model = _MeasurementModel.load(run / "direct_sv" / "measurement_model.npz")
@@ -1002,25 +1023,46 @@ def test_a_gatksv_call_set_adds_direct_rows_that_only_with_sv_fits(fitting) -> N
     assert {step: _completed_at(run, step) for step in finished} == finished and not rerun.fit_calls
 
 
-def test_a_null_gatksv_call_set_adds_no_row_and_says_so(fitting) -> None:
+def test_a_null_direct_sv_adds_no_row_and_says_so(fitting) -> None:
     synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": DIRECT_SV_NULL})
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": None})
     summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
     direct = summaries["direct_sv"]
     assert direct["direct_rows"] == 0 and direct["store"] == summaries["measurement"]["store"]
-    assert direct["measurement_model"] == "measurement/measurement_model.npz" and "gatksv_calls is null" in direct["gatksv_calls"]
+    assert direct["measurement_model"] == "measurement/measurement_model.npz" and "direct_sv is null" in direct["gatksv_calls"]
     certificate = json.loads((config.run_directory / "direct_sv" / "certificate.json").read_text())
     assert certificate["gatksv_calls"] == direct["gatksv_calls"] and not (config.run_directory / "direct_sv" / "store").exists()
 
 
-def test_direct_sv_refuses_a_source_it_does_not_read(workspace) -> None:
+@pytest.mark.parametrize("contradicting", [CHROMOSOMES[:1], CHROMOSOMES])
+def test_direct_sv_stops_where_most_pairs_contradict_their_rows_r2(workspace, monkeypatch, contradicting) -> None:
+    """Each chromosome has one pair: a single contradiction is counted, and more than half of all pairs stop the step."""
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
+    built = workspace_pipeline.gatksv_block_rows
+
+    def block_rows(gatksv, imputed, groups):
+        rows, evidence = built(gatksv, imputed, groups)
+        assert np.all(evidence.conflicts < 1.0)
+        return rows, dataclasses.replace(evidence, conflicts=evidence.conflicts + 6.0 * (gatksv.chromosomes[0] in contradicting))
+
+    monkeypatch.setattr(workspace_pipeline, "gatksv_block_rows", block_rows)
+    if contradicting == CHROMOSOMES:
+        with pytest.raises(ValueError, match="2 of the 2 rows that have an imputed record of the same SV"):
+            run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")
+    else:
+        direct = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")["direct_sv"]
+        assert (direct["pairs"], direct["pairs_in_conflict"]) == (2, 1)
+
+
+def test_direct_sv_takes_the_call_sets_path_pattern_and_nothing_else(workspace) -> None:
     synthetic, _client = workspace
-    with pytest.raises(ValueError, match="ctyper_copy_numbers is not implemented"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "ctyper_copy_numbers": "ctyper.tsv"}})
-    with pytest.raises(ValueError, match="names exactly"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": None}})
-    with pytest.raises(ValueError, match=r"over \{chromosome\}"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": "calls.vcf.gz"}})
+    for named in ({}, {"gatksv_calls": synthetic.gatksv_pattern, "copy_numbers": "calls.tsv"}):
+        with pytest.raises(ValueError, match="names gatksv_calls and nothing else"):
+            WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": named})
+    for calls in ("calls.vcf.gz", None):
+        with pytest.raises(ValueError, match=r"over \{chromosome\}"):
+            WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": calls}})
     # A missing direct_sv says where the CDR keeps the call set.
     with pytest.raises(ValueError, match=r"AoU_srWGS_SV\.v8\.\{chromosome\}\.vcf\.gz"):
         WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "direct_sv"})
@@ -1189,6 +1231,17 @@ def test_path_counts_count_only_the_first_kept_paths_and_check_the_sidecar() -> 
         path_counts(_strata(["w"], [1], [2]), [bubble])
 
 
+def test_a_row_that_does_not_fill_its_table_is_refused_before_anything_is_written(tmp_path: Path) -> None:
+    table = output_tables.QUARANTINED
+    whole = table.row("height", "with_sv: FLAT")
+    for row in (whole[:-1], (*whole, "")):
+        with pytest.raises(ValueError, match="its row 2 has"):
+            output_tables.write_table(tmp_path / table.name, [whole, row])
+        assert not (tmp_path / table.name).exists()
+    output_tables.write_table(tmp_path / table.name, [whole])
+    assert output_tables.read_table(tmp_path / table.name)
+
+
 def test_export_refuses_a_count_of_one_to_twenty(tmp_path: Path) -> None:
     table = tmp_path / "accuracy.tsv"
     table.write_text("trait\tcell\tlevel\tn\tmetric\tvalue\nldl\tfold\t0\t25\tr2\t0.1\nldl\thalf\tlong_read\t1-20 (suppressed)\t\t\n")
@@ -1203,11 +1256,11 @@ def test_export_refuses_a_count_of_one_to_twenty(tmp_path: Path) -> None:
 
 
 def test_a_case_count_is_shown_only_where_neither_it_nor_the_controls_it_implies_is_one_to_twenty() -> None:
-    assert workspace_pipeline._cases_text(400, 30) == "30" and workspace_pipeline._cases_text(400, 0) == "0"
+    assert output_tables.cases_text(400, 30) == "30" and output_tables.cases_text(400, 0) == "0"
     # 25 cases of 30 imply 5 controls; 400 rows with 390 cases imply 10.
-    assert workspace_pipeline._cases_text(30, 25) == "suppressed" and workspace_pipeline._cases_text(400, 390) == "suppressed"
-    assert workspace_pipeline._cases_text(400, 12) == "suppressed" and workspace_pipeline._cases_text(50, None) == ""
-    assert not workspace_pipeline._shown(30, 25) and workspace_pipeline._shown(60, 30) and workspace_pipeline._shown(21, None)
+    assert output_tables.cases_text(30, 25) == "suppressed" and output_tables.cases_text(400, 390) == "suppressed"
+    assert output_tables.cases_text(400, 12) == "suppressed" and output_tables.cases_text(50, None) == ""
+    assert not output_tables.values_shown(30, 25) and output_tables.values_shown(60, 30) and output_tables.values_shown(21, None)
 
 
 def test_a_long_read_row_takes_the_reference_half_so_the_indicators_differ() -> None:
@@ -1246,8 +1299,10 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     config = WorkspaceConfig.from_mapping(raw)
     # The study's panel is its diseases; the quantitative traits are left out of the template to keep the fit in budget.
     assert (len(config.diseases), len(config.traits), config.fold_count) == (15, 0, 5) and config.truth_calls is None
-    # No direct rows: gatksv_store_rows reports r^2 = 1 for a hard-call row however many of its values are filled in.
-    assert config.direct_sv is None
+    # The direct channel reads the CDR's GATK-SV call set, one VCF per chromosome.
+    assert config.direct_sv is not None and config.direct_sv.gatksv_calls == (
+        "/mnt/disks/cdr/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz"
+    )
     # Every catalogued disease of the panel, in the catalogue's order (the study abstract's five first, hypertension
     # leading); Alzheimer's disease, catalogued next for the APOE locus's regional run, and the wide screen's diseases
     # after it are not part of it.
@@ -1515,7 +1570,7 @@ def test_the_steps_name_their_input_files_by_the_same_values_when_read_together(
     """The samples, store and direct_sv keys name each input file as one file at a time did, in the config's order: the
     keys of steps a finished run holds must not move when their files are read on several threads."""
     synthetic = _write_inputs(tmp_path / "inputs")
-    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern}})
 
     def whole(path) -> str:
         return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -1744,7 +1799,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
 
     monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
     # The synthetic disease's held-out cases are too few to show, which would leave LDpred2 unfitted: fit it anyway here.
-    monkeypatch.setattr(aou_ldpred2, "_shown", lambda count, cases: count > 0)
+    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
     scores_path = tmp_path / "ldpred2_held_out.npz"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(tmp_path / "ldpred2.jsonl"), "--scores", str(scores_path)]) == 0
     [records] = read
@@ -1895,7 +1950,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.random.default_rng(3).normal(size=rows.shape[0])
 
     monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", posterior_effects)
-    monkeypatch.setattr(aou_ldpred2, "_shown", lambda count, cases: count > 0)
+    monkeypatch.setattr(aou_ldpred2, "values_shown", lambda count, cases: count > 0)
     scores_path, ldpred2_path = tmp_path / "ldpred2_held_out.npz", tmp_path / "ldpred2.jsonl"
     assert aou_ldpred2.main(["--config", str(config_path), "--out", str(ldpred2_path), "--scores", str(scores_path)]) == 0
     short = [np.flatnonzero(np.isfinite(recorder.fit_calls[len(ARMS) * position].log_variance_offset)) for position in range(len(windows))]
@@ -2421,7 +2476,7 @@ def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(fitting) 
     assert set(summary["score"]["quarantined"]) == set((*config.diseases, *config.traits))
     assert summary["score"]["prediction_batches"] == 0 and summary["score"]["models"] == 0
     assert summary["effects"]["variant_tables"].startswith("0 ")
-    assert (config.run_directory / "report" / "accuracy.tsv").read_text().splitlines() == ["\t".join(workspace_pipeline.ACCURACY_COLUMNS)]
+    assert (config.run_directory / "report" / "accuracy.tsv").read_text().splitlines() == ["\t".join(output_tables.ACCURACY.columns)]
     assert (config.run_directory / "export" / COMPLETE_FILE).is_file()
 
 
@@ -2488,7 +2543,7 @@ def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_wi
 
     def rows() -> dict[str, dict]:
         lines = workspace_pipeline.locus_variance("ldl_cholesterol", "with_sv", loci, chromosomes, positions, classes, second, carriers)
-        return {line[7]: dict(zip(workspace_pipeline.LOCUS_VARIANCE_COLUMNS, line)) for line in lines}
+        return {line[7]: dict(zip(output_tables.LOCUS_VARIANCE.columns, line)) for line in lines}
 
     found = rows()
     assert list(found) == ["deletion", "snv", "all"] and {row["locus"] for row in found.values()} == {"apoe"}
@@ -2498,7 +2553,7 @@ def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_wi
     assert found["all"]["genetic_variance"] == "4" and float(found["all"]["genome_share"]) == pytest.approx(4.0 / 21.0, rel=1e-5)
     assert float(found["deletion"]["window_share"]) == pytest.approx(0.75, rel=1e-5)
     with (tmp_path / "locus_variance.tsv").open("w", newline="") as handle:
-        csv.writer(handle, delimiter="\t").writerows([workspace_pipeline.LOCUS_VARIANCE_COLUMNS, *(tuple(row.values()) for row in found.values())])
+        csv.writer(handle, delimiter="\t").writerows([output_tables.LOCUS_VARIANCE.columns, *(tuple(row.values()) for row in found.values())])
     check_exportable(tmp_path / "locus_variance.tsv")
     # A class of rare records alone shows no value.
     carriers[2] = 5.0
@@ -2540,14 +2595,14 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
-    assert workspace_pipeline.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
-    assert workspace_pipeline.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
+    assert output_tables.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
+    assert output_tables.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
     # A disease's cases are a partition of their own: 10 cases hide a level of 100 people.
-    assert workspace_pipeline.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
+    assert output_tables.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
     # One count at a time, the rule is all_of_us.reportable_partition's.
     parts = {"a": 12, "b": 30, "c": 25, "d": 400, "e": 0}
     expected = {name for name, text in all_of_us.reportable_partition("467", parts).items() if text == "suppressed"}
-    assert workspace_pipeline.suppressed_levels({name: (count,) for name, count in parts.items()}) == expected == {"a", "c"}
+    assert output_tables.suppressed_levels({name: (count,) for name, count in parts.items()}) == expected == {"a", "c"}
     observed = np.ones(1000, dtype=bool)
     ancestry = np.array(["eur"] * 600 + ["afr"] * 385 + ["amr"] * 15)
     cells = workspace_pipeline.held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})
@@ -2560,7 +2615,7 @@ def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     cells = workspace_pipeline.held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})
     assert workspace_pipeline._partition_hidden(cells, targets, True) == {("ancestry", "afr"): "cases", ("ancestry", "eur"): "cases"}
     assert workspace_pipeline._partition_hidden(cells, targets, False) == {}
-    assert workspace_pipeline._hidden_counts(385, True, "cases") == ("385", "suppressed") and workspace_pipeline._hidden_counts(385, True) == ("suppressed", "suppressed")
+    assert output_tables.hidden_counts(385, True, "cases") == ("385", "suppressed") and output_tables.hidden_counts(385, True) == ("suppressed", "suppressed")
 
 
 def test_export_refuses_a_table_without_a_rule_and_counts_the_shown_ones_would_give_back(tmp_path: Path) -> None:
@@ -2603,7 +2658,7 @@ def test_export_refuses_a_table_without_a_rule_and_counts_the_shown_ones_would_g
             check_exportable(table)
     # A record count's shown parts leave a rest of 1 to 20 (the bin's records with a mean of exactly 0).
     effects = tmp_path / "effects_by_class.tsv"
-    columns = "\t".join(workspace_pipeline.EFFECT_SUMMARY_COLUMNS)
+    columns = "\t".join(output_tables.EFFECTS_BY_CLASS.columns)
     effects.write_text(f"{columns}\nldl\twith_sv\tdeletion\t50-499\t100\t50\t35\t50\t35\t0.1\t0.1\t0.1\n")
     with pytest.raises(ValueError, match="parts of variants"):
         check_exportable(effects)
@@ -2683,7 +2738,7 @@ def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path:
     for step, tables in listed.items():
         for name, rows in tables.items():
             _counts_table(tmp_path / step / name, rows)
-        (tmp_path / step / workspace_pipeline.EXPORTABLE_FILE).write_text(json.dumps(list(tables)))
+        (tmp_path / step / output_tables.EXPORTABLE_FILE).write_text(json.dumps(list(tables)))
     out = tmp_path / "export"
     out.mkdir()
 
@@ -2697,7 +2752,7 @@ def test_the_export_step_checks_a_table_beside_those_it_does_not_stage(tmp_path:
     with pytest.raises(ValueError, match="is not a report output"):
         export("per_person.tsv")
     # Its own step's check sees no table of the report, and so lists it.
-    passed, refused = workspace_pipeline._checked_exportable([tmp_path / "effects" / "genetic_variance.tsv"])
+    passed, refused = output_tables.exportable_tables([tmp_path / "effects" / "genetic_variance.tsv"])
     assert [path.name for path in passed] == ["genetic_variance.tsv"] and refused == {}
 
 
@@ -2751,6 +2806,43 @@ def test_the_prior_moments_are_those_of_the_fitted_scale_mixture() -> None:
     assert workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=np.zeros((5, 4))), unit) is None
 
 
+@pytest.mark.parametrize("unknown", [30, 5])
+def test_the_tables_count_a_record_of_unknown_length_as_structural(unknown: int) -> None:
+    """It counts with the structural records, not the short ones; few of them are in no table's counts, nor in the
+    difference of two."""
+    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 60), np.full(unknown, np.nan)]
+    lines = _summaries(["snv"] * 300 + ["insertion"] * (60 + unknown), lengths)
+    counts = {(row[2], row[3]): row[4] for row in lines["effects_by_class.tsv"]}
+    assert set(counts) == {("snv", workspace_pipeline.SHORT_RECORDS), ("insertion", "50-499"), ("insertion", workspace_pipeline.UNKNOWN_LENGTH)}
+    if unknown == 30:
+        assert counts["insertion", "50-499"] == 60 and counts["insertion", workspace_pipeline.UNKNOWN_LENGTH] == 30
+    else:
+        assert 60 not in counts.values() and 5 not in counts.values()
+
+
+def test_the_frequency_total_is_hidden_where_few_records_are_no_copy_number() -> None:
+    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 10), np.full(30, 5000.0)]
+    lines = _summaries(["snv"] * 300 + ["deletion"] * 10 + ["copy_number"] * 30, lengths)
+    enrichment, alpha = ({row[2]: row[3] for row in lines[name]} for name in ("prior_enrichment.tsv", "frequency_alpha.tsv"))
+    assert enrichment == {"snv": 300, "deletion": "1-20 (suppressed)", "copy_number": "suppressed", "all_structural": 40}
+    assert alpha == {"snv": 300, "deletion": "1-20 (suppressed)", "all_structural": "1-20 (suppressed)"}
+
+
+def test_a_record_of_unknown_length_is_structural_with_a_bin_of_its_own() -> None:
+    lengths = np.array([1.0, 49.0, 50.0, 50_000.0, np.nan])
+    assert workspace_pipeline.structural_lengths(lengths).tolist() == [False, False, True, True, True]
+    assert workspace_pipeline.length_bins(lengths).tolist() == ["<50", "<50", "50-499", "50000-499999", "unknown"]
+    assert workspace_pipeline.length_bins(lengths[4:]).tolist() == ["unknown"]
+
+
+def test_a_length_at_a_decade_s_first_base_is_in_that_decade_s_bin() -> None:
+    lengths = np.array([0.0, 49.0, 50.0, 499.0, 500.0, 49_999.0, 50_000.0, 50_000_000.0])
+    assert workspace_pipeline.length_bins(lengths).tolist() == [
+        workspace_pipeline.SHORT_RECORDS, workspace_pipeline.SHORT_RECORDS, "50-499", "50-499", "500-4999", "5000-49999", "50000-499999", "50000000-499999999",
+    ]
+    assert workspace_pipeline.length_bins(lengths[:2]).tolist() == [workspace_pipeline.SHORT_RECORDS] * 2
+
+
 def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would_count_few_records(tmp_path: Path) -> None:
     generator = np.random.default_rng(14)
     # 300 SNVs; 60 short deletions, 50 of 50-499 bp and 8 of 500-4999 bp; 30 insertions; 10 duplications.
@@ -2781,16 +2873,12 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert by_class["duplication", "500-4999"][4] == "1-20 (suppressed)"
     # 10 negative means hide the negative count, and the positive one with it.
     assert by_class["snv", "<50"][4:7] == (300, "suppressed", "suppressed")
-    correlation = {(line[2], line[4]): line for line in lines["effect_length_correlation.tsv"]}
-    assert correlation["deletion", "absolute_mean"][3] == 58 and correlation["deletion", "absolute_mean"][5]
-    assert correlation["insertion", "absolute_mean"][3:6:2] == ("suppressed", "")
-    assert correlation["all_structural", "absolute_mean"][3] == 98
 
     second = (mean**2 + 0.01**2) / unit**2
     # A structural class's row is its structural records (the short deletions are in its <50 bin alone).
     snv, deletion = classes == "snv", (classes == "deletion") & (lengths >= 50.0)
     enrichment = {line[2]: line for line in lines["prior_enrichment.tsv"]}
-    columns = workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS
+    columns = output_tables.PRIOR_ENRICHMENT.columns
     row = dict(zip(columns, enrichment["deletion"]))
     assert row["variants"] == 58 and float(enrichment["snv"][columns.index("prior_enrichment")]) == 1.0
     assert float(row["prior_enrichment"]) == pytest.approx(prior.variance[deletion].mean() / prior.variance[snv].mean(), rel=1e-5)
@@ -2806,7 +2894,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert float(row["heritability_enrichment_ci_low"]) < float(row["heritability_enrichment"]) < float(row["heritability_enrichment_ci_high"])
     assert enrichment["insertion"][3] == "suppressed" and enrichment["duplication"][3] == "1-20 (suppressed)"
     assert enrichment["insertion"][4:] == ("",) * (len(columns) - 4) and enrichment["all_structural"][3] == 98
-    by_length = {(line[2], line[3]): dict(zip(workspace_pipeline.PRIOR_BY_LENGTH_COLUMNS, line)) for line in lines["prior_by_length.tsv"]}
+    by_length = {(line[2], line[3]): dict(zip(output_tables.PRIOR_BY_LENGTH.columns, line)) for line in lines["prior_by_length.tsv"]}
     short = (classes == "deletion") & (lengths < 50.0)
     assert float(by_length["deletion", "<50"]["prior_variance"]) == pytest.approx(prior.variance[short].mean(), rel=1e-5)
     assert float(by_length["deletion", "<50"]["prior_expected_absolute_effect"]) == pytest.approx(prior.absolute_effect[short].mean(), rel=1e-5)
@@ -2819,15 +2907,7 @@ def test_effect_summaries_give_the_prior_by_class_and_length_and_hide_what_would
     assert by_length["deletion", "50-499"]["variants"] == "suppressed" and by_length["deletion", "50-499"]["prior_variance"] == ""
 
     # Every table passes the export check; without a prior there are no prior lines.
-    headers = {
-        "effects_by_class.tsv": workspace_pipeline.EFFECT_SUMMARY_COLUMNS, "effect_length_correlation.tsv": workspace_pipeline.LENGTH_CORRELATION_COLUMNS,
-        "prior_by_length.tsv": workspace_pipeline.PRIOR_BY_LENGTH_COLUMNS, "prior_enrichment.tsv": columns,
-        "effect_by_frequency.tsv": workspace_pipeline.EFFECT_BY_FREQUENCY_COLUMNS, "frequency_alpha.tsv": workspace_pipeline.FREQUENCY_ALPHA_COLUMNS,
-    }
-    for name, table in lines.items():
-        with (tmp_path / name).open("w", newline="") as handle:
-            csv.writer(handle, delimiter="\t").writerows([headers[name], *table])
-        check_exportable(tmp_path / name)
+    assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
     without = workspace_pipeline.effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, unit, None, frequency)
     assert without["prior_by_length.tsv"] == without["prior_enrichment.tsv"] == [] and without["effects_by_class.tsv"] == lines["effects_by_class.tsv"]
     # The frequency tables' class rows are the enrichment table's, and without a prior their prior columns are blank.
@@ -2854,7 +2934,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     prior = heterozygosity**-0.5
     lines = workspace_pipeline.frequency_dependence("ldl", "with_sv", classes, lengths, frequency, second, prior)
 
-    by_bin = {(line[2], line[3]): dict(zip(workspace_pipeline.EFFECT_BY_FREQUENCY_COLUMNS, line)) for line in lines["effect_by_frequency.tsv"]}
+    by_bin = {(line[2], line[3]): dict(zip(output_tables.EFFECT_BY_FREQUENCY.columns, line)) for line in lines["effect_by_frequency.tsv"]}
     # The 12 rare deletions are hidden, and the deletions' next smallest bin with them, so the hidden cells hold 21 or more.
     assert by_bin["deletion", "0.002-0.005"]["variants"] == "1-20 (suppressed)" and by_bin["deletion", "0.002-0.005"]["heterozygosity"] == ""
     assert by_bin["deletion", "0.02-0.05"]["variants"] == "suppressed"
@@ -2866,7 +2946,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     assert float(by_bin["snv", "0.2-0.5"]["posterior_second_moment_per_allele"]) == pytest.approx(second[top].mean(), rel=1e-5)
     assert float(by_bin["snv", "0.2-0.5"]["prior_variance_per_allele"]) == pytest.approx(prior[top].mean(), rel=1e-5)
 
-    alpha = {line[2]: dict(zip(workspace_pipeline.FREQUENCY_ALPHA_COLUMNS, line)) for line in lines["frequency_alpha.tsv"]}
+    alpha = {line[2]: dict(zip(output_tables.FREQUENCY_ALPHA.columns, line)) for line in lines["frequency_alpha.tsv"]}
     # Bin means of a power law recover its exponent up to the spread within each bin.
     assert float(alpha["snv"]["posterior_alpha"]) == pytest.approx(-0.4, abs=0.05)
     assert float(alpha["deletion"]["posterior_alpha"]) == pytest.approx(-0.7, abs=0.05)
@@ -2891,10 +2971,7 @@ def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_e
     assert alpha["insertion"]["variants"] == "suppressed" and alpha["insertion"]["posterior_alpha"] == "" and "copy_number" not in alpha
     assert alpha["all_structural"]["variants"] == "suppressed" and alpha["all_structural"]["posterior_alpha"] == ""
 
-    for name, columns in (("effect_by_frequency.tsv", workspace_pipeline.EFFECT_BY_FREQUENCY_COLUMNS), ("frequency_alpha.tsv", workspace_pipeline.FREQUENCY_ALPHA_COLUMNS)):
-        with (tmp_path / name).open("w", newline="") as handle:
-            csv.writer(handle, delimiter="\t").writerows([columns, *lines[name]])
-        check_exportable(tmp_path / name)
+    assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
 
 
 def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
@@ -2932,9 +3009,8 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     tables, incomplete = workspace_pipeline.partial_r2_tables(traits, families, folds, list(ancestry), 7, 400, 1 << 26)
     partial, paired, meta = tables["partial_r2.tsv"], tables["paired_differences.tsv"], tables["meta_analysis.tsv"]
     assert incomplete == []
-    assert partial[0] == workspace_pipeline.PARTIAL_R2_COLUMNS and paired[0] == workspace_pipeline.PAIRED_DIFFERENCE_COLUMNS
-    partial_rows = {(line[0], line[1], line[2], line[3]): dict(zip(partial[0], line)) for line in partial[1:]}
-    paired_rows = {(line[0], line[1], line[2], line[3], line[4]): dict(zip(paired[0], line)) for line in paired[1:]}
+    partial_rows = {line[:4]: dict(zip(output_tables.PARTIAL_R2.columns, line, strict=True)) for line in partial}
+    paired_rows = {line[:5]: dict(zip(output_tables.PAIRED_DIFFERENCES.columns, line, strict=True)) for line in paired}
     held = np.flatnonzero(evaluated)
     for method, score in data["scores"].items():
         row = partial_rows["ldl", method, "all", "all"]
@@ -2967,30 +3043,27 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     assert float(cross["partial_r2"]) == pytest.approx(sum(count * value for count, value in fold_values) / rows, rel=1e-5)
     assert cross["inference"] == "descriptive_cross_fit" and paired_rows["crossfit", "with_sv", "snv_indel", "all", "all"]["p_value"] == ""
     # The meta-analysis reads the two copies' covariance from the shared resamples: its error is one copy's, not 1/sqrt(2) of it.
-    meta_rows = {tuple(line[:5]): dict(zip(meta[0], line)) for line in meta[1:]}
+    meta_rows = {line[:5]: dict(zip(output_tables.META_ANALYSIS.columns, line, strict=True)) for line in meta}
     fixed = meta_rows["with_sv", "snv_indel", "all", "all", "fixed"]
     assert fixed["traits"] == "ldl;ldl_again" and fixed["covariance"] == "joint_bootstrap" and fixed["positive_traits"] == 2
     assert float(fixed["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-5)
     assert float(fixed["standard_error"]) == pytest.approx(float(gain["standard_error"]), rel=1e-4)
     assert ("with_sv", "snv_indel", "ancestry", "eur", "fixed") in meta_rows and ("with_sv", "snv_indel", "ancestry", "afr", "fixed") not in meta_rows
     # Its covariance is exported: the copies' covariance is each one's variance.
-    covariance = {tuple(line[:6]): float(line[6]) for line in tables["trait_covariance.tsv"][1:]}
+    covariance = {line[:6]: float(line[6]) for line in tables["trait_covariance.tsv"]}
     assert covariance["with_sv", "snv_indel", "all", "all", "ldl", "ldl_again"] == pytest.approx(float(gain["standard_error"]) ** 2, rel=1e-4)
     # One ancestry group shown: no test of a difference between groups.
-    assert tables["heterogeneity.tsv"] == [workspace_pipeline.HETEROGENEITY_COLUMNS]
+    assert tables["heterogeneity.tsv"] == []
     # The same seed draws the same resamples.
     assert workspace_pipeline.partial_r2_tables(traits[:1], families, folds, list(ancestry), 7, 400, 1 << 26)[0]["partial_r2.tsv"] == [
-        line for line in partial if line[0] in ("trait", "ldl")
+        line for line in partial if line[0] == "ldl"
     ]
-    for name, lines in tables.items():
-        with (tmp_path / name).open("w", newline="") as handle:
-            csv.writer(handle, delimiter="\t").writerows(lines)
-        check_exportable(tmp_path / name)
+    assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
     # Without the amr people, the afr and eur groups are both shown, and their SV gains are tested for a difference,
     # for the trait and for the traits combined.
     grouped = np.where(ancestry == "amr", "eur", ancestry)
     tables, _incomplete = workspace_pipeline.partial_r2_tables(traits[:2], families, folds, list(grouped), 7, 400, 1 << 26)
-    heterogeneity = {(line[0], line[1], line[2], line[3]): dict(zip(workspace_pipeline.HETEROGENEITY_COLUMNS, line)) for line in tables["heterogeneity.tsv"][1:]}
+    heterogeneity = {line[:4]: dict(zip(output_tables.HETEROGENEITY.columns, line, strict=True)) for line in tables["heterogeneity.tsv"]}
     row = heterogeneity["ldl", "with_sv", "snv_indel", "ancestry"]
     assert row["levels"] == "afr;eur" and row["degrees"] == 1 and 0.0 <= float(row["p_value"]) <= 1.0
     assert ("combined", "with_sv", "snv_indel", "ancestry") in heterogeneity
@@ -2999,8 +3072,8 @@ def test_the_partial_r2_tables_resample_every_method_and_trait_on_the_same_famil
     partial_scores = dict(traits[0].scores)
     partial_scores["ldpred2_auto"] = np.where(np.arange(rows) == held[0], np.nan, partial_scores["ldpred2_auto"])
     lines = workspace_pipeline.partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
-    assert lines[1] == ["ldl: ldpred2_auto"] and {line[1] for line in lines[0]["partial_r2.tsv"][1:]} == {*ARMS, *stacks}
-    assert {(line[1], line[2]) for line in lines[0]["paired_differences.tsv"][1:]} == {("with_sv", "snv_indel")}
+    assert lines[1] == ["ldl: ldpred2_auto"] and {line[1] for line in lines[0]["partial_r2.tsv"]} == {*ARMS, *stacks}
+    assert {(line[1], line[2]) for line in lines[0]["paired_differences.tsv"]} == {("with_sv", "snv_indel")}
     partial_scores["with_sv"] = partial_scores["ldpred2_auto"]
     with pytest.raises(ValueError, match="with_sv genetic score is missing"):
         workspace_pipeline.partial_r2_tables([dataclasses.replace(traits[0], scores=partial_scores)], families, folds, list(ancestry), 7, 20, 1 << 26)
@@ -3021,15 +3094,12 @@ def test_a_group_with_too_few_cases_on_its_read_folds_shows_no_count_beside_the_
     scores = {arm: targets + generator.normal(size=targets.shape[0]) for arm in ARMS}
     trait = workspace_pipeline.HeldOutTrait("t2d", True, targets, covariates, scores, (0, 1, 2))
     tables, _incomplete = workspace_pipeline.partial_r2_tables([trait], np.arange(targets.shape[0]), folds, ancestry.tolist(), 7, 20, 1 << 26)
-    for name in ("partial_r2.tsv", "paired_differences.tsv"):
-        header, *lines = tables[name]
-        rows = {row["level"]: row for row in (dict(zip(header, line)) for line in lines)}
+    assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
+    for table in (output_tables.PARTIAL_R2, output_tables.PAIRED_DIFFERENCES):
+        rows = {row["level"]: row for row in (dict(zip(table.columns, line)) for line in tables[table.name])}
         assert {level: (row["n"], row["cases"]) for level, row in rows.items()} == {
             "all": ("1343", "382"), "eur": ("1000", "300"), "mid": ("suppressed", "suppressed"), "sas": ("200", "60"),
         }
-        with (tmp_path / name).open("w", newline="") as handle:
-            csv.writer(handle, delimiter="\t").writerows(tables[name])
-        check_exportable(tmp_path / name)
 
 
 def _small_cell_tables(with_sv_noise: float, seed: int, resamples: int) -> tuple[dict[str, dict[str, object]], np.ndarray, np.ndarray]:
@@ -3047,8 +3117,8 @@ def _small_cell_tables(with_sv_noise: float, seed: int, resamples: int) -> tuple
     families = np.r_[np.arange(6) // 2, 3 + np.arange(rows - 6)].astype(np.int64)
     trait = workspace_pipeline.HeldOutTrait("ldl", False, target, covariates, scores, (0,))
     tables, _incomplete = workspace_pipeline.partial_r2_tables([trait], families, np.zeros(rows, dtype=np.int64), ["mena"] * rows, seed, resamples, 1 << 26)
-    rows_of = {line[1]: dict(zip(tables["partial_r2.tsv"][0], line)) for line in tables["partial_r2.tsv"][1:] if line[2] == "all"}
-    rows_of["pair"] = next(dict(zip(tables["paired_differences.tsv"][0], line)) for line in tables["paired_differences.tsv"][1:] if line[3] == "all")
+    rows_of = {line[1]: dict(zip(output_tables.PARTIAL_R2.columns, line)) for line in tables["partial_r2.tsv"] if line[2] == "all"}
+    rows_of["pair"] = next(dict(zip(output_tables.PAIRED_DIFFERENCES.columns, line)) for line in tables["paired_differences.tsv"] if line[3] == "all")
     weights = held_out_comparison.cluster_bootstrap_counts(np.zeros(families.max() + 1, dtype=np.int64), resamples, np.random.default_rng(seed))[:, families]
     values = held_out_comparison.weighted_partial_r2(weights, covariates, target, np.vstack([scores["snv_indel"], scores["with_sv"]]))
     defined = np.array([drawn.sum() - np.linalg.matrix_rank(covariates[drawn]) >= 2 for drawn in weights > 0.0])
@@ -3178,7 +3248,7 @@ def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
     legend = sorted(set(names))
     count = lengths.shape[0]
     effects = workspace_pipeline.VariantEffects(np.arange(count, dtype=np.int64), np.full(count, 0.01), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5))
-    law = _mixture_law(np.array([legend.index(name) for name in names]), 0.3 * np.log(lengths), np.log(np.full((len(legend), 3), 1.0 / 3.0)), np.linspace(-10.0, -6.0, 3))
+    law = _mixture_law(np.array([legend.index(name) for name in names]), 0.3 * np.nan_to_num(np.log(lengths)), np.log(np.full((len(legend), 3), 1.0 / 3.0)), np.linspace(-10.0, -6.0, 3))
     unit = np.ones(count)
     prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)
     frequency = np.linspace(0.01, 0.5, count)
@@ -3191,7 +3261,7 @@ def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_
     lines = _summaries(["snv"] * 100 + ["deletion"] * 138, np.r_[np.ones(100), np.full(30, 10.0), np.full(100, 200.0), np.full(8, 2000.0)])
     shown = {(line[2], line[3]): line[4] for line in lines["effects_by_class.tsv"]}
     assert shown == {("snv", "<50"): 100, ("deletion", "<50"): 30, ("deletion", "50-499"): "suppressed", ("deletion", "500-4999"): "1-20 (suppressed)"}
-    enrichment = {line[2]: dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line)) for line in lines["prior_enrichment.tsv"]}
+    enrichment = {line[2]: dict(zip(output_tables.PRIOR_ENRICHMENT.columns, line)) for line in lines["prior_enrichment.tsv"]}
     assert enrichment["deletion"]["variants"] == enrichment["all_structural"]["variants"] == 108 and enrichment["deletion"]["prior_enrichment"] != ""
     assert enrichment["deletion"]["variant_share"] == f"{108 / 238:.6g}"
 
@@ -3200,20 +3270,21 @@ def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_
     lines = _summaries(["snv"] * 300 + ["deletion"] * 108, np.r_[np.ones(300), np.full(8, 5.0), np.full(100, 200.0)])
     shown = {(line[2], line[3]): line[4] for line in lines["effects_by_class.tsv"]}
     assert shown == {("snv", "<50"): "suppressed", ("deletion", "<50"): "1-20 (suppressed)", ("deletion", "50-499"): 100}
-    enrichment = {line[2]: dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line)) for line in lines["prior_enrichment.tsv"]}
+    enrichment = {line[2]: dict(zip(output_tables.PRIOR_ENRICHMENT.columns, line)) for line in lines["prior_enrichment.tsv"]}
     assert enrichment["snv"]["variants"] == "suppressed" and enrichment["snv"]["prior_variance"] == ""
     deletion = enrichment["deletion"]
     assert deletion["variants"] == 100 and deletion["prior_enrichment"] == deletion["posterior_enrichment"] == ""
     assert float(deletion["posterior_share"]) > 0.0 and float(deletion["heritability_enrichment"]) > 0.0
-    by_length = {(line[2], line[3]): dict(zip(workspace_pipeline.PRIOR_BY_LENGTH_COLUMNS, line)) for line in lines["prior_by_length.tsv"]}
+    by_length = {(line[2], line[3]): dict(zip(output_tables.PRIOR_BY_LENGTH.columns, line)) for line in lines["prior_by_length.tsv"]}
     assert by_length["snv", "<50"]["variants"] == "suppressed" and by_length["snv", "<50"]["prior_variance"] == ""
     assert by_length["deletion", "50-499"]["prior_variance"] != "" and by_length["deletion", "50-499"]["prior_enrichment"] == ""
 
     # 10 SNVs: hidden alone (no other short record), so every short record is 1 to 20 and nothing relative to every
-    # fitted record (shares of records and of variance, heritability enrichment, every structural record together) is shown.
+    # fitted record (shares of records and of variance, heritability enrichment) is shown.
     lines = _summaries(["snv"] * 10 + ["deletion"] * 100 + ["insertion"] * 40, np.r_[np.ones(10), np.full(100, 200.0), np.full(40, 300.0)])
-    enrichment = {line[2]: dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line)) for line in lines["prior_enrichment.tsv"]}
-    assert enrichment["snv"]["variants"] == "1-20 (suppressed)" and enrichment["all_structural"]["variants"] == "suppressed"
+    enrichment = {line[2]: dict(zip(output_tables.PRIOR_ENRICHMENT.columns, line)) for line in lines["prior_enrichment.tsv"]}
+    assert enrichment["snv"]["variants"] == "1-20 (suppressed)" and enrichment["all_structural"]["variants"] == 140
+    assert enrichment["all_structural"]["variant_share"] == enrichment["all_structural"]["heritability_enrichment"] == ""
     assert enrichment["deletion"]["variants"] == 100 and enrichment["deletion"]["variant_share"] == enrichment["deletion"]["heritability_enrichment"] == ""
     assert enrichment["deletion"]["prior_enrichment"] == enrichment["deletion"]["posterior_share"] == ""
 
@@ -3228,5 +3299,5 @@ def test_no_table_gives_back_a_side_of_1_to_20_records(short: int, structural: i
     assert [entry for entry in cells if entry[2] in {"9", str(total), f"{9 / total:.6g}", f"{many / total:.6g}"}] == []
     relative = ("prior_share", "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment")
     for line in lines["prior_enrichment.tsv"]:
-        row = dict(zip(workspace_pipeline.PRIOR_ENRICHMENT_COLUMNS, line, strict=True))
+        row = dict(zip(output_tables.PRIOR_ENRICHMENT.columns, line, strict=True))
         assert {row[column] for column in relative} == {""}

@@ -11,7 +11,7 @@ posterior_sd^2. The tables carry no prior (its columns blank), which the per-rec
 frequency columns come from ``prior_tables.py`` or the effects step itself.
 
 Outputs: ``--out`` gets the two tables, every named model's lines in the order named, each through
-``workspace_pipeline.check_exportable``; a table it refuses is removed and its rule printed. stdout names the tables
+``output_tables.check_exportable``; a table it refuses is removed and its rule printed. stdout names the tables
 and the models read, never a record.
 
     python -m benchmarks.bench_real.frequency_tables EFFECTS.tsv.gz [EFFECTS.tsv.gz ...] --out DIR
@@ -28,14 +28,10 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from sv_pgs.workspace_pipeline import (
-    EFFECT_BY_FREQUENCY_COLUMNS,
-    FREQUENCY_ALPHA_COLUMNS,
-    check_exportable,
-    frequency_dependence,
-)
+from sv_pgs.output_tables import EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA, check_exportable
+from sv_pgs.workspace_pipeline import frequency_dependence
 
-TABLES = {"effect_by_frequency.tsv": EFFECT_BY_FREQUENCY_COLUMNS, "frequency_alpha.tsv": FREQUENCY_ALPHA_COLUMNS}
+TABLES = {table.name: table.columns for table in (EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA)}
 COLUMNS = ("variant_class", "length", "mean_value", "effect", "posterior_sd")
 """The per-record table's columns read; every other is left unread."""
 

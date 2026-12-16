@@ -1,21 +1,13 @@
-"""Find the SVs that two genotype sources both call, for fusing them into one column.
+"""The SVs that two genotype sources both call: which pairs of records may be one event.
 
-The imputed panel (sequence-resolved, <= 10 kb) and a GATK-SV call set overlap
-for roughly 1-10 kb deletions, duplications and insertions. A pair of records is
-a candidate for the same event when, on the same chromosome and of compatible
-kinds, their sizes agree within a factor of two and either their intervals
-overlap reciprocally by at least half (deletions, complex SVs) or their
-breakpoints lie within 100 bp (insertions, and an insertion against a tandem
-duplication). These are GATK-SV's own re-clustering rules. Whether a candidate
-is really one event is then decided from the genotypes by its pairing evidence
-(``gatksv_store_rows``), and the measurement model fuses the pair from truth pairs.
+The imputed panel (sequence-resolved, at most 10 kb) and a GATK-SV call set overlap for deletions, duplications and
+insertions of about 1 to 10 kb. ``candidate_pairs`` applies GATK-SV's own clustering rules to positions and sizes; whether a
+candidate is one event is then read off the genotypes (``gatksv_store_rows``).
 
-Coordinates: ``starts`` is the first affected base (an insertion's point, the
-base after its anchor), ``ends`` is exclusive (``start + 1`` for insertions),
-``sizes`` the affected span or inserted length. A sequence-resolved source
-writes a tandem duplication as an inserted copy, so its DUP is a point like an
-insertion; a GATK-SV DUP is the duplicated interval, and an inserted copy can
-sit at either of its ends.
+Coordinates: ``starts`` is the first affected base (an insertion's point, the base after its anchor), ``ends`` is exclusive
+(``start + 1`` for insertions), ``sizes`` the affected span or inserted length. A sequence-resolved source writes a tandem
+duplication as an inserted copy, so its DUP is a point like an insertion; a GATK-SV DUP is the duplicated interval, and an
+inserted copy can sit at either of its ends.
 """
 
 from __future__ import annotations
@@ -24,7 +16,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sv_pgs._typing import I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.variant_typing import sequence_resolved_kind_and_length, trimmed_allele_cores
 
 MINIMUM_SIZE_RATIO = 0.5
@@ -50,7 +42,7 @@ class SvSites:
     chromosomes: NDArray
     starts: I64Array
     ends: I64Array
-    sizes: I64Array
+    sizes: I64Array | F64Array
     kinds: NDArray
     duplications_are_insertions: bool
 
@@ -63,13 +55,9 @@ class SvSites:
 
 
 def sequence_resolved_sites(chromosomes: NDArray, positions: I64Array, refs: list[str], alts: list[str]) -> SvSites:
-    """Sites of sequence-resolved SV alleles (an imputed panel) on the common coordinates.
-
-    The kind (DEL, INS or CPX) and size come from the allele shape by the
-    strata rule; the first affected base is POS plus the shared prefix, so a
-    deletion spans its deleted core and an insertion is the point where its
-    core goes in. A tandem duplication written this way is an insertion.
-    """
+    """Sites of sequence-resolved SV alleles (an imputed panel) on the common coordinates, the kind (DEL, INS or CPX) and size
+    from ``sequence_resolved_kind_and_length``. The first affected base is POS plus the shared prefix, so a deletion spans its
+    deleted core and an insertion is the point where its core goes in."""
     starts = np.empty(len(refs), dtype=np.int64)
     ends = np.empty(len(refs), dtype=np.int64)
     sizes = np.empty(len(refs), dtype=np.int64)
@@ -104,6 +92,8 @@ def _is_point(sites: SvSites, kind: str) -> bool:
 
 
 def _may_be_one_event(first: SvSites, first_row: int, second: SvSites, second_row: int) -> bool:
+    """Compatible kinds, sizes within a factor of two, and either intervals that overlap reciprocally by half or, where one of
+    the two is a point, breakpoints within 100 bp."""
     first_kind = str(first.kinds[first_row])
     second_kind = str(second.kinds[second_row])
     if (first_kind, second_kind) not in COMPATIBLE_KINDS:
@@ -149,16 +139,9 @@ def candidate_pairs(first: SvSites, second: SvSites) -> SvCandidatePairs:
         second_rows=np.asarray(second_rows, dtype=np.int64),
     )
 
-# ---------------------------------------------------------------------------
-# Pairing evidence
-# ---------------------------------------------------------------------------
-#
-# A candidate pair is one event when its two genotypes agree beyond chance. The
-# evidence is the Fisher z of their correlation over the samples both call; the
-# pairs are fused by the measurement model from truth pairs
-# (``measurement_model.LdBlock`` with the direct call absorbed), never here.
 
 MINIMUM_PAIRING_Z = 5.0
+"""A candidate pair is one event where the Fisher z of its two genotypes' correlation reaches this."""
 # Fisher's z needs n > 3 for its standard error 1 / sqrt(n - 3).
 MINIMUM_CALIBRATION_SAMPLES = 4
 
