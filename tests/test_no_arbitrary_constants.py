@@ -379,12 +379,12 @@ def _scanned_modules() -> list[Path]:
 
 
 def _literals() -> list[tuple[str, int, str, object]]:
+    """Each literal under its module's file name: the tables above do not depend on the module's folder."""
     rows = []
     for path in _scanned_modules():
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
-        relative = str(path.relative_to(PACKAGE))
-        rows.extend((relative, line, symbol, value) for line, symbol, value in finder.found)
+        rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 
 
@@ -394,7 +394,7 @@ def _allowed(table: dict[tuple[str, str], tuple[str, frozenset[object], str]], m
 
 def test_every_numeric_literal_in_the_package_is_exempt_registered_or_pending() -> None:
     arbitrary = [
-        f"sv_pgs/{module}:{line} {symbol} = {value!r}"
+        f"{module}:{line} {symbol} = {value!r}"
         for module, line, symbol, value in _literals()
         if value not in _allowed(REGISTRY, module, symbol) and value not in _allowed(PENDING, module, symbol)
     ]
@@ -425,4 +425,4 @@ def test_every_registered_entry_is_classified_and_still_occurs() -> None:
 def test_no_arbitrary_constant_is_pending() -> None:
     present = _present()
     remaining = {key: entry for key, entry in PENDING.items() if set(entry[1]) & present.get(key, set())}
-    assert not remaining, "\n  ".join(f"sv_pgs/{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())
+    assert not remaining, "\n  ".join(f"{module} {symbol}: {owner}, {plan}" for (module, symbol), (owner, _, plan) in remaining.items())

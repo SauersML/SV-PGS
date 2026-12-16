@@ -946,6 +946,23 @@ def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the
         engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
 
 
+def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
+    # Every node's integrand is finite and their weighted sum is not: the error was nan, no interval ever settled, and
+    # the open intervals doubled until they filled the working budget, which is the machine's memory in a real fit.
+    from types import SimpleNamespace
+
+    rounds = []
+
+    def lines(steps: dict[int, np.ndarray]) -> dict[int, np.ndarray]:
+        rounds.append(len(steps))
+        return {column: np.log(1.5e308) - 2.0 * np.log1p(np.abs(step)) for column, step in steps.items()}
+
+    monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
+    with pytest.raises(FloatingPointError, match="rises past its value at x"):
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3)
+    assert rounds == [1]
+
+
 def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
     # eigvalsh and cholesky pass a nan through without raising; solve_triangular's ValueError reached no handler.
     matrix = np.eye(3)
