@@ -1,5 +1,5 @@
 """The batched mean-field sweep (``device_sweep.sweep_models``) on CUDA devices: its kernels against the host sweep
-(``mean_field._sweep``) and their numpy reference (``HostPanelKernels``) on the same problem, a model's sweep the same
+(``mean_field.sweep``) and their numpy reference (``HostPanelKernels``) on the same problem, a model's sweep the same
 to the bit whichever models share it, a layout over two devices (the residuals handed between them) the one-device
 sweep's, the oracle's batched sweeps and calls on a store's held codes against the host oracle's, and the timing script
 on a small problem."""

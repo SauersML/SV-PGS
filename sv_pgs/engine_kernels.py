@@ -455,8 +455,8 @@ def objective_statistics(
     improper = cupy.zeros(1, dtype=cupy.int32)
     density = np.exp(log_density)
     for class_position, all_rows in enumerate(class_rows):
-        # Device rows gather device inputs (a host index array is uploaded at every gather: 1.0 ms against 0.35 ms
-        # per call on ENSG00000254709.8 [real], lead/objprof.log); host inputs (a direct call) take host rows.
+        # Device rows gather device inputs, since a host index array is uploaded again at every gather; host inputs take
+        # host rows.
         host_rows = np.asarray(all_rows.get() if hasattr(all_rows, "get") else all_rows)
         device_rows = all_rows if hasattr(all_rows, "get") else cupy.asarray(host_rows)
 
@@ -495,8 +495,7 @@ def objective_statistics(
             cross += products[:node_count]
             scale_gradient += products[node_count]
             scale_hessian += design.T @ (curvature[:, None] * design)
-    # One transfer for everything (each read of a device value is a sync of ~0.7 ms, on a call made thousands of
-    # times per fit: 12 reads per call were 8 s of a 57 s fit on ENSG00000254709.8 [real]).
+    # One transfer for everything: each read of a device value is a sync, and this is called thousands of times a fit.
     trailing = cupy.stack([value, magnitude, improper[0].astype(cupy.float64)])
     packed = cupy.asnumpy(cupy.concatenate([
         sums.ravel(), outers.ravel(), crosses.ravel(), scale_gradient, scale_hessian.ravel(), trailing,

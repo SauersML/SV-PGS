@@ -66,7 +66,7 @@ def _binary_inputs(labels: NDArray, score: NDArray) -> tuple[NDArray, NDArray]:
 
 
 def cluster_totals(values: NDArray, clusters: NDArray | None) -> NDArray:
-    """Sum per-sample values within each cluster (family block)."""
+    """Sum per-sample values within each cluster (family block, coded by a non-negative integer)."""
     if clusters is None:
         return np.asarray(values, dtype=np.float64)
     return np.bincount(clusters, weights=np.asarray(values, dtype=np.float64))
@@ -88,27 +88,47 @@ def _correlation_influence(outcome: NDArray, score: NDArray) -> tuple[float, NDA
     return correlation, influence
 
 
-def delta_r2_influence(outcome: NDArray, baseline: NDArray, candidate: NDArray) -> tuple[float, NDArray]:
-    """Delta R^2 = corr(y, candidate)^2 - corr(y, baseline)^2 and its per-sample influence."""
-    baseline_correlation, baseline_influence = _correlation_influence(outcome, baseline)
-    candidate_correlation, candidate_influence = _correlation_influence(outcome, candidate)
-    influence = 2.0 * candidate_correlation * candidate_influence - 2.0 * baseline_correlation * baseline_influence
-    delta = candidate_correlation**2 - baseline_correlation**2
-    return delta, influence
+def clustered_standard_error(influence: NDArray, clusters: NDArray | None, rank: int) -> float:
+    """The standard error of an estimate from its per-sample ``influence`` (summing to its error), summed within each
+    family: sqrt(sum_c T_c^2 C / (C - 1) (n - 1) / (n - rank)).
+
+    ``rank`` is the dimension of the span projected out of the outcome and the scores, 1 for their means alone. The
+    projection leaves n - rank directions for n samples, so without the factor the error is too small by about
+    sqrt(1 - rank / n): 30% for 43 people and 21 covariates. NaN with one family or no direction left."""
+    samples = influence.shape[0]
+    families = samples if clusters is None else np.unique(clusters).shape[0]
+    if families < 2 or samples <= rank:
+        return math.nan
+    totals = cluster_totals(influence, clusters)
+    return math.sqrt(float(totals @ totals) * families / (families - 1) * (samples - 1) / (samples - rank))
+
+
+def residualized(values: NDArray, covariates: NDArray) -> NDArray:
+    """``values`` less their least-squares projection on ``covariates``."""
+    return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
+
+
+def r2_influence(outcome: NDArray, score: NDArray, covariates: NDArray) -> tuple[float, NDArray]:
+    """The partial R^2 of ``score`` with ``outcome`` given ``covariates`` (whose span holds the intercept), and each
+    sample's influence on it."""
+    correlation, influence = _correlation_influence(residualized(outcome, covariates), residualized(score, covariates))
+    return correlation**2, 2.0 * correlation * influence / outcome.shape[0]
+
+
+def delta_r2_influence(outcome: NDArray, baseline: NDArray, candidate: NDArray, covariates: NDArray) -> tuple[float, NDArray]:
+    """The candidate's partial R^2 less the baseline's, and each sample's influence on the difference."""
+    baseline_r2, baseline_influence = r2_influence(outcome, baseline, covariates)
+    candidate_r2, candidate_influence = r2_influence(outcome, candidate, covariates)
+    return candidate_r2 - baseline_r2, candidate_influence - baseline_influence
 
 
 def paired_delta_r2(
-    outcome: NDArray,
-    baseline: NDArray,
-    candidate: NDArray,
-    clusters: NDArray | None = None,
+    outcome: NDArray, baseline: NDArray, candidate: NDArray, covariates: NDArray, clusters: NDArray | None = None
 ) -> PairedComparison:
-    """Paired delta R^2 on one held-out set that never trained either score,
-    with a family-block influence-function standard error."""
-    delta, influence = delta_r2_influence(outcome, baseline, candidate)
-    totals = cluster_totals(influence, clusters)
-    standard_error = math.sqrt(float(totals @ totals)) / outcome.shape[0]
-    return comparison_from_estimate(delta, standard_error)
+    """Paired delta partial R^2 on one held-out set that never trained either score, with a family-block
+    influence-function standard error."""
+    delta, influence = delta_r2_influence(outcome, baseline, candidate, covariates)
+    return comparison_from_estimate(delta, clustered_standard_error(influence, clusters, column_basis(covariates).shape[1]))
 
 
 class RecalibrationSeparationError(ValueError):
@@ -235,17 +255,10 @@ def paired_delta_auc(
         variance = sum(
             float(np.var(influence[members], ddof=1)) * members.sum() for members in (positive, ~positive)
         )
-    else:
-        clusters = np.asarray(clusters)
-        if clusters.shape != np.asarray(labels).shape:
-            raise ValueError("clusters must be aligned with labels")
-        _families, dense_clusters = np.unique(clusters, return_inverse=True)
-        if _families.size < 2:
-            return comparison_from_estimate(estimate, math.nan)
-        totals = cluster_totals(influence, dense_clusters)
-        variance = float(totals @ totals) * _families.size / (_families.size - 1)
-    standard_error = math.sqrt(variance)
-    return comparison_from_estimate(estimate, standard_error)
+        return comparison_from_estimate(estimate, math.sqrt(variance))
+    if np.shape(clusters) != positive.shape:
+        raise ValueError("clusters must be aligned with labels")
+    return comparison_from_estimate(estimate, clustered_standard_error(influence, clusters, 1))
 
 
 def power_weights(expected_z: NDArray) -> NDArray:

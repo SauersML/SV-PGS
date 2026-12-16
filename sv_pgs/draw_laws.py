@@ -17,7 +17,7 @@ Sampling law of ``ProductMixtureDraws``. Draw k is one sample of the mixture: it
 honest draw from the weights; the draws' components are independent, so the share of draws from component c is
 Binomial(K, w_c), unbiased for w_c at every K), then every member independently from q_(c_k) j: its lattice node from
 the node responsibilities at (omega, h) by inverse CDF, then N(h c_node, c_node) with c_node the node's conditional
-variance (``scale_mixture_ep._components``; the law of ``mean_field.product_law``). This replaces the largest-remainder
+variance (``scale_mixture_ep._components``). This replaces the largest-remainder
 quotas the draws were allotted by before (deterministic counts round(w_c K), which give a component of weight below
 1 / (2K) no draw at all and one of weight 1 - 1/(3K) all of them, so the draws' mixture was not q's).
 
@@ -61,54 +61,18 @@ MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 
 
-def philox4x32(counter: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray], key: tuple[int, int]) -> tuple[np.ndarray, ...]:
-    """Philox4x32-10 of broadcastable counter words (uint64 arrays holding 32-bit values) under a 64-bit key given as
-    two 32-bit words: the four 32-bit output words, as uint64 arrays."""
-    c0, c1, c2, c3 = (np.asarray(word, dtype=np.uint64) & _WORD_MASK for word in counter)
-    k0, k1 = np.uint64(key[0]) & _WORD_MASK, np.uint64(key[1]) & _WORD_MASK
-    first, second = (np.uint64(multiplier) for multiplier in _PHILOX_MULTIPLIERS)
-    shift = np.uint64(_WORD_BITS)
-    for round_index in range(_PHILOX_ROUNDS):
-        if round_index:
-            k0 = (k0 + np.uint64(_PHILOX_WEYL[0])) & _WORD_MASK
-            k1 = (k1 + np.uint64(_PHILOX_WEYL[1])) & _WORD_MASK
-        product0 = first * c0
-        product1 = second * c2
-        c0, c1, c2, c3 = (
-            (product1 >> shift) ^ c1 ^ k0,
-            product1 & _WORD_MASK,
-            (product0 >> shift) ^ c3 ^ k1,
-            product0 & _WORD_MASK,
-        )
-    return c0, c1, c2, c3
-
-
-def _uniform(high: np.ndarray, low: np.ndarray, open_below: bool) -> np.ndarray:
-    """The 53-bit uniform of two words on [0, 1), or on (0, 1) (shifted by half its spacing) where ``open_below``."""
-    mantissa = (high >> np.uint64(_HIGH_SHIFT)) * np.uint64(1 << _LOW_BITS) + (low >> np.uint64(_LOW_SHIFT))
-    value = mantissa.astype(np.float64)
-    if open_below:
-        value += 0.5
-        # The largest midpoint rounds up to 1 in float64; ndtri(1) is infinite.
-        return np.minimum(value / float(1 << _MANTISSA_BITS), _OPEN_UNIFORM_UPPER)
-    return value / float(1 << _MANTISSA_BITS)
-
-
 @numba.njit(cache=True, nogil=True)
-def _member_uniforms(ids: np.ndarray, draws: np.ndarray, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-    """The member stream's two uniforms with Philox words held in scalar registers.
-
-    Same counters, integer rounds and float64 conversions as ``philox4x32`` and
-    ``_uniform``. No fast-math or parallel pool: the scorer already owns its CPU
-    workers, and this avoids ten rounds of tile-sized temporary word arrays.
-    """
+def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
+    """Two uniforms per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1, on [0, 1), and 2 and 3, on
+    (0, 1): shifted by half their spacing, and below 1 where the largest midpoint rounds up to it (ndtri(1) is infinite).
+    No parallel pool: the scorer already owns its CPU workers."""
     node = np.empty((ids.size, draws.size), dtype=np.float64)
     normal = np.empty_like(node)
     first, second = np.uint64(_PHILOX_MULTIPLIERS[0]), np.uint64(_PHILOX_MULTIPLIERS[1])
     for row in range(ids.size):
         for column in range(draws.size):
             c0, c1 = ids[row] & _WORD_MASK, ids[row] >> np.uint64(_WORD_BITS)
-            c2, c3 = draws[column] & _WORD_MASK, np.uint64(MEMBER_STREAM)
+            c2, c3 = draws[column] & _WORD_MASK, np.uint64(stream)
             k0, k1 = np.uint64(key[0]) & _WORD_MASK, np.uint64(key[1]) & _WORD_MASK
             for round_index in range(_PHILOX_ROUNDS):
                 if round_index:
@@ -243,9 +207,7 @@ class ProductMixtureDraws:
     def components_of_draws(self) -> I64Array:
         """c_k ~ Categorical(w) for each draw k, by inverse CDF of its counter's uniform."""
         draws = np.arange(int(self.draw_count), dtype=np.uint64)
-        zero = np.zeros_like(draws)
-        words = philox4x32((zero, zero, draws, np.full_like(draws, COMPONENT_STREAM)), self.key)
-        uniform = _uniform(words[0], words[1], open_below=False)
+        uniform = _uniforms(np.zeros(1, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0][0]
         cumulative = np.cumsum(np.asarray(self.weights, dtype=np.float64))
         return np.minimum(np.searchsorted(cumulative, uniform, side="right"), cumulative.shape[0] - 1).astype(np.int64)
 
@@ -295,7 +257,7 @@ class ProductMixtureDraws:
         """Rows start..stop-1 of every draw: per component present among the draws and per class present in the rows,
         the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
         own counter."""
-        from sv_pgs.mean_field import _sample_nodes
+        from sv_pgs.mean_field import sample_nodes
         from sv_pgs.scale_mixture_ep import _components
 
         rows = np.arange(int(start), int(stop), dtype=np.int64)
@@ -309,7 +271,7 @@ class ProductMixtureDraws:
         classes = np.asarray(self.class_index)[rows]
         for component in np.unique(components):
             draws = np.flatnonzero(components == component)
-            node_uniform, normal = _member_uniforms(ids, np.asarray(draws, dtype=np.uint64), self.key)
+            node_uniform, normal = _uniforms(ids, np.asarray(draws, dtype=np.uint64), MEMBER_STREAM, self.key)
             ndtri(normal, out=normal)
             omega = np.asarray(self.omega)[component, rows]
             shift = np.asarray(self.shift)[component, rows]
@@ -320,7 +282,7 @@ class ProductMixtureDraws:
                     np.asarray(self.log_density)[class_position], np.asarray(self.log_scale)[rows[members]], grid, omega[members], shift[members]
                 )
                 nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
-                _sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
+                sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
                 conditional = np.take_along_axis(terms.conditional_variance, nodes, axis=1)
                 values[members] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
             out[:, draws] = values

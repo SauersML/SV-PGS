@@ -1,5 +1,5 @@
 """Estimate what the study's Google Batch jobs have cost, to track the $3,000 envelope (budget_guard.py reserves each
-job's slot before it runs; this is what the jobs then ran). It submits, changes and deletes nothing: it reads one
+job's slot of its own run's plan; this is what every run's jobs then ran). It submits, changes and deletes nothing: it reads one
 `gcloud batch jobs list` (and, with --per-task, each job's `gcloud batch tasks list`), from gcloud or from saved files.
 It prints job names, machine shapes, durations and dollars, nothing about participants, and no clock times.
 

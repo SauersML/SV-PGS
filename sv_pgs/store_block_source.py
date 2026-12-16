@@ -1,27 +1,14 @@
 """Stage 2's genotype blocks streamed from the dosage store (the dual solver's `GenotypeBlockSource`).
 
-One Stage 2 read visits every LD block once. Three stages of it overlap:
+One Stage 2 read visits every LD block once. A block's rows, on this source's samples, are written as signed codes
+``s = code - 127`` into one of two host slots, which the store's reader threads fill while the block before computes
+(``store_rows.StoreRowReader``: only the block's rows, which are scattered among the store's). On the host a
+``CodeBlockTile`` wraps the slot itself. On a device the slot is uploaded on its own stream into the device's slot of
+the same layout, so the read of block b + 2, the upload of block b + 1 and the products of block b overlap.
 
-1. the host: ``DosageStore.iter_codes`` reads and decodes the next blocks' row spans ahead, on
-   its reader threads, into a ring of (pinned, on CUDA) host buffers;
-2. the copy engine: the next block's span goes host -> device on its own stream while the
-   current block computes. A rowdict store skips the host decode: only the chunks holding the
-   block's rows go to the device, and ``DosageStore.read_codes_to_device`` checks and decodes
-   just those rows there, on the copy stream, into a compact [block rows, n] buffer; the host
-   only reads bytes;
-3. the device: one kernel writes the block's rows, on this source's samples, as signed codes
-   ``s = code - 127`` into an aligned buffer, which a ``CodeBlockTile`` wraps without copying.
-
-Each block's rows are ascending store rows (its reduced columns' representatives). The host reads
-the one contiguous span from a block's first to its last row; a device reads only the block's
-rows, so they are staged compactly.
-
-Where Stage 0's pass kept its training codes (``training_codes.TrainingCodes``: every record Stage 2
-reads, as the signed codes these slots hold), a read takes its blocks from them instead of the
-store: on the host a copy into the slot, on a device a copy into a host slot laid out as the
-device's (aligned rows, padded samples, the padding zero) and its upload on the copy stream. The
-slots then hold the same bytes either way, so the tiles and every product are the same. On a
-device a block's restart unit (``_iter_prepared``), where every block has one, comes first: a
+Where Stage 0's pass kept its training codes (``training_codes.TrainingCodes``: every record Stage 2 reads, as the
+signed codes these slots hold), a read copies its blocks from them instead: the same bytes, so the same tiles and
+products. On a device a block's restart unit (``_iter_prepared``), where every block has one, comes first: a
 restarted fit's Stage 0 is its unit's, which reads no tile, so it keeps no codes.
 """
 
@@ -29,12 +16,12 @@ from __future__ import annotations
 
 import time
 import weakref
+from concurrent.futures import Future, wait
 from typing import Any, Iterator, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
 
-from sv_pgs import rowdict_codec
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
@@ -43,36 +30,13 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.restart_store import CodeCache, definition_sources, facts, unit_key
-
-_GATHER_SOURCE = r"""
-extern "C" __global__
-void gather_signed_codes(const unsigned char* __restrict__ span, const long long* __restrict__ rows_in_span,
-                         const long long* __restrict__ sample_columns,
-                         signed char* __restrict__ target, long long rows, long long samples, long long source_samples,
-                         long long padded_rows, long long padded_samples) {
-    // Gather selected rows and samples, subtract SIGNED_CODE_OFFSET, and zero padding.
-    long long total = padded_rows * padded_samples;
-    for (long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x; at < total; at += (long long)gridDim.x * blockDim.x) {
-        long long row = at / padded_samples;
-        long long column = at - row * padded_samples;
-        target[at] = (row < rows && column < samples)
-            ? (signed char)((int)span[rows_in_span[row] * source_samples + sample_columns[column]] - SIGNED_CODE_OFFSET) : (signed char)0;
-    }
-}
-"""
+from sv_pgs.restart_store import CodeCache, facts, unit_key
+from sv_pgs.step_code import unit_digests
+from sv_pgs.store_rows import StoreRowReader, finish
 
 
 def _aligned(count: int) -> int:
     return -(-count // INT8_GEMM_ALIGNMENT) * INT8_GEMM_ALIGNMENT
-
-
-def consecutive_runs(rows: NDArray[np.int64]) -> list[tuple[int, int]]:
-    """The maximal runs of consecutive store rows in the ascending, distinct ``rows``, as [start, stop) ranges."""
-    breaks = np.flatnonzero(np.diff(rows) != 1) + 1
-    starts = rows[np.concatenate([[0], breaks])]
-    stops = rows[np.concatenate([breaks, [rows.shape[0]]]) - 1] + 1
-    return list(zip(starts.tolist(), stops.tolist()))
 
 
 def reduced_block_layout(
@@ -100,11 +64,9 @@ class StoreGenotypeBlockSource:
     ``block_rows[b]`` holds block b's store rows, ascending; ``block_variant_indices[b]`` its
     columns in the model's variant order (what the dual solver hands its local step); ``means``
     and ``scales`` are per block row, in signed-code units, concatenated over blocks.
-    ``workspace_bytes`` is each tile's product workspace from the caller's memory plan, and
-    ``resident_bytes`` is what the source itself holds on the compute device.
+    ``workspace_bytes`` is each tile's product workspace from the caller's memory plan.
     ``sample_indices`` optionally restricts all products to those store samples;
-    means and scales still come from the caller's training statistics. GPU rowdict
-    staging decodes full rows before gathering selected samples into compact tiles.
+    means and scales still come from the caller's training statistics.
     ``codes``, the training codes Stage 0's pass kept (``training_codes.TrainingCodes``), serve
     every read while they hold every block's rows on this source's samples (the module docstring).
     """
@@ -122,7 +84,6 @@ class StoreGenotypeBlockSource:
         code_cache: CodeCache | None = None,
         codes: Any = None,
     ) -> None:
-        self._store = store
         self._sample_indices = None
         if sample_indices is not None:
             selected = np.asarray(sample_indices)
@@ -142,7 +103,7 @@ class StoreGenotypeBlockSource:
         self._offsets = np.concatenate([[0], np.cumsum([rows.shape[0] for rows in self._block_rows])]).astype(np.int64)
         if np.shape(means) != (int(self._offsets[-1]),) or np.shape(scales) != (int(self._offsets[-1]),):
             raise ValueError("means and scales need one entry per block row")
-        self._spans = [(int(rows[0]), int(rows[-1]) + 1) for rows in self._block_rows]
+        self._reader = StoreRowReader(store, self._sample_indices)
         # Stage 0's kept codes where they are this source's samples' (their columns in this source's order); each block's
         # rows' positions among them are found at the first read that asks (``_kept``).
         sample_columns = np.arange(store.n_samples, dtype=np.int64) if self._sample_indices is None else self._sample_indices
@@ -151,7 +112,6 @@ class StoreGenotypeBlockSource:
         # Where the read in progress takes its codes from (the timing line's ``codes``): the store, Stage 0's kept codes
         # or the blocks' restart units.
         self._origin = "store"
-        self._budget = budget
         self._workspace_bytes = int(workspace_bytes)
         self._samples = int(store.n_samples if self._sample_indices is None else self._sample_indices.size)
         self._padded_samples = _aligned(self._samples)
@@ -172,37 +132,20 @@ class StoreGenotypeBlockSource:
             lease = broker.reserve(HOST, 2 * widest_block * self._padded_samples, "the block source's code slots")
             weakref.finalize(self, lease.release)
         self._signed = [xp.empty((widest_block, self._padded_samples), dtype=xp.int8) for _ in range(2)]
-        self.resident_bytes = sum(int(slot.nbytes) for slot in self._signed) + int(self._means.nbytes) + int(self._scales.nbytes)
         if self._cupy is not None:
-            cupy = self._cupy
-            self._decoder = rowdict_codec.GpuRowDecoder(cupy) if store.codecs == frozenset({"rowdict"}) else None
-            # Rowdict decoding stays on the GPU; gather just the selected samples
-            # into the smaller signed tile. Other codecs select before uploading.
-            self._input_samples = int(store.n_samples) if self._decoder is not None else self._samples
-            self._sample_columns = (cupy.asarray(self._sample_indices) if self._decoder is not None and self._sample_indices is not None
-                                    else cupy.arange(self._samples, dtype=cupy.int64))
-            # A block's rows are staged compactly, so the gather is the identity on rows: a rowdict read lands them so,
-            # and other codecs read only them (``_iter_device_tiles``).
-            self._spans_on_device = [cupy.empty((widest_block, self._input_samples), dtype=cupy.uint8) for _ in range(2)]
-            self._rows_in_span = [cupy.arange(rows.shape[0], dtype=cupy.int64) for rows in self._block_rows]
-            self.resident_bytes += sum(int(slot.nbytes) for slot in self._spans_on_device) + sum(int(rows.nbytes) for rows in self._rows_in_span) + int(self._sample_columns.nbytes)
-            self._gather = cupy.RawKernel(_GATHER_SOURCE.replace("SIGNED_CODE_OFFSET", str(SIGNED_CODE_OFFSET)), "gather_signed_codes")
-            self._copy_stream = cupy.cuda.Stream(non_blocking=True)
+            self._copy_stream = self._cupy.cuda.Stream(non_blocking=True)
         # Every block's signed codes held on the device after the first read, a cache of the shared ledger
-        # (``memory_broker``), so each later read (every mean-field sweep, every dual-solver pass) builds its tiles from
-        # device memory instead of the store. It is admitted from what the ledger has left, never from a free-memory
-        # snapshot, and a later allocation that needs its bytes evicts it (``_drop_resident``): the read in progress
-        # streams the blocks it has not reached, and the next read asks for it again, since the peak that evicted it can
-        # be one step's own and a set never readmitted streams every later read (6-10 minutes each on an All of Us
-        # whole-genome fit, where a resident read takes seconds).
+        # (``memory_broker``), so that later reads take their tiles from device memory. It is admitted from what the
+        # ledger has left, and a later allocation that needs its bytes evicts it (``_drop_resident``): the read in
+        # progress streams the blocks it has not reached, and the next read asks for it again, since the peak that
+        # evicted it can be one step's own.
         self._resident: list[Any] | None = None
         self._resident_complete = False
         self._evictions = 0
         self._refused = False
         self.resident_codes_bytes = sum(_aligned(int(rows.shape[0])) * self._padded_samples for rows in self._block_rows)
         self._broker = None
-        # Each block's signed codes as a restart unit (``_iter_prepared``), on a device only: the host route's tiles are
-        # the store's own reads.
+        # Each block's signed codes as a restart unit (``_iter_prepared``), on a device only.
         self._code_cache = code_cache if self._cupy is not None else None
         self._code_keys: list[tuple[str, dict[str, str]]] | None = None
         if self._cupy is not None:
@@ -233,8 +176,7 @@ class StoreGenotypeBlockSource:
     def _drop_resident(self) -> None:
         """The ledger evicts the resident set: its blocks are freed as their last tile releases them, and the next read
         asks for it again."""
-        # A paused read and _keep can own this list too; eviction releases every block except a tile's own.
-        # The live curvature OOMs prompted this ownership check [real, hyperlipidemia and aou-wh5].
+        # A paused read and _keep can own this list too; clearing it releases every block except a tile's own.
         if self._resident is not None:
             self._resident.clear()
         self._resident = None
@@ -246,9 +188,7 @@ class StoreGenotypeBlockSource:
         """Whether this source's codes are held on its device, or would be at its next read (within what the ledger has
         left): its reads after the one that fills them are then device passes, not reads of the store.
 
-        What is left is counted as the admission counts it, the pool's free blocks returned first (``remaining``), not as
-        the pool stands: a device whose CuPy pool still held freed blocks answered no, then admitted the set at its first
-        read, and the fit took the band route."""
+        What is left is counted as the admission counts it, the pool's free blocks returned first (``remaining``)."""
         if self._resident is not None:
             return True
         return self._cupy is not None and self._broker is not None and self._broker.remaining(self._pool) >= self.resident_codes_bytes
@@ -368,99 +308,81 @@ class StoreGenotypeBlockSource:
         """The blocks from ``first_block`` on: on a device from their restart units where every one has one
         (``_iter_prepared``), else, as on the host, from the codes Stage 0's pass kept while they hold them, else from
         the store (``_iter_read``)."""
-        if self._cupy is not None and self._code_cache is not None:
+        if self._code_cache is not None:
             yield from self._iter_prepared(first_block)
-            return
-        yield from self._iter_read(first_block)
+        else:
+            yield from self._iter_read(first_block)
+
+    def _load(self, block_index: int, slots: Sequence[NDArray[np.int8]]) -> list[Future[None]]:
+        """Write block ``block_index``'s signed codes into its host slot: copied now from the codes Stage 0's pass kept
+        while they hold them, else from the store, whose reads the caller finishes (``store_rows.finish``)."""
+        rows = self._block_rows[block_index]
+        slot = slots[block_index % 2][: rows.shape[0], : self._samples]
+        positions = self._kept()
+        if positions is not None and self._codes.copy_rows(positions[block_index], slot):
+            return []
+        self._origin = "store"
+        return self._reader.start(rows, slot.view(np.uint8), SIGNED_CODE_OFFSET)
 
     def _iter_read(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on from the codes Stage 0's pass kept while they hold them, else from the
-        store."""
-        positions = self._kept()
-        self._origin = "store" if positions is None else "stage0"
-        if positions is None:
-            yield from self._iter_store(first_block)
-        elif self._cupy is not None:
-            yield from self._iter_kept_device_tiles(first_block, positions)
-        else:
-            yield from self._iter_kept_tiles(first_block, positions)
+        """The blocks from ``first_block`` on, each loaded (``_load``) while the one before it computes."""
+        self._origin = "stage0"
+        yield from (self._iter_host_tiles(first_block) if self._cupy is None else self._iter_device_tiles(first_block))
 
-    def _iter_kept_tiles(self, first_block: int, positions: list[NDArray[np.int64]]) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The host's blocks from ``first_block`` on, each block's kept codes copied into the slot the store's codes fill
-        (``_iter_store``): the same signed codes in the same places, so the same tile. Where the codes are evicted
-        between two blocks, the blocks left are read from the store."""
-        for block_index in range(first_block, len(self._block_rows)):
-            slot = block_index % 2
-            rows = int(self._block_rows[block_index].shape[0])
-            if not self._codes.copy_rows(positions[block_index], self._signed[slot][:rows, : self._samples]):
-                yield from self._iter_store(block_index)
-                return
-            yield block_index, self._tile(block_index, slot)
+    def _iter_host_tiles(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
+        count = len(self._block_rows)
+        reads = self._load(first_block, self._signed)
+        try:
+            for block_index in range(first_block, count):
+                finish(reads)
+                reads = self._load(block_index + 1, self._signed) if block_index + 1 < count else []
+                yield block_index, self._tile(block_index, block_index % 2)
+        finally:
+            # A read left behind would write into the next pass's slots.
+            wait(reads)
 
-    def _iter_kept_device_tiles(self, first_block: int, positions: list[NDArray[np.int64]]) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The device's blocks from ``first_block`` on from the kept codes: each block's rows copied into a host slot laid
-        out as the device's slot (its rows aligned and its samples padded, the padding zero, as the gather kernel leaves
-        it) and uploaded on the copy stream while the block before computes, then kept and tiled as a store read's
-        block is. The two host slots are a mandatory lease of the host ledger for the read's life. Where the codes are
-        evicted between two blocks, the blocks left are read from the store."""
+    def _iter_device_tiles(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
+        """The two host slots are a mandatory lease of the host ledger for the read's life."""
         cupy = self._cupy
         compute = cupy.cuda.get_current_stream()
         copied = [cupy.cuda.Event() for _ in range(2)]
         computed = [cupy.cuda.Event() for _ in range(2)]
-        for event in computed:
-            event.record(compute)
-        shape = tuple(int(extent) for extent in self._signed[0].shape)
+        count = len(self._block_rows)
         broker = current_broker()
-        lease = None if broker is None else broker.reserve(HOST, 2 * shape[0] * shape[1], "the kept codes' upload slots")
+        lease = None if broker is None else broker.reserve(HOST, sum(int(slot.nbytes) for slot in self._signed), "the block source's upload slots")
+        reads: list[Future[None]] = []
         try:
-            staged = [np.zeros(shape, dtype=np.int8) for _ in range(2)]
+            staged = [np.empty(slot.shape, dtype=np.int8) for slot in self._signed]
+            reads = self._load(first_block, staged)
 
-            def upload(position: int) -> bool:
-                slot = position % 2
-                rows = int(self._block_rows[position].shape[0])
-                padded_rows = _aligned(rows)
-                if not self._codes.copy_rows(positions[position], staged[slot][:rows, : self._samples]):
-                    return False
-                # A wider block before may have left rows here; the padded samples are never written.
-                staged[slot][rows:padded_rows] = 0
-                # The device slot is free once the block that last used it has been computed.
+            def upload(position: int) -> None:
+                nonlocal reads
+                slot, other = position % 2, 1 - position % 2
+                rows = _aligned(int(self._block_rows[position].shape[0]))
+                finish(reads)
+                # The device slot is free once the block that last used it has been computed, the host slot of the block
+                # after this one once its own last upload has run.
                 self._copy_stream.wait_event(computed[slot])
-                self._signed[slot][:padded_rows].set(staged[slot][:padded_rows], stream=self._copy_stream)
+                self._signed[slot][:rows].set(staged[slot][:rows], stream=self._copy_stream)
                 copied[slot].record(self._copy_stream)
-                return True
+                copied[other].synchronize()
+                reads = self._load(position + 1, staged) if position + 1 < count else []
 
-            count = len(self._block_rows)
-            if not upload(first_block):
-                yield from self._iter_store(first_block)
-                return
+            upload(first_block)
             for block_index in range(first_block, count):
                 slot = block_index % 2
-                copied[slot].synchronize()
-                following = block_index + 1 < count and upload(block_index + 1)
+                if block_index + 1 < count:
+                    upload(block_index + 1)
                 compute.wait_event(copied[slot])
+                # The tile clears its slot's padding, so the resident copy is made after it.
+                tile = self._tile(block_index, slot)
                 self._keep(block_index, slot)
-                yield block_index, self._tile(block_index, slot)
+                yield block_index, tile
                 computed[slot].record(compute)
-                if block_index + 1 < count and not following:
-                    yield from self._iter_store(block_index + 1)
-                    return
         finally:
+            wait(reads)
             if lease is not None:
                 lease.release()
-
-    def _iter_store(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The blocks from ``first_block`` on, read from the store."""
-        if self._cupy is not None:
-            yield from (self._iter_decoded_tiles(first_block) if self._decoder is not None else self._iter_device_tiles(first_block))
-            return
-        spans = self._store.iter_codes(self._spans[first_block:], self._sample_indices, self._budget)
-        for position, (start, _stop, codes) in enumerate(spans):
-            block_index = first_block + position
-            rows = self._block_rows[block_index]
-            target = self._signed[block_index % 2][: rows.shape[0], : self._samples]
-            gathered = codes[rows - start]
-            np.subtract(gathered.view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=target)
-            yield block_index, self._tile(block_index, block_index % 2)
 
     def _iter_prepared(self, first_block: int) -> Iterator[tuple[int, CodeBlockTile]]:
         """The blocks from ``first_block`` on from their prepared codes where every one of them is a whole restart unit
@@ -473,7 +395,7 @@ class StoreGenotypeBlockSource:
         Stage 0. A block's host copy lives for that block alone, charged to the ledger."""
         cache = self._code_cache
         if self._code_keys is None:
-            source = definition_sources([("sv_pgs.store_block_source", "StoreGenotypeBlockSource")])
+            source = unit_digests()["codes"]
             samples = self._sample_indices if self._sample_indices is not None else np.arange(self._samples, dtype=np.int64)
             self._code_keys = []
             for rows in self._block_rows:
@@ -506,94 +428,3 @@ class StoreGenotypeBlockSource:
                         np.save(directory / "codes.npy", values, allow_pickle=False)
                     del values
             yield block_index, tile
-
-    def _iter_device_tiles(self, first_block: int = 0) -> Iterator[tuple[int, CodeBlockTile]]:
-        cupy = self._cupy
-        compute = cupy.cuda.get_current_stream()
-        copied = [cupy.cuda.Event() for _ in range(2)]
-        computed = [cupy.cuda.Event() for _ in range(2)]
-        for event in computed:
-            event.record(compute)
-        # Only the blocks' own rows are read, each maximal run of consecutive store rows as one range: read whole, a span
-        # (chr22's HapMap3 block of 14,542 sites spanned 861k records) outgrew what the host could pin.
-        runs = [consecutive_runs(rows) for rows in self._block_rows[first_block:]]
-        pieces = self._store.iter_codes([run for block in runs for run in block], self._sample_indices, self._budget)
-        # Each slot's block, assembled on the host from its runs; a slot is refilled only after its last copy has run.
-        assembled = [np.empty(self._spans_on_device[slot].shape, dtype=np.uint8) for slot in range(2)]
-
-        def upload(position: int) -> None:
-            slot = position % 2
-            filled = 0
-            for _run in runs[position - first_block]:
-                _start, _stop, codes = next(pieces)
-                assembled[slot][filled : filled + codes.shape[0]] = codes
-                filled += codes.shape[0]
-            # The staging buffer is free once the block that last used it has been computed.
-            self._copy_stream.wait_event(computed[slot])
-            self._spans_on_device[slot][:filled].set(assembled[slot][:filled], stream=self._copy_stream)
-            copied[slot].record(self._copy_stream)
-
-        count = len(self._block_rows)
-        upload(first_block)
-        for block_index in range(first_block, count):
-            slot = block_index % 2
-            copied[slot].synchronize()
-            if block_index + 1 < count:
-                upload(block_index + 1)
-            compute.wait_event(copied[slot])
-            self._gather_block(block_index, slot)
-            self._keep(block_index, slot)
-            yield block_index, self._tile(block_index, slot)
-            computed[slot].record(compute)
-
-    def _gather_block(self, block_index: int, slot: int) -> None:
-        """Queue, on the current stream, block ``block_index``'s rows of its span as signed codes."""
-        cupy = self._cupy
-        attributes = cupy.cuda.Device().attributes
-        threads = int(attributes["MaxThreadsPerBlock"])
-        # a grid-stride loop needs no more blocks than the device keeps resident at once
-        resident_blocks = int(attributes["MultiProcessorCount"]) * (int(attributes["MaxThreadsPerMultiProcessor"]) // threads)
-        rows = int(self._block_rows[block_index].shape[0])
-        padded_rows = _aligned(rows)
-        self._gather(
-            (min(-(-padded_rows * self._padded_samples // threads), resident_blocks),), (threads,),
-            (
-                self._spans_on_device[slot], self._rows_in_span[block_index], self._sample_columns, self._signed[slot],
-                np.int64(rows), np.int64(self._samples), np.int64(self._input_samples), np.int64(padded_rows), np.int64(self._padded_samples),
-            ),
-        )
-
-    def _iter_decoded_tiles(self, first_block: int = 0) -> Iterator[tuple[int, CodeBlockTile]]:
-        """The rowdict path: each block's rows decode on the device, on the copy stream.
-
-        Block b + 1's span is fetched after block b is yielded, so its host work (read, crc32c,
-        frame location, the host -> device copy) overlaps the products the caller queued for b.
-        """
-        cupy = self._cupy
-        compute = cupy.cuda.get_current_stream()
-        decoded = [cupy.cuda.Event() for _ in range(2)]
-        gathered = [cupy.cuda.Event() for _ in range(2)]
-        for event in gathered:
-            event.record(compute)
-
-        def fetch(position: int) -> None:
-            slot = position % 2
-            start, stop = self._spans[position]
-            rows = self._block_rows[position]
-            # the staging buffer is free once the gather of the block that last used it has run
-            self._copy_stream.wait_event(gathered[slot])
-            with self._copy_stream:
-                self._store.read_codes_to_device(start, stop, self._spans_on_device[slot][: rows.shape[0]], self._decoder, rows=rows)
-            decoded[slot].record(self._copy_stream)
-
-        fetch(first_block)
-        for block_index in range(first_block, len(self._spans)):
-            slot = block_index % 2
-            compute.wait_event(decoded[slot])
-            self._gather_block(block_index, slot)
-            self._keep(block_index, slot)
-            gathered[slot].record(compute)
-            yield block_index, self._tile(block_index, slot)
-            if block_index + 1 < len(self._spans):
-                fetch(block_index + 1)
-
