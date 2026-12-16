@@ -9,7 +9,7 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, ArmTraits, CudaPanelKernels, HostPanelKernels, PanelGrams
-from tests.test_sweep_arm import _STAGE2, _TRAITS, _tiles, arm_layout, arm_problem, arm_sweep
+from tests.test_sweep_arm import _TRAITS, _tiles, arm_layout, arm_problem, arm_sweep
 
 cupy = _try_import_cupy()
 DEVICE_COUNT = 0 if cupy is None else int(cupy.cuda.runtime.getDeviceCount())
@@ -20,7 +20,7 @@ def _sweeps(xp, kernels, problem, traits, count):
     """``count`` arm passes of ``traits`` from zero moments and the problem's residuals: each pass's (residuals,
     totals, residual squares, moments)."""
     layout = arm_layout(xp, problem)
-    standards = ArmTraits.from_tiles(xp, _tiles(problem), problem["training"], _STAGE2, chunk_rows=16)
+    standards = ArmTraits.from_tiles(xp, _tiles(problem), problem["training"], chunk_rows=16)
     members = problem["codes"].shape[0]
     state = {name: np.zeros((members, len(traits))) for name in MOMENTS}
     residuals = problem["residuals"][list(traits)].copy()
@@ -35,9 +35,9 @@ def _sweeps(xp, kernels, problem, traits, count):
 def test_arm_traits_on_the_device_is_its_host_value_bit_for_bit() -> None:
     """The sums are of integers, so every order gives the same bits; the division and the square root round alike."""
     with cupy.cuda.Device(0):
-        device = ArmTraits.from_tiles(cupy, _tiles(arm_problem(cupy, 3, devices=(0, 0, 0))), arm_problem(np, 3)["training"], _STAGE2, chunk_rows=16)
+        device = ArmTraits.from_tiles(cupy, _tiles(arm_problem(cupy, 3, devices=(0, 0, 0))), arm_problem(np, 3)["training"], chunk_rows=16)
     host_problem = arm_problem(np, 3)
-    host = ArmTraits.from_tiles(np, _tiles(host_problem), host_problem["training"], _STAGE2, chunk_rows=16)
+    host = ArmTraits.from_tiles(np, _tiles(host_problem), host_problem["training"], chunk_rows=16)
     np.testing.assert_array_equal(device.centers, host.centers)
     np.testing.assert_array_equal(device.scales, host.scales)
     np.testing.assert_array_equal(device.live, host.live)

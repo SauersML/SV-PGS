@@ -201,7 +201,8 @@ def main():
     import os
     import subprocess
     from benchmarks.bench_real import extra_test_people as extra
-    from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report, shown
+    from benchmarks.bench_real.sv_gain_meta import shown
+    from benchmarks.bench_real.sv_gain_replication import batch_drift, drift_lines, replicate, report
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.workspace_pipeline import _read_cohort, _final_store, structural_records
 

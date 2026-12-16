@@ -7,6 +7,8 @@ INFO/CM, SV records carrying SVTYPE/SVLEN/END) and Minimac4 (R2, which can excee
 from __future__ import annotations
 
 import dataclasses
+import struct
+import zlib
 from pathlib import Path
 from typing import Callable
 
@@ -19,6 +21,7 @@ from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, read_pl
 from tests.test_workspace_pipeline import (
     BUDGET,
     CHROMOSOMES,
+    DIRECT_SV_NULL,
     HALVES,
     RECORDS,
     _bindings,
@@ -305,3 +308,61 @@ def test_plain_batches_whose_records_differ_stop_the_store(workspace) -> None:
     plain = _plain(synthetic, {"A": BEAGLE, "B": differing})
     with pytest.raises(ValueError, match=r"B/chr21\.001\.vcf: its records' site lines differ from the site list's"):
         run_pipeline(WorkspaceConfig.from_mapping(plain.raw), _bindings(_Recorder(), client), BUDGET, through="store")
+
+
+def _bgzf_blocks(text: str) -> list[bytes]:
+    """One BGZF block a line, and the empty block that ends the file (SAM specification, 4.1)."""
+    blocks = []
+    for payload in [*(line.encode() for line in text.splitlines(keepends=True)), b""]:
+        deflate = zlib.compressobj(wbits=-zlib.MAX_WBITS)
+        body = deflate.compress(payload) + deflate.flush()
+        header = b"\x1f\x8b\x08\x04" + struct.pack("<IBBH", 0, 0, 255, 6) + b"BC" + struct.pack("<HH", 2, len(body) + 25)
+        blocks.append(header + body + struct.pack("<II", zlib.crc32(payload), len(payload)))
+    return blocks
+
+
+def _store_records(config: WorkspaceConfig, client) -> list[int]:
+    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
+    with DosageStore.open(config.run_directory / "store" / "store") as store:
+        return np.diff(store.chromosome_starts).tolist()
+
+
+@pytest.mark.parametrize("lost", [None, 0, 1])
+def test_plain_batches_all_cut_at_the_same_record_stop_the_run(workspace, lost: int | None) -> None:
+    """The site list is the first batch's own records, so what every batch has lost is missing from it too: only the absent
+    end-of-file block tells. A whole file without the block (``lost`` 0) looks the same; one with it is read whole."""
+    synthetic, client = workspace
+    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None, imputation_reference_ids=None)
+    for label, batches in HALVES:
+        for batch, _width in batches:
+            path = plain.root / label / f"chr21.{batch}.vcf"
+            blocks = _bgzf_blocks(path.read_text())
+            path.write_bytes(b"".join(blocks if lost is None else blocks[: -1 - lost]))
+    config = WorkspaceConfig.from_mapping(plain.raw)
+    if lost is None:
+        assert _store_records(config, client) == [len(RECORDS)] * len(CHROMOSOMES)
+    else:
+        with pytest.raises(ValueError, match=r"chr21\.001\.vcf: the BGZF end-of-file block is missing"):
+            _store_records(config, client)
+
+
+def test_a_text_batch_cut_inside_its_last_value_stops_the_run(workspace) -> None:
+    """The digits left are a dosage too, of the same record and person."""
+    synthetic, client = workspace
+    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None, imputation_reference_ids=None)
+    path = plain.root / HALVES[0][0] / f"chr21.{HALVES[0][1][0][0]}.vcf"
+    text = path.read_text()
+    assert text[-4] == "." and text[-1] == "\n"
+    path.write_text(text[:-2])
+    with pytest.raises(ValueError, match=rf"{path.name}: its last line has no end"):
+        _store_records(WorkspaceConfig.from_mapping(plain.raw), client)
+
+
+def test_a_call_set_cut_at_a_record_stops_the_run(workspace) -> None:
+    """No other file lists a call set's records."""
+    synthetic, client = workspace
+    path = Path(synthetic.gatksv_pattern.format(chromosome="chr21"))
+    path.write_bytes(b"".join(_bgzf_blocks(path.read_text())[:-2]))
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern}})
+    with pytest.raises(ValueError, match="the BGZF end-of-file block is missing"):
+        run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="direct_sv")

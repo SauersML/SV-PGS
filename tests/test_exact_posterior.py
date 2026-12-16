@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 from scipy.special import expit, log_expit, logsumexp
 
+from benchmarks.gibbs import log_evidence, sample
 from sv_pgs.binary_likelihood import BernoulliSites, GaussianPriorStep, bernoulli_ascent
-from sv_pgs.config import ModelConfig
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataFixedPoints, _FullDataMeanField, block_grams
@@ -26,14 +26,14 @@ _BYTES = 1 << 28
 
 def _exact(problem, noise):
     """(log evidence, mean, covariance) at one noise variance, by enumeration over the lattice's node assignments."""
-    design, target, degrees, log_weights = problem.design, problem.target, problem.degrees, problem.log_weights
+    design, target, degrees = problem.design, problem.target, problem.degrees
     count = design.shape[1]
     nodes = np.array(list(itertools.product(range(_NODES.size), repeat=count)))
-    variances = np.exp(_NODES)[nodes]
+    variances = problem.node_variance[np.arange(count), nodes]
     precision = np.einsum("ci,ij->cij", 1.0 / variances, np.eye(count)) + design.T @ design / noise
     covariance = np.linalg.inv(precision)
     means = covariance @ (design.T @ target / noise)
-    terms = log_weights[nodes].sum(1) - 0.5 * np.log(variances).sum(1) - 0.5 * np.linalg.slogdet(precision)[1] + 0.5 * means @ (design.T @ target) / noise
+    terms = problem.log_weights[np.arange(count), nodes].sum(1) - 0.5 * np.log(variances).sum(1) - 0.5 * np.linalg.slogdet(precision)[1] + 0.5 * means @ (design.T @ target) / noise
     weights = np.exp(terms - logsumexp(terms))
     mean = weights @ means
     spread = np.einsum("c,cij->ij", weights, covariance + np.einsum("ci,cj->cij", means - mean, means - mean))
@@ -42,7 +42,8 @@ def _exact(problem, noise):
 
 @dataclasses.dataclass(frozen=True)
 class _Problem:
-    """The store, its Stage 0 statistics and the prior, with the design and target projected off the covariates."""
+    """The store, its Stage 0 statistics and the prior, with the design and target projected off the covariates. Every variant
+    has a row of ``log_weights`` and of ``node_variance`` over the lattice."""
 
     store: DosageStore
     statistics: object
@@ -51,6 +52,7 @@ class _Problem:
     prior: object
     hyperparameters: object
     log_weights: np.ndarray
+    node_variance: np.ndarray
     design: np.ndarray
     target: np.ndarray
     degrees: int
@@ -68,7 +70,7 @@ def _problem(root, linked: bool):
     _write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], ModelConfig(), _budget(), 64, root / "ld",
+        DosageStoreTileSource(store, np.arange(4)), np.arange(320), covariates, phenotype[:, None], _budget(), 64, root / "ld",
     )
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
@@ -78,7 +80,7 @@ def _problem(root, linked: bool):
     hyperparameters = initial_hyperparameters(prior, 0.01)
     residual = np.eye(320) - covariates @ np.linalg.pinv(covariates)
     return _Problem(
-        store, statistics, covariates, phenotype, prior, hyperparameters, class_log_density(prior, hyperparameters.coefficients)[0],
+        store, statistics, covariates, phenotype, prior, hyperparameters, np.tile(class_log_density(prior, hyperparameters.coefficients)[0], (4, 1)), np.tile(np.exp(_NODES), (4, 1)),
         residual @ ((dosage - dosage.mean(axis=0)) / dosage.std(axis=0)), residual @ phenotype, 320 - 2,
     )
 
@@ -126,6 +128,35 @@ def test_linked_variants_bound_the_evidence_and_ep_keeps_the_exact_mean(tmp_path
     assert float(move @ np.linalg.solve(covariance, move)) < 0.1**2
 
 
+def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):
+    """With two classes and a variance scale of its own for every variant: were they alike, a swap's prior terms would cancel."""
+    kind, centres, offsets = np.array([0, 1, 0, 1]), np.array([-6.0, -3.0]), np.array([0.0, 1.5, -1.0, 1.0])
+    density = -0.5 * ((_NODES - centres[:, None]) / 2.0) ** 2
+    density -= logsumexp(density, axis=1, keepdims=True)
+    problem = dataclasses.replace(_problem(tmp_path, linked=True), log_weights=density[kind], node_variance=np.exp(_NODES + offsets[:, None]))
+    evidence, mean, covariance = _exact(problem, 1.0)
+    design, target = problem.design, problem.target
+    records = design.T @ design, design.T @ target, 1.0, density, kind, problem.node_variance
+    chains = sample(*records, sweeps=50_000, seed=5)
+    deviation = np.sqrt(np.diag(covariance))
+    np.testing.assert_allclose(chains.mean.mean(axis=0), mean, atol=0.02 * deviation.min())
+    np.testing.assert_allclose(chains.variance, deviation**2, rtol=0.03)
+    null = -0.5 * problem.degrees * np.log(2.0 * np.pi) - 0.5 * float(target @ target)
+    value, error = log_evidence(*records, sweeps=2_000, seed=6)
+    assert abs(value - (evidence - null)) < 0.02 + 4.0 * error
+
+
+def test_the_gibbs_evidence_keeps_a_large_effect_that_a_wide_density_expects_rarely():
+    """Two unlinked records, one with z = 28 where the density has a mass of about e^-10: log Z is the sum of the two records' own."""
+    nodes = np.linspace(-14.0, 4.0, 19)
+    density = np.exp(-0.5 * ((nodes + 10.0) / 1.5) ** 2)
+    log_weights, precision, shift = np.log(density / density.sum()), 4_000.0, np.array([28.0, 1.0]) * np.sqrt(4_000.0)
+    relative = 1.0 + np.exp(nodes) * precision
+    exact = sum(logsumexp(log_weights - 0.5 * np.log(relative) + 0.5 * h**2 * np.exp(nodes) / relative) for h in shift)
+    value, error = log_evidence(precision * np.eye(2), shift, 1.0, log_weights[None, :], np.zeros(2, dtype=np.int64), np.tile(np.exp(nodes), (2, 1)), sweeps=1_000, seed=7)
+    assert abs(value - exact) < 0.2 + 4.0 * error
+
+
 def test_the_binary_bound_is_below_the_exact_evidence_and_the_exact_mean_risk_is_the_prevalence():
     rng = np.random.default_rng(3)
     genotype = rng.binomial(2, 0.3, 400).astype(float)
@@ -147,6 +178,6 @@ def test_the_binary_bound_is_below_the_exact_evidence_and_the_exact_mean_risk_is
 
 def test_the_weights_of_the_lattice_sum_to_one(tmp_path):
     problem = _problem(tmp_path, linked=False)
-    np.testing.assert_allclose(logsumexp(problem.log_weights), 0.0, atol=1e-12)
+    np.testing.assert_allclose(logsumexp(problem.log_weights, axis=1), 0.0, atol=1e-12)
     moved = problem.hyperparameters.coefficients + 0.3
     np.testing.assert_allclose(logsumexp(class_log_density(problem.prior, moved)[0]), 0.0, atol=1e-12)

@@ -13,9 +13,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.config import ModelConfig
 from sv_pgs.device_sweep import MOMENTS, PANEL, ArmTraits, HostPanelKernels, PanelGrams, SweepLayout, sweep_models, trait_lattices
-from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.mean_field import sweep as host_sweep
 
 # Three blocks over 240 samples; eleven traits [real: an arm's 11 traits] on training rows of 35-90% of them [real:
@@ -25,7 +23,6 @@ _SAMPLES = 240
 _TRAITS = 11
 _PIECE = 100
 _GRAM_COLUMNS = 2 * PANEL
-_STAGE2 = ModelConfig(minimum_minor_allele_frequency=0.0)
 
 
 def arm_problem(xp, seed: int, devices: tuple[int, ...] = (0, 1, 0)):
@@ -134,7 +131,7 @@ def arm_sweep(xp, kernels, problem, layout, traits, standards, state, residuals,
 
 def test_arm_traits_is_stage0_s_standardization_of_each_trait_s_rows() -> None:
     problem = arm_problem(np, 3)
-    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], _STAGE2, chunk_rows=16)
+    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], chunk_rows=16)
     codes = problem["codes"].astype(np.float64)
     for trait in range(_TRAITS):
         rows = codes[:, problem["training"][trait]]
@@ -144,17 +141,12 @@ def test_arm_traits_is_stage0_s_standardization_of_each_trait_s_rows() -> None:
         np.testing.assert_allclose(standards.scales[varying, trait], rows.std(axis=1)[varying], rtol=1e-12)
         # a row the trait does not have carries a finite, unit scale
         assert np.all(standards.centers[~varying, trait] == 0.0) and np.all(standards.scales[~varying, trait] == 1.0)
-    # Stage 0's live test also needs the scale above its floor, in code offsets
-    tight = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], ModelConfig(minimum_minor_allele_frequency=0.0, minimum_scale=0.2), 16)
-    expected = standards.live & (standards.scales / SIGNED_CODE_OFFSET >= 0.2)
-    assert expected.any() and not expected[[5, 50, 61, 120, 174]].any()
-    np.testing.assert_array_equal(tight.live, expected)
 
 
 def test_each_trait_s_sweep_in_the_arm_s_pass_is_its_own_fit_s_host_sweep() -> None:
     problem = arm_problem(np, 5)
     layout = arm_layout(np, problem)
-    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], _STAGE2, chunk_rows=16)
+    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], chunk_rows=16)
     members = problem["codes"].shape[0]
     assert layout.panel_count > len(_BLOCKS) and any((last - first) % PANEL for block in layout.blocks for first, last in block.pieces)
     assert len(set(problem["node_counts"])) == _TRAITS and not problem["live"].all()
@@ -195,7 +187,7 @@ def test_each_trait_s_sweep_in_the_arm_s_pass_is_its_own_fit_s_host_sweep() -> N
 def test_a_trait_s_sweep_is_the_same_whichever_traits_share_the_pass() -> None:
     problem = arm_problem(np, 7)
     layout = arm_layout(np, problem)
-    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], _STAGE2, chunk_rows=16)
+    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], chunk_rows=16)
     members = problem["codes"].shape[0]
 
     def run(columns):
@@ -222,7 +214,7 @@ def test_a_trait_s_sweep_is_the_same_whichever_traits_share_the_pass() -> None:
 def test_a_sweep_refuses_a_member_scale_that_is_not_finite_and_nonzero_and_a_lattice_wider_than_its_grid() -> None:
     problem = arm_problem(np, 11)
     layout = arm_layout(np, problem)
-    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], _STAGE2, chunk_rows=16)
+    standards = ArmTraits.from_tiles(np, _tiles(problem), problem["training"], chunk_rows=16)
     members = problem["codes"].shape[0]
     state = {name: np.zeros((members, _TRAITS)) for name in MOMENTS}
     broken = ArmTraits(standards.centers, np.where(standards.live, standards.scales, 0.0), standards.live)
