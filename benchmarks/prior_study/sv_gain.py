@@ -17,13 +17,14 @@ for all records with them (B) and without them (D). Four tables:
   trait without a causal SV the SVs can't help, so C - A there is what the fits' own differences come to.
 - ``recovered.tsv``: how much of what only the SVs carry the score holds. The SNPs predict an SV's dosage d as d'. With b
   its effect, g = b (d - d') is out of the SNPs' reach. A score whose error is e holds 1 - cov(g, e) / var(g) of it: 0
-  without the SVs, 1 with a perfect score. Groups of SVs are pooled, sum of cov over sum of var, with a jackknife error
-  over the seeds.
+  without the SVs, 1 with a perfect score. That needs the LD the prediction was learned in, so a score trained in one
+  ancestry group is judged on that group's held-out people. Groups of SVs are pooled, sum of cov over sum of var, with a
+  jackknife error over the seeds.
 - ``svs.tsv``: each trait's causal SVs in each scored group: the frequency and the SV's part of the genetic variance there,
   and what the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all
   groups (``r2_all``). It is below 0 where the training group's weights mislead. ``people_x_h2`` is the SV's strength in a
   training set of that group's people, ``close_records`` how many other records have r2 above .9 with it in the training
-  group. ``recovered_*`` is each arm's recovered part. Pool SVs with the weight share_of_genetic_variance x (1 - r2_trained).
+  group. ``recovered_*`` is each arm's recovered part; outside the training group it isn't 0 without the SVs either. Pool SVs with the weight share_of_genetic_variance x (1 - r2_trained).
 
 ``tagging.npz`` is ``tagging``'s: the SVs' rows in the cohort (``row``) and their dosages predicted from the other records
 in the held-out people, learned in others (``predicted``, or in Europeans only ``predicted_european``; [SVs, people]).
@@ -135,14 +136,14 @@ def close_records(cohort: Cohort, rows: np.ndarray, held: np.ndarray) -> np.ndar
 class Trait:
     """One trait's causal SVs in the held-out people: what the other records predict of each, and its size."""
 
-    def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray, predicted_all: np.ndarray, scenario: str, seed: int):
+    def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray, predicted_all: np.ndarray, home: np.ndarray, scenario: str, seed: int):
         self.truth, self.covariates = dict(np.load(cohort.root / "study" / f"{scenario}_s{seed}" / "truth.npz")), cohort.covariates[cohort.test]
         self.genetic_value = self.truth["genetic_value"][cohort.test]
         _shared, causal, place = np.intersect1d(self.truth["causal"], rows, assume_unique=True, return_indices=True)
         dosages, effects = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), self.truth["per_allele"][causal]
-        self.unseen = self.beyond(dosages - predicted[place].T) * effects
-        variance, total = np.square(self.unseen).mean(axis=0), np.square(self.beyond(dosages) * effects).mean(axis=0)
-        frequency, people = dosages.mean(axis=0) / 2.0, cohort.training.size
+        self.home, self.unseen = home, self.beyond((dosages - predicted[place].T)[home], home) * effects
+        variance, total = np.square(self.unseen).mean(axis=0), np.square(self.beyond(dosages[home], home) * effects).mean(axis=0)
+        frequency, people = dosages[home].mean(axis=0) / 2.0, cohort.training.size
         self.svs = {
             "seed": np.full(place.size, seed), "kind": cohort.table["class_names"][rows[place]], "minor_allele_frequency": np.minimum(frequency, 1.0 - frequency),
             "r2_from_snps": 1.0 - variance / total, "people_x_h2": people * total, "people_x_h2_beyond_snps": people * variance, "variance": variance,
@@ -169,7 +170,7 @@ class Trait:
 
     def scored(self, arm: str, folder: Path) -> dict[str, np.ndarray]:
         """The SVs with the covariance of their unseen parts with the error of ``folder``'s score."""
-        error = self.beyond(self.error(folder))
+        error = self.beyond(self.error(folder)[self.home], self.home)
         return {**self.svs, "arm": np.full(self.unseen.shape[1], arm), "covariance": self.unseen.T @ error / error.size}
 
     def recovered(self, folder: Path) -> np.ndarray:
@@ -209,8 +210,9 @@ def main() -> None:
     tagging, gains, seeds, recovered, svs = np.load(args.tagging), [], [], [], []
     for (group, people), fits in sorted(read_fits(args.results).items()):
         cohort, predicted = Cohort.open(args.cohort, "truth", people, group), tagging[PREDICTED[group]]
-        traits = {key: Trait(cohort, tagging["row"], predicted, tagging[PREDICTED["all"]], *key) for key in sorted({key for found in fits.values() for key in found})}
-        close = dict(zip(tagging["row"].tolist(), close_records(cohort, tagging["row"], held_out_groups(cohort)[group]).tolist()))
+        home = held_out_groups(cohort)[group]
+        traits = {key: Trait(cohort, tagging["row"], predicted, tagging[PREDICTED["all"]], home, *key) for key in sorted({key for found in fits.values() for key in found})}
+        close = dict(zip(tagging["row"].tolist(), close_records(cohort, tagging["row"], home).tolist()))
         for key, trait in traits.items():
             held = [trait.recovered(found[key][1]) if key in found else np.full(len(trait.in_groups), np.nan) for found in fits.values()]
             svs += [[group, people, *row, close[row[3]], *map(float, parts)] for row, *parts in zip(trait.in_groups, *held)]

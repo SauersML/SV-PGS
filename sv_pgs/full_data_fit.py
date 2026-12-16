@@ -25,7 +25,7 @@ import hashlib
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Callable, Generator, Iterator, NamedTuple, Sequence
+from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
 
@@ -42,7 +42,7 @@ from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_c
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.gram_space import GramBand, order_sweeps
+from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
@@ -542,10 +542,6 @@ class _FullDataMeanField:
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_empirical_bayes``: what is left of
     # ``EB_PASSES`` after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
-    # Whether a quantitative model's random orders in the mode search can share a read of the genotypes (``_OrderSearch``), and
-    # whether each solve has its own line in the log.
-    _orders_share_reads = True
-    _logs_solves = True
 
     """``scale_mixture_ep.FixedPoints`` on the full data by the mean-field route: each model's product
     q = prod_j q_j by coordinate ascent on the ELBO, one pass over the streamed LD blocks per sweep, with the noise
@@ -1094,13 +1090,20 @@ class _FullDataMeanField:
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
         weight = xp.asarray(root[:, model])[:, None]
+        leases: list[Lease] = []
 
         def product(values: F64Array) -> F64Array:
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        try:
+            form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
             products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
@@ -1321,8 +1324,6 @@ class _FullDataMeanField:
         ascent = SiteAscent(tolerance)
 
         def done(outcome: str) -> None:
-            if not self._logs_solves:
-                return
             seconds = time.perf_counter() - started
             passes = int(self.model_passes[model]) - passes_at_entry
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
@@ -1525,7 +1526,8 @@ class _FullDataMeanField:
                 self._restore_state(best[0], model)
                 chosen[model], restored[model] = best[1], True
         # The outer loop is over: nothing goes back to a trial's state, and the mode search runs beside what is held.
-        self.best, self._best_factored, self._held, self._at = ([None] * self.model_count for _record in range(4))
+        nothing: list = [None] * self.model_count
+        self.best, self._best_factored, self._held, self._at = list(nothing), list(nothing), list(nothing), list(nothing)
         return tuple(chosen), restored
 
     def _fixed_point(self, model: int, hyperparameters: MixtureHyperparameters) -> FixedPoint:
@@ -1623,8 +1625,11 @@ class _FullDataMeanField:
                         mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-                except np.linalg.LinAlgError as error:
-                    raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                except (np.linalg.LinAlgError, MemoryError) as error:
+                    # As in ``_answered``: what has no room is a trial refused, but for the first points, which have nothing to fall back to.
+                    if isinstance(error, MemoryError) and self.refreshes == 1:
+                        raise
+                    raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
                 self._responds(model, state.version)
                 return part
 
@@ -1696,8 +1701,6 @@ class _GramMeanField(_FullDataMeanField):
     quotient and doubling until the round is accepted. A round whose pending gain does not shrink refuses the solve,
     counted in ``unresolved``. The pending gain is each coordinate's own, no bound on a slow direction of many, so
     ``stage2_wiring`` continues a band fit on the samples before accepting it."""
-
-    _orders_share_reads = False
 
     def __init__(
         self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
@@ -2237,124 +2240,6 @@ class _Mixture:
     settled: BoolArray
 
 
-class _Component(NamedTuple):
-    """One fixed point of one model, as the mode mixture holds it: ``binary`` is None for a quantitative model."""
-
-    mean: F64Array
-    residual: F64Array
-    shift: F64Array
-    omega: F64Array
-    elbo: float
-    binary: BinaryComponent | None
-    mean_move: float
-    noise_gain: float
-    noise: float
-
-
-class _OrderSearch(_FullDataMeanField):
-    """Coordinate ascents of ``main``'s quantitative models from zero, side by side: each column is one model in one random member
-    order, and a round sweeps every running column with one read of the genotypes.
-
-    An order shuffles the members inside each LD block, so a column enters a block knowing the others only through its residual.
-    One product gives all columns' fields X_b'r there, each column sweeps on Stage 0's Gram of the block (``order_sweeps``: the
-    models of a group share its training rows and covariates), and one more product takes the moves out of the residuals. In exact
-    arithmetic a column visits the states of ``_sweep`` in its order. The residuals move by the genotypes themselves, so the
-    float32 rounding of the stored Gram stays within one block's sweep. A column holds its mean, shift and residual; its other
-    moments live as long as the block's sweep."""
-
-    _logs_solves = False
-
-    def __init__(self, main: _FullDataMeanField, models: Sequence[int], orders: Sequence[int], seed: int) -> None:
-        self.main, self.prior, self.draw_count = main, main.prior, main.draw_count
-        self.models_of = np.tile(np.asarray(models, dtype=np.int64), len(orders))
-        self.order_of = np.repeat(np.arange(len(orders)), len(models))
-        self.model_count = columns = self.models_of.shape[0]
-        self.sites = [None] * columns
-        self.noise = main.noise[self.models_of]
-        self.residual_dimension, self.training_counts, self.covariate_rank = (
-            values[self.models_of] for values in (main.residual_dimension, main.training_counts, main.covariate_rank)
-        )
-        self.elbo = np.full(columns, -np.inf)
-        self.mean_move, self.noise_gain = np.full(columns, np.inf), np.full(columns, np.inf)
-        self.passes, self.model_passes = 0, np.zeros(columns, dtype=np.int64)
-        self._layout = self._swept = None  # no device sweeps them
-        self.mean, self.shift = np.zeros((columns, main.prior.variant_count)), np.zeros((columns, main.prior.variant_count))
-        self.residual = np.stack([main._start_residual(model) for model in self.models_of], axis=1)
-        generators = [np.random.default_rng([seed, order]) for order in orders]
-        self.places = [
-            np.stack([generator.permutation(np.arange(members.shape[0])) for generator in generators]).astype(np.int32) for members in main.member_blocks
-        ]
-
-    @staticmethod
-    def order_bytes(main: _FullDataMeanField, models: Sequence[int]) -> int:
-        """What one order holds for ``models``: a mean, a shift, a residual and a round's copy of it each, and its places."""
-        return 2 * _FLOAT_BYTES * len(models) * (main.prior.variant_count + main.sample_count) + 4 * main.prior.variant_count
-
-    def _sweep(self, column: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
-        return self._sweeps({column: hyperparameters})[column]
-
-    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
-        main, prior = self.main, self.prior
-        columns = np.array(sorted(requests), dtype=np.int64)
-        models, first, laws = np.unique(self.models_of[columns], return_index=True, return_inverse=True)
-        coefficients = [requests[int(column)].coefficients for column in columns[first]]
-        log_density = np.stack([class_log_density(prior, values) for values in coefficients])
-        scales = np.stack([log_scale(prior, values) for values in coefficients])
-        residuals, noise, totals = np.asfortranarray(self.residual[:, columns]), self.noise[columns], np.zeros((columns.shape[0], 3))
-        group_squares = np.zeros((models.shape[0], main.ties.group_count))
-        group_squares[:, main.ties.group] = main.member_squares[:, models].T
-        blocks = zip(main.gaussian.source.blocks(), main.grams.within, main.member_blocks, self.places, strict=True)
-        for (start, stop, tile), gram, members, places in blocks:
-            fields = np.ascontiguousarray(np.asarray(tile.rmatmat(residuals), dtype=np.float64).T)
-            log_node_variance = np.ascontiguousarray(scales[:, members, None] + prior.log_variance_grid)
-            with np.errstate(over="ignore"):
-                node_variance = np.exp(log_node_variance)
-            block, moved = np.ix_(columns, members), np.zeros_like(fields)
-            mean, shift = self.mean[block], self.shift[block]
-            order_sweeps(
-                np.asarray(gram), fields, places[self.order_of[columns]], laws, main.ties.group[members] - start, main.sign[members],
-                np.ascontiguousarray(group_squares[:, start:stop]), main.class_index[members], log_density, node_variance, log_node_variance, noise,
-                mean, shift, moved, totals,
-            )
-            self.mean[block], self.shift[block] = mean, shift
-            residuals -= main.models.design_to_sample(tile.matmat(np.ascontiguousarray(moved.T)), self.models_of[columns])
-        self.residual[:, columns] = residuals
-        self.passes += 1
-        self.model_passes[columns] += 1
-        squares = np.einsum("ij,ij->j", residuals, residuals)
-        return {
-            int(column): (float(totals[index, 0]), float(totals[index, 1]), float(squares[index]), float(totals[index, 2]))
-            for index, column in enumerate(columns)
-        }
-
-    def solved(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[int]:
-        """Every column at its fixed point; the columns that reached one."""
-        started = time.perf_counter()
-        outcomes = self._solve_models(range(self.model_count), [hyperparameters[model] for model in self.models_of], [None] * self.model_count)
-        solved = [column for column, outcome in enumerate(outcomes) if outcome is None]
-        log(
-            f"mode search: {self.model_count} solves from zero side by side, {self.model_count - len(solved)} refused, {self.passes} reads of the genotypes, "
-            f"{float(np.mean(self.model_passes)):.1f} sweeps a solve, {time.perf_counter() - started:.1f} s"
-        )
-        return solved
-
-    def component(self, column: int) -> _Component:
-        noise = float(self.noise[column])
-        return _Component(
-            self.mean[column].copy(), self.residual[:, column].copy(), self.shift[column].copy(), self.main.member_squares[:, self.models_of[column]] / noise,
-            float(self.elbo[column]), None, float(self.mean_move[column]), float(self.noise_gain[column]), noise,
-        )
-
-
-def _component(oracle: "_FullDataMeanField", model: int) -> _Component:
-    """A copy of the fixed point that ``oracle`` holds of ``model``."""
-    return _Component(
-        oracle.mean[:, model].copy(), oracle.residual[model].copy(), oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model],
-        float(oracle.elbo[model]), None if oracle.sites[model] is None else oracle.binary_component(model),
-        float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
-    )
-
-
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
@@ -2367,10 +2252,9 @@ def _mode_mixture(
 
     The components are fixed points at the fitted hyperparameters: the main one, the one from the Gaussian member's
     posterior mean (``_ridge_mean``, when ``moments`` are given), and one from zero in each of K random within-block
-    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one with
-    ||Xp d||^2 / sigma^2 <= 4/K to it, is merged into it: the one that stays has at least half their weight, so their average
-    moves by at most the draws' resolution, 1/K, and two solves that each stop 1/(2K) nats short of one mode can be that far
-    apart. No more than K orders are tried, since the scorer's K draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
+    member orders. Each is weighted by its evidence, exp(ELBO), and a repeat of a held mode, one within the draws'
+    resolution ||Xp d||^2 / sigma^2 <= 1/K of it, is merged into it. No more than K orders are tried, since the scorer's K
+    draws (``draw_laws.ProductMixtureDraws``) represent no more components, and no fewer: a search that ended at the first
     order that moved nothing left which mode a fit scores to the chance of its first orders. After them the search is
     settled where its last admitted order moved the model's weighted fitted values within the resolution, and else ends
     unresolved, as it does with no admitted order. A refused order spends its attempt.
@@ -2390,66 +2274,63 @@ def _mode_mixture(
     orders. Two arms given the same starts and orders search alike. It is never settled, and a note among the refusals
     says so; nothing is counted unresolved for its shorter budget.
 
-    On the host a quantitative model's orders are solved side by side (``_OrderSearch``).
-
-    The ridge start and the orders are never factored by the dual solver: nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
+    The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
+    nothing here or after it reads a factor. The repeat and settling tests of a quantitative model read no store either:
     each component carries its residual, and a move's fitted values are the residuals' difference (``_move_square``)."""
     count = main.model_count
     chosen = np.ones(count, dtype=bool)
     if models is not None:
         chosen[:] = False
         chosen[list(models)] = True
-    # Each model's components, its main fixed point first.
-    held = [[_component(main, model)] for model in range(count)]
+    # Per model, per component: its mean, residual, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative
+    # model), mean move, noise gain and noise variance.
+    means: list[list[F64Array]] = [[] for _model in range(count)]
+    residuals: list[list[F64Array]] = [[] for _model in range(count)]
+    parts: list[list[tuple[F64Array, F64Array]]] = [[] for _model in range(count)]
+    elbos: list[list[F64Array]] = [[] for _model in range(count)]
+    binaries: list[list] = [[] for _model in range(count)]
+    moves: list[list[float]] = [[] for _model in range(count)]
+    gains: list[list[float]] = [[] for _model in range(count)]
+    noises: list[list[float]] = [[] for _model in range(count)]
+    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
+    def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
+        return (
+            oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
+            np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
+            float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
+        )
+
+    def held(oracle: "_FullDataMeanField", model: int) -> None:
+        for values, piece in zip(columns, pieces(oracle, model)):
+            values[model].append(piece)
+
+    for model in range(count):
+        held(main, model)
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
-        values = np.array([component.elbo for component in held[model]])
+        values = np.array(elbos[model])[:, 0]
         weights = np.exp(values - values.max())
         weights /= weights.sum()
-        return weights @ np.array([component.mean for component in held[model]]), weights @ np.array([component.residual for component in held[model]]), weights
+        return weights @ np.array(means[model]), weights @ np.array(residuals[model]), weights
 
-    def moved(model: int, component: _Component, mean: F64Array, residual: F64Array) -> float:
-        """How far a fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(component.mean - mean, component.residual - residual, model) / float(main.noise[model])
+    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, residual: F64Array) -> float:
+        """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
 
-    def admit(components: dict[int, _Component]) -> None:
-        """Per model a new mode, or a repeat of a held one, of which the one with the higher evidence stays: the mixture is over
-        distinct modes, each weighted by its own mass once."""
-        for model, component in components.items():
-            for index, kept in enumerate(held[model]):
-                if moved(model, component, kept.mean, kept.residual) <= 4.0 / draw_count:
-                    if component.elbo > kept.elbo:
-                        held[model][index] = component
+    def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
+        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
+        component's panel Grams are released: its order's panels are no other component's."""
+        oracle._panel_grams.clear()
+        for model in models:
+            for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
+                if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
+                    if float(oracle.elbo[model]) > float(elbos[model][index][0]):
+                        for values, piece in zip(columns, pieces(oracle, model)):
+                            values[model][index] = piece
                     break
             else:
-                held[model].append(component)
-
-    def solved_by(oracle: "_FullDataMeanField", models: Sequence[int]) -> dict[int, _Component]:
-        """The fixed points that ``oracle`` reaches of ``models``; its panel Grams, no other component's, are released."""
-        solved = oracle._solved(list(hyperparameters), models)
-        unresolved[:] += oracle.unresolved
-        oracle._panel_grams.clear()
-        return {model: _component(oracle, model) for model in solved}
-
-    def from_orders(models: Sequence[int], budget: int) -> Iterator[dict[int, _Component]]:
-        """Per random order 1 to ``budget``, the fixed points it leads ``models`` to from zero, without those whose solve is refused."""
-        if not main._orders_share_reads or gaussian.array_module is not np or any(main.sites[model] is not None for model in models):
-            for order in range(1, budget + 1):
-                yield solved_by(type(main)(
-                    gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=order, **main._siblings, sites=list(main.sites),
-                ), models)
-            return
-        broker, each = current_broker(), _OrderSearch.order_bytes(main, models)
-        # As many orders side by side as the memory holds next to the working set of the products.
-        width = max(1, budget if broker is None else min(budget, (broker.reclaimable(HOST) - working_bytes) // each))
-        for first in range(1, budget + 1, width):
-            batch = range(first, min(first + width, budget + 1))
-            with contextlib.nullcontext() if broker is None else broker.reserve(HOST, len(batch) * each, "the mode search's orders"):
-                search = _OrderSearch(main, models, batch, seed)
-                solved = set(search.solved(hyperparameters))
-                for column in range(0, search.model_count, len(models)):
-                    yield {model: search.component(column + index) for index, model in enumerate(models) if column + index in solved}
+                held(oracle, model)
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
@@ -2483,31 +2364,32 @@ def _mode_mixture(
                 np.where(index < np.asarray(start.counts), np.asarray(start.noises[index], dtype=np.float64), main.noise), **main._siblings,
                 start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
             )
-            solved = solved_by(oracle, solving)
+            solved = oracle._solved(list(hyperparameters), solving)
+            unresolved += oracle.unresolved
             if not seeded:
                 # A seeded search goes on to its next start: each start is tried, whatever an earlier one did.
                 found[[model for model in solving if model not in solved]] = False
-            for model, component in solved.items():
-                travelled = moved(model, component, start_means[:, model], oracle._cold_residual[model])
+            for model in solved:
+                travelled = moved(oracle, model, start_means[:, model], oracle._cold_residual[model])
                 solved_count[model] += 1
                 log(
-                    f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, "
-                    f"{component.elbo - held[model][0].elbo:+.4f} nats from the main fixed point; it moved "
+                    f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
+                    f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
                     f"{travelled * draw_count:.3g} resolutions from its start"
                 )
                 # Only until the main fixed point has come back: where the other components end is not read.
                 if not main_found[model] and travelled <= 1.0 / draw_count:
-                    main_found[model] = moved(model, component, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
-            admit(solved)
+                    main_found[model] = moved(oracle, model, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
+            admit(oracle, solved)
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
         for model in np.flatnonzero(chosen):
             log(
                 f"mode mixture: model {model}: {int(solved_count[model])} of the earlier fit's {int(start.counts[model])} components solved "
                 "again here: " + (
-                    f"a seeded search, {len(held[model])} modes held, ELBO best {max(component.elbo for component in held[model]):.6f}, main "
-                    f"{held[model][0].elbo:.6f}; then the ridge start and {orders} orders" if seeded
-                    else f"its main fixed point came back, so its settled search stands on their {len(held[model])} modes" if settled[model]
+                    f"a seeded search, {len(means[model])} modes held, ELBO best {max(float(value[0]) for value in elbos[model]):.6f}, main "
+                    f"{float(elbos[model][0][0]):.6f}; then the ridge start and {orders} orders" if seeded
+                    else f"its main fixed point came back, so its settled search stands on their {len(means[model])} modes" if settled[model]
                     else "searching from the ridge start and the orders as without them"
                 )
             )
@@ -2526,20 +2408,29 @@ def _mode_mixture(
             ),
             sites=list(main.sites),
         )
-        admit(solved_by(ridge, searching))
+        admit(ridge, ridge._solved(list(hyperparameters), searching))
         average = [weighted(model) for model in range(count)]
         del ridge
-    for solved in from_orders(searching, draw_count if orders is None else orders) if searching else ():
-        admit(solved)
+    for component in range(1, (draw_count if orders is None else orders) + 1):
+        if not searching:
+            break
+        oracle = type(main)(
+            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=component, **main._siblings,
+            sites=list(main.sites),
+        )
+        solved = oracle._solved(list(hyperparameters), searching)
+        unresolved += oracle.unresolved
+        admit(oracle, solved)
         for model in solved:
             updated = weighted(model)
             last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
             average[model] = updated
+        del oracle, solved
     if seeded:
         for model in np.flatnonzero(chosen):
             note = (
                 f"model {model}: the mode mixture's search was seeded: {0 if start is None else int(start.counts[model])} start components, "
-                f"the ridge start and {orders} orders in place of the whole-budget search of {draw_count}: {len(held[model])} modes, not settled"
+                f"the ridge start and {orders} orders in place of the whole-budget search of {draw_count}: {len(means[model])} modes, not settled"
             )
             log(f"mode mixture: {note}")
             refusals.append(note)
@@ -2549,29 +2440,33 @@ def _mode_mixture(
             unresolved[model] += 1
             refusals.append(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
-                f"without settling: {len(held[model])} components, unresolved"
+                f"without settling: {len(means[model])} components, unresolved"
             )
-    counts = np.array([len(components) for components in held], dtype=np.int64)
+    counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
     for model in range(count):
         average[model] = weighted(model)
         weights[: counts[model], model] = average[model][2]
 
-    # The components in rows of one per model; a model with fewer has its last again, at weight zero.
-    rows = [[components[min(index, len(components) - 1)] for components in held] for index in range(int(counts.max()))]
+    def padded(model: int, index: int) -> int:
+        """A component of ``model``'s, or its first where it has fewer than ``index + 1``, at weight zero there."""
+        return min(index, int(counts[model]) - 1)
 
     return _Mixture(
         mean=np.column_stack([mean for mean, _residual, _weights in average]),
-        components=tuple((np.column_stack([component.shift for component in row]), np.column_stack([component.omega for component in row])) for row in rows),
+        components=tuple(
+            tuple(np.column_stack([parts[model][padded(model, index)][part] for model in range(count)]) for part in range(2))
+            for index in range(int(counts.max()))
+        ),
         weights=weights,
-        binaries=tuple(tuple(component.binary for component in row) for row in rows),
+        binaries=tuple(tuple(binaries[model][padded(model, index)] for model in range(count)) for index in range(int(counts.max()))),
         counts=counts,
-        mean_move=np.array([max(component.mean_move for component in components) for components in held]),
-        noise_gain=np.array([max(component.noise_gain for component in components) for components in held]),
+        mean_move=np.array([np.max(moves[model]) for model in range(count)]),
+        noise_gain=np.array([np.max(gains[model]) for model in range(count)]),
         unresolved=unresolved,
         refusals=tuple(refusals),
-        component_means=tuple(np.column_stack([component.mean for component in row]) for row in rows),
-        component_noises=tuple(np.array([component.noise for component in row]) for row in rows),
+        component_means=tuple(np.column_stack([means[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
+        component_noises=tuple(np.array([noises[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
         settled=settled & (unresolved == 0),
     )
 
