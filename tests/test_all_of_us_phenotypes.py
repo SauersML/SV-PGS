@@ -4,8 +4,8 @@ Covers the disease and trait catalogues, the BigQuery SQL against the OMOP CDM
 v5.4 schema and its parameters, the disease case and control rules with the
 age-of-onset liability target, the per-person quantitative target
 (treatment precedence and corrections, variance components, the empirical
-BLUP against the dense Henderson mixed-model solution), the sample-table and
-census writers, and the CLI commands that prepare them.
+BLUP against the dense Henderson mixed-model solution), the sample-table
+writers, and the CLI commands that prepare them.
 """
 from __future__ import annotations
 
@@ -57,7 +57,6 @@ from sv_pgs.all_of_us import (
     measurement_covariate_columns,
     phenotype_fingerprint,
     prepare_all_of_us_disease_sample_table,
-    prepare_all_of_us_measurement_census,
     prepare_all_of_us_measurement_sample_table,
     resolve_disease_definition,
     resolve_lab_criterion_measurement,
@@ -1252,7 +1251,7 @@ def _columns_of(rows: list[dict[str, object]]) -> set[str]:
 
 
 # ---------------------------------------------------------------------------
-# Sample tables, census and CLI
+# Sample tables and CLI
 # ---------------------------------------------------------------------------
 
 
@@ -1358,36 +1357,3 @@ def test_cli_prepares_a_trait_table(monkeypatch, tmp_path: Path):
     monkeypatch.setattr("sv_pgs.cli.prepare_all_of_us_measurement_sample_table", fake_prepare)
     assert main(["prepare-all-of-us-trait", "--trait", "mcv", "--output", str(tmp_path / "mcv.tsv")]) == 0
     assert calls == {"trait": "mcv", "output_path": tmp_path / "mcv.tsv"}
-
-
-
-def test_census_suppresses_cells_of_twenty_or_fewer_participants(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("GOOGLE_PROJECT", "billing-project")
-    monkeypatch.setenv("WORKSPACE_CDR", DATASET)
-    fake_client = _FakeBigQueryClient([
-        {"trait_name": "height", "vocabulary_id": "LOINC", "concept_code": "8302-2",
-         "matched_on_standard_concept": True, "unit_label": "inch (us)", "participant_count": 246040, "row_count": 900000},
-        {"trait_name": "height", "vocabulary_id": "LOINC", "concept_code": "8302-2",
-         "matched_on_standard_concept": True, "unit_label": "kilogram", "participant_count": 20, "row_count": 25},
-        {"trait_name": "height", "vocabulary_id": "LOINC", "concept_code": "8302-2",
-         "matched_on_standard_concept": True, "unit_label": "meter", "participant_count": 21, "row_count": 30},
-    ])
-    census_path = prepare_all_of_us_measurement_census(tmp_path / "census.tsv", client=fake_client)
-    with census_path.open(encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
-    assert [(row["unit_label"], row["participant_count"], row["row_count"], row["suppressed_below_minimum"]) for row in rows] == [
-        ("inch (us)", "246040", "900000", "False"),
-        ("kilogram", "", "", "True"),
-        ("meter", "21", "30", "False"),
-    ]
-    parameters = {parameter.name: parameter for parameter in fake_client.job_config.query_parameters}
-    assert parameters["census_loinc_traits"].values.count("height") == 2
-    assert parameters["census_physical_measurement_concept_ids"].values == [903133, 903118, 903115, 903126]
-
-
-def test_cli_census_all_of_us_traits_writes_the_census(monkeypatch, tmp_path: Path, capsys):
-    monkeypatch.setattr(
-        "sv_pgs.cli.prepare_all_of_us_measurement_census", lambda output_path: Path(output_path)
-    )
-    assert main(["census-all-of-us-traits", "--output", str(tmp_path / "census.tsv")]) == 0
-    assert capsys.readouterr().out.strip() == f"census\t{tmp_path / 'census.tsv'}"

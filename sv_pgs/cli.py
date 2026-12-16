@@ -12,7 +12,6 @@ from pathlib import Path
 
 from sv_pgs.all_of_us import (
     prepare_all_of_us_disease_sample_table,
-    prepare_all_of_us_measurement_census,
     prepare_all_of_us_measurement_sample_table,
     resolve_disease_definition,
     resolve_measurement_definition,
@@ -67,15 +66,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Built-in trait or alias; an unknown one lists them.",
     )
     aou_trait_parser.add_argument("--output", required=True, help="Output TSV path for the prepared sample table.")
-
-    census_parser = subparsers.add_parser(
-        "census-all-of-us-traits",
-        help=(
-            "Count participants and rows per trait, matched concept and unit label across every built-in "
-            "trait (counts of 1-20 participants suppressed): the first query to run on a new CDR."
-        ),
-    )
-    census_parser.add_argument("--output", required=True, help="Output TSV path for the census.")
 
     fit_parser = subparsers.add_parser(
         "fit",
@@ -243,10 +233,6 @@ def _main_impl(argv: list[str] | None = None) -> int:
             push(run_directory, remote, bases=bases, arms=args.fit_arm)
         else:
             restore(run_directory, remote, mounted(args.mirror), bases=bases, arms=args.fit_arm, finishing=args.finishing)
-        return 0
-
-    if args.command == "census-all-of-us-traits":
-        print("census\t" + str(prepare_all_of_us_measurement_census(Path(args.output))))
         return 0
 
     if args.command in ("prepare-all-of-us-trait", "prepare-all-of-us-disease"):
