@@ -205,15 +205,9 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
 
 def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     """The noise variance sigma_c^2 of each of the law's components, the main fixed point's first, from the mixture's
-    (``noise`` = sum_c w_c sigma_c^2, which a fit returns). A component's omega is its members' squared projected columns
-    over its own noise (``full_data_fit._mode_mixture``), so r_c = sigma_c^2 / sigma_0^2 is omega_0 / omega_c at every
-    member (the median over the members where both are positive; one where none is), and sigma_0^2 = noise / sum_c w_c r_c."""
-    omega = np.asarray(law.omega, dtype=np.float64)
-    ratios = np.ones(omega.shape[0])
-    for component in range(1, omega.shape[0]):
-        usable = (omega[0] > 0.0) & (omega[component] > 0.0)
-        if usable.any():
-            ratios[component] = np.median(omega[0][usable] / omega[component][usable])
+    (``noise`` = sum_c w_c sigma_c^2, which a fit returns): with r_c = sigma_c^2 / sigma_0^2 (``noise_ratios``),
+    sigma_0^2 = noise / sum_c w_c r_c."""
+    ratios = law.noise_ratios()
     return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
 
 
