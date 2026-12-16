@@ -185,9 +185,9 @@ def test_stage0_is_found_by_its_inputs_and_serves_wherever_its_block_cap_fits(tm
     made = []
     compute = stage2_wiring.compute_genotype_statistics
 
-    def counted(*arguments):
-        made.append(arguments[6])
-        return compute(*arguments)
+    def counted(source, samples, covariates, targets, budget, block_cap, out_dir):
+        made.append(block_cap)
+        return compute(source, samples, covariates, targets, budget, block_cap, out_dir)
 
     monkeypatch.setattr(stage2_wiring, "compute_genotype_statistics", counted)
 
