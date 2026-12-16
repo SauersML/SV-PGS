@@ -277,32 +277,3 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
     assert product.shape == size.shape == bound.shape
     assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
-
-
-@pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("size, columns", [(1, 1), (8, 2), (300, 5), (7, 0)])
-def test_a_stored_factor_solves_in_double_precision(monkeypatch, side, size, columns):
-    if side is not None:
-        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
-    rng = np.random.default_rng(size)
-    lower = np.tril(rng.uniform(-1.0, 1.0, (size, size)) / size, -1) + np.diag(rng.uniform(0.5, 2.0, size))
-    stored = np.asfortranarray(lower + np.triu(np.full((size, size), 7.0), 1), dtype=np.float32)  # nothing above the diagonal is read
-    exact, right = np.tril(stored).astype(np.float64), rng.standard_normal((size, columns))
-    for transposed in (False, True):
-        found = right.copy()
-        host_kernels.solve_lower(stored, found, transposed)
-        matrix = exact.T if transposed else exact
-        # the backward error of a substitution: size eps |L| |x|
-        assert np.all(np.abs(matrix @ found - right) <= 4 * size * np.finfo(float).eps * (np.abs(matrix) @ np.abs(found) + np.abs(right)))
-
-
-def test_large_factorizations_get_the_kernels_threads_and_give_them_back():
-    from threadpoolctl import threadpool_info, threadpool_limits
-
-    def blas_threads():
-        return {library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"}
-
-    with threadpool_limits(1, user_api="blas"):
-        with host_kernels.every_blas_thread():
-            assert blas_threads() == {numba.get_num_threads()}
-        assert blas_threads() == {1}

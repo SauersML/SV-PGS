@@ -1,6 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
-sample-side columns (``cross``, ``product``, ``add_product``, ``complement``), and products and solves with stored float32
-matrices (``promoted_product``, ``solve_lower``)."""
+sample-side columns (``cross``, ``add_product``, ``complement``) and those of stored float32 matrices (``promoted_product``)."""
 from __future__ import annotations
 
 import math
@@ -16,7 +15,6 @@ import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
 from numpy.typing import NDArray
-from scipy.linalg.blas import dtrsm
 from threadpoolctl import ThreadpoolController
 
 
@@ -85,14 +83,6 @@ def _launch_blas(kernel, *arguments):
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with _LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
         kernel(*arguments)
-
-
-@contextmanager
-def every_blas_thread() -> Iterator[None]:
-    """BLAS on as many threads as the kernels have, for factorizations of seconds: its threads stay awake for a moment after a
-    call, which would slow the kernels after a short one. No kernel can be launched inside."""
-    with _LAUNCH, _blas().limit(limits=numba.get_num_threads()):
-        yield
 
 
 @contextmanager
@@ -593,13 +583,6 @@ def add_product(left: NDArray[np.float64], right: NDArray[np.float64], out: NDAr
         _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), _task_rows(out.shape[0], _block_side()), index, out)
 
 
-def product(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
-    """left right [n, L] for left [n, K] and right [K, L]."""
-    out = np.zeros((left.shape[0], right.shape[1]))
-    add_product(left, right, out, slice(None))
-    return out
-
-
 def complement(
     values: NDArray[np.float64], root: NDArray[np.float64], models: NDArray[np.int64], covariates: NDArray[np.float64], factors: NDArray[np.float64],
     before: bool, after: bool,
@@ -626,7 +609,7 @@ def complement(
 def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False, absolute: bool = False) -> Any:
     """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``; with ``absolute``
     also |matrix| |values|."""
-    matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
+    matrix, values = np.ascontiguousarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
     depth, height = matrix.shape if transposed else matrix.shape[::-1]
     if values.ndim != 2 or values.shape[0] != depth:
         raise ValueError(f"the operand must be [{depth}, K]")
@@ -635,34 +618,3 @@ def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool 
     with workers_for(matrix.size * values.shape[1]):
         _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
     return (out, magnitude) if absolute else out
-
-
-@numba.njit(parallel=True, nogil=True, cache=True)
-def _scaled(matrix, rows, columns, out):
-    for i in numba.prange(out.shape[0]):
-        for j in range(out.shape[1]):
-            out[i, j] = matrix[i, j] * rows[i] * columns[j]
-
-
-def scaled(matrix: Any, rows: NDArray[np.float32], columns: NDArray[np.float32]) -> NDArray[np.float32]:
-    """diag(rows) matrix diag(columns) in float32, C-ordered."""
-    if matrix.shape != (rows.shape[0], columns.shape[0]):
-        raise ValueError(f"a {matrix.shape} matrix needs a factor for each row and column")
-    out = np.empty(matrix.shape, dtype=np.float32)
-    with workers_for(out.size):
-        launch(_scaled, matrix, rows, columns, out)
-    return out
-
-
-def solve_lower(lower: NDArray[np.float32], values: NDArray[np.float64], transposed: bool = False) -> None:
-    """values = L^-1 values in place (L'^-1 values where ``transposed``) for values [n, K], in float64 with the stored float32 L (its
-    lower triangle): a cache-sized corner at a time, and what lies beside it by the kernel of ``promoted_product``."""
-    size, side, upper = lower.shape[0], _block_side(), lower.T
-    for first in range(0, size, side)[:: -1 if transposed else 1]:
-        last = min(first + side, size)
-        beside = upper[first:last, last:]
-        if transposed and last < size:
-            values[first:last] -= promoted_product(beside, values[last:])
-        values[first:last] = dtrsm(1.0, lower[first:last, first:last].astype(np.float64), values[first:last], lower=1, trans_a=int(transposed))
-        if not transposed and last < size:
-            values[last:] -= promoted_product(beside, values[first:last], transposed=True)
