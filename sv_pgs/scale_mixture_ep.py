@@ -821,7 +821,7 @@ def halved_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparame
 
 def extended_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> tuple[ScaleMixturePrior, MixtureHyperparameters]:
     """The same model on the lattice of the same spacing reaching past its top by the old extent, each density
-    continued past its old top by ``relattice``'s roughness-free polynomial continuation.
+    continued past its old top by ``density_past_top``.
 
     Only the top is extended. Below the kernel floor every kernel is 1 to the lattice tolerance (``kernel_floor``, a
     bound, not a comparison), so where the mass below the floor sits changes no normalizer or moment the data can see;
@@ -831,7 +831,28 @@ def extended_lattice(prior: ScaleMixturePrior, hyperparameters: MixtureHyperpara
     nodes = prior.log_variance_grid
     spacing = float(nodes[1] - nodes[0])
     wider = nodes[0] + spacing * np.arange(2 * nodes.shape[0] - 1)
-    return relattice(prior, hyperparameters, wider, prior.kernel_floor, prior.kernel_top)
+    moved, _natural = relattice(prior, hyperparameters, wider, prior.kernel_floor, prior.kernel_top)
+    return moved, density_past_top(prior, moved, hyperparameters)
+
+
+def density_past_top(prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> MixtureHyperparameters:
+    """``hyperparameters`` on ``extended_lattice``'s ``moved``: past the old top each class's log density is ``relattice``'s
+    polynomial, and where that still rises at the new top, the lowest value it has had since the old one.
+
+    A log density that rises without end is no density on a longer range. A fitted one often continues to one: where the
+    data leave no effect large, its log falls along a convex curve, and the parabola through its end rises again and puts
+    nearly all of the mass at the largest variances, where no fit has it. Held at its lowest value, the density has past
+    the top at each node what its own end has, so one that ends at the top with mass is still seen."""
+    natural = transfer_hyperparameters(prior, moved, replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing)))
+    past = _density_and_scale(moved, natural.coefficients)[0][:, prior.grid_size - 1 :]
+    change = np.where(past[:, -1:] > past[:, -2:-1], np.minimum.accumulate(past, axis=1) - past, 0.0)
+    if prior.class_count > 1:
+        pooled = change.mean(axis=0)
+        change = np.vstack([pooled, change - pooled])
+    coefficients = natural.coefficients.copy()
+    coefficients[: change.shape[0] * moved.pooled_size] += (change @ moved.coefficient_map[prior.grid_size - 1 : moved.grid_size, : moved.pooled_size]).ravel()
+    # The same lattice again: a block at lambda = infinity gets its constraint back.
+    return transfer_hyperparameters(moved, moved, replace(hyperparameters, coefficients=coefficients))
 
 
 @dataclass(frozen=True)
@@ -876,11 +897,14 @@ def lattice_check(
     field's pseudo-likelihoods), at the lattice tolerance 1 / (2K) of ``derived_lattice``'s callers."""
     base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
     weight = np.abs(np.asarray(cavity.precision, dtype=np.float64))
+    # The extended density is compared as it is continued, without the constraints of the blocks at lambda = infinity
+    # (the moments read no weight): they would make a parabola again of one that is held past the top.
+    continued = replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing))
     changes = []
     # These priors contain dense quadratic-size penalty and coefficient maps. Do not construct both eagerly or
     # retain the previous one while constructing the next (the chr22 GPU run exhausted 96 GiB on refined lattices).
-    for move in (halved_lattice, extended_lattice):
-        moved_prior, moved = move(prior, hyperparameters)
+    for move, state in ((halved_lattice, hyperparameters), (extended_lattice, continued)):
+        moved_prior, moved = move(prior, state)
         other = tilted_moments(moved_prior, moved, cavity, working_bytes, np)
         moments = 0.5 * float(np.sum(weight * (np.square(other.mean - base.mean) + np.abs(other.variance - base.variance))))
         changes.append((abs(float(np.sum(other.log_normalizer) - np.sum(base.log_normalizer))), moments))

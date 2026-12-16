@@ -1775,6 +1775,49 @@ def test_the_lattice_check_flags_mass_at_a_lattice_end_and_passes_a_contained_de
     assert not contained.extend and not contained.refine, contained.record()
 
 
+@pytest.mark.parametrize("weight", [0.0, np.inf])
+def test_the_lattice_check_passes_a_density_whose_end_at_the_top_is_convex_and_empty(weight):
+    """All effects near zero: the log density falls by 60 nats to the top along a parabola that turns just past it, so its
+    own continuation is as high at the longer lattice's top as at the bottom. No mass is at the top that a longer lattice
+    could show, whether the density is held to a parabola (a weight at infinity) or not."""
+    nodes = np.linspace(-6.0, 2.0, 33)
+    prior = scale_mixture_prior(
+        class_index=np.zeros(50, dtype=np.int64), log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)),
+        annotation_groups=(), nodes=nodes, floor=nodes[0] + 1.0, top=nodes[-1] - 1.0,
+    )
+    log_density = 60.0 * np.square((nodes - 2.1) / 8.1)
+    hyperparameters = MixtureHyperparameters(
+        coefficients=prior.coefficient_map[: prior.grid_size].T @ log_density, log_smoothing=np.full(len(prior.smoothing_blocks), weight),
+    )
+    cavity = Cavity(precision=np.full(50, 50.0), shift=np.random.default_rng(7).normal(0.0, np.sqrt(50.0), 50))
+    check = engine.lattice_check(prior, hyperparameters, cavity, 1 << 24, 64)
+    assert not check.extend, check.record()
+
+
+def test_past_the_top_a_density_goes_on_as_its_polynomial_unless_that_still_rises_at_the_new_top():
+    """Four classes: a parabola with its peak inside, one that turns past the top, one that rises to it, one with its peak
+    past it. On the old nodes nothing changes; the second and the third stay at their lowest value past the top."""
+    nodes = np.linspace(-6.0, 2.0, 33)
+    prior = scale_mixture_prior(
+        class_index=np.arange(8) % 4, log_variance_offset=np.zeros(8), annotation_design=np.zeros((8, 0)), annotation_groups=(),
+        nodes=nodes, floor=-5.0, top=1.0,
+    )
+
+    def shapes(t):
+        return np.stack([-np.square(t + 2.0), 0.9 * np.square(t - 3.5), 3.0 * t, -0.2 * np.square(t - 4.0)])
+
+    values = shapes(nodes) - shapes(nodes).mean(axis=1, keepdims=True)
+    parts = np.vstack([values.mean(axis=0), values - values.mean(axis=0)])
+    coefficients = (parts @ prior.coefficient_map[: prior.grid_size, : prior.pooled_size]).ravel()
+    moved, continued = engine.extended_lattice(prior, MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks))))
+    wider = moved.log_variance_grid
+    expected = shapes(wider)
+    expected[1, wider > 3.5] = 0.0
+    expected[2, wider > 2.0] = 6.0
+    actual = class_log_density(moved, continued.coefficients)
+    np.testing.assert_allclose(actual - actual[:, :1], expected - expected[:, :1], atol=1e-7)
+
+
 def test_lattice_check_releases_each_comparison_prior_before_constructing_the_next(monkeypatch):
     prior, cavity = _problem(variant_count=30, seed=8, node_count=9)
     hyperparameters = initial_hyperparameters(prior)
@@ -1796,8 +1839,10 @@ def test_lattice_check_releases_each_comparison_prior_before_constructing_the_ne
     assert len(previous) == 2 and all(reference() is None for reference in previous)
 
 
-@pytest.mark.parametrize("move", [engine.halved_lattice, engine.extended_lattice])
-def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move):
+@pytest.mark.parametrize("move, transfer", [
+    (engine.halved_lattice, engine.transfer_hyperparameters), (engine.extended_lattice, engine.density_past_top),
+])
+def test_group_relattice_constructs_one_prior_and_preserves_separate_model_transfers(move, transfer):
     from sv_pgs.stage2_wiring import _move_lattice
 
     prior, _ = _problem(variant_count=30, seed=8, node_count=9)
@@ -1813,7 +1858,7 @@ def test_group_relattice_constructs_one_prior_and_preserves_separate_model_trans
         calls.append(1)
         return move(*args)
 
-    shared, transferred = _move_lattice(prior, [first, second], counted)
+    shared, transferred = _move_lattice(prior, [first, second], counted, transfer)
     assert len(calls) == 1
     for actual, (separate, reference) in zip(transferred, expected):
         np.testing.assert_array_equal(shared.coefficient_map, separate.coefficient_map)
