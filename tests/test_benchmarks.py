@@ -175,8 +175,8 @@ def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_pat
     values = {("c", f"sparse_h{level}_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for level in ("0.007", "0.05") for seed in range(3) for method in ("svpgs", "ridge")}
     _results(tmp_path, {**values, ("c", "sparse_h0.05_s2", "ridge"): None})
     lines = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines()
-    assert "| 0.007 | all | ridge | 1 of 1 | 3 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
-    assert "| 0.05 | all | ridge | 1 of 1 | 2 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
+    assert "| 0.007 | ridge, all | svpgs, all | 1 of 1 | 3 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
+    assert "| 0.05 | ridge, all | svpgs, all | 1 of 1 | 2 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
     assert not any("ridge" in line and "+" in line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*_s7"]).splitlines())
 
 
@@ -184,7 +184,12 @@ def test_the_table_pairs_each_cohort_with_itself(tmp_path):
     values = {("a", "expression_s0", "svpgs"): 0.1, ("a", "expression_s0", "ridge"): 0.2, ("b", "expression_s0", "svpgs"): 0.5, ("b", "expression_s0", "ridge"): 0.8,
               ("a", "expression_s1", "svpgs"): 0.3, ("b", "expression_s1", "ridge"): 0.9}
     _results(tmp_path, values)
-    assert "| - | all | ridge | 1 of 1 | 2 of 4 | +0.2000 (too few seeds) |" in contest.table([tmp_path / "a", tmp_path / "b"], tmp_path, ["svpgs", "ridge"], ["*"])
+    assert "| - | ridge, all | svpgs, all | 1 of 1 | 2 of 4 | +0.2000 (too few seeds) |" in contest.table([tmp_path / "a", tmp_path / "b"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
+def test_the_table_shows_what_structural_variants_add_to_a_method(tmp_path):
+    _results(tmp_path, {(f"c{ending}", f"sparse_h0.05_s{seed}", "svpgs"): 0.1 * seed + gain for seed in range(3) for ending, gain in (("", 0.05), (".small", 0.0))})
+    assert "| 0.05 | svpgs, all | svpgs, without SVs and repeats | 1 of 1 | 3 of 3 | +0.0500 (+0.0500 to +0.0500) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
 
 
 def test_the_table_refuses_two_commits_of_svpgs(tmp_path):

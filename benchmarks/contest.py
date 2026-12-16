@@ -7,8 +7,8 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats. ``benchmarks/expression.py`` does this with measured
 gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
-that fails is recorded as such. ``table`` gives each method's paired difference from the first over all scenarios of one
-heritability with its 95% interval, and then every scenario.
+that fails is recorded as such. ``table`` gives, over all scenarios of one heritability, each method's paired difference
+from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
 genetic value in people no method saw, both beyond the covariates. It is the share a method reaches of what the true
@@ -139,7 +139,8 @@ def interval(differences: list[np.ndarray]) -> str:
 
 
 def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) -> str:
-    """Each method's difference from the first over all scenarios of one heritability, then every scenario.
+    """Over all scenarios of one heritability, each method's difference from the first and what structural variants and
+    repeats add to it; then every scenario.
 
     The scenarios of one heritability are independent draws. The same scenario at another heritability is not: it has the
     same effects up to a factor and the same noise. A seed's difference is the mean over the cohorts in which both methods
@@ -158,9 +159,9 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     scenarios, reference = sorted({scenario for _, scenario in fits}), names[0]
     measure = MEASURES[0] if any(MEASURES[0] in run for found in runs.values() for run in found.values()) else MEASURES[1]
 
-    def differences(kind: str, scenario: str, name: str) -> dict[str, list[float]]:
-        """By seed, one for each cohort."""
-        own, other = runs.get((kind, scenario, name), {}), runs.get((kind, scenario, reference), {})
+    def differences(scenario: str, one: tuple[str, str], another: tuple[str, str]) -> dict[str, list[float]]:
+        """By seed, one for each cohort; ``one`` and ``another`` are records and a method."""
+        own, other = runs.get((one[0], scenario, one[1]), {}), runs.get((another[0], scenario, another[1]), {})
         pairs: dict[str, list[float]] = {}
         for (seed, cohort), run in own.items():
             if measure in run and measure in other.get((seed, cohort), {}):
@@ -173,12 +174,14 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     levels: dict[str, list[str]] = {}
     for scenario in scenarios:
         levels.setdefault(scenario.rpartition("_h")[2] if "_h" in scenario else "-", []).append(scenario)
-    lines = [f"| Heritability | Records | Method | Scenarios | Pairs of fits | {measure} less {reference}'s, over these scenarios |", "|" + "---|" * 6]
-    for (level, members), kind, name in product(levels.items(), records.values(), names[1:]):
-        found = [pairs for scenario in members if (pairs := differences(kind, scenario, name))]
-        expected = sum(len(fits.get((kind, scenario), ())) for scenario in members)
+    lines = [f"| Heritability | Method | Less | Scenarios | Pairs of fits | Difference in {measure}, over these scenarios |", "|" + "---|" * 6]
+    everything, small = records.values()
+    compared = [((kind, name), (kind, reference)) for kind, name in product(records.values(), names[1:])] + [((everything, name), (small, name)) for name in names]
+    for (level, members), (one, another) in product(levels.items(), compared):
+        found = [pairs for scenario in members if (pairs := differences(scenario, one, another))]
+        expected = sum(len(fits.get((one[0], scenario), set()) | fits.get((another[0], scenario), set())) for scenario in members)
         paired = sum(len(values) for pairs in found for values in pairs.values())
-        lines.append(f"| {level} | {kind} | {name} | {len(found)} of {len(members)} | {paired} of {expected} | {interval([by_seed(pairs) for pairs in found])} |")
+        lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {interval([by_seed(pairs) for pairs in found])} |")
     lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
     for scenario, kind, name in product(scenarios, records.values(), names):
         found = runs.get((kind, scenario, name), {})
@@ -188,7 +191,7 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
             values = [run[column] for run in good if column in run]
             cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} fits)" if len(values) < len(good) else ""))
         failed = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
-        pairs = differences(kind, scenario, name) if name != reference else {}
+        pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
         lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
     return "\n".join(lines)
 
