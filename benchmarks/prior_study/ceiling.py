@@ -21,6 +21,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import platform
+import resource
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -186,6 +189,12 @@ def read_trait(folder: Path) -> dict[str, np.ndarray]:
             "rest": truth["phenotype"] - truth["genetic_value"]}
 
 
+def processor() -> str:
+    info = Path("/proc/cpuinfo")
+    named = [line.split(":", 1)[1].strip() for line in info.read_text().splitlines() if line.startswith("model name")] if info.exists() else []
+    return named[0] if named else platform.machine()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     for name in ("cohort", "tagging", "out"):
@@ -269,7 +278,7 @@ def main() -> None:
                                       "q1": averaged[name, heritability][0].tolist(), "q2": averaged[name, heritability][1].tolist()}) + "\n")
 
         def one(task):
-            index, heritability, arm = task
+            (index, heritability, arm), started = task, time.perf_counter()
             (name, seed), trait = keys[index], traits[keys[index]]
             louder = heritability / args.traits_heritability
             genetic_part, noise_part = np.sqrt(louder), np.sqrt((1.0 - heritability) / (1.0 - args.traits_heritability))
@@ -294,6 +303,8 @@ def main() -> None:
             judged = [accuracy(truth, prediction, held_covariates) for prediction in predicted]
             row = {"trait": name, "seed": seed, "heritability": heritability, "people": int(training.size), "european": args.european, "arm": arm,
                    "r2": judged[-1][0], "slope": judged[-1][1], "chains_r2": [r2 for r2, _slope in judged[:-1]],
+                   "genetic_variance": float(beyond(truth[None], held_covariates).var()),
+                   "seconds": time.perf_counter() - started, "python": platform.python_version(), "processor": processor(),
                    "groups": {names[g]: accuracy(truth[held_group == g], predicted[-1][held_group == g], np.ones((int((held_group == g).sum()), 1)))[0] for g in range(len(names))}}
             error, effects = truth - predicted[-1], genetic_part * trait["effects"]
             carriers = np.flatnonzero(effects[rows])
@@ -320,6 +331,7 @@ def main() -> None:
             for row in pool.map(one, tasks):
                 out.write(json.dumps(row) + "\n")
                 out.flush()
+    print(f"most memory: {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.0f} GB", flush=True)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,12 @@
 """The ceiling's sampler against enumeration, and its matrices against the direct ones."""
 import itertools
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 from benchmarks.prior_study.ceiling import left_by_ridge, linked, one_causal, posterior_mean
+from benchmarks.prior_study.ceiling_tables import read, recovered, write
 from benchmarks.prior_study.tagging import products, ridge
 from benchmarks.sv_value import learned
 
@@ -75,3 +77,19 @@ def test_records_that_are_the_same_in_everybody_get_no_weight():
     weights = ridge(square, cross, 1e-4)
     assert not weights[constant].any()
     np.testing.assert_allclose(weights[:2, :2], np.eye(2), atol=0.01)
+
+
+def test_the_recovered_table_is_that_of_the_svs(tmp_path):
+    results = Path(__file__).parents[1] / "benchmarks/results/ceilings"
+    write(tmp_path / "recovered.tsv", *recovered(read(results / "svs.tsv")))
+    assert (tmp_path / "recovered.tsv").read_text() == (results / "recovered.tsv").read_text()
+
+
+def test_an_sv_with_hardly_anything_of_its_own_hardly_counts():
+    same = {"scenario": "sv", "heritability": "0.05", "trained": "all", "people": "1000", "people_x_h2": "20", "near_copies": "0", "others_causal": "0"}
+    forms = dict.fromkeys(("strength_alone", "one_causal_record", "averaged_neighbours"), "0.5")
+    svs = [{**same, **forms, "seed": "0", "r2_from_snps": "0.4", "weight": "0.012", "recovered": "0.75"},
+           {**same, **forms, "seed": "1", "r2_from_snps": "0.9999", "weight": "0.000002", "recovered": "-30"}]
+    whole = recovered(svs)[1][0]
+    np.testing.assert_allclose(whole["recovered"], (0.012 * 0.75 - 0.000002 * 30) / 0.012002)
+    np.testing.assert_allclose(whole["one_causal_record_off_by"], whole["recovered"] - 0.5)
