@@ -681,11 +681,32 @@ def _member_posterior(
     return GaussianPosterior(solve=solve, variance_jvp=variance_jvp, local_response=local, reached=reduced.reached)
 
 
+def _times(source: Any, values: F64Array) -> Any:
+    """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
+
+    def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
+        image += tile.matmat(source.array_module.asarray(values[start:stop]))
+
+    return source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1]))
+
+
+def _transposed_times(source: Any, samples: Any) -> F64Array:
+    """X' u (groups x r) for u (n x r): one read of the store, u prepared once on each device, to float64's rounding."""
+    back = np.empty((source.variant_count, samples.shape[1]))
+
+    def write(start: int, stop: int, tile: Any, shared: dict, _rows: dict, _image: Any) -> None:
+        if "operand" not in shared:
+            shared["operand"] = tile.sample_operand(shared["samples"], 0.5 * _EPSILON)
+        back[start:stop] = _host(tile.rmatmat(shared["operand"]))
+
+    source.map_reduce(write, {"samples": source.array_module.asarray(samples)}, {}, (1,))  # the products are rows: no sum
+    return back
+
+
 def _precision_norm(gaussian: DualGaussian, model: int, site_precision: F64Array, ties: TieGroups) -> Callable[[F64Array], float]:
     """d -> d' A d for q's posterior precision over the tie members, A = X' P_W X + diag tau at the model's member
     sites, one read of the store: u = X d with each group's column once (its members' signed sum), and
     P_W = W - W C (C'WC)^-1 C' W with W the model's training rows over its noise variance."""
-    array_module = gaussian.array_module
     weights = np.asarray(_host(gaussian.training), dtype=np.float64)[:, model] / float(gaussian.noise_variance[model])
     covariates = np.asarray(_host(gaussian.covariates), dtype=np.float64)
     normal = covariates.T @ (weights[:, None] * covariates)
@@ -694,11 +715,7 @@ def _precision_norm(gaussian: DualGaussian, model: int, site_precision: F64Array
     def norm(direction: F64Array) -> float:
         grouped = np.zeros(ties.group_count)
         np.add.at(grouped, ties.group, ties.sign * np.asarray(direction, dtype=np.float64))
-        values = array_module.asarray(grouped[:, None])
-        image = array_module.zeros((gaussian.source.sample_count, 1))
-        for start, stop, tile in gaussian.source.blocks():
-            image += tile.matmat(values[start:stop])
-        sample = np.asarray(_host(image), dtype=np.float64)[:, 0]
+        sample = _host(_times(gaussian.source, grouped[:, None]))[:, 0]
         weighted = weights * sample
         projected = weighted - weights * (covariates @ np.linalg.solve(normal, covariates.T @ weighted))
         return float(sample @ projected + np.sum(precision * np.square(np.asarray(direction, dtype=np.float64))))
@@ -1895,7 +1912,7 @@ class _FullDataMeanField:
         the panel Grams of the old metric are released."""
         self.sites[model] = sites
         self._install_metric()
-        self.residual[model] = self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
+        self.residual[model], = self._sample_residuals([model])
         self._panel_grams.drop(model)
         self.reweights += 1
 
@@ -2081,25 +2098,21 @@ class _FullDataMeanField:
         ``model``'s metric or each column in its own of r models."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        values = self._group_values(np.asarray(coefficients, dtype=np.float64))
-        image = np.zeros((self.sample_count, values.shape[1]))
-        for start, stop, tile in self.gaussian.source.blocks():
-            image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
-        masked = xp.asarray(image * root[:, model].reshape(self.sample_count, -1))
-        columns = np.array(np.broadcast_to(model, values.shape[1]), dtype=np.int64)
+        image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
+        masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
+        columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
 
-    def _back(self, samples: F64Array, model: int, metric: tuple | None = None) -> F64Array:
-        """Xp' u (p x r) for u (n x r): (I - H) and the weights (the training mask, or W^1/2), then the tiles' X_b' u."""
+    def _group_back(self, samples: F64Array, model: int, metric: tuple | None = None) -> F64Array:
+        """Xp' u over the groups for u (n x r): (I - H) and the weights (the training mask, or W^1/2), then X' u."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        values = np.asarray(samples, dtype=np.float64)
-        projected = np.asarray(_host(models.complement(xp.asarray(values), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
-        masked = xp.asarray(projected * root[:, model][:, None])
-        back = np.zeros((self.ties.group_count, values.shape[1]))
-        for start, stop, tile in self.gaussian.source.blocks():
-            back[start:stop] = np.asarray(_host(tile.rmatmat(masked)), dtype=np.float64)
-        return self.sign[:, None] * back[self.ties.group]
+        projected = models.complement(xp.asarray(samples, dtype=xp.float64), xp.full(samples.shape[1], model, dtype=xp.int64))
+        return _transposed_times(self.gaussian.source, projected * xp.asarray(root[:, model:model + 1]))
+
+    def _back(self, samples: F64Array, model: int, metric: tuple | None = None) -> F64Array:
+        """Xp' u over the members (p x r), each its group's, signed."""
+        return self.sign[:, None] * self._group_back(samples, model, metric)[self.ties.group]
 
     # what the fixed point reads of the design: the sample-space route's by tile passes (``_GramMeanField``: the band's)
 
@@ -2107,9 +2120,14 @@ class _FullDataMeanField:
         """The residual at zero means: y_P."""
         return self.projected_targets[model].copy()
 
+    def _sample_residuals(self, models: Sequence[int]) -> list[F64Array]:
+        """y_P - Xp m at the current means of each of ``models``: one read of the store."""
+        images = self._image(self.mean[:, models], models)
+        return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
+
     def _residual_of(self, model: int) -> F64Array:
-        """The residual at the model's current means: y_P - Xp m."""
-        return self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
+        """The residual at the model's current means."""
+        return self._sample_residuals([model])[0]
 
     def _gram_product(self, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp'Xp c over the members (members x r), each group's column once, signed."""
@@ -2241,10 +2259,8 @@ class _FullDataMeanField:
         smaller step mends, so it ends the fit instead of refusing the trial."""
         if self._layout is None:
             return
-        images = self._image(self.mean[:, models], models)
-        for model, image in zip(models, images.T, strict=True):
-            targets = self.projected_targets[model]
-            size, off = float(np.linalg.norm(targets)), float(np.linalg.norm(self.residual[model] - (targets - image)))
+        for model, residual in zip(models, self._sample_residuals(models), strict=True):
+            size, off = float(np.linalg.norm(self.projected_targets[model])), float(np.linalg.norm(self.residual[model] - residual))
             if off > np.sqrt(_EPSILON) * size:
                 raise RuntimeError(f"model {model}: the device sweeps' residual is not that of their means (off by {off / size:.3g} of the targets)")
 
@@ -2753,12 +2769,8 @@ class _FullDataMeanField:
         covariates' cross-products C'W X and the predictor variances)."""
         model_sites = self.sites[model]
         assert model_sites is not None
-        xp = self.gaussian.array_module
         covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        weighted = xp.asarray(self.weights[:, model:model + 1] * covariates)
-        cross = np.zeros((self.ties.group_count, covariates.shape[1]))
-        for start, stop, tile in self.gaussian.source.blocks():
-            cross[start:stop] = np.asarray(_host(tile.rmatmat(weighted)), dtype=np.float64)
+        cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
         factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
         mean, variance = self._predictor_moments(model)
@@ -2773,12 +2785,8 @@ class _FullDataMeanField:
         """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
         ``mean``: the mixture's); a binary model's in its metric, W = diag(omega) and y its working response z."""
         xp = self.gaussian.array_module
-        values = np.zeros((self.sample_count, 1))
         grouped = self._group_values((self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))[:, None])
-        for start, stop, tile in self.gaussian.source.blocks():
-            values += np.asarray(_host(tile.matmat(xp.asarray(grouped[start:stop]))), dtype=np.float64)
-        targets = self.targets[:, model]
-        residual = self.weights[:, model] * (targets - values[:, 0])
+        residual = self.weights[:, model] * (self.targets[:, model] - _host(_times(self.gaussian.source, grouped))[:, 0])
         covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
         right = xp.asarray((covariates.T @ residual)[:, None])
         return np.asarray(_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
@@ -2855,14 +2863,8 @@ class _GramMeanField(_FullDataMeanField):
 
     def _exact_fields(self, model: int) -> tuple[F64Array, float]:
         """(c = Xp'r over the groups, ||r||^2) at the model's current means, r = y_P - Xp m: two reads of the store."""
-        residual = self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
-        xp = self.gaussian.array_module
-        projected = np.asarray(_host(self.models.complement(xp.asarray(residual[:, None]), xp.full(1, model, dtype=xp.int64))), dtype=np.float64)
-        masked = xp.asarray(projected * self.root[:, model][:, None])
-        fields = np.zeros(self.ties.group_count)
-        for start, stop, tile in self.gaussian.source.blocks():
-            fields[start:stop] = np.asarray(_host(tile.rmatmat(masked)), dtype=np.float64)[:, 0]
-        return fields, float(residual @ residual)
+        residual, = self._sample_residuals([model])
+        return self._group_back(residual[:, None], model)[:, 0], float(residual @ residual)
 
     def _start_residual(self, model: int) -> F64Array:
         return self.band.scores[:, model].copy()
