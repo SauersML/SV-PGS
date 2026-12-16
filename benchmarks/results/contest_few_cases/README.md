@@ -11,3 +11,4 @@ measures and the cost are in [`CONTEST.md`](../../CONTEST.md), "Few cases and we
 variance where the signal is weak. In the contest's five `infinitesimal` traits it learned .48 to .75 of the true variance and lost .020 in r2 to ridge
 regression. With 50 or 100 cases it gives most people the same score in many fits where ridge regression finds something. On sparse effects it is
 level with LDpred2 where the trait is quantitative, and slightly behind with few cases.
+Where it learns too little variance its scores are too small, so there it fails by the slope too, which lies above one.

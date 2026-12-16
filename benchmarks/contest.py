@@ -198,8 +198,10 @@ PROPERLY = 0.8
 """The share of the traits on which a method needs a score that differs between people (CONTEST.md)."""
 SIGNAL = 0.01
 """Ridge regression has found a signal where its score's ``genetic_r2`` is at least this (CONTEST.md)."""
+JUDGED = {"r2": ("r2", lambda value: value), "log loss": ("expected_log_loss", lambda value: -value), "slope": ("expected_slope", lambda value: -abs(value - 1))}
+"""The measures SV-PGS is judged by where they are known: the column, and what is larger the better the fit (CONTEST.md)."""
 MARGIN = 0.1
-"""SV-PGS has passed where the interval excludes a loss of this share of the best method's ``r2`` (CONTEST.md)."""
+"""SV-PGS has passed where, besides, the interval excludes a loss of this share of the best method's ``r2`` (CONTEST.md)."""
 
 
 def pooled(differences: list[np.ndarray]) -> tuple[float, float]:
@@ -331,43 +333,59 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
 
 def tables(folder: Path) -> dict[str, str]:
     """From the folder's ``fits.tsv``: SV-PGS against all other methods at once, for each scenario and heritability and for
-    the case shares of ``FEW_CASES`` together, by the rules of CONTEST.md (``loses_at_most`` is the
-    unfavourable end of the intervals as a share of the best method's ``r2``); and each method's ``r2`` less SV-PGS's over the
-    ten scenarios of ``CONTEST`` together, where they are all there."""
+    the case shares of ``FEW_CASES`` together, by the rules of CONTEST.md; and each method's ``r2`` less SV-PGS's over the
+    ten scenarios of ``CONTEST`` together, where they are all there.
+
+    ``verdicts.tsv`` has a row for each measure in ``JUDGED``. ``difference`` is how much better the other method is,
+    ``loses_at_most`` the unfavourable end of all the intervals as a share of the best method's ``r2``. What is over all
+    measures or none stands in the row of ``r2``: the verdict, SV-PGS's scores that are the same for everyone or missing
+    where ridge regression found a signal, and every method's fits without a score that differs between people."""
     with (folder / "fits.tsv").open(newline="") as handle:
         fits = [row for row in csv.DictReader(handle, delimiter="\t") if row["variants"] == RECORDS[""][0]]
     cells = list(dict.fromkeys((row["scenario"], row["heritability"]) for row in fits if row["method"] == "svpgs"))
     fits = [row for row in fits if (row["scenario"], row["heritability"]) in cells]
-    found = {(row["method"], row["scenario"], row["heritability"], row["seed"]): float(row["r2"]) for row in fits if row["r2"]}
+    measured = {measure: {(row["method"], row["scenario"], row["heritability"], row["seed"]): float(row[column]) for row in fits if row.get(column)} for measure, (column, _) in JUDGED.items()}
+    found = measured["r2"]
     tried = sorted({(row["scenario"], row["heritability"], row["seed"]) for row in fits})
     names = sorted({row["method"] for row in fits} - {"svpgs"})
 
-    def less_ours(name: str, members: list[tuple[str, str]]) -> np.ndarray:
-        """For each seed the difference, averaged over the members, where both methods have a score in all of them."""
-        pairs = [[(found.get((name, *cell, seed)), found.get(("svpgs", *cell, seed))) for cell in members] for seed in sorted({place[2] for place in tried if place[:2] in members})]
-        return np.array([np.mean([other - ours for other, ours in pair]) for pair in pairs if None not in chain.from_iterable(pair)])
+    def gains(measure: str, name: str, members: list[tuple[str, str]]) -> np.ndarray:
+        """For each seed how much better than SV-PGS the method is, averaged over the members, where both have a value in all of them."""
+        values, good = measured[measure], JUDGED[measure][1]
+        pairs = [[(values.get((name, *cell, seed)), values.get(("svpgs", *cell, seed))) for cell in members] for seed in sorted({place[2] for place in tried if place[:2] in members})]
+        return np.array([np.mean([good(other) - good(ours) for other, ours in pair]) for pair in pairs if None not in chain.from_iterable(pair)])
 
     groups = {cell: [cell] for cell in cells}
     for scenario, level in cells:
         if scenario in FEW_CASES:
             groups.setdefault((f"{FEW_CASES[scenario][0]}_binary, all case shares", level), []).append((scenario, level))
-    verdicts = ["scenario\theritability\ttraits\tbest_other\tits_r2\tdifference\tlow\thigh\tsvpgs_is\tloses_at_most\tverdict\tnothing_but_ridge_found\tdid_not_run_properly"]
+    verdicts = ["scenario\theritability\tmeasure\ttraits\tbest_other\tits_mean\tsvpgs_mean\tdifference\tlow\thigh\tsvpgs_is\tloses_at_most\tverdict\tnothing_but_ridge_found\twithout_a_score\tdid_not_run_properly"]
     for label, members in groups.items():
         places = [place for place in tried if place[:2] in members]
-        ran = {name for name in names if any((name, *place) in found for place in places) or any(row["method"] == name and (row["scenario"], row["heritability"]) in members for row in fits)}
-        proper = sorted(name for name in ran if sum(bool(found.get((name, *place))) for place in places) >= PROPERLY * len(places))
-        gaps = {name: pooled([values]) for name in proper if (values := less_ours(name, members)).size}
-        behind = any(("svpgs", *place) not in found for place in places) or any(mean > half for mean, half in gaps.values())
-        word = "behind" if behind else "ahead" if gaps and all(mean < -half for mean, half in gaps.values()) else "level"
-        best, loss, verdict = "\t\t\t\t", "", "failed" if behind else "open"  # nobody to compare with
-        if gaps:
-            name, (mean, half) = max(gaps.items(), key=lambda gap: gap[1][0])
-            reached, most = np.mean([found[name, *place] for place in places if (name, *place) in found]), max(mean + half for mean, half in gaps.values())
-            best = f"{name}\t{reached:.4f}\t{mean:+.4f}\t{mean - half:+.4f}\t{mean + half:+.4f}"
-            loss = f"{most / reached:.0%}" if reached > 0 else ""
-            verdict = "failed" if behind else "passed" if most < MARGIN * reached else "open"
+        ran = sorted({row["method"] for row in fits if (row["scenario"], row["heritability"]) in members})
+        without = {name: count for name in ran if (count := sum(not found.get((name, *place)) for place in places))}
+        improper = [name for name in ran if name != "svpgs" and len(places) - without.get(name, 0) < PROPERLY * len(places)]
+        rows, words, passed = [], [], False
+        for measure, values in measured.items():
+            gaps = {name: pooled([better]) for name in ran if name not in ("svpgs", *improper) and (better := gains(measure, name, members)).size}
+            if measure != "r2" and not gaps:
+                continue
+            missing = measure != "slope" and not all(np.isfinite(values.get(("svpgs", *place), np.nan)) for place in places)  # a score that is the same for everyone has no slope
+            behind = missing or any(mean > half for mean, half in gaps.values())
+            words.append("behind" if behind else "ahead" if gaps and all(mean < -half for mean, half in gaps.values()) else "level")
+            best, most = ["", "", "", "", "", ""], ""  # nobody to compare with
+            if gaps:
+                name, (mean, half) = max(gaps.items(), key=lambda gap: gap[1][0])
+                means = [np.mean([values[method, *place] for place in places if (method, *place) in values] or [np.nan]) for method in (name, "svpgs")]
+                best = [name, *(f"{value:.4f}" for value in means), f"{mean:+.4f}", f"{mean - half:+.4f}", f"{mean + half:+.4f}"]
+                if measure == "r2":
+                    worst = max(mean + half for mean, half in gaps.values())
+                    most, passed = f"{worst / means[0]:.0%}" if means[0] > 0 else "", worst < MARGIN * means[0]
+            rows.append([*label, measure, str(len(places)), *best, words[-1], most])
         nothing = sum(not found.get(("svpgs", *place)) and found.get(("ridge", *place), 0.0) >= SIGNAL for place in places)
-        verdicts.append("\t".join(label) + f"\t{len(places)}\t{best}\t{word}\t{loss}\t{verdict}\t{nothing}\t{' '.join(sorted(ran - set(proper)))}")
+        verdict = "failed" if "behind" in words else "passed" if passed else "open"
+        rows[0] += [verdict, str(nothing), " ".join(f"{name}:{count}" for name, count in without.items()), " ".join(improper)]
+        verdicts += ["\t".join([*row, *[""] * (16 - len(row))]) for row in rows]
     made = {"verdicts.tsv": "\n".join(verdicts) + "\n"}
     contest = [cell for cell in cells if cell[0] in CONTEST and cell[1] == "0.05"]
     if len(contest) < len(CONTEST):
@@ -376,7 +394,7 @@ def tables(folder: Path) -> dict[str, str]:
     lost = [f"{scenario} {seed}" for scenario, level, seed in tried if ("svpgs", scenario, level, seed) not in found]
     lines = ["method\tless\tmeasure\tscenarios\tpairs\tof\tdifference\tlow\thigh\tnote"]
     for name in names:
-        differences = [values for cell in contest if (values := less_ours(name, [cell])).size]
+        differences = [values for cell in contest if (values := gains("r2", name, [cell])).size]
         if not differences:
             continue
         mean, half = pooled(differences)

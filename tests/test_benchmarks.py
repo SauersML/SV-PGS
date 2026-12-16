@@ -1,4 +1,5 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
+import csv
 import json
 import os
 
@@ -285,6 +286,10 @@ def _results(folder, values, commit="a", **more):
         np.save(cohort / "codes.npy", np.zeros((6, 4), dtype=np.uint8))
 
 
+def _verdicts(tables):
+    return {(row["scenario"], row["measure"]): row for row in csv.DictReader(tables["verdicts.tsv"].splitlines(), delimiter="\t")}
+
+
 def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_path):
     values = {("c", f"sparse_h{level}_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for level in ("0.007", "0.05") for seed in range(3) for method in ("svpgs", "ridge")}
     _results(tmp_path, {**values, ("c", "sparse_h0.05_s2", "ridge"): None})
@@ -420,8 +425,8 @@ def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):
     tables = contest.tables(tmp_path)
     _, line = tables["pooled.tsv"].splitlines()
     assert line.split("\t")[:6] == ["ridge", "svpgs", "r2", "10", "49", "50"] and line.endswith("ridge has no score in 1 fits")
-    sparse = next(verdict.split("\t") for verdict in tables["verdicts.tsv"].splitlines() if verdict.startswith("sparse\t"))
-    assert sparse[3:] == ["", "", "", "", "", "level", "", "open", "0", "ridge"]  # 3 of 5: seed 0's score is the same for everyone
+    sparse = _verdicts(tables)["sparse", "r2"]  # ridge has a score on 3 of 5: seed 0's is the same for everyone
+    assert (sparse["best_other"], sparse["svpgs_is"], sparse["verdict"], sparse["without_a_score"], sparse["did_not_run_properly"]) == ("", "level", "open", "ridge:2 svpgs:1", "ridge")
     mean, low, high = line.split("\t")[6:9]
     assert f"{mean} ({low} to {high})" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
 
@@ -443,8 +448,7 @@ def test_a_scenario_is_won_against_every_method_that_ran_properly_and_lost_to_on
     failed = {("c", f"wrong_h0.05_s{seed}", "ldpred2"): None for seed in (0, 1)}  # ahead where it ran, but it ran on 3 of 5
     _results(tmp_path, {**ours, **others, **failed, ("c", "annotated_h0.05_s4", "svpgs"): None})
     (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge", "ldpred2"], ["*"]) + "\n")
-    verdicts = {line.split("\t")[0]: line.split("\t") for line in contest.tables(tmp_path)["verdicts.tsv"].splitlines()[1:]}
-    assert {scenario: (line[3], line[8], line[12]) for scenario, line in verdicts.items()} == {
+    assert {scenario: (row["best_other"], row["svpgs_is"], row["did_not_run_properly"]) for (scenario, _), row in _verdicts(contest.tables(tmp_path)).items()} == {
         "sparse": ("ridge", "ahead", ""), "classes": ("ldpred2", "behind", ""), "wrong": ("ridge", "ahead", "ldpred2"), "annotated": ("ridge", "behind", "")}
 
 
@@ -457,12 +461,25 @@ def test_the_case_shares_are_judged_together_with_one_value_for_each_seed(tmp_pa
     _results(tmp_path, values)
     (tmp_path / "fits.tsv").write_text(contest.rows([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]) + "\n")
     made = contest.tables(tmp_path)
-    verdicts = {line.split("\t")[0]: line.split("\t") for line in made["verdicts.tsv"].splitlines()[1:]}
-    assert (verdicts["sparse_binary_0.5"][10], verdicts["sparse_binary_1"][10], verdicts["sparse_binary_5"][11]) == ("failed", "passed", "1")
-    together = verdicts["sparse_binary, all case shares"]
-    assert together[2:4] == ["16", "ridge"] and together[10] == "open" and "pooled.tsv" not in made
+    verdicts = _verdicts(made)
+    assert (verdicts["sparse_binary_0.5", "r2"]["verdict"], verdicts["sparse_binary_1", "r2"]["verdict"], verdicts["sparse_binary_5", "r2"]["nothing_but_ridge_found"]) == ("failed", "passed", "1")
+    together = verdicts["sparse_binary, all case shares", "r2"]
+    assert (together["traits"], together["best_other"], together["verdict"], together["without_a_score"]) == ("16", "ridge", "open", "svpgs:1") and "pooled.tsv" not in made
     differences = [np.mean([values["c", f"sparse_binary_{share}_h0.05_s{seed}", "ridge"] - values["c", f"sparse_binary_{share}_h0.05_s{seed}", "svpgs"] for share in ("0.5", "1", "2", "5")]) for seed in range(300, 304)]
-    assert float(together[5]) == pytest.approx(np.mean(differences), abs=1e-4)
+    assert float(together["difference"]) == pytest.approx(np.mean(differences), abs=1e-4)
+
+
+def test_a_yes_no_trait_is_lost_by_a_score_of_the_wrong_size(tmp_path):
+    def lines(slope, log_loss):
+        for seed in range(300, 304):
+            for method, own_slope, own_loss in (("svpgs", slope, log_loss), ("ridge", 1.1, 0.050)):
+                yield f"sparse_binary_1\t0.05\t{seed}\tall\t{method}\t{0.4 + 0.001 * seed % 0.01}\t{own_loss + 0.0001 * (seed % 2)}\t{own_slope + 0.01 * (seed % 2)}"
+
+    for slope, log_loss, expected in ((0.95, 0.050, ("passed", "ahead", "level")), (0.5, 0.050, ("failed", "behind", "level")), (0.95, 0.052, ("failed", "ahead", "behind"))):
+        header = "scenario\theritability\tseed\tvariants\tmethod\tr2\texpected_log_loss\texpected_slope"
+        (tmp_path / "fits.tsv").write_text("\n".join([header, *lines(slope, log_loss)]) + "\n")
+        verdicts = _verdicts(contest.tables(tmp_path))
+        assert (verdicts["sparse_binary_1", "r2"]["verdict"], verdicts["sparse_binary_1", "slope"]["svpgs_is"], verdicts["sparse_binary_1", "log loss"]["svpgs_is"]) == expected
 
 
 def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
