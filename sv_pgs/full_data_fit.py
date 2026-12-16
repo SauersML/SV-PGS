@@ -2299,7 +2299,7 @@ class _OrderSearch(_FullDataMeanField):
     @staticmethod
     def order_bytes(main: _FullDataMeanField, models: Sequence[int]) -> int:
         """What one order holds for ``models``: a mean, a shift, a residual and a round's copy of it each, and its places."""
-        return 2 * _FLOAT_BYTES * len(models) * (main.prior.variant_count + main.sample_count) + 4 * main.prior.variant_count
+        return 2 * _FLOAT_BYTES * len(models) * (main.prior.variant_count + main.sample_count) + np.dtype(np.int32).itemsize * main.prior.variant_count
 
     def _sweep(self, column: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
         return self._sweeps({column: hyperparameters})[column]
@@ -2311,7 +2311,8 @@ class _OrderSearch(_FullDataMeanField):
         coefficients = [requests[int(column)].coefficients for column in columns[first]]
         log_density = np.stack([class_log_density(prior, values) for values in coefficients])
         scales = np.stack([log_scale(prior, values) for values in coefficients])
-        residuals, noise, totals = np.asfortranarray(self.residual[:, columns]), self.noise[columns], np.zeros((columns.shape[0], 3))
+        residuals, noise = np.asfortranarray(self.residual[:, columns]), self.noise[columns]
+        divergence, weighted_variance, sizes = np.zeros_like(noise), np.zeros_like(noise), np.zeros_like(noise)
         group_squares = np.zeros((models.shape[0], main.ties.group_count))
         group_squares[:, main.ties.group] = main.member_squares[:, models].T
         blocks = zip(main.gaussian.source.blocks(), main.grams.within, main.member_blocks, self.places, strict=True)
@@ -2325,7 +2326,7 @@ class _OrderSearch(_FullDataMeanField):
             order_sweeps(
                 np.asarray(gram), fields, places[self.order_of[columns]], laws, main.ties.group[members] - start, main.sign[members],
                 np.ascontiguousarray(group_squares[:, start:stop]), main.class_index[members], log_density, node_variance, log_node_variance, noise,
-                mean, shift, moved, totals,
+                mean, shift, moved, divergence, weighted_variance, sizes,
             )
             self.mean[block], self.shift[block] = mean, shift
             residuals -= main.models.design_to_sample(tile.matmat(np.ascontiguousarray(moved.T)), self.models_of[columns])
@@ -2334,7 +2335,7 @@ class _OrderSearch(_FullDataMeanField):
         self.model_passes[columns] += 1
         squares = np.einsum("ij,ij->j", residuals, residuals)
         return {
-            int(column): (float(totals[index, 0]), float(totals[index, 1]), float(squares[index]), float(totals[index, 2]))
+            int(column): (float(divergence[index]), float(weighted_variance[index]), float(squares[index]), float(sizes[index]))
             for index, column in enumerate(columns)
         }
 
