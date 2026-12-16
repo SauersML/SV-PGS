@@ -15,9 +15,8 @@ The durable state is what the driver resumes from:
 - **The fit's restart units in ``restart/<arm>/``** (``restart_store``; RESTART), outside every step, so an edit that
   sets the fit step aside keeps them: a sealed unit (Stage 0 with its LD store, the far-field scale, the band, a
   block's codes) is pushed payload first and its manifest last, chunked in parallel, and a whole remote copy is never
-  replaced, so a push cut short leaves the last whole copy or none; a mutable unit's self-checking files (an EB start,
-  a completed model's checkpoint, a mode search's sources) are each replaced whole, sent again when their size or
-  modification time changes (RECEIPT), a mode search's index (``restart_store.MODE_INDEX``) read first and sent last.
+  replaced, so a push cut short leaves the last whole copy or none; a mutable unit's self-checking files (a completed
+  model's checkpoint) are each replaced whole, sent again when their size or modification time changes (RECEIPT).
   A unit the fit released is removed from the mirror, but only by a disk that restored that build of it or
   saw it whole there while it held it (RECEIPT), so a job never removes a unit it never held: another job's, another
   build of the same key, one a failed restore left behind, or a region's it never restored.
@@ -85,7 +84,7 @@ import google_crc32c
 
 from sv_pgs.content_identity import GCS_MOUNTS, record_restored
 from sv_pgs.postfit_checkpoint import RECORD
-from sv_pgs.restart_store import FORMAT, KINDS, MANIFEST, MODE_INDEX, RestartStore
+from sv_pgs.restart_store import FORMAT, KINDS, MANIFEST, RestartStore
 from sv_pgs.workspace_pipeline import (
     ARM_PARTS, ARMS, COMPLETE_FILE, FINISH_INPUTS, HANDOFF, KEY_FILE, REGIONS_DIRECTORY, RESTART_DIRECTORY, STEP_NAMES, arm_handoff,
 )
@@ -625,8 +624,8 @@ def _push_partial(remote: Remote, partial: Path, step: str) -> None:
 
 def push(run_directory: Path, remote: Remote, bases: Sequence[Base] = (), arms: Sequence[str] | None = None) -> None:
     """Copy the run's durable state to the mirror, skipping what it already holds and the completed steps a base
-    carries (``Base``), which the mirror names instead (BASES); the restart units first (an EB start is the newest
-    progress), of ``arms`` only where given (a job that fits those arms). A file the driver moves away during the push
+    carries (``Base``), which the mirror names instead (BASES); the restart units first (a completed model is the
+    newest progress), of ``arms`` only where given (a job that fits those arms). A file the driver moves away during the push
     (a partial renamed to its step, a step set aside, a released unit) ends that directory's push for this time; the
     next push sees where it went. A restart unit or step whose push fails does not stop the others': the push sends
     the rest and then raises ``PushIncomplete`` naming what it did not send."""
@@ -1027,8 +1026,8 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
         if arms is None or directory.name in arms
         for kind in KINDS for path, record in RestartStore(directory).units(kind)
     ]
-    # The mutable units first: an EB start or a mode search's progress is a few MB and the fit's newest state, and a
-    # sealed unit's push (Stage 0's LD store, minutes) must not hold it back.
+    # The mutable units first: a completed model's checkpoint is the fit's newest state, and a sealed unit's push (Stage
+    # 0's LD store, minutes) must not hold it back.
     units.sort(key=lambda unit: unit[2]["files"] is not None)
     for prefix, path, record in units:
         local.add(prefix)
@@ -1046,18 +1045,8 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
                     pushed += 1
                 receipt[prefix] = record["id"] if found is None else found[0]["id"]
                 continue
-            # The mode search's index is read before the files are listed and sent after them: the fit writes a source
-            # before the index that names it, so every source a sent index names is sent before it.
-            index = None
-            try:
-                with (path / MODE_INDEX).open("rb") as handle:
-                    stat = os.fstat(handle.fileno())
-                    index = (handle.read(), [stat.st_size, stat.st_mtime_ns])
-            except FileNotFoundError:
-                pass
             files = sorted(
-                (file for file in path.iterdir() if file.is_file() and not file.name.startswith(".") and file.name != MODE_INDEX),
-                key=lambda file: file.name == MANIFEST,
+                (file for file in path.iterdir() if file.is_file() and not file.name.startswith(".")), key=lambda file: file.name == MANIFEST,
             )
             for file in files:
                 stat = file.stat()
@@ -1067,17 +1056,12 @@ def _push_restart(run_directory: Path, remote: Remote, arms: Sequence[str] | Non
                 remote.upload(file, prefix + file.name)
                 receipt[prefix + file.name] = stamp
                 pushed += 1
-            if index is not None and not (mirrored.get(MODE_INDEX) == index[1][0] and receipt.get(prefix + MODE_INDEX) == index[1]):
-                remote.write(prefix + MODE_INDEX, index[0])
-                receipt[prefix + MODE_INDEX] = index[1]
-                pushed += 1
             receipt[prefix] = record["id"]
         except FileNotFoundError:
             # Released while it was sent: its removal follows below or at the next push.
             local.discard(prefix)
         except Exception as error:  # noqa: BLE001 - one unit's refused or broken upload must not stop the others'
-            # The 403 on every sealed unit of rounds m1 and m2 also kept every EB start behind it off the mirror. The
-            # unit stays this disk's (in ``local``), so nothing of it is removed, and the next push sends it again.
+            # The unit stays this disk's (in ``local``), so nothing of it is removed, and the next push sends it again.
             LOGGER.warning("run mirror: restart unit %s was not pushed (%s: %s); the push goes on", prefix, type(error).__name__, error)
             failed.append((prefix, error))
     for prefix, objects in held.items():
