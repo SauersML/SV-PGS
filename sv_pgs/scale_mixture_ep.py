@@ -853,23 +853,18 @@ def density_past_top(prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperpa
 
 @dataclass(frozen=True)
 class LatticeCheck:
-    """The quadrature's a-posteriori check at a fitted state: the fixed-cavity normalizers and tilted moments of every
-    effect on the fitted lattice against the same model on the refined lattice (half the spacing) and on the extended
-    one (twice the extent, past its top: ``extended_lattice``), both in nats. ``*_log_normalizer`` is |sum_j log Z_j' - sum_j log Z_j|, the evidence's
-    change; ``*_moments`` is 1/2 sum_j |P_j| ((m_j' - m_j)^2 + |v_j' - v_j|), the moments' change in the metric of the
-    data each effect sees (P_j its cavity precision): the expected data fit -P (beta - h / P)^2 / 2 moves by at most
-    this much, so an effect the data cannot see (a near-zero effect whose density sits below the kernel floor, whose
-    relative variance depends on where the lattice ends) contributes what it is worth to the fit, nothing. The lattice
-    passes where all four are within ``tolerance``, the lattice's own (the error its construction was derived for).
+    """What the lattice may hide at a fitted state, in nats. The refined lattice (half the spacing) holds the same model:
+    ``refined_log_normalizer`` is |sum_j log Z_j' - sum_j log Z_j|, the evidence's change, and ``refined_moments`` is
+    1/2 sum_j |P_j| ((m_j' - m_j)^2 + |v_j' - v_j|), the moments' change in the metric of the data each effect sees (P_j its
+    cavity precision): the expected data fit -P (beta - h / P)^2 / 2 moves by at most this much, so an effect the data cannot
+    see counts for nothing. ``gain_past_top`` is what mass past the lattice's top could add (``_gain_past_top``).
 
-    This is a numerical comparison at the actual state, not a bound: the start lattice's floor, top and spacing are
-    derived from single-variant likelihoods at the start (``derived_lattice``), and a fitted density concentrated more
-    sharply than those kernels, or with its mass at a lattice end, is exactly what they do not certify."""
+    The start lattice's floor, top and spacing come from single-variant likelihoods at the start (``derived_lattice``); a
+    fitted density sharper than those kernels, or effects larger than its top, are what they do not certify."""
 
     refined_log_normalizer: float
-    extended_log_normalizer: float
     refined_moments: float
-    extended_moments: float
+    gain_past_top: float
     tolerance: float
 
     @property
@@ -878,12 +873,10 @@ class LatticeCheck:
 
     @property
     def extend(self) -> bool:
-        return self.extended_log_normalizer > self.tolerance or self.extended_moments > self.tolerance
+        return self.gain_past_top > self.tolerance
 
     def record(self) -> dict[str, float | bool]:
-        return {name: getattr(self, name) for name in (
-            "refined_log_normalizer", "extended_log_normalizer", "refined_moments", "extended_moments", "tolerance", "refine", "extend",
-        )}
+        return {name: getattr(self, name) for name in ("refined_log_normalizer", "refined_moments", "gain_past_top", "tolerance", "refine", "extend")}
 
 
 def lattice_check(
@@ -892,24 +885,32 @@ def lattice_check(
     """``LatticeCheck`` of the fitted ``hyperparameters`` at the fitted state's ``cavity``, at the lattice tolerance
     1 / (2K) of ``derived_lattice``'s callers."""
     base = tilted_moments(prior, hyperparameters, cavity, working_bytes, np)
-    weight = np.abs(np.asarray(cavity.precision, dtype=np.float64))
-    # The extended density is compared as it is continued, without the constraints of the blocks at lambda = infinity
-    # (the moments read no weight): they would make a parabola again of one that is held past the top.
-    continued = replace(hyperparameters, log_smoothing=np.zeros_like(hyperparameters.log_smoothing))
-    changes = []
-    # These priors contain dense quadratic-size penalty and coefficient maps. Do not construct both eagerly or
-    # retain the previous one while constructing the next (the chr22 GPU run exhausted 96 GiB on refined lattices).
-    for move, state in ((halved_lattice, hyperparameters), (extended_lattice, continued)):
-        moved_prior, moved = move(prior, state)
-        other = tilted_moments(moved_prior, moved, cavity, working_bytes, np)
-        moments = 0.5 * float(np.sum(weight * (np.square(other.mean - base.mean) + np.abs(other.variance - base.variance))))
-        changes.append((abs(float(np.sum(other.log_normalizer) - np.sum(base.log_normalizer))), moments))
-        del moved_prior, moved, other
-    (refined_z, refined_m), (extended_z, extended_m) = changes
+    refined = tilted_moments(*halved_lattice(prior, hyperparameters), cavity, working_bytes, np)
+    moved = np.square(refined.mean - base.mean) + np.abs(refined.variance - base.variance)
     return LatticeCheck(
-        refined_log_normalizer=refined_z, extended_log_normalizer=extended_z, refined_moments=refined_m, extended_moments=extended_m,
-        tolerance=0.5 / draw_count,
+        refined_log_normalizer=abs(float(np.sum(refined.log_normalizer) - np.sum(base.log_normalizer))),
+        refined_moments=0.5 * float(np.sum(np.abs(np.asarray(cavity.precision, dtype=np.float64)) * moved)),
+        gain_past_top=_gain_past_top(prior, hyperparameters, cavity, base.log_normalizer, working_bytes), tolerance=0.5 / draw_count,
     )
+
+
+def _gain_past_top(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, log_normalizer: F64Array, working_bytes: int) -> float:
+    """The most that mass past the lattice's top can add to sum_j log Z_j at these cavities: sum_c max(0, max_t D_c(t)) over
+    ``extended_lattice``'s new nodes, D_c(t) = sum_{j in c} (K_j(t) / Z_j - 1), K_j(t) the normalizer of effect j at the
+    variance u_j e^t alone. Z_j is linear in the density, so sum_j log Z_j is concave in it and rises toward a mixture with
+    any density past the top by no more than its slope that way."""
+    nodes = prior.log_variance_grid
+    past = nodes[-1] + float(nodes[1] - nodes[0]) * np.arange(1, nodes.shape[0])
+    scales = log_scale(prior, hyperparameters.coefficients)
+    gain = 0.0
+    for class_rows in prior.class_rows:
+        slope = np.zeros(past.shape[0])
+        for rows in _row_chunks(class_rows, past.shape[0], working_bytes):
+            alone = _kernel_terms(np.zeros(past.shape[0]), scales[rows], past, cavity.precision[rows], cavity.shift[rows])[3]
+            with np.errstate(over="ignore"):  # an effect far past the top: a gain without bound
+                slope += np.expm1(alone - log_normalizer[rows, None]).sum(axis=0)
+        gain += max(float(slope.max()), 0.0)
+    return gain
 
 
 def prior_second_moment(prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters) -> F64Array:
@@ -5166,8 +5167,8 @@ def fit_hyperparameters(
     # then, and ``refused_releases`` the blocks a model was returned from, which its next hyper steps hold at their
     # edge (``hyper_step``'s ``held_edges``): the interior there was measured at its own fixed point and lost.
     anchors: list[tuple[MixtureHyperparameters, FixedPoint, CurvatureCorrection, _State, float] | None] = [None] * count
-    # The hyperparameters each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
-    planned_at: list[tuple[F64Array, F64Array, bool] | None] = [None] * count
+    # What each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
+    planned_at: list[tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None] = [None] * count
     refused_releases: list[set[frozenset[int]]] = [set() for _model in range(count)]
     # The blocks a model's hyper step moved to their edge and the joint trial refused at its own fixed point: its
     # next hyper steps keep them finite (``hyper_step``'s ``held_finite``).
@@ -5479,14 +5480,16 @@ def fit_hyperparameters(
         # With whether x was polished there: a polish before the trial (below) that finds x already at its maximum
         # takes no step and marks the state polished, and the state is planned again with no trial between. That plan
         # is a new one (a polished state's hyper step may free the edges an unpolished one holds, and no trial from it
-        # has been refused), not the repeated plan the guard below stops.
+        # has been refused), not the repeated plan the guard below stops. So is one that holds other blocks, after a
+        # release or an edge was refused from here.
         planned_at[model] = (
             hyperparameters[model].coefficients.copy(), np.array(hyperparameters[model].log_smoothing, dtype=np.float64, copy=True), state.polished,
+            held, frozenset(refused_edges[model]),
         )
         if (
             remaining > tolerance and previous is not None
             and np.array_equal(previous[0], planned_at[model][0]) and np.array_equal(previous[1], planned_at[model][1])
-            and previous[2] == planned_at[model][2]
+            and previous[2:] == planned_at[model][2:]
         ):
             # The plan is made from the very state its predecessor was made from: the trial it led to was refused
             # and nothing moved, its pieces cannot be tightened further (``decide``: a piece that cannot reach its
