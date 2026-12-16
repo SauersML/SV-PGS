@@ -198,8 +198,9 @@ def test_the_certified_solve_holds_only_sample_side_state() -> None:
     bound = _solve_bound(right)
     primal_block = genotypes.shape[1] * column_models.size * np.dtype(np.float64).itemsize
     budget = primal_block // 10
+    one_block = (genotypes[:, :100], bounds[:1], weights, variances[:100], covariates, right, column_models, bound)  # loads the kernels
     residual_norm, iterations = run_within_budget(
-        budgeted_solve, genotypes, bounds, weights, variances, covariates, right, column_models, bound, working_bytes=budget
+        budgeted_solve, genotypes, bounds, weights, variances, covariates, right, column_models, bound, working_bytes=budget, warmup=one_block
     )
     assert np.all(residual_norm <= bound)
     assert iterations > 0

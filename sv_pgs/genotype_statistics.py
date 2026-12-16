@@ -532,7 +532,7 @@ _LD_ARRAYS = {
     "diagonal": ("ld_diagonal.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
-    # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the EP windows) and
+    # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the solver's windows) and
     # its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
     "lag_excess": ("ld_lag_excess.f64", np.float64),
     "square_columns": ("ld_square_columns.f64", np.float64),
