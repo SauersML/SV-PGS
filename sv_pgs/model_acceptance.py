@@ -7,7 +7,7 @@ returned its covariates alone; no ``ScoringModel`` holds a value that cannot be 
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 
@@ -26,6 +26,20 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
         if index in renumbered:
             selected.append(f"model {renumbered[index]}: {reason}")
     return tuple(selected)
+
+
+ENDING_TERMS = ("penalty_weights", "never_released", "refused_releases", "fell")
+
+
+def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
+    """What stands with the word "converged" for model ``index``: a stage's criterion looks only at the penalty weights its
+    plans were free to move, from the place it reached (``full_data_fit.FitCertificate``'s last terms)."""
+    weights, untried, refused, fell = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
+    return [note for said, note in (
+        (untried, f"{untried} of {weights} penalty weights were never released"),
+        (refused, f"{refused} of {weights} penalty weights were released and put back"),
+        (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),
+    ) if said]
 
 
 def acceptance(model) -> dict:
@@ -56,6 +70,9 @@ def acceptance(model) -> dict:
     for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move", "far_field"):
         if key in terms and not np.all(np.isfinite(terms[key])):
             issue(key, "fatal", "Non-finite returned-state diagnostic")
+    for index in range(count):
+        for note in ending_notes(terms, index):
+            issue("fit_ending", "info", f"model {index}: {note}")
     for reason in model.refusals:
         if ": the fit failed: " in reason:
             issue("fit_failed", "fatal", reason)
