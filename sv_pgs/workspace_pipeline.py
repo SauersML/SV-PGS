@@ -765,7 +765,7 @@ def _steps_read(name: str) -> set[str]:
 
 
 def _finished_as(versions: Mapping[str, int] | None) -> str:
-    """The ``versions`` of a finished step's record, in the words of the launcher's list of steps (``round.on_trust``)."""
+    """The ``versions`` of a finished step's record, in words."""
     return "finished before steps had versions" if versions is None else f"of version {' and '.join(map(str, sorted(set(versions.values()))))}"
 
 
@@ -2133,8 +2133,6 @@ def _store_gates(config: WorkspaceConfig, facts: Sequence[Mapping[str, Any]]) ->
             f"TRUNCATED: {above_one} reported r^2 values above 1 (largest {max(fact['reported_r2_largest'] for fact in facts):.6g}) set to 1"
         ),
     }
-
-
 
 
 def _finish_store(config: WorkspaceConfig, root: Path, facts: Sequence[Mapping[str, Any]], halves: tuple[HalfSamples, ...], **manifest: Any) -> None:
@@ -4291,8 +4289,6 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
         "prior": f"the learned prior read from {priors} of {len(ARMS) * len(reported)} models' draw laws (the full-data fit's mean-field law holds it; a dense law has none)",
     }
-
-
 
 
 def _partial_r2(target: F64Array, score: F64Array, covariates: F64Array) -> float:

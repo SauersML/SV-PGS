@@ -8,10 +8,8 @@ from __future__ import annotations
 
 import dataclasses
 import errno
-import gc
 import os
 import re
-import weakref
 from pathlib import Path
 from types import SimpleNamespace
 
