@@ -4651,7 +4651,8 @@ def _gain(start: _State, end: _State) -> tuple[float, float]:
 
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move that realized ``gain`` within ``resolution`` (``_gain``) raises V by more than ``tolerance`` at
-    its lower bound. The end's decrement is credited: x short of its maximum leaves V above W there, never below."""
+    its lower bound. The end's decrement is credited: that much x still has to gain there. Far from x's maximum V's
+    determinants can take more than that back, so a rise that needs the credit is one for certain only once x is polished."""
     return gain - resolution + end.decrement > tolerance
 
 
@@ -4783,7 +4784,7 @@ class _Search:
         # plans hold those where they are, but of the releases only the blocks that were refused alone (``_refused``).
         self.refused_releases: set[frozenset[int]] = set()
         self.refused_edges: set[int] = set()
-        # A step to another hill of V's model was refused: until the weights move again, plans stay on x's own.
+        # A step to another hill of V's model was refused: until V has risen for certain, plans stay on x's own.
         self.own_hill = False
         # The gain promised by such moves that had no certified value to judge them by, by the blocks they moved (none for
         # another hill). They are not planned again, but nothing has shown that the gain is not there, so it counts as left.
@@ -5152,7 +5153,11 @@ class _Search:
             f"predicted {plan.predicted:.4g}: realized {gain:.4g} (resolution {resolution:.3g}), trial state error "
             f"{np.inf if end is None else end.error:.3g}, decrement {np.inf if end is None else end.decrement:.3g}: {outcome}"
         )
-        if accepted and reached is not None and self._takes(reached):
+        if accepted and reached is not None:
+            self._arrive(reached)
+            self._progressed()
+            if gain - resolution > self.tolerance:
+                self._rose()
             return None
         if end is not None and point is not None:
             measured = self._remaining(plan.step, plan.predicted)
@@ -5334,7 +5339,10 @@ class _Search:
         if self.best is None or here.value > self.best.value:
             self.best = here
         # Counted from the best place, which moves up with every rise too small to tell, such rises would never add up.
-        if self.since is None or here.value - self.since.value > here.error + self.since.error:
+        risen = self.since is not None and here.value - self.since.value > here.error + self.since.error
+        if risen:
+            self._rose()
+        if self.since is None or risen:
             self.since, self.rounds = here, 0
         else:
             self.rounds += 1

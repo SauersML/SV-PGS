@@ -1463,6 +1463,33 @@ def test_rises_of_v_too_small_to_tell_add_up_over_the_polished_places(monkeypatc
     assert fit.certified, fit.refusal
 
 
+@pytest.mark.parametrize("polished", [0.3, -1.0], ids=["holds", "taken back"])
+def test_a_rise_that_rests_on_xs_decrement_counts_only_at_the_polished_place(monkeypatch, polished):
+    """The joint step realizes .3 where x is .5 short of its maximum: it is taken, but nothing refused may be tried again for
+    it yet. On x's way to its maximum V keeps the .3, which then counts, or falls below the place the step left."""
+    places, rises, rose = [], [], engine._Search._rose
+
+    def value(hyperparameters):
+        places[:] = places or [hyperparameters.coefficients, hyperparameters.coefficients + 1.0]
+        known = [level for place, level in zip(places, (0.0, 0.3)) if np.array_equal(hyperparameters.coefficients, place)]
+        return known[0] if known else polished
+
+    def propose(place, *held):
+        started = np.array_equal(place.coefficients, places[0])
+        return (replace(place, coefficients=places[1]), 0.3) if started else (place, 0.0)
+
+    def recorded(search):
+        rises.append(search.place.hyperparameters.coefficients)
+        rose(search)
+
+    monkeypatch.setattr(engine._Search, "_rose", recorded)
+    # Solved in turn: the start, the joint target, the polish from it.
+    _start, fit, solved = _scripted_fit(monkeypatch, 0.0, value, propose, climb=lambda solves: (0.5 if solves == 2 else 0.0, 1.0))
+    np.testing.assert_array_equal(solved[1].coefficients, places[1])
+    assert len(rises) == (polished > 0.0) and all(np.array_equal(place, solved[2].coefficients) for place in rises)
+    assert fit.certified == (polished > 0.0), fit.refusal
+
+
 def test_a_finer_reading_of_v_at_the_best_place_is_no_fall_of_it(monkeypatch):
     """One place, at x's maximum, with nothing to gain: only V's error keeps the remaining gain above the tolerance, so the
     certificate has V measured again, and it comes out .3 lower. The place is still the best one, and is certified."""
@@ -1841,7 +1868,7 @@ def test_an_annotated_search_from_the_unannotated_fit_tries_its_annotation(annot
 
 
 def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credited():
-    """``_rises``: x short of its maximum leaves V above W, never below, so the end state's decrement is credited
+    """``_rises``: x short of its maximum still has its decrement to gain, so the end state's is credited
     against the resolution (both states' errors), and the start's is not (V(rho_start) can lie above W_start by its
     whole error). A trial that realized 0.285 nats from a start whose error is 0.2 to an end whose error is 0.09, 0.085
     of it the end's decrement, was refused as a fall of 0.005 below the errors; V's lower bound rose by 0.08."""
