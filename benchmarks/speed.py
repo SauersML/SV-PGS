@@ -12,7 +12,6 @@ log of any fit. An unknown value is empty.
 from __future__ import annotations
 
 import argparse
-import csv
 import hashlib
 import json
 import os
@@ -24,8 +23,8 @@ from pathlib import Path
 
 from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished
+from benchmarks.summarize import read_table, table_text
 
-RESULTS = Path(__file__).parent / "results" / "speed_100k"
 CAP = 8192
 SEED = 1
 CODES = {
@@ -109,22 +108,16 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     }
 
 
-def table(columns: tuple[str, ...], rows: list[dict[str, str]]) -> str:
-    return "".join("\t".join(line) + "\n" for line in (columns, *([row[name] for name in columns] for row in rows)))
-
-
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv`` from ``fits.tsv``. The fits stopped after different numbers of rounds, so each has its seconds after the same ones too;
     the shares are of all its finished rounds."""
-    with open(folder / "fits.tsv", newline="") as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
     made = []
-    for row in rows:
+    for row in read_table(folder / "fits.tsv", COLUMNS):
         rounds = [int(seconds) for seconds in row["round_seconds"].split(",") if seconds]
         after = {f"after_round_{count}": str(sum(rounds[:count])) if len(rounds) >= count else "" for count in (1, 5)}
         shares = {f"{part}_share": f"{int(row[f'seconds_{part}']) / sum(rounds):.2f}" if row[f"seconds_{part}"] else "" for part in ("curvature", "means", "rest")}
         made.append({**row, **after, **shares, "after_the_last": str(sum(rounds)) if rounds else ""})
-    return {"summary.tsv": table(SUMMARY, made)}
+    return {"summary.tsv": table_text(SUMMARY, made)}
 
 
 def main() -> None:
@@ -139,7 +132,7 @@ def main() -> None:
     commands.add_parser("row").add_argument("log", type=Path)
     given = parser.parse_args()
     if given.command == "fit":
-        print(table(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes)]), end="")
+        print(table_text(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes)]), end="")
     else:
         print(json.dumps(timed(given.log.read_text(errors="replace"))))
 

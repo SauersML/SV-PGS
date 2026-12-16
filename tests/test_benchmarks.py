@@ -433,11 +433,6 @@ def test_a_fits_time_is_split_over_its_finished_rounds():
     assert empty["seconds_stage0"] == empty["seconds_after"] == empty["seconds_whole"] == empty["peak_gb"] == ""
 
 
-def test_the_speed_summary_is_the_one_of_its_fits():
-    assert (speed.RESULTS / "fits.tsv").read_text().splitlines()[0].split("\t") == list(speed.COLUMNS)
-    assert (speed.RESULTS / "summary.tsv").read_text() == speed.tables(speed.RESULTS)["summary.tsv"]
-
-
 def test_the_versions_in_the_rows_are_those_the_installers_pin():
     installed = "".join((compare_commits.REPOSITORY / "benchmarks" / name).read_text() for name in ("r_environment.sh", "rivals_environment.sh"))
     assert set(contest.TOOLS) == {*methods.METHODS, *methods.rivals()}
