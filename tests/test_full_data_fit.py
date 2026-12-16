@@ -653,31 +653,33 @@ def test_a_joint_call_keeps_a_model_at_its_held_fixed_point(tmp_path: Path) -> N
 
 def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A trial whose dual solve has no room (a MemoryError from the device's broker, as aou-m3f-y1's 25,018-column
-    block) is refused like one with no factor: the call returns no fixed point, the model is back at the point it held,
-    and the next call solves. The oracle's first call, with no point to fall back to, raises."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    block) is refused where its response first asks for the factor, like one with no factor: the outer loop counts it as
+    a trial without a fixed point, goes on from the state it held and ends certified. The oracle's first points, with
+    nothing to fall back to, raise."""
+    from sv_pgs.scale_mixture_ep import fit_hyperparameters
 
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
-    oracle = oracle_of([0])
-    first = oracle(starts[:1])
-    assert first[0] is not None
-    iterate = oracle._iterate
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
 
-    def full(*arguments):
-        raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
+    def fitted(full_at: int):
+        oracle = oracle_of([0])
+        iterate, factors = oracle._iterate, []
 
-    monkeypatch.setattr(oracle, "_iterate", full)
-    moved = MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())
-    assert oracle([moved]) == [None]
-    assert oracle.refusals[-1].startswith("the dual solver has no room at q's sites: a device allocation needs 5.007 GB")
-    np.testing.assert_array_equal(oracle.mean[:, 0], first[0].mean)
-    monkeypatch.setattr(oracle, "_iterate", iterate)
-    assert oracle([moved])[0] is not None
+        def iterated(*arguments):
+            factors.append(arguments)
+            if len(factors) == full_at:
+                raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
+            return iterate(*arguments)
 
-    fresh = oracle_of([0])
-    monkeypatch.setattr(fresh, "_iterate", full)
+        monkeypatch.setattr(oracle, "_iterate", iterated)
+        (fit,) = fit_hyperparameters(prior, starts[:1], oracle, 1 << 22, 0.5 / _DRAWS)
+        return fit, oracle.refusals
+
+    fit, refusals = fitted(2)
+    assert [refusal.split(":")[0] for refusal in refusals] == ["the dual solver has no room at q's sites"]
+    assert fit.unresolved == 1
+    assert fit.certified
     with pytest.raises(MemoryError):
-        fresh(starts[:1])
+        fitted(1)
 
 
 def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -988,8 +990,8 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
 def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The mode mixture's ridge start and orders are solved and never factored by the dual solver
     (``_FullDataMeanField._solved``), since nothing of the mixture reads a factor: factoring the dual solver at an order's
-    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit, and the only factor the
-    mixture makes is the main fixed point's own, put back at its end."""
+    sites, as an oracle's call does, leaves every part of the mixture as it is, bit for bit, and the
+    mixture makes no factor of its own."""
     from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -1010,7 +1012,7 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
 
     monkeypatch.setattr(_FullDataMeanField, "_iterate", counted)
     main, plain = mixture()
-    assert factored == [main]
+    assert not factored
 
     def factoring(self, hyperparameters, solving):
         # The ridge start and an order every model joins, factored as an oracle's call factors it (the main fixed
