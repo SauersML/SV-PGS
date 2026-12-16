@@ -43,7 +43,7 @@ import os
 from pathlib import Path
 import resource
 import threading
-from typing import Any, Iterable, Iterator, Literal, Mapping, Sequence, get_args
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 import google_crc32c
 import numba
@@ -145,8 +145,6 @@ VARIANT_CLASSES = tuple(VariantClass)
 VARIANT_CLASS_LEGEND = [variant_class.value for variant_class in VARIANT_CLASSES]
 # On-disk variant columns every store carries; any other column is a prior annotation.
 REQUIRED_VARIANT_COLUMNS = ("pos", "ref_len", "alt_len", "cm", "variant_class", "group_first", "codes_per_unit", "value_origin")
-# Written by every current store; a store from before them holds only ALT-count records, decoded as code / 127.
-_VALUE_DECODE_COLUMNS = ("codes_per_unit", "value_origin")
 _COPY_NUMBER_CODE = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
 Codec = Literal["raw", "zstd"]
 
@@ -174,7 +172,7 @@ _NUMPY_DATA_TYPES = {name: dtype for dtype, name in _ZARR_DATA_TYPES.items()}
 _BYTES_CODEC = {"name": "bytes"}
 _LITTLE_ENDIAN_BYTES_CODEC = {"name": "bytes", "configuration": {"endian": "little"}}
 _CRC32C_CODEC = {"name": "crc32c"}
-_INNER_CODECS: dict[str, list[dict[str, Any]]] = {
+_INNER_CODECS: dict[Codec, list[dict[str, Any]]] = {
     "raw": [_BYTES_CODEC],
     "zstd": [_BYTES_CODEC, {"name": "zstd", "configuration": {"level": ZSTD_LEVEL, "checksum": False}}, _CRC32C_CODEC],
 }
@@ -266,59 +264,26 @@ def _code_array_metadata(layout: CodeArrayLayout) -> dict[str, Any]:
     }
 
 
-def _without_zstd_level(chain: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """A codec chain with any zstd level dropped: a frame decodes the same at every level."""
-    return [
-        {**codec, "configuration": {key: value for key, value in codec["configuration"].items() if key != "level"}}
-        if codec["name"] == "zstd"
-        else codec
-        for codec in chain
-    ]
+def _read_metadata(directory: Path, written: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """The description of the array in ``directory``, refused unless this version writes the same one for such an array
+    (``written``)."""
+    metadata = json.loads((directory / _ZARR_METADATA_FILE).read_text())
+    try:
+        current = written(metadata) == metadata
+    except (KeyError, IndexError, TypeError, ValueError):
+        current = False
+    if not current:
+        raise ValueError(f"{directory} is not in the form that this version writes; convert the store again.")
+    return metadata
 
 
-def _require(condition: bool, directory: Path, detail: str) -> None:
-    if not condition:
-        raise ValueError(f"unsupported Zarr array at {directory}: {detail}")
-
-
-def _read_metadata(directory: Path) -> dict[str, Any]:
-    return json.loads((directory / _ZARR_METADATA_FILE).read_text())
-
-
-def _layout_from_metadata(metadata: Mapping[str, Any], directory: Path) -> CodeArrayLayout:
-    _require(metadata.get("zarr_format") == 3 and metadata.get("node_type") == "array", directory, "not a Zarr v3 array")
-    _require(metadata.get("data_type") == "uint8", directory, "data_type must be uint8")
-    shape = metadata["shape"]
-    _require(len(shape) == 2, directory, "shape must be [records, samples]")
-    grid = metadata["chunk_grid"]
-    _require(grid["name"] == "regular", directory, "chunk_grid must be regular")
-    shard_shape = grid["configuration"]["chunk_shape"]
-    _require(shard_shape[1] == shape[1], directory, "a shard must span every sample")
-    key_encoding = metadata["chunk_key_encoding"]
-    _require(
-        key_encoding["name"] == "default" and key_encoding["configuration"]["separator"] == "/",
-        directory,
-        "chunk keys must use the default encoding with '/'",
-    )
-    codecs = metadata["codecs"]
-    _require(len(codecs) == 1 and codecs[0]["name"] == "sharding_indexed", directory, "codecs must be one sharding_indexed")
-    sharding = codecs[0]["configuration"]
-    inner_shape = sharding["chunk_shape"]
-    _require(inner_shape[1] == shape[1], directory, "an inner chunk must span every sample")
-    matching = [name for name, chain in _INNER_CODECS.items() if _without_zstd_level(sharding["codecs"]) == _without_zstd_level(chain)]
-    _require(len(matching) == 1, directory, f"inner codecs must be one of {list(_INNER_CODECS.values())}")
-    _require(
-        sharding["index_codecs"] == [_LITTLE_ENDIAN_BYTES_CODEC, _CRC32C_CODEC],
-        directory,
-        "shard index must be little-endian bytes + crc32c",
-    )
-    _require(sharding["index_location"] == "end", directory, "shard index must sit at the end of the shard")
+def _layout_of(metadata: Mapping[str, Any]) -> CodeArrayLayout:
+    sharding = metadata["codecs"][0]["configuration"]
+    (codec,) = [codec for codec, chain in _INNER_CODECS.items() if chain == sharding["codecs"]]
+    row_count, sample_count = metadata["shape"]
     return CodeArrayLayout(
-        row_count=int(shape[0]),
-        sample_count=int(shape[1]),
-        shard_rows=int(shard_shape[0]),
-        inner_rows=int(inner_shape[0]),
-        codec=next(codec for codec in get_args(Codec) if codec == matching[0]),
+        row_count=row_count, sample_count=sample_count, shard_rows=metadata["chunk_grid"]["configuration"]["chunk_shape"][0],
+        inner_rows=sharding["chunk_shape"][0], codec=codec,
     )
 
 
@@ -576,7 +541,7 @@ class CodeArray:
 
     def __init__(self, directory: Path) -> None:
         self.directory = Path(directory)
-        self.layout = _layout_from_metadata(_read_metadata(self.directory), self.directory)
+        self.layout = _layout_of(_read_metadata(self.directory, lambda found: _code_array_metadata(_layout_of(found))))
         self._open_shards: dict[int, _OpenShard] = {}
         self._lock = threading.Lock()
 
@@ -791,16 +756,15 @@ def write_column(directory: Path, values: NDArray, attributes: Mapping[str, Any]
 
 def open_column(directory: Path, *, writable: bool = False) -> tuple[np.memmap[Any, Any], dict[str, Any]]:
     """Memory-map a column written by :func:`create_column`; return (values, attributes)."""
-    metadata = _read_metadata(directory)
-    _require(metadata.get("zarr_format") == 3 and len(metadata["shape"]) == 1, directory, "not a 1-D Zarr v3 column")
-    _require(metadata["codecs"] == [_LITTLE_ENDIAN_BYTES_CODEC], directory, "column must be raw little-endian")
-    length = int(metadata["shape"][0])
-    _require(metadata["chunk_grid"]["configuration"]["chunk_shape"] == [max(length, 1)], directory, "column must be one chunk")
+    metadata = _read_metadata(
+        directory, lambda found: _column_metadata(_NUMPY_DATA_TYPES[found["data_type"]], found["shape"][0], found["attributes"])
+    )
+    length = metadata["shape"][0]
     dtype = _NUMPY_DATA_TYPES[metadata["data_type"]].newbyteorder("<")
     if length == 0:
-        return np.zeros(0, dtype=dtype), dict(metadata.get("attributes", {}))
+        return np.zeros(0, dtype=dtype), metadata["attributes"]
     values = np.memmap(directory / "c" / "0", dtype=dtype, mode="r+" if writable else "r", shape=(length,))
-    return values, dict(metadata.get("attributes", {}))
+    return values, metadata["attributes"]
 
 
 # ---------------------------------------------------------------------------
@@ -989,16 +953,15 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
     for chromosome, record_count in zip(chromosomes, record_counts):
         present = sorted(path.name for path in (root / "variants" / chromosome).iterdir())
         missing = sorted(reserved - set(present))
-        legacy = sorted(_VALUE_DECODE_COLUMNS) == [name for name in missing if name in _VALUE_DECODE_COLUMNS]
-        if missing and not (legacy and set(missing) <= set(_VALUE_DECODE_COLUMNS)):
-            raise ValueError(f"variant table of {chromosome} lacks required columns {missing}.")
+        if missing:
+            raise ValueError(f"variant table of {chromosome} lacks the columns {missing}; convert the store again.")
         names = [name for name in present if name not in reserved]
         if annotation_names is None:
             annotation_names = names
         elif names != annotation_names:
             raise ValueError(f"annotation columns of {chromosome} differ from those of {chromosomes[0]}.")
         columns: dict[str, NDArray] = {}
-        for name in [*(column for column in REQUIRED_VARIANT_COLUMNS if column in present), *names]:
+        for name in [*REQUIRED_VARIANT_COLUMNS, *names]:
             values, attributes = open_column(variant_column_directory(root, chromosome, name))
             if values.shape[0] != record_count:
                 raise ValueError(f"variant column {chromosome}/{name} has {values.shape[0]} rows, not {record_count}.")
@@ -1017,12 +980,6 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
         if int(columns["variant_class"].max()) >= len(VARIANT_CLASSES):
             raise ValueError(f"{chromosome} has variant_class codes outside tuple(VariantClass).")
         copy_number = columns["variant_class"] == _COPY_NUMBER_CODE
-        if legacy:
-            # Written before the value decode: every record must be an ALT count, stored as code / 127.
-            if np.any(copy_number):
-                raise ValueError(f"{chromosome} holds copy-number records without their value decode; convert the store again.")
-            columns["codes_per_unit"] = np.full(record_count, CODES_PER_DOSAGE, dtype=np.uint8)
-            columns["value_origin"] = np.zeros(record_count, dtype=np.int16)
         codes_per_unit = columns["codes_per_unit"].astype(np.uint8)
         value_origin = columns["value_origin"].astype(np.int64)
         if np.any(codes_per_unit == 0):
