@@ -114,17 +114,15 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments:
     """The prior at each of ``scoring``'s records from its draw law, ``unit`` its units per standardized genotype. The
     law holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
     has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
-    given per unit and averaged over the components' factors on the variance."""
+    given per unit."""
     law = scoring.posterior_draws
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     density = np.asarray(law.log_density, dtype=np.float64)
     classes = np.asarray(law.class_index, dtype=np.int64)
     log_scale = np.asarray(law.log_scale, dtype=np.float64)
-    weights, factors = np.asarray(law.weights), np.ones(1) if law.log_shift is None else np.exp(law.log_shift)
     return PriorMoments(
-        variance=np.exp(log_scale + special.logsumexp(density + grid, axis=1)[classes]) * np.sum(weights * factors),
-        absolute_effect=np.sqrt(2.0 / np.pi) * np.exp(0.5 * log_scale + special.logsumexp(density + 0.5 * grid, axis=1)[classes]) * unit
-        * np.sum(weights * np.sqrt(factors)),
+        variance=np.exp(log_scale + special.logsumexp(density + grid, axis=1)[classes]),
+        absolute_effect=np.sqrt(2.0 / np.pi) * np.exp(0.5 * log_scale + special.logsumexp(density + 0.5 * grid, axis=1)[classes]) * unit,
     )
 
 
