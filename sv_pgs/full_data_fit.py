@@ -25,7 +25,7 @@ import hashlib
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass
-from typing import Any, Callable, Generator, Iterator, Sequence
+from typing import Any, Callable, Generator, Iterator, NamedTuple, Sequence
 
 import time
 
@@ -2311,6 +2311,29 @@ class _Mixture:
     settled: BoolArray
 
 
+class _Component(NamedTuple):
+    """One fixed point of one model, as the mode mixture holds it: ``binary`` is None for a quantitative model."""
+
+    mean: F64Array
+    residual: F64Array
+    shift: F64Array
+    omega: F64Array
+    elbo: float
+    binary: BinaryComponent | None
+    mean_move: float
+    noise_gain: float
+    noise: float
+
+
+def _component(oracle: "_FullDataMeanField", model: int) -> _Component:
+    """A copy of the fixed point that ``oracle`` holds of ``model``."""
+    return _Component(
+        oracle.mean[:, model].copy(), oracle.residual[model].copy(), oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model],
+        float(oracle.elbo[model]), None if oracle.sites[model] is None else oracle.binary_component(model),
+        float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
+    )
+
+
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
@@ -2353,55 +2376,33 @@ def _mode_mixture(
     if models is not None:
         chosen[:] = False
         chosen[list(models)] = True
-    # Per model, per component: its mean, residual, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative
-    # model), mean move, noise gain and noise variance.
-    means: list[list[F64Array]] = [[] for _model in range(count)]
-    residuals: list[list[F64Array]] = [[] for _model in range(count)]
-    parts: list[list[tuple[F64Array, F64Array]]] = [[] for _model in range(count)]
-    elbos: list[list[F64Array]] = [[] for _model in range(count)]
-    binaries: list[list] = [[] for _model in range(count)]
-    moves: list[list[float]] = [[] for _model in range(count)]
-    gains: list[list[float]] = [[] for _model in range(count)]
-    noises: list[list[float]] = [[] for _model in range(count)]
-    columns = (means, residuals, parts, elbos, binaries, moves, gains, noises)
-    def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
-        return (
-            oracle.mean[:, model].copy(), oracle.residual[model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
-            np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
-            float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
-        )
-
-    def held(oracle: "_FullDataMeanField", model: int) -> None:
-        for values, piece in zip(columns, pieces(oracle, model)):
-            values[model].append(piece)
-
-    for model in range(count):
-        held(main, model)
+    # Each model's components, its main fixed point first.
+    held = [[_component(main, model)] for model in range(count)]
 
     def weighted(model: int) -> tuple[F64Array, F64Array, F64Array]:
         """The model's average over its components: the mean, its residual (affine in the mean), and the weights."""
-        values = np.array(elbos[model])[:, 0]
+        values = np.array([component.elbo for component in held[model]])
         weights = np.exp(values - values.max())
         weights /= weights.sum()
-        return weights @ np.array(means[model]), weights @ np.array(residuals[model]), weights
+        return weights @ np.array([component.mean for component in held[model]]), weights @ np.array([component.residual for component in held[model]]), weights
 
-    def moved(oracle: "_FullDataMeanField", model: int, mean: F64Array, residual: F64Array) -> float:
-        """How far the oracle's fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(oracle.mean[:, model] - mean, oracle.residual[model] - residual, model) / float(main.noise[model])
+    def moved(model: int, component: _Component, mean: F64Array, residual: F64Array) -> float:
+        """How far a fixed point is from a state, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return main._move_square(component.mean - mean, component.residual - residual, model) / float(main.noise[model])
 
     def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
         component's panel Grams are released: its order's panels are no other component's."""
         oracle._panel_grams.clear()
         for model in models:
-            for index, (kept, kept_residual) in enumerate(zip(means[model], residuals[model])):
-                if moved(oracle, model, kept, kept_residual) <= 1.0 / draw_count:
-                    if float(oracle.elbo[model]) > float(elbos[model][index][0]):
-                        for values, piece in zip(columns, pieces(oracle, model)):
-                            values[model][index] = piece
+            component = _component(oracle, model)
+            for index, kept in enumerate(held[model]):
+                if moved(model, component, kept.mean, kept.residual) <= 1.0 / draw_count:
+                    if component.elbo > kept.elbo:
+                        held[model][index] = component
                     break
             else:
-                held(oracle, model)
+                held[model].append(component)
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
@@ -2441,16 +2442,17 @@ def _mode_mixture(
                 # A seeded search goes on to its next start: each start is tried, whatever an earlier one did.
                 found[[model for model in solving if model not in solved]] = False
             for model in solved:
-                travelled = moved(oracle, model, start_means[:, model], oracle._cold_residual[model])
+                component = _component(oracle, model)
+                travelled = moved(model, component, start_means[:, model], oracle._cold_residual[model])
                 solved_count[model] += 1
                 log(
-                    f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
-                    f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
+                    f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, "
+                    f"{component.elbo - held[model][0].elbo:+.4f} nats from the main fixed point; it moved "
                     f"{travelled * draw_count:.3g} resolutions from its start"
                 )
                 # Only until the main fixed point has come back: where the other components end is not read.
                 if not main_found[model] and travelled <= 1.0 / draw_count:
-                    main_found[model] = moved(oracle, model, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
+                    main_found[model] = moved(model, component, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
             admit(oracle, solved)
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
@@ -2458,9 +2460,9 @@ def _mode_mixture(
             log(
                 f"mode mixture: model {model}: {int(solved_count[model])} of the earlier fit's {int(start.counts[model])} components solved "
                 "again here: " + (
-                    f"a seeded search, {len(means[model])} modes held, ELBO best {max(float(value[0]) for value in elbos[model]):.6f}, main "
-                    f"{float(elbos[model][0][0]):.6f}; then the ridge start and {orders} orders" if seeded
-                    else f"its main fixed point came back, so its settled search stands on their {len(means[model])} modes" if settled[model]
+                    f"a seeded search, {len(held[model])} modes held, ELBO best {max(component.elbo for component in held[model]):.6f}, main "
+                    f"{held[model][0].elbo:.6f}; then the ridge start and {orders} orders" if seeded
+                    else f"its main fixed point came back, so its settled search stands on their {len(held[model])} modes" if settled[model]
                     else "searching from the ridge start and the orders as without them"
                 )
             )
@@ -2503,7 +2505,7 @@ def _mode_mixture(
         for model in np.flatnonzero(chosen):
             note = (
                 f"model {model}: the mode mixture's search was seeded: {0 if start is None else int(start.counts[model])} start components, "
-                f"the ridge start and {orders} orders in place of the whole-budget search of {draw_count}: {len(means[model])} modes, not settled"
+                f"the ridge start and {orders} orders in place of the whole-budget search of {draw_count}: {len(held[model])} modes, not settled"
             )
             log(f"mode mixture: {note}")
             refusals.append(note)
@@ -2513,33 +2515,29 @@ def _mode_mixture(
             unresolved[model] += 1
             refusals.append(
                 f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
-                f"without settling: {len(means[model])} components, unresolved"
+                f"without settling: {len(held[model])} components, unresolved"
             )
-    counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
+    counts = np.array([len(components) for components in held], dtype=np.int64)
     weights = np.zeros((int(counts.max()), count))
     for model in range(count):
         average[model] = weighted(model)
         weights[: counts[model], model] = average[model][2]
 
-    def padded(model: int, index: int) -> int:
-        """A component of ``model``'s, or its first where it has fewer than ``index + 1``, at weight zero there."""
-        return min(index, int(counts[model]) - 1)
+    # The components in rows of one per model; a model with fewer has its last again, at weight zero.
+    rows = [[components[min(index, len(components) - 1)] for components in held] for index in range(int(counts.max()))]
 
     return _Mixture(
         mean=np.column_stack([mean for mean, _residual, _weights in average]),
-        components=tuple(
-            tuple(np.column_stack([parts[model][padded(model, index)][part] for model in range(count)]) for part in range(2))
-            for index in range(int(counts.max()))
-        ),
+        components=tuple((np.column_stack([component.shift for component in row]), np.column_stack([component.omega for component in row])) for row in rows),
         weights=weights,
-        binaries=tuple(tuple(binaries[model][padded(model, index)] for model in range(count)) for index in range(int(counts.max()))),
+        binaries=tuple(tuple(component.binary for component in row) for row in rows),
         counts=counts,
-        mean_move=np.array([np.max(moves[model]) for model in range(count)]),
-        noise_gain=np.array([np.max(gains[model]) for model in range(count)]),
+        mean_move=np.array([max(component.mean_move for component in components) for components in held]),
+        noise_gain=np.array([max(component.noise_gain for component in components) for components in held]),
         unresolved=unresolved,
         refusals=tuple(refusals),
-        component_means=tuple(np.column_stack([means[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
-        component_noises=tuple(np.array([noises[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
+        component_means=tuple(np.column_stack([component.mean for component in row]) for row in rows),
+        component_noises=tuple(np.array([component.noise for component in row]) for row in rows),
         settled=settled & (unresolved == 0),
     )
 
