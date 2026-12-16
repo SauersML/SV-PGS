@@ -5126,8 +5126,8 @@ def fit_hyperparameters(
     # then, and ``refused_releases`` the blocks a model was returned from, which its next hyper steps hold at their
     # edge (``hyper_step``'s ``held_edges``): the interior there was measured at its own fixed point and lost.
     anchors: list[tuple[MixtureHyperparameters, FixedPoint, CurvatureCorrection, _State, float] | None] = [None] * count
-    # The hyperparameters each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
-    planned_at: list[tuple[F64Array, F64Array, bool] | None] = [None] * count
+    # What each model's last plan was made from (``plan``: a plan made twice from one state ends the fit).
+    planned_at: list[tuple[F64Array, F64Array, bool, frozenset[int], frozenset[int]] | None] = [None] * count
     refused_releases: list[set[frozenset[int]]] = [set() for _model in range(count)]
     # The blocks a model's hyper step moved to their edge and the joint trial refused at its own fixed point: its
     # next hyper steps keep them finite (``hyper_step``'s ``held_finite``).
@@ -5431,14 +5431,16 @@ def fit_hyperparameters(
         # With whether x was polished there: a polish before the trial (below) that finds x already at its maximum
         # takes no step and marks the state polished, and the state is planned again with no trial between. That plan
         # is a new one (a polished state's hyper step may free the edges an unpolished one holds, and no trial from it
-        # has been refused), not the repeated plan the guard below stops.
+        # has been refused), not the repeated plan the guard below stops. So is one that holds other blocks, after a
+        # release or an edge was refused from here.
         planned_at[model] = (
             hyperparameters[model].coefficients.copy(), np.array(hyperparameters[model].log_smoothing, dtype=np.float64, copy=True), state.polished,
+            held, frozenset(refused_edges[model]),
         )
         if (
             remaining > tolerance and previous is not None
             and np.array_equal(previous[0], planned_at[model][0]) and np.array_equal(previous[1], planned_at[model][1])
-            and previous[2] == planned_at[model][2]
+            and previous[2:] == planned_at[model][2:]
         ):
             # The plan is made from the very state its predecessor was made from: the trial it led to was refused
             # and nothing moved, its pieces cannot be tightened further (``decide``: a piece that cannot reach its
@@ -5589,7 +5591,9 @@ def fit_hyperparameters(
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 stall(model)
         for model in range(count):
-            if fits[model] is None and pending[model] is None:
+            # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
+            # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
+            while fits[model] is None and pending[model] is None:
                 pending[model] = plan(model)
             if fits[model] is not None:
                 pending[model] = None
@@ -5603,7 +5607,7 @@ def fit_hyperparameters(
         trial_points = list(fixed_points(trials))
         for model, entry in enumerate(pending):
             if entry is None:
-                # An oracle that refuses refuses every model at once; a model without a trial keeps its point.
+                # A model that has ended; an oracle that refuses refuses every model at once, and it keeps its point then.
                 if trial_points[model] is not None:
                     points[model] = trial_points[model]
                 displaced[model] = False

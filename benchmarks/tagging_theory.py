@@ -14,6 +14,11 @@ in and, with the same weights, in the other one. ``kept`` is the covariance of t
 variance of the variant, in the other population over that at home. ``law`` is exp(-2 c t), the part of a tag's covariance
 that remains t generations after a split at recombination fraction c, for the variant's best single tag.
 
+``left`` and ``right`` are the squared correlations with the best single SNP on each side. If only SNPs on the variant's
+own branch counted, their share below x would be x^k and the mean of -log would be 1/k, with k = mutation rate x branch
+length / (2 x recombination rate x age). ``two tags`` is what those two SNPs predict if correlations multiply along the
+sequence: 1 - (1 - left)(1 - right) / (1 - left x right). What all SNPs predict beyond it comes from other branches.
+
     uv run --with stdpopsim python -m benchmarks.tagging_theory --out <folder> --workers 16
 """
 from __future__ import annotations
@@ -75,7 +80,7 @@ def slope(truth: np.ndarray, predicted: np.ndarray) -> np.ndarray:
 
 
 def predict(taught: np.ndarray, targets: np.ndarray, own: np.ndarray | None, parts: dict[str, tuple[np.ndarray, np.ndarray]]) -> dict[str, np.ndarray]:
-    """Each target's R2 and slope in every part. ``taught`` [records, haplotypes] are the tags, ``own`` the targets' rows
+    """Each target's R2 and slope in every part, and its squared correlation with every single tag [records, targets]. ``taught`` [records, haplotypes] are the tags, ``own`` the targets' rows
     among them if they are records themselves, and ``parts`` the other people's tags and targets by name. The penalty, or
     the best single tag instead of all, is the choice that does best in the part ``choosing``."""
     many = taught.shape[1]
@@ -103,7 +108,7 @@ def predict(taught: np.ndarray, targets: np.ndarray, own: np.ndarray | None, par
     scaled = {name: ((tags - centre) / spread).astype(np.float32) for name, (tags, _targets) in parts.items()}
     choice = np.nanargmax(np.nan_to_num([explained(parts["choosing"][1], weights.T.astype(np.float32) @ scaled["choosing"]) for weights in candidates], nan=-9.0), axis=0)
     weights = np.stack(candidates)[choice, :, columns].T.astype(np.float32)
-    out: dict[str, np.ndarray] = {"best": best}
+    out: dict[str, np.ndarray] = {"best": best, "single": np.square(single) / np.maximum(targets.var(axis=1, dtype=np.float64), 1e-12)}
     for name, (_tags, truth) in parts.items():
         predicted = weights.T @ scaled[name]
         out |= {f"r2_{name}": explained(truth, predicted), f"slope_{name}": slope(truth, predicted)}
@@ -160,14 +165,15 @@ def one_draw(task: tuple[float, str, int]) -> list[dict]:
         for k, target in enumerate(targets):
             distance = abs(where[once["best"][k]] - positions[target])
             away_frequency = float(haplotypes[target, away_test].mean())
-            rows.append(common | {"kind": "once", "rate": 0.0, "frequency": minor[target], "frequency_away": min(away_frequency, 1 - away_frequency), "distance": distance,
-                                  "law": np.exp(-2.0 * rate * distance * GENERATIONS)} | {name: once[name][k] for name in once if name != "best"})
+            left, right = (float(once["single"][side, k].max(initial=1e-6)) for side in (where < positions[target], where > positions[target]))
+            rows.append(common | {"kind": "once", "rate": 0.0, "frequency": minor[target], "frequency_away": min(away_frequency, 1 - away_frequency), "distance": distance, "left": left, "right": right,
+                                  "law": np.exp(-2.0 * rate * distance * GENERATIONS)} | {name: once[name][k] for name in once if name not in ("best", "single")})
         varying = np.flatnonzero(repeated[:, taught].var(axis=1) > 0) if len(repeated) else np.zeros(0, dtype=int)
         if varying.size:
             again = predict(tags[:, taught], repeated[np.ix_(varying, taught)], None, {name: (tags[:, part], repeated[np.ix_(varying, part)]) for name, part in parts.items()})
             for k, target in enumerate(varying):
                 rows.append(common | {"kind": "again", "rate": repeat_rates[target], "frequency": float(repeated[target, columns[home]].var()), "frequency_away": float(repeated[target, away_test].var()),
-                                      "distance": np.nan, "law": np.nan} | {name: again[name][k] for name in again if name != "best"})
+                                      "distance": np.nan, "left": np.nan, "right": np.nan, "law": np.nan} | {name: again[name][k] for name in again if name not in ("best", "single")})
     return rows
 
 
@@ -204,6 +210,11 @@ def report(rows: list[dict]) -> str:
     for home in POPULATIONS:
         here = once & (table["home"] == home) & (table["people"] == people)
         shared = here & (table["frequency_away"] >= 0.01) & (table["slope_home"] > 0.05)
+        left, right = np.minimum(table["left"], 1.0 - 1e-9), np.minimum(table["right"], 1.0 - 1e-9)
+        add(f"R2 of two tags, the best on each side, {home}", bins(here), lambda m: 1.0 - (1.0 - left[m]) * (1.0 - right[m]) / (1.0 - left[m] * right[m]))
+        add("Mean of -log of the squared correlation with the best tag of one side: 1/k", bins(here), lambda m: -0.5 * (np.log(left[m]) + np.log(right[m])))
+        for bound in (0.2, 0.5, 0.8):
+            add(f"Share of the sides whose best tag is below {bound}: {bound}^k", bins(here), lambda m: 0.5 * ((left[m] < bound).astype(float) + (right[m] < bound)))
         add(f"R2 in the other population with the weights of {home}; variants of at least 1% there", bins(shared), lambda m: table["r2_away"][m])
         add("The same variants at home", bins(shared), lambda m: table["r2_home"][m])
         for name, value in (("kept", lambda m: table["slope_away"][m] / table["slope_home"][m]), ("law", lambda m: table["law"][m])):

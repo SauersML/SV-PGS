@@ -100,8 +100,8 @@ class FitRequest:
     (a study's: the run's restart/<arm>).
 
     The fit has no measurement-object and no target-variance term: the measurement model enters as the records'
-    ``log_variance_offset`` (and as the store's own recalibrated dosages), and every target is taken as measured
-    exactly. A caller with a term this request has no field for cannot pass it, so nothing is dropped in silence.
+    ``log_variance_offset``, and every target is taken as measured exactly. A caller with a term this request has no
+    field for cannot pass it, so nothing is dropped in silence.
     """
 
     store: DosageStore

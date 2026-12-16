@@ -202,8 +202,8 @@ def checked_trait_model(run: Run, cohort: Cohort, arm: str, trait: int, folder: 
 
 
 def _fitted_reliability(run: Run, store: DosageStore) -> F64Array:
-    """The records' log reliability under the run's filters (``fit_filtered``). It is all the fit takes from the measurement model,
-    whose scales are in the store's dosages already: the fit has no term for its residual variances."""
+    """The records' log reliability under the run's filters (``fit_filtered``). It is all the fit takes from the measurement model:
+    it has no term for the residual variances."""
     config, measurement = run.config, run.bindings.load_measurement_model(final_measurement_model(run))
     return fit_filtered(
         store.variant_table, store.n_samples, measurement.log_reliability, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
