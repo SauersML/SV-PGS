@@ -57,6 +57,7 @@ if (method == "ldpred2") {
       sample_effects("lower", tuneStep = c(0.995, 0.9, 0.8, 0.7, 0.6))
     } else stop(problem)
   })
+  if (!any(fitted$BETA != 0)) stop("SBayesRC's sampler dropped every record and took none up again")
   save_effects(fitted$BETA[match(data.table::fread(path("gwas.ma"))$SNP, fitted$SNP)])
 } else if (method == "lasso") {
   # The authors' penalized regression for polygenic scores (Prive, Aschard and Blum 2019, Genetics): cross-model

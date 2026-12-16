@@ -34,11 +34,11 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import tarfile
 import tempfile
 import threading
 import time
+import tomllib
 from pathlib import Path
 
 import numpy as np
@@ -126,18 +126,27 @@ class Commit:
         self.runner = self.tree / "runner" / "run_commit.py"
         self.runner.parent.mkdir()
         self.runner.write_text(git("show", f"{self.sha}:{RUNNER}") if own else (REPOSITORY / RUNNER).read_text())
-        self.python = sys.executable
+        # Not this process's own Python: ``uv run --with`` gives it a newer NumPy than the lock file names.
+        self.python = subprocess.run(["uv", "run", "-q", "--no-sync", "--project", str(REPOSITORY), "python", "-c", "import sys; print(sys.executable)"],
+                                     check=True, capture_output=True, text=True).stdout.strip()
         if (self.tree / "uv.lock").read_bytes() != (REPOSITORY / "uv.lock").read_bytes():
             environment = self.tree / "environment"
             subprocess.run(["uv", "sync", "-q", "--frozen", "--no-install-project", "--project", str(self.tree)], check=True,
                            env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)})
             self.python = str(environment / "bin" / "python")
+        self.environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
+        found, numpy = subprocess.run([self.python, "-c", "import numpy, sv_pgs; print(sv_pgs.__file__); print(numpy.__version__)"],
+                                      check=True, capture_output=True, text=True, cwd=root, env=self.environment).stdout.splitlines()
+        if Path(found).resolve().parent != (self.tree / "sv_pgs").resolve():
+            raise RuntimeError(f"{self.name} would run the package at {found}")
+        locked = {package["name"]: package.get("version") for package in tomllib.loads((self.tree / "uv.lock").read_text())["package"]}
+        if numpy != locked["numpy"]:
+            raise RuntimeError(f"{self.name} would run with NumPy {numpy}; its lock file names {locked['numpy']}")
 
     def run(self, step: str, cohort: Path, work: Path, *trait: str, limit: float | None = None) -> dict:
         """Run one step in a process of its own: its seconds, its peak resident GB, its logged phases' seconds and the
         routes a fit took."""
-        environment = {**os.environ, "PYTHONPATH": str(self.tree), "NUMBA_CACHE_DIR": str(self.tree / "numba")}
-        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, environment, limit)
+        result, text = measured([self.python, str(self.runner), step, str(cohort), str(work), *trait], work / f"{step}.log", self.tree, self.environment, limit)
         phases: dict[str, float] = {}
         for phase, value in TIMING.findall(text):
             phases[phase] = phases.get(phase, 0.0) + float(value)

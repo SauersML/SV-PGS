@@ -88,7 +88,7 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
-    result = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores}
+    result = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores, "limit": limit}
     with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
         try:
             measured, scores = methods.svpgs(commit, trait, cohort, Path(scratch), limit) if commit else methods.run_method(name, trait, cohort, Path(scratch), cores, limit)
@@ -121,6 +121,7 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
         ours = None
         if "svpgs" in names:  # its first fits compile the kernels; their time is printed and not counted
             ours = compare_commits.Commit(commit, Path(scratch))
+            ours.environment["OPENBLAS_NUM_THREADS"] = "1"  # its own threads and BLAS's together make a small fit several times slower
             simulate(SIZES["tiny"], 0, Path(scratch) / "tiny")
             for trait in sorted(kinds):
                 seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
@@ -159,6 +160,9 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
     commits = {run["commit"] for (_, _, name), found in runs.items() if name == "svpgs" for run in found.values()}
     if len(commits) > 1:
         raise SystemExit(f"these results of SV-PGS come from {len(commits)} commits: {', '.join(sorted(commits))}")
+    limits = {run.get("limit") for found in runs.values() for run in found.values()}
+    if len(limits) > 1:
+        raise SystemExit(f"these results have {len(limits)} time limits: {', '.join(sorted(map(str, limits)))}")
     scenarios, reference = sorted({scenario for _, scenario in fits}), names[0]
     measure = MEASURES[0] if any(MEASURES[0] in run for found in runs.values() for run in found.values()) else MEASURES[1]
 
@@ -170,6 +174,11 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
             if measure in run and measure in other.get((seed, cohort), {}):
                 pairs.setdefault(seed, []).append(run[measure] - other[seed, cohort][measure])
         return pairs
+
+    def unfinished(scenario: str, kind: str) -> bool:
+        """Whether the first method lacks a result where another one was tried."""
+        own = runs.get((kind, scenario, reference), {})
+        return any(measure not in own.get(place, {}) for place in fits.get((kind, scenario), ()))
 
     def by_seed(pairs: dict[str, list[float]]) -> np.ndarray:
         return np.array([np.mean(values) for values in pairs.values()])
@@ -184,7 +193,9 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         found = [pairs for scenario in members if (pairs := differences(scenario, one, another))]
         expected = sum(len(fits.get((one[0], scenario), set()) | fits.get((another[0], scenario), set())) for scenario in members)
         paired = sum(len(values) for pairs in found for values in pairs.values())
-        lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {interval([by_seed(pairs) for pairs in found])} |")
+        lost = sum(any(unfinished(scenario, kind) for kind in (one[0], another[0])) for scenario in members) if reference in (one[1], another[1]) else 0
+        verdict = f"{reference} unfinished in {lost} of {len(members)} scenarios, counted as lost: no claim over all. Where both finished: " if lost else ""
+        lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {verdict}{interval([by_seed(pairs) for pairs in found])} |")
     lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
     for scenario, kind, name in product(scenarios, records.values(), names):
         found = runs.get((kind, scenario, name), {})
@@ -192,12 +203,12 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         cells = []
         for column in MEASURES:
             values = [run[column] for run in good if column in run]
-            cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} fits)" if len(values) < len(good) else ""))
-        failed = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
+            cells.append(("not known" if column == MEASURES[0] else "-") if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} fits)" if len(values) < len(good) else ""))
+        notes = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
         if constant := sum(run[measure] == 0 for run in good if measure in run):
-            failed += f" ({constant} without a score)"
+            notes += f" ({constant} without a score)"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
-        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
+        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{notes} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([by_seed(pairs)]) if pairs else '-'} |")
     return "\n".join(lines)
 
 
@@ -218,7 +229,7 @@ def main() -> None:
         step.add_argument("--traits", nargs="+", required=True, help="names or patterns, such as '*_h0.05_s[0-4]'; they say which seeds count")
         if name == "fit":
             step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
-            step.add_argument("--limit", type=float, help="seconds after which a fit is stopped and recorded as failed")
+            step.add_argument("--limit", type=float, required=True, help="seconds after which a fit is stopped and recorded as failed")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     arguments = parser.parse_args()
     if arguments.step == "prepare":

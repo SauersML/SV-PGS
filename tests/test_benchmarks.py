@@ -56,10 +56,11 @@ def test_ldpred2_reads_the_dense_correlations_inside_its_window(monkeypatch):
     np.testing.assert_array_equal(methods.ldpred2(lambda rows: codes[rows], centimorgans, covariates, outcome, 1)[1], np.arange(23.0))
 
 
+@pytest.mark.parametrize("records", [60, 150])
 @pytest.mark.parametrize("standardized", [False, True])
-def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized):
+def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized, records):
     rng = np.random.default_rng(3)
-    codes = 127 * rng.binomial(2, 0.4, size=(150, 90)).astype(np.uint8)
+    codes = 127 * rng.binomial(2, 0.4, size=(records, 90)).astype(np.uint8)
     covariates = rng.normal(size=(90, 2))
     outcome = 0.02 * codes[:40].sum(axis=0) / 127 * rng.normal() + covariates[:, 0] + codes[0] / 127 + rng.normal(size=90)
     means, effects = methods.ridge(codes, covariates, outcome, standardized)
@@ -69,10 +70,32 @@ def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized
     projected = dosages - basis @ (basis.T @ dosages)
     scale = np.sqrt((projected**2).mean(axis=0 if standardized else None))
     scaled = projected / scale
-    penalty = 150 * (1 - heritability) / heritability
-    direct = np.linalg.solve(scaled.T @ scaled + penalty * np.eye(150), scaled.T @ outcome) / scale
+    penalty = records * (1 - heritability) / heritability
+    direct = np.linalg.solve(scaled.T @ scaled + penalty * np.eye(records), scaled.T @ outcome) / scale
     np.testing.assert_allclose(effects, direct, atol=2e-3 * np.abs(direct).max())
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
+
+
+@pytest.mark.parametrize("method", ["ridge", "gblup"])
+def test_a_record_that_is_the_same_for_all_training_people_has_no_effect(tmp_path, method):
+    rng = np.random.default_rng(5)
+    codes, training = 127 * rng.binomial(2, 0.4, size=(40, 90)).astype(np.uint8), np.arange(90) < 70
+    codes[7, :70] = 127
+    outcome = codes[3] / 127 + rng.normal(size=90)
+    scores = []
+    for name, kept in (("with", np.arange(40)), ("without", np.delete(np.arange(40), 7))):
+        (tmp_path / name).mkdir()
+        np.save(tmp_path / name / "codes.npy", codes[kept])
+        np.savez(tmp_path / name / "records.npz", position=kept)
+        np.savez(tmp_path / name / "people.npz", training=training, covariates=np.zeros((90, 0)))
+        np.savez(tmp_path / name / "traits.npz", trait=outcome)
+        scores.append(methods.fit_and_score(method, "trait", tmp_path / name, 1)["genetic_mean"])
+    assert np.ptp(scores[0]) > 0
+    np.testing.assert_allclose(*scores)
+
+
+def test_prscs_learns_its_global_scale_from_large_samples_only():
+    assert rivals.global_scale(10_000) == ("--phi=1e-4",) and rivals.global_scale(100_000) == ()
 
 
 def test_the_auc_counts_ties_as_half():
@@ -163,12 +186,12 @@ def test_the_pooled_interval_of_two_scenarios_is_welchs():
     assert contest.interval([first, second]) == f"{mean:+.4f} ({low:+.4f} to {high:+.4f})"
 
 
-def _results(folder, values, commit="a"):
+def _results(folder, values, commit="a", **more):
     """Writes result files: (cohort, trait, method) to the measure's value, or to None for a fit that failed."""
     for (cohort, trait, method), value in values.items():
         path = folder / cohort / trait / f"{method}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"commit": commit, **({"failed": "no"} if value is None else {"genetic_r2": value})}))
+        path.write_text(json.dumps({"commit": commit, **more, **({"failed": "no"} if value is None else {"genetic_r2": value})}))
 
 
 def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_path):
@@ -195,6 +218,21 @@ def test_the_table_shows_what_structural_variants_add_to_a_method(tmp_path):
 def test_the_table_counts_scores_that_are_the_same_for_everyone(tmp_path):
     _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1, ("c", "sparse_h0.05_s1", "svpgs"): 0.0})
     assert "| sparse_h0.05 | all | svpgs | 2 (1 without a score) |" in contest.table([tmp_path / "c"], tmp_path, ["svpgs"], ["*"])
+
+
+@pytest.mark.parametrize("left", ["failed", "missing"])
+def test_the_table_makes_no_claim_over_all_when_svpgs_left_a_scenario_unfinished(tmp_path, left):
+    values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for scenario in ("dense", "sparse") for seed in range(3) for method in ("svpgs", "ridge")}
+    _results(tmp_path, {key: None if key[1].startswith("sparse") and key[2] == "svpgs" else value for key, value in values.items() if left == "failed" or not (key[1] == "sparse_h0.05_s1" and key[2] == "svpgs")})
+    line, = (line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines() if line.startswith("| 0.05 | ridge, all | svpgs"))
+    assert "| 1 of 2 | 3 of 6 | svpgs unfinished in 1 of 2 scenarios, counted as lost: no claim over all. Where both finished: +0.2000" in line
+
+
+def test_the_table_refuses_two_time_limits(tmp_path):
+    _results(tmp_path, {("c", "sparse_h0.05_s0", "svpgs"): 0.1}, limit=60.0)
+    _results(tmp_path, {("c", "sparse_h0.05_s1", "svpgs"): 0.1}, limit=7200.0)
+    with pytest.raises(SystemExit, match="2 time limits"):
+        contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
 
 
 def test_the_table_refuses_two_commits_of_svpgs(tmp_path):

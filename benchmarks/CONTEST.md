@@ -43,6 +43,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 - Fifty genes are compared: in each fifth, the ten whose Ensembl ids come first. All 419 would take weeks of computing. They were named before any score was looked at; four of them had been fitted before to find errors and times.
 - Covariates are MAGE's own 66: sex, 5 components of ancestry and 60 factors of expression.
 - The genetic value is unknown. The main measure is `r2`, the outcome's. The main comparison is the paired difference from SV-PGS, averaged over the genes tested on the same fifth of the people, with a 95% t interval over the five fifths. The fifths share training people, so this interval is still somewhat too narrow.
+- MAGE computed its factors and its normal scores on everybody, the people held out included. That is the same for every method.
 - Genes that may belong to the set kept for a last confirmation are left out.
 - It says how methods do with few people and few causal records, and nothing about large cohorts.
 
@@ -52,8 +53,8 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
   - `gvamp`, how many steps its inner estimation of the prior takes: **its default of 2, 0.443**; 100, 0.433; 1,000, 0.422.
   - `megaprs`, whether it estimates an inflation of the statistics: **yes, its default, 0.495**; no (`--no-scale`), 0.491.
   - `megaprs_annotated`, the same: yes, 0.462; **no, 0.492**.
-  - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**.
-  - `sbayesrc_plain`, the same: its default, 0.383; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares.
+  - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249, with 13 of the 20 scores the same for everyone; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**, with 5. The change repairs failures more than it improves scores.
+  - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares.
   - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
@@ -73,8 +74,20 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 
 The time limit is two hours for one fit at 10,000 training people, on 8 cores. A method that fails, reaches the time limit or is not run is reported as such and never as beaten. The main comparison shows how many pairs of fits it rests on. A fit of SV-PGS that fails or does not finish leaves no pair, which would flatter SV-PGS, so every such scenario counts as lost, and SV-PGS is not called better over all scenarios while there is one.
 
+## The final comparison
+
+Fixed on 16 December 2026, before any trait of its seeds was drawn.
+
+- **What:** seeds 10 to 14, all ten scenarios, true genotypes, records `all`. There are three comparisons: heritability 5% with 10,000 training people, and 0.7% and 5% with 100,000.
+- **When:** once, after SV-PGS's commit is fixed. Nobody who works on SV-PGS sees a trait or a result of these seeds before every method has been fitted.
+- **Ahead** of a method in one comparison: SV-PGS finished every fit, the method did too, and the 95% interval of the pooled paired difference lies wholly on SV-PGS's side. If the method did not finish every fit, SV-PGS can only be called ahead on the fits it finished, with their number.
+- **Behind:** the interval lies wholly on the other side, or SV-PGS left a scenario unfinished. **Level:** anything else.
+- **Most accurate** in a comparison: ahead of every method that ran properly there. It has to hold for all of them at once, so the number of methods needs no correction. If it fails for one, the table names that one and nothing is claimed over all.
+- **Gene expression** is a comparison of its own by the same rules. Its final genes are the next ten of each fifth in the order of their Ensembl ids, because the first fifty are looked at earlier.
+- Single scenarios, the measured genotypes, the gain from structural variants, time and memory are reported and carry no claim.
+
 ## What the numbers do and do not say
 
-- SV-PGS compiles its kernels in its first fit. That fit is made on a tiny cohort, its seconds are printed, and they are not in the table.
-- With 10,000 people and one chromosome, SBayesRC's sampler often drops every record in its first rounds and never takes one up again. Its score is then the same for everyone. On the tuning traits where that happened, other seeds helped in 5 of 33 tries and lower thresholds in none of 22. Its accuracy at this size says little about large studies.
+- SV-PGS compiles its kernels in its first fit. That fit is made on a tiny cohort, its seconds are printed, and they are not in the table. It runs with the packages of its lock file and with `OPENBLAS_NUM_THREADS=1`; without that a small fit can take several times longer.
+- With 10,000 people and one chromosome, SBayesRC's sampler often drops every record in its first rounds and never takes one up again. On the tuning traits where that happened, other seeds helped in 5 of 33 tries and lower thresholds in none of 22, and we found no advice of its authors for this size. Such a fit is recorded as failed. At this size SBayesRC did not run properly, and nothing here says that it is beaten.
 - gVAMP is built as its authors build it, with the C++ library's debug checks, and without the AVX-512 code that the machines here lack. Its time says nothing about how fast it can be.

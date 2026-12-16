@@ -11,7 +11,8 @@
 - ``megaprs``, ``megaprs_annotated``: LDAK's MegaPRS from summary statistics with its default BayesR prior and, as its
   authors advise when the linkage disequilibrium comes from the same people, its Gibbs sampler. Of records correlated
   above r^2 0.98 it keeps one, as it asks for on dense data. With annotations it runs with ``--no-scale``.
-- ``prscs``: PRS-CS (Ge et al. 2019, Nature Communications) with its global scale at 1e-4, on blocks of 4 cM.
+- ``prscs``: PRS-CS (Ge et al. 2019, Nature Communications) on blocks of 4 cM, with its global scale at 1e-4, or
+  learned from 100,000 people on, as its authors advise for large samples.
 
 CONTEST.md says how the settings that are not defaults were chosen.
 
@@ -240,6 +241,11 @@ def mega(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome:
         return means, ldak_effects(folder / "fit.effects", count) * deviations * scale
 
 
+def global_scale(people: int) -> tuple[str, ...]:
+    """PRS-CS's option for its global scale; without it the program learns the scale."""
+    return ("--phi=1e-4",) if people < 100_000 else ()
+
+
 def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome: np.ndarray, cores: int) -> tuple[np.ndarray, np.ndarray]:
     import h5py
 
@@ -269,7 +275,7 @@ def prscs(codes, records: dict[str, np.ndarray], covariates: np.ndarray, outcome
         program = Path(shutil.which("plink2")).parents[1]
         for start in range(0, chromosomes.size, cores):
             finish(*(run(folder, program / "bin" / "python", program / "src" / "PRScs" / "PRScs.py", f"--ref_dir={panel}", f"--bim_prefix={folder / 'target'}", f"--sst_file={folder / 'gwas.txt'}",
-                         f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", "--phi=1e-4", "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
+                         f"--n_gwas={outcome.size}", f"--chrom={chromosome}", "--beta_std=True", *global_scale(outcome.size), "--seed=1", f"--out_dir={folder / 'fit'}") for chromosome in chromosomes[start : start + cores]))
         effects = np.zeros(count)
         for path in folder.glob("fit_pst_eff_*_chr*.txt"):
             for line in path.read_text().splitlines():

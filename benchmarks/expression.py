@@ -11,8 +11,10 @@ expression of MAGE (Taylor et al. 2024) in lymphoblastoid cells, with MAGE's own
 ancestry, 60 factors of expression). A gene is held out in one fifth of the people, families whole and every
 superpopulation spread evenly; the genes take the five fifths in turn. Genes tested on the same
 people are not independent, so the fifth takes the place of the simulated contest's seed: the interval is that of five
-means, each over the genes tested on one fifth of the people. The true genetic value is unknown, so the measure is the
-outcome's ``r2``.
+means, each over the genes tested on one fifth of the people. Any two fifths share three quarters of their training
+people, so it can still be somewhat too narrow. MAGE computed its factors and normal scores on everybody, the people
+held out included, which is the same for every method. The true genetic value is unknown, so the measure is the outcome's
+``r2``.
 
 A quarter of the genes, chosen by a hash of their names, is left out: earlier studies on these data set some of them aside
 for a last confirmation.
@@ -41,6 +43,7 @@ MISLABELLED = {"SRR19762653": "NA11919"}  # MAGE's README, 27 March 2026: this l
 
 
 def set_aside(gene: str) -> bool:
+    """Whether a gene is left out. The text below is no path: another one would choose other genes."""
     return int(hashlib.sha256(f"bench-real/confirm/{gene}".encode()).hexdigest(), 16) % 4 == 0
 
 
