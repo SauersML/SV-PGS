@@ -1035,10 +1035,8 @@ def fit_models(
     Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them, and the seeds); without
     an ``identity`` none is kept. A group is fitted again unless every one of its models is there, with the request's ``seed``
-    as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. A group's other units (Stage 0, the band and its codes:
-    ``_fit_group``) are in ``restart``/model<first> and go once its models are kept. ``seeds`` (one per model, None for a model without
-    one) are the earlier fits the models' empirical Bayes starts from (``_fit_group``, ``warm_seeds``); ``mode_seeds`` (a
-    sequence per model) and ``mode_orders`` make each mode search the seeded one (``_fit_group``)."""
+    as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. A group's
+    other units (Stage 0, the band and its codes) are in ``restart``/model<first> and go once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
     # Stage 0 runs a buffer on every device, and Stage 2's reads are sharded over them by LD block (``stage2_source``).
