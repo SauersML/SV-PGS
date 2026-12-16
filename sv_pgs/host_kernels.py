@@ -595,6 +595,28 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
             magnitude[first:last] = absolute
 
 
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _row_sums(place, weight, values, span, out):
+    for task in numba.prange(-(-values.shape[1] // span)):
+        first = np.int64(task) * span
+        last = min(first + span, values.shape[1])
+        for row in range(values.shape[0]):
+            for column in range(first, last):
+                out[place[row], column] += weight[row] * values[row, column]
+
+
+def row_sums(place: NDArray[np.int64], weight: NDArray[np.float64], values: NDArray[np.float64], count: int) -> NDArray[np.float64]:
+    """The ``count`` sums [count, K] of weight_j values_j over the rows j of values [n, K] with one ``place``, added in the rows' order."""
+    if place.shape != weight.shape or values.shape[0] != place.shape[0] or np.any((place < 0) | (place >= count)):
+        raise ValueError(f"{values.shape[0]} rows need a weight and a place below {count} each")
+    out = np.zeros((count, values.shape[1]))
+    with workers_for(values.size):
+        # Whole cache lines of a row to a task.
+        span = -(-_task_rows(values.shape[1], max(values.shape[1], 1)) // _LINE) * _LINE
+        launch(_row_sums, place, weight, np.ascontiguousarray(values), span, out)
+    return out
+
+
 def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
     """left' right [K, L] for left [n, K] and right [n, L]."""
     (samples, first), second = left.shape, right.shape[1]

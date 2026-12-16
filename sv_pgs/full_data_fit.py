@@ -552,13 +552,10 @@ def _member_solve(
     """Sigma R over the tie members from the solver's over the groups (``tie_members``): Sigma_members = C + W Sigma_groups W',
     with W the members' signed shares and C their covariance given their groups' sums."""
     split = MemberSplit(ties, member_precision)
-    weight = split.weight[:, None]
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
         values = np.asarray(right, dtype=np.float64)
-        grouped = np.zeros((ties.group_count,) + values.shape[1:])
-        np.add.at(grouped, ties.group, weight * values)
-        return split.conditional(values) + weight * group_solve(grouped, relative_tolerance)[ties.group]
+        return split.conditional(values) + split.weight[:, None] * group_solve(ties.sums(split.weight, values), relative_tolerance)[ties.group]
 
     return solve
 
@@ -1149,9 +1146,7 @@ class _FullDataMeanField:
 
     def _group_values(self, values: F64Array) -> F64Array:
         """sum_j s_j v_j per group, for member values (p_members x r)."""
-        grouped = np.zeros((self.ties.group_count,) + values.shape[1:])
-        np.add.at(grouped, self.ties.group, self.sign.reshape((-1,) + (1,) * (values.ndim - 1)) * values)
-        return grouped
+        return self.ties.sums(self.sign, values)
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
         """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
@@ -1216,8 +1211,7 @@ class _FullDataMeanField:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
         started, read_before = time.perf_counter(), self.solver_band.read_bytes
-        grouped = np.zeros((self.ties.group_count, right.shape[1]))
-        np.add.at(grouped, self.ties.group, split.weight[:, None] * right)
+        grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
@@ -1246,7 +1240,7 @@ class _FullDataMeanField:
             "curvature_form", time.perf_counter() - started, factor=factored - started, read_gb=(self.solver_band.read_bytes - read_before) / 1e9,
             columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
-        return right.T @ split.conditional(right) + form
+        return split.conditional_form(right) + form
 
     def _gram_product(self, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp'Xp c over the members (members x r), each group's column once, signed."""

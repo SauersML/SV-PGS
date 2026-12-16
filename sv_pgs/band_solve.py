@@ -166,7 +166,7 @@ def mean_field_curvature(
     live = variance > 0.0
     inverse = np.where(live, 1.0 / np.where(live, variance, 1.0), 0.0)
     scaled = inverse[:, None] * mean_by_x
-    own = mean_by_x.T @ scaled
+    own = cross(mean_by_x, scaled)
     if residual_dimension is None:
         return own - inverse_form(scaled)
     skewed = omega * third * inverse

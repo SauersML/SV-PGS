@@ -56,6 +56,20 @@ def test_the_grouped_solve_and_conditioning_give_the_dense_member_posterior(site
     group_covariance = solved[0][1]
     products = split.conditional(values) + split.weight[:, None] * (group_covariance[group][:, group] @ (split.weight[:, None] * values))
     np.testing.assert_allclose(products, dense_covariance @ values, rtol=1e-9, atol=1e-11)
+    np.testing.assert_allclose(split.conditional_form(values), values.T @ split.conditional(values), rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("shape", [(), (1,), (3,), (40,), (0,), (2, 5)])
+def test_a_group_s_sum_adds_its_members_in_their_order(shape):
+    """Bit for bit what adding one member after another gives, in either memory order."""
+    generator = np.random.default_rng(len(shape))
+    group, weight = generator.integers(0, 90, 400), generator.standard_normal(400)
+    values = generator.standard_normal((400, *shape)) * 10.0 ** generator.integers(-9, 9, (400, *shape))
+    expected = np.zeros((91, *shape))
+    np.add.at(expected, group, weight.reshape((-1,) + (1,) * len(shape)) * values)
+    ties = TieGroups(group=group, sign=np.ones(400), group_count=91)
+    for order in "CF":
+        np.testing.assert_array_equal(ties.sums(weight, np.array(values, order=order)), expected)
 
 
 def test_sites_of_any_sign_split_and_a_group_with_no_site_is_refused():
