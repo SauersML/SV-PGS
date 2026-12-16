@@ -3,7 +3,7 @@
     python -m benchmarks.prior_study.ceiling_tables --cohort <cohort/chr22> --ceilings <ceilings.jsonl>... --commit <their commit> \
         --fits <arms' --out> --fits-svs <sv_gain's svs.tsv> --fits-commit <their commit> --out benchmarks/results/ceilings
 
-- ``fits.tsv`` and ``compare.tsv`` in the form of benchmarks/results/README.md. ``exact posterior`` is the best score, with all
+- ``fits.tsv`` and ``compare.tsv`` in the form of benchmarks/results/README.md. ``exact`` is the best score, with all
   records, without the SVs or with the SVs guessed; it counts as converged where its two chains' r2 differ by less than
   ``SETTLED``. ``sv_share`` is the part of the trait's genetic variance that its causal SVs explain, ``sv_share_beyond_snps`` what
   the other records don't predict of it.
@@ -30,8 +30,8 @@ from benchmarks.prior_study.tagging import SV, beyond
 SETTLED = 0.005
 FITS = ("scenario", "heritability", "seed", "trained", "people", "records", "variants", "method", "scored", "r2", "slope", "converged", "seconds", "peak_gb", "cores", "commit", "tool", "python",
         "processor", "note", "chains_differ_by", "sv_share", "sv_share_beyond_snps", "fitted_together")
-EXACT = {"with": "all", "without": "without SVs", "guessed": "SVs guessed"}
-METHODS = {("one_density", "truth"): ("one density", "all"), ("one_density", "without_svs"): ("one density", "without SVs"),
+EXACT = {"with": "all", "without": "without SVs", "guessed": "guessed SVs"}
+METHODS = {("one_density", "truth"): ("one_density", "all"), ("one_density", "without_svs"): ("one_density", "without SVs"),
            ("full", "truth"): ("full", "all"), ("full", "without_svs"): ("full", "without SVs")}
 """``arms``' arm and measurement: the method's name, and which variants it was given."""
 SVS = ("scenario", "seed", "heritability", "trained", "people", "record", "people_x_h2", "r2_from_snps", "near_copies", "others_causal", "weight", "recovered",
@@ -80,7 +80,7 @@ def ceilings(paths: list[Path], root: Path, commit: str, missing: dict) -> tuple
         same_fit = {**missing, **{name: line[name] for name in ("seconds", "python", "processor") if name in line}, "commit": commit,
                     "records": structural.size - (int(structural.sum()) if line["arm"] == "without" else 0), "variants": EXACT[line["arm"]], "cores": 1}
         for scored, r2, slope in [("all", line["r2"], line["slope"]), *((name, value, None) for name, value in line["groups"].items())]:
-            fits.append({**same, **same_fit, "method": "exact posterior", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
+            fits.append({**same, **same_fit, "method": "exact", "scored": scored, "r2": float(r2), "slope": slope, "converged": "yes" if apart < SETTLED else "no",
                          "chains_differ_by": apart, "sv_share": shares[key][0] if key in shares else None, "sv_share_beyond_snps": shares[key][1] if key in shares else None})
         for sv in line["svs"] if line["arm"] == "with" else []:
             own = min(max(sv["beyond"], 0.0), 1.0)
@@ -194,9 +194,9 @@ def tables(folder: Path) -> dict[str, str]:
 
 def compared() -> list[dict]:
     """The rows of ``compare.tsv``."""
-    with_svs, without, guessed = "exact posterior", "exact posterior, without SVs", "exact posterior, SVs guessed"
-    gains = [(with_svs, without), (with_svs, guessed), (guessed, without), ("one density", "one density, without SVs"), ("full", "full, without SVs")]
-    short = [("one density", with_svs), ("full", with_svs), ("one density, without SVs", without), ("full, without SVs", without)]
+    with_svs, without, guessed = "exact", "exact, without SVs", "exact, guessed SVs"
+    gains = [(with_svs, without), (with_svs, guessed), (guessed, without), ("one_density", "one_density, without SVs"), ("full", "full, without SVs")]
+    short = [("one_density", with_svs), ("full", with_svs), ("one_density, without SVs", without), ("full, without SVs", without)]
     return [dict(zip(("first", "second", "measure", "per"), (*pair, "r2", per))) for per, pairs in (("", gains + short), ("sv_share", gains)) for pair in pairs]
 
 
