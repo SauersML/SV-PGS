@@ -94,7 +94,12 @@ np.savez(
     model_names=np.array(["trait"]),
     trait_types=np.array(["quantitative"]),                  # or "binary"
 )
-np.savez("people.npz", sample_indices=np.flatnonzero(~training), covariates=age[~training, None])
+np.savez(
+    "people.npz",
+    sample_indices=np.flatnonzero(~training),                # store columns: integers, each once, in any order
+    covariates=age[~training, None],                         # [people, covariates], no intercept
+    covariate_names=np.array(["age"]),                       # the model's, in any order
+)
 ```
 
 Points to know:
@@ -104,12 +109,18 @@ Points to know:
 - **One store for everyone.** Put the people you will score in the same store as the training people. A model scores
   another store only when both were built by the pipeline below, name their genome build, and hold the same variants
   and alleles.
+- **Covariates by name.** `people.npz` names its covariates, so that columns in another order are put right. A model
+  without covariates needs no `covariate_names`. `score` refuses an older file without them and prints the line to add,
+  `covariate_names=np.array([...])` with the model's names in the model's order. If the file's columns are in another
+  order, give the names in that order.
 - **Missing genotypes.** The store holds no missing value. Fill a no-call before writing it, for example with the
   record's mean dosage.
 - **Copy numbers.** `sv_pgs.copy_number` encodes integer copy numbers; such a record's effect is per copy.
-- **Output.** `scores.npz` holds `model_names` and, per person and model, `genetic_mean` and `genetic_variance` (the
-  score), `linear_predictor` (with the intercept and covariates), and `predictive_mean` and `predictive_variance`. For
-  a binary trait `predictive_mean` is the probability of being a case.
+- **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
+  `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
+  `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
+  `converged` says, per model, whether its fit reached its own stopping criterion. Where it is false, the scores are the
+  best state the fit reached, not its solution; `fit` and `score` both print a warning with the reason.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline
@@ -124,6 +135,17 @@ so a rerun resumes where the last one stopped.
 - The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help`
+
+## Changes in results
+
+December 2026:
+
+- **Some annotated fits that were reported as converged are now reported as unresolved.** Such a fit runs in two stages,
+  and solves that the first stage left unfinished were not counted. They now count, so `converged` is false for these
+  fits. The count changes no coefficient. A model saved earlier keeps its old report; fit it again to know. A fit that
+  was interrupted after its first stage and resumed does not count them yet.
+- **`score`** refuses people files it used to misread: fractional or repeated `sample_indices`, a true/false mask, and
+  covariates without names.
 
 ## Tests
 

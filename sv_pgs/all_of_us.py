@@ -28,9 +28,9 @@ if TYPE_CHECKING:
 MIN_DISEASE_OCCURRENCES = 2
 # Symmetric EHR-depth floor: cases and controls alike need at least
 # MIN_DISEASE_OCCURRENCES distinct condition dates of any kind, the record a
-# diagnosis takes, so no one is a control only for having no record. (pgsEngine
-# C06's floor, five condition dates on or before the first observation-period
-# start plus a year, selects on pre-outcome EHR use only, but it kept about one
+# diagnosis takes, so no one is a control only for having no record. (A floor
+# of five condition dates on or before the first observation-period
+# start plus a year selects on pre-outcome EHR use only, but it kept about one
 # All of Us EHR participant in seven; this one keeps more than half.) The
 # pre-landmark depth, a covariate of every disease fit, counts the distinct
 # condition dates on or before the first observation-period start plus
@@ -227,6 +227,12 @@ ALZHEIMERS_THERAPY = MedicationClass(
     "Alzheimer's disease therapy", ("N06DA", "N06DX01", "N06DX03", "N06DX04", "N06DX05")
 )
 ANTI_DEMENTIA = MedicationClass("anti-dementia drugs", ("N06D",))
+
+def _screen_disease(name: str, *snomed_codes: str, label: str | None = None, sex: str | None = None) -> DiseaseDefinition:
+    """A disease of the wide screen: a case has its diagnosis codes on two or more dates, a control has none."""
+    label = label or name.replace("_", " ").capitalize()
+    return DiseaseDefinition(name, (), f"{label} from EHR diagnoses (screen definition).", snomed_codes, required_sex=sex)
+
 
 # The disease panel, 15 diseases. Ten are design-traits' mixed_panel_v1 (over 9
 # organ systems, chosen by power and phenotype quality, never by SV biology).
@@ -548,433 +554,68 @@ DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
         minimum_control_age_years=65.0,
     ),
     # --- The wide SV-gain screen's diseases (benchmarks/bench_real/FASTPGS_SCREEN_PRESPEC.txt), not the panel's.
-    # Each is a case with its diagnosis codes on two or more dates, and a control without any. SNOMED codes and
-    # their displays (in each comment) were read on tx.fhir.org (SNOMED CT International 2025-02-01) on 2026-10-22.
-    DiseaseDefinition(
-        canonical_name="gastroesophageal_reflux_disease",
-        aliases=(),
-        description="Gastroesophageal reflux disease from EHR diagnoses (screen definition).",
-        # 235595009 Gastroesophageal reflux disease.
-        case_snomed_codes=("235595009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="osteoarthritis",
-        aliases=(),
-        description="Osteoarthritis from EHR diagnoses (screen definition).",
-        # 396275006 Osteoarthritis.
-        case_snomed_codes=("396275006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="migraine",
-        aliases=(),
-        description="Migraine from EHR diagnoses (screen definition).",
-        # 37796009 Migraine.
-        case_snomed_codes=("37796009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="anxiety_disorder",
-        aliases=(),
-        description="Anxiety disorder from EHR diagnoses (screen definition).",
-        # 197480006 Anxiety disorder.
-        case_snomed_codes=("197480006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="obstructive_sleep_apnea",
-        aliases=(),
-        description="Obstructive sleep apnea from EHR diagnoses (screen definition).",
-        # 78275009 Obstructive sleep apnea syndrome.
-        case_snomed_codes=("78275009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="allergic_rhinitis",
-        aliases=(),
-        description="Allergic rhinitis from EHR diagnoses (screen definition).",
-        # 61582004 Allergic rhinitis.
-        case_snomed_codes=("61582004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="benign_prostatic_hyperplasia",
-        aliases=(),
-        description="Benign prostatic hyperplasia in men from EHR diagnoses (screen definition).",
-        # 266569009 Benign prostatic hyperplasia.
-        case_snomed_codes=("266569009",),
-        required_sex="male",
-    ),
-    DiseaseDefinition(
-        canonical_name="glaucoma",
-        aliases=(),
-        description="Glaucoma from EHR diagnoses (screen definition).",
-        # 23986001 Glaucoma.
-        case_snomed_codes=("23986001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="osteoporosis",
-        aliases=(),
-        description="Osteoporosis from EHR diagnoses (screen definition).",
-        # 64859006 Osteoporosis.
-        case_snomed_codes=("64859006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="osteopenia",
-        aliases=(),
-        description="Osteopenia from EHR diagnoses (screen definition).",
-        # 312894000 Osteopenia.
-        case_snomed_codes=("312894000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="anemia",
-        aliases=(),
-        description="Anemia from EHR diagnoses (screen definition).",
-        # 271737000 Anemia.
-        case_snomed_codes=("271737000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="iron_deficiency_anemia",
-        aliases=(),
-        description="Iron deficiency anemia from EHR diagnoses (screen definition).",
-        # 87522002 Iron deficiency anemia.
-        case_snomed_codes=("87522002",),
-    ),
-    DiseaseDefinition(
-        canonical_name="vitamin_d_deficiency",
-        aliases=(),
-        description="Vitamin D deficiency from EHR diagnoses (screen definition).",
-        # 34713006 Vitamin D deficiency.
-        case_snomed_codes=("34713006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="thrombocytopenia",
-        aliases=(),
-        description="Thrombocytopenia from EHR diagnoses (screen definition).",
-        # 302215000 Thrombocytopenic disorder.
-        case_snomed_codes=("302215000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="heart_failure",
-        aliases=(),
-        description="Heart failure from EHR diagnoses (screen definition).",
-        # 84114007 Heart failure.
-        case_snomed_codes=("84114007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="stroke",
-        aliases=(),
-        description="Stroke from EHR diagnoses (screen definition).",
-        # 230690007 Cerebrovascular accident.
-        case_snomed_codes=("230690007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="peripheral_vascular_disease",
-        aliases=(),
-        description="Peripheral vascular disease from EHR diagnoses (screen definition).",
-        # 400047006 Peripheral vascular disease.
-        case_snomed_codes=("400047006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="venous_thromboembolism",
-        aliases=(),
-        description="Venous thromboembolism from EHR diagnoses (screen definition).",
-        # 429098002 Thromboembolism of vein; 128053003 Deep venous thrombosis; 59282003 Pulmonary embolism.
-        case_snomed_codes=("429098002", "128053003", "59282003",),
-    ),
-    DiseaseDefinition(
-        canonical_name="varicose_veins",
-        aliases=(),
-        description="Varicose veins of the legs from EHR diagnoses (screen definition).",
-        # 72866009 Varicose veins of lower extremity.
-        case_snomed_codes=("72866009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="obesity",
-        aliases=(),
-        description="Obesity from EHR diagnoses (screen definition).",
-        # 414916001 Obesity.
-        case_snomed_codes=("414916001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="steatotic_liver_disease",
-        aliases=(),
-        description="Steatotic (fatty) liver disease from EHR diagnoses (screen definition).",
-        # 197321007 Steatotic liver disease.
-        case_snomed_codes=("197321007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="kidney_stone",
-        aliases=(),
-        description="Kidney stones from EHR diagnoses (screen definition).",
-        # 95570007 Kidney stone.
-        case_snomed_codes=("95570007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="gallstones",
-        aliases=(),
-        description="Gallstones from EHR diagnoses (screen definition).",
-        # 235919008 Gallstone.
-        case_snomed_codes=("235919008",),
-    ),
-    DiseaseDefinition(
-        canonical_name="diverticular_disease",
-        aliases=(),
-        description="Diverticular disease from EHR diagnoses (screen definition).",
-        # 397881000 Diverticular disease.
-        case_snomed_codes=("397881000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="hemorrhoids",
-        aliases=(),
-        description="Hemorrhoids from EHR diagnoses (screen definition).",
-        # 70153002 Hemorrhoids.
-        case_snomed_codes=("70153002",),
-    ),
-    DiseaseDefinition(
-        canonical_name="irritable_bowel_syndrome",
-        aliases=(),
-        description="Irritable bowel syndrome from EHR diagnoses (screen definition).",
-        # 10743008 Irritable bowel syndrome.
-        case_snomed_codes=("10743008",),
-    ),
-    DiseaseDefinition(
-        canonical_name="peptic_ulcer",
-        aliases=(),
-        description="Peptic ulcer from EHR diagnoses (screen definition).",
-        # 13200003 Peptic ulcer.
-        case_snomed_codes=("13200003",),
-    ),
-    DiseaseDefinition(
-        canonical_name="pancreatitis",
-        aliases=(),
-        description="Pancreatitis from EHR diagnoses (screen definition).",
-        # 75694006 Pancreatitis.
-        case_snomed_codes=("75694006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="inguinal_hernia",
-        aliases=(),
-        description="Inguinal hernia from EHR diagnoses (screen definition).",
-        # 396232000 Inguinal hernia.
-        case_snomed_codes=("396232000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="rheumatoid_arthritis",
-        aliases=(),
-        description="Rheumatoid arthritis from EHR diagnoses (screen definition).",
-        # 69896004 Rheumatoid arthritis.
-        case_snomed_codes=("69896004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="fibromyalgia",
-        aliases=(),
-        description="Fibromyalgia from EHR diagnoses (screen definition).",
-        # 203082005 Fibromyalgia.
-        case_snomed_codes=("203082005",),
-    ),
-    DiseaseDefinition(
-        canonical_name="spinal_stenosis",
-        aliases=(),
-        description="Spinal stenosis from EHR diagnoses (screen definition).",
-        # 76107001 Spinal stenosis.
-        case_snomed_codes=("76107001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="carpal_tunnel_syndrome",
-        aliases=(),
-        description="Carpal tunnel syndrome from EHR diagnoses (screen definition).",
-        # 57406009 Carpal tunnel syndrome.
-        case_snomed_codes=("57406009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="plantar_fasciitis",
-        aliases=(),
-        description="Plantar fasciitis from EHR diagnoses (screen definition).",
-        # 202882003 Plantar fasciitis.
-        case_snomed_codes=("202882003",),
-    ),
-    DiseaseDefinition(
-        canonical_name="atopic_dermatitis",
-        aliases=(),
-        description="Atopic dermatitis from EHR diagnoses (screen definition).",
-        # 24079001 Atopic dermatitis.
-        case_snomed_codes=("24079001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="acne",
-        aliases=(),
-        description="Acne from EHR diagnoses (screen definition).",
-        # 11381005 Acne.
-        case_snomed_codes=("11381005",),
-    ),
-    DiseaseDefinition(
-        canonical_name="rosacea",
-        aliases=(),
-        description="Rosacea from EHR diagnoses (screen definition).",
-        # 398909004 Rosacea.
-        case_snomed_codes=("398909004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="actinic_keratosis",
-        aliases=(),
-        description="Actinic keratosis from EHR diagnoses (screen definition).",
-        # 201101007 Actinic keratosis.
-        case_snomed_codes=("201101007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="basal_cell_carcinoma",
-        aliases=(),
-        description="Basal cell carcinoma of the skin from EHR diagnoses (screen definition).",
-        # 254701007 Basal cell carcinoma of skin.
-        case_snomed_codes=("254701007",),
-    ),
-    DiseaseDefinition(
-        canonical_name="melanoma",
-        aliases=(),
-        description="Malignant melanoma from EHR diagnoses (screen definition).",
-        # 372244006 Malignant melanoma.
-        case_snomed_codes=("372244006",),
-    ),
-    DiseaseDefinition(
-        canonical_name="uterine_leiomyoma",
-        aliases=(),
-        description="Uterine leiomyoma in women from EHR diagnoses (screen definition).",
-        # 95315005 Uterine leiomyoma.
-        case_snomed_codes=("95315005",),
-        required_sex="female",
-    ),
-    DiseaseDefinition(
-        canonical_name="endometriosis",
-        aliases=(),
-        description="Endometriosis in women from EHR diagnoses (screen definition).",
-        # 129103003 Endometriosis (clinical).
-        case_snomed_codes=("129103003",),
-        required_sex="female",
-    ),
-    DiseaseDefinition(
-        canonical_name="polycystic_ovary_syndrome",
-        aliases=(),
-        description="Polycystic ovary syndrome in women from EHR diagnoses (screen definition).",
-        # 237055002 Polycystic ovary syndrome.
-        case_snomed_codes=("237055002",),
-        required_sex="female",
-    ),
-    DiseaseDefinition(
-        canonical_name="erectile_dysfunction",
-        aliases=(),
-        description="Erectile dysfunction in men from EHR diagnoses (screen definition).",
-        # 860914002 Erectile dysfunction.
-        case_snomed_codes=("860914002",),
-        required_sex="male",
-    ),
-    DiseaseDefinition(
-        canonical_name="urinary_incontinence",
-        aliases=(),
-        description="Urinary incontinence from EHR diagnoses (screen definition).",
-        # 165232002 Urinary incontinence.
-        case_snomed_codes=("165232002",),
-    ),
-    DiseaseDefinition(
-        canonical_name="hyperthyroidism",
-        aliases=(),
-        description="Hyperthyroidism from EHR diagnoses (screen definition).",
-        # 34486009 Hyperthyroidism.
-        case_snomed_codes=("34486009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="macular_degeneration",
-        aliases=(),
-        description="Age-related macular degeneration from EHR diagnoses (screen definition).",
-        # 267718000 Age related macular degeneration.
-        case_snomed_codes=("267718000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="hearing_loss",
-        aliases=(),
-        description="Hearing loss from EHR diagnoses (screen definition).",
-        # 15188001 Hearing loss.
-        case_snomed_codes=("15188001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="chronic_sinusitis",
-        aliases=(),
-        description="Chronic sinusitis from EHR diagnoses (screen definition).",
-        # 40055000 Chronic sinusitis.
-        case_snomed_codes=("40055000",),
-    ),
-    DiseaseDefinition(
-        canonical_name="restless_legs",
-        aliases=(),
-        description="Restless legs syndrome from EHR diagnoses (screen definition).",
-        # 32914008 Restless legs.
-        case_snomed_codes=("32914008",),
-    ),
-    DiseaseDefinition(
-        canonical_name="insomnia",
-        aliases=(),
-        description="Insomnia from EHR diagnoses (screen definition).",
-        # 193462001 Insomnia.
-        case_snomed_codes=("193462001",),
-    ),
-    DiseaseDefinition(
-        canonical_name="epilepsy",
-        aliases=(),
-        description="Epilepsy from EHR diagnoses (screen definition).",
-        # 84757009 Epilepsy.
-        case_snomed_codes=("84757009",),
-    ),
-    DiseaseDefinition(
-        canonical_name="attention_deficit_hyperactivity_disorder",
-        aliases=(),
-        description="Attention deficit hyperactivity disorder from EHR diagnoses (screen definition).",
-        # 406506008 Attention deficit hyperactivity disorder.
-        case_snomed_codes=("406506008",),
-    ),
-    DiseaseDefinition(
-        canonical_name="bipolar_disorder",
-        aliases=(),
-        description="Bipolar disorder from EHR diagnoses (screen definition).",
-        # 13746004 Bipolar disorder.
-        case_snomed_codes=("13746004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="schizophrenia",
-        aliases=(),
-        description="Schizophrenia from EHR diagnoses (screen definition).",
-        # 58214004 Schizophrenia.
-        case_snomed_codes=("58214004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="posttraumatic_stress_disorder",
-        aliases=(),
-        description="Posttraumatic stress disorder from EHR diagnoses (screen definition).",
-        # 47505003 Posttraumatic stress disorder.
-        case_snomed_codes=("47505003",),
-    ),
-    DiseaseDefinition(
-        canonical_name="obsessive_compulsive_disorder",
-        aliases=(),
-        description="Obsessive-compulsive disorder from EHR diagnoses (screen definition).",
-        # 191736004 Obsessive-compulsive disorder.
-        case_snomed_codes=("191736004",),
-    ),
-    DiseaseDefinition(
-        canonical_name="alcohol_use_disorder",
-        aliases=(),
-        description="Alcohol use disorder from EHR diagnoses (screen definition).",
-        # 7200002 Alcoholism; 66590003 Alcohol dependence.
-        case_snomed_codes=("7200002", "66590003",),
-    ),
-    DiseaseDefinition(
-        canonical_name="nicotine_dependence",
-        aliases=(),
-        description="Nicotine dependence from EHR diagnoses (screen definition).",
-        # 56294008 Nicotine dependence.
-        case_snomed_codes=("56294008",),
-    ),
-    DiseaseDefinition(
-        canonical_name="opioid_dependence",
-        aliases=(),
-        description="Opioid dependence from EHR diagnoses (screen definition).",
-        # 75544000 Opioid dependence.
-        case_snomed_codes=("75544000",),
-    ),
+    # The codes and their displays, given where they differ from the disease's name, were read on tx.fhir.org
+    # (SNOMED CT International 2025-02-01) on 2026-10-22.
+    _screen_disease("gastroesophageal_reflux_disease", "235595009"),
+    _screen_disease("osteoarthritis", "396275006"),
+    _screen_disease("migraine", "37796009"),
+    _screen_disease("anxiety_disorder", "197480006"),
+    _screen_disease("obstructive_sleep_apnea", "78275009"),  # Obstructive sleep apnea syndrome
+    _screen_disease("allergic_rhinitis", "61582004"),
+    _screen_disease("benign_prostatic_hyperplasia", "266569009", label="Benign prostatic hyperplasia in men", sex="male"),
+    _screen_disease("glaucoma", "23986001"),
+    _screen_disease("osteoporosis", "64859006"),
+    _screen_disease("osteopenia", "312894000"),
+    _screen_disease("anemia", "271737000"),
+    _screen_disease("iron_deficiency_anemia", "87522002"),
+    _screen_disease("vitamin_d_deficiency", "34713006", label="Vitamin D deficiency"),
+    _screen_disease("thrombocytopenia", "302215000"),  # Thrombocytopenic disorder
+    _screen_disease("heart_failure", "84114007"),
+    _screen_disease("stroke", "230690007"),  # Cerebrovascular accident
+    _screen_disease("peripheral_vascular_disease", "400047006"),
+    _screen_disease("venous_thromboembolism", "429098002", "128053003", "59282003"),  # vein; deep vein; pulmonary embolism
+    _screen_disease("varicose_veins", "72866009", label="Varicose veins of the legs"),  # Varicose veins of lower extremity
+    _screen_disease("obesity", "414916001"),
+    _screen_disease("steatotic_liver_disease", "197321007", label="Steatotic (fatty) liver disease"),  # Steatotic liver disease
+    _screen_disease("kidney_stone", "95570007", label="Kidney stones"),  # Kidney stone
+    _screen_disease("gallstones", "235919008"),  # Gallstone
+    _screen_disease("diverticular_disease", "397881000"),
+    _screen_disease("hemorrhoids", "70153002"),
+    _screen_disease("irritable_bowel_syndrome", "10743008"),
+    _screen_disease("peptic_ulcer", "13200003"),
+    _screen_disease("pancreatitis", "75694006"),
+    _screen_disease("inguinal_hernia", "396232000"),
+    _screen_disease("rheumatoid_arthritis", "69896004"),
+    _screen_disease("fibromyalgia", "203082005"),
+    _screen_disease("spinal_stenosis", "76107001"),
+    _screen_disease("carpal_tunnel_syndrome", "57406009"),
+    _screen_disease("plantar_fasciitis", "202882003"),
+    _screen_disease("atopic_dermatitis", "24079001"),
+    _screen_disease("acne", "11381005"),
+    _screen_disease("rosacea", "398909004"),
+    _screen_disease("actinic_keratosis", "201101007"),
+    _screen_disease("basal_cell_carcinoma", "254701007", label="Basal cell carcinoma of the skin"),  # Basal cell carcinoma of skin
+    _screen_disease("melanoma", "372244006", label="Malignant melanoma"),
+    _screen_disease("uterine_leiomyoma", "95315005", label="Uterine leiomyoma in women", sex="female"),
+    _screen_disease("endometriosis", "129103003", label="Endometriosis in women", sex="female"),  # Endometriosis (clinical)
+    _screen_disease("polycystic_ovary_syndrome", "237055002", label="Polycystic ovary syndrome in women", sex="female"),
+    _screen_disease("erectile_dysfunction", "860914002", label="Erectile dysfunction in men", sex="male"),
+    _screen_disease("urinary_incontinence", "165232002"),
+    _screen_disease("hyperthyroidism", "34486009"),
+    _screen_disease("macular_degeneration", "267718000", label="Age-related macular degeneration"),  # Age related macular degeneration
+    _screen_disease("hearing_loss", "15188001"),
+    _screen_disease("chronic_sinusitis", "40055000"),
+    _screen_disease("restless_legs", "32914008", label="Restless legs syndrome"),  # Restless legs
+    _screen_disease("insomnia", "193462001"),
+    _screen_disease("epilepsy", "84757009"),
+    _screen_disease("attention_deficit_hyperactivity_disorder", "406506008"),
+    _screen_disease("bipolar_disorder", "13746004"),
+    _screen_disease("schizophrenia", "58214004"),
+    _screen_disease("posttraumatic_stress_disorder", "47505003"),
+    _screen_disease("obsessive_compulsive_disorder", "191736004", label="Obsessive-compulsive disorder"),
+    _screen_disease("alcohol_use_disorder", "7200002", "66590003"),  # Alcoholism; Alcohol dependence
+    _screen_disease("nicotine_dependence", "56294008"),
+    _screen_disease("opioid_dependence", "75544000"),
 )
 
 
@@ -1165,8 +806,19 @@ def _exclude_treated(medication: MedicationClass) -> TreatmentRule:
     return TreatmentRule(medication, TreatmentCorrection.EXCLUDE, None, _NO_CORRECTION)
 
 
-def _units(*conversions: tuple[str, float] | tuple[str, float, float]) -> tuple[UnitConversion, ...]:
-    return tuple(UnitConversion(*conversion) for conversion in conversions)
+def _units(*conversions: str | tuple[str, float] | tuple[str, float, float]) -> tuple[UnitConversion, ...]:
+    """Unit conversions, a bare label's rows holding the canonical unit."""
+    return tuple(UnitConversion(*((conversion, 1.0) if isinstance(conversion, str) else conversion)) for conversion in conversions)
+
+
+def _screen_lab(
+    name: str, description: str, *loinc_codes: str, unit_conversions: tuple[UnitConversion, ...],
+    windows: tuple[ClinicalWindow, ...] = (), treatment: TreatmentRule | None = None,
+) -> MeasurementDefinition:
+    """A laboratory trait of the wide screen, in its first unit."""
+    return MeasurementDefinition(
+        name, (), description, loinc_codes, unit_conversions[0].unit_label, unit_conversions, treatment=treatment, clinical_windows=windows,
+    )
 
 
 def _conditions(*snomed_codes: str) -> tuple[WindowConcept, ...]:
@@ -1237,18 +889,28 @@ _CHOLESTASIS_WINDOWS = (ACUTE_HEPATOBILIARY, CIRRHOSIS)
 # reported as "Kelvin per microliter" (K/uL read as kelvin), "nL" or
 # "percent"; ALP in "gram per liter"; blood pressure and counts with no unit.
 _BLOOD_COUNT_THOUSANDS_PER_MICROLITER = _units(
-    ("thousand per microliter", 1.0),
-    (NO_UNIT_LABEL, 1.0),
-    ("thousand per cubic millimeter", 1.0),
-    ("billion per liter", 1.0),
-    ("kelvin per microliter", 1.0),
-    ("kelvin per cubic millimeter", 1.0),
-    ("nl", 1.0),
-    ("thousand", 1.0),
-    ("number ten", 1.0),
+    "thousand per microliter",
+    NO_UNIT_LABEL,
+    "thousand per cubic millimeter",
+    "billion per liter",
+    "kelvin per microliter",
+    "kelvin per cubic millimeter",
+    "nl",
+    "thousand",
+    "number ten",
 )
-_MILLIGRAMS_PER_DECILITER = _units(("milligram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0))
-_MILLIMETERS_OF_MERCURY = _units(("millimeter mercury column", 1.0), (NO_UNIT_LABEL, 1.0), ("unit", 1.0))
+_MILLIGRAMS_PER_DECILITER = _units("milligram per deciliter", NO_UNIT_LABEL)
+_MILLIMETERS_OF_MERCURY = _units("millimeter mercury column", NO_UNIT_LABEL, "unit")
+_SCREEN_MILLIGRAMS_PER_DECILITER = _MILLIGRAMS_PER_DECILITER + _units("mg/dl", "milligram per milliliter")
+_UNITS_PER_LITER = _units("unit per liter", NO_UNIT_LABEL, "international unit per liter", "iu/l", "nl")
+# 1 mEq/L of a monovalent ion is 1 mmol/L.
+_MONOVALENT_MILLIMOLES_PER_LITER = _units(
+    "millimole per liter", NO_UNIT_LABEL, "milliequivalent per liter", "microequivalent per liter", "equivalent per liter"
+)
+_NANOGRAMS_PER_MILLILITER = _units("nanogram per milliliter", NO_UNIT_LABEL)
+_BLOOD_CELL_SUBTYPE_COUNTS = _BLOOD_COUNT_THOUSANDS_PER_MICROLITER + _units(
+    ("cells per microliter", 0.001), ("per microliter", 0.001), ("cells/ul", 0.001), "no value"
+)
 
 MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
     # --- Anthropometrics and vital signs: enrollment physical measurements
@@ -1257,14 +919,13 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="height",
         aliases=("body_height", "standing_height"),
         description="Measured adult body height (cm); stated (self-reported) height is excluded.",
-        # 8302-2; 3137-7; PM 903133.
         loinc_codes=("8302-2", "3137-7"),
         physical_measurement_concept_ids=(903133,),
         canonical_unit="centimeter",
         # EHR heights with no unit, "per minute" or "pound (US)" are inch
-        # values (histograms 59-77); a cm value read as inches is implausible.
+        # values (histograms 59-77); a cm value among them is a gross error, for the noise density to weigh.
         unit_conversions=_units(
-            ("centimeter", 1.0),
+            "centimeter",
             ("inch (us)", 2.54000508),
             ("inch (international)", 2.54),
             ("inches", 2.54),
@@ -1282,18 +943,17 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="body_mass_index",
         aliases=("bmi",),
         description="Body mass index (kg/m2).",
-        # 39156-5; the enrollment BMI (PPI 903124) is not
-        # in the CDR. Every unit label on 39156-5 carries kg/m2 values.
+        # The enrollment BMI (PPI 903124) is not in the CDR. Every unit label on 39156-5 carries kg/m2 values.
         loinc_codes=("39156-5",),
         canonical_unit="kilogram per square meter",
         unit_conversions=_units(
-            ("kilogram per square meter", 1.0),
-            (NO_UNIT_LABEL, 1.0),
-            ("ratio", 1.0),
-            ("percent", 1.0),
-            ("link for gunter's chain (us)", 1.0),
-            ("square meter", 1.0),
-            ("unit", 1.0),
+            "kilogram per square meter",
+            NO_UNIT_LABEL,
+            "ratio",
+            "percent",
+            "link for gunter's chain (us)",
+            "square meter",
+            "unit",
         ),
         treatment=_exclude_treated(WEIGHT_LOWERING),
     ),
@@ -1301,7 +961,6 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="systolic_blood_pressure",
         aliases=("sbp",),
         description="Systolic blood pressure (mmHg); the enrollment value is the mean of the 2nd and 3rd readings.",
-        # 8480-6; 8459-0; 76534-7; PM mean 903118.
         loinc_codes=("8480-6", "8459-0", "76534-7"),
         physical_measurement_concept_ids=(903118,),
         excluded_source_concept_ids=(903109, 903114, 903130),
@@ -1313,7 +972,6 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="diastolic_blood_pressure",
         aliases=("dbp",),
         description="Diastolic blood pressure (mmHg); the enrollment value is the mean of the 2nd and 3rd readings.",
-        # 8462-4; 8453-3; 76535-4; PM mean 903115.
         loinc_codes=("8462-4", "8453-3", "76535-4"),
         physical_measurement_concept_ids=(903115,),
         excluded_source_concept_ids=(903110, 903129, 903106),
@@ -1325,21 +983,12 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="heart_rate",
         aliases=("pulse", "resting_heart_rate"),
         description="Heart rate (beats/min); the enrollment value is the mean of the 2nd and 3rd readings.",
-        # 8867-4; PM mean 903126. Pulse oximetry (8889-8) is
-        # mostly monitored care and is left out.
+        # Pulse oximetry (8889-8) is mostly monitored care and is left out.
         loinc_codes=("8867-4",),
         physical_measurement_concept_ids=(903126,),
         excluded_source_concept_ids=(903112, 903105, 903108),
         canonical_unit="per minute",
-        unit_conversions=_units(
-            ("per minute", 1.0),
-            (NO_UNIT_LABEL, 1.0),
-            ("counts per minute", 1.0),
-            ("% ref", 1.0),
-            ("minute", 1.0),
-            ("unit", 1.0),
-            ("heartbeat", 1.0),
-        ),
+        unit_conversions=_units("per minute", NO_UNIT_LABEL, "counts per minute", "% ref", "minute", "unit", "heartbeat"),
         treatment=_exclude_treated(HEART_RATE_LOWERING),
     ),
     # --- Blood counts.
@@ -1347,28 +996,28 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="mean_corpuscular_volume",
         aliases=("mcv",),
         description="Mean corpuscular volume of red cells (fL).",
-        # 787-2; 30428-7. "u/m3" is cubic micrometers (= fL).
+        # "u/m3" is cubic micrometers (= fL).
         loinc_codes=("787-2", "30428-7"),
         canonical_unit="femtoliter",
-        unit_conversions=_units(("femtoliter", 1.0), (NO_UNIT_LABEL, 1.0), ("u/m3", 1.0)),
+        unit_conversions=_units("femtoliter", NO_UNIT_LABEL, "u/m3"),
         clinical_windows=_BLOOD_COUNT_WINDOWS,
     ),
     MeasurementDefinition(
         canonical_name="platelet_count",
         aliases=("platelets", "plt"),
         description="Platelet count (10^3/uL).",
-        # 777-3; 26515-7; 778-1 (manual).
+        # 778-1 is the manual count.
         loinc_codes=("777-3", "26515-7", "778-1"),
         canonical_unit="thousand per microliter",
         unit_conversions=_BLOOD_COUNT_THOUSANDS_PER_MICROLITER
         + _units(
-            ("microliter", 1.0),
-            ("percent", 1.0),
-            ("per cubic millimeter", 1.0),
-            ("per microliter", 1.0),
-            ("thousand per milliliter", 1.0),
-            ("billion per microliter", 1.0),
-            ("cells per microliter", 1.0),
+            "microliter",
+            "percent",
+            "per cubic millimeter",
+            "per microliter",
+            "thousand per milliliter",
+            "billion per microliter",
+            "cells per microliter",
         ),
         clinical_windows=_BLOOD_COUNT_WINDOWS,
     ),
@@ -1376,19 +1025,11 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="white_blood_cell_count",
         aliases=("wbc", "leukocyte_count"),
         description="Leukocyte count (10^3/uL).",
-        # 6690-2; 26464-8; 33256-9 (corrected for
-        # nucleated red cells); 804-5 (manual).
+        # 33256-9 is corrected for nucleated red cells, 804-5 the manual count.
         loinc_codes=("6690-2", "26464-8", "33256-9", "804-5"),
         canonical_unit="thousand per microliter",
         unit_conversions=_BLOOD_COUNT_THOUSANDS_PER_MICROLITER
-        + _units(
-            ("percent", 1.0),
-            ("per microliter", 1.0),
-            ("thousand per milliliter", 1.0),
-            ("cubic millimeter", 1.0),
-            ("ul", 1.0),
-            ("billion per microliter", 1.0),
-        ),
+        + _units("percent", "per microliter", "thousand per milliliter", "cubic millimeter", "ul", "billion per microliter"),
         clinical_windows=_BLOOD_COUNT_WINDOWS + (ANTIBACTERIAL_COURSE,),
     ),
     # --- Liver.
@@ -1396,7 +1037,6 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="total_bilirubin",
         aliases=("bilirubin",),
         description="Serum/plasma total bilirubin (mg/dL).",
-        # 1975-2.
         loinc_codes=("1975-2",),
         canonical_unit="milligram per deciliter",
         unit_conversions=_MILLIGRAMS_PER_DECILITER,
@@ -1410,12 +1050,11 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
             "Creatinine eGFR, race-free CKD-EPI 2021 (Inker 2021 NEJM 385:1737), mL/min/1.73m2, "
             "computed per occasion from serum creatinine, age and sex at birth."
         ),
-        # 2160-0; 14682-9. Whole-blood point-of-care creatinine
-        # (38483-4) is left out. The "micromole per liter" rows of 14682-9
-        # carry mg/dL values (0.3-2.1); a true umol/L value is implausible here.
+        # Whole-blood point-of-care creatinine (38483-4) is left out. The "micromole per liter" rows of 14682-9 carry
+        # mg/dL values (0.3-2.1); a true umol/L value is a gross error, for the noise density to weigh.
         loinc_codes=("2160-0", "14682-9"),
         canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("micromole per liter", 1.0)),
+        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("micromole per liter"),
         value_formula="ckd_epi_2021",
         clinical_windows=(KIDNEY_REPLACEMENT,),
     ),
@@ -1424,42 +1063,38 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="ldl_cholesterol",
         aliases=("ldl", "ldl_c"),
         description="LDL cholesterol, calculated or measured (mg/dL); pre-treatment values preferred.",
-        # 13457-7; 2089-1; 18262-6; 49132-4;
-        # 12773-8.
         loinc_codes=("13457-7", "2089-1", "18262-6", "49132-4", "12773-8"),
         canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("milligram per deciliter calculated", 1.0)),
+        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per deciliter calculated"),
         treatment=TreatmentRule(LDL_LOWERING, TreatmentCorrection.DIVIDE, 0.7, _PELOSO_2014),
     ),
     MeasurementDefinition(
         canonical_name="hdl_cholesterol",
         aliases=("hdl", "hdl_c"),
         description="HDL cholesterol (mg/dL); no treatment correction, as in the lipid consortia.",
-        # 2085-9. The "milligram per milliliter" rows carry mg/dL values (median 50).
+        # The "milligram per milliliter" rows carry mg/dL values (median 50).
         loinc_codes=("2085-9",),
         canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("milligram per milliliter", 1.0)),
+        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per milliliter"),
     ),
     MeasurementDefinition(
         canonical_name="triglycerides",
         aliases=("tg", "triglyceride"),
         description="Triglycerides, fasting or not (mg/dL); no treatment correction, as in the lipid consortia.",
-        # 2571-8; 3043-7; 12951-0 (fasting); 14927-8, whose rows here carry
-        # mg/dL labels and values. The "milligram per milliliter" rows carry
+        # 12951-0 is fasting; the rows of 14927-8 carry mg/dL labels and values, the "milligram per milliliter" rows
         # mg/dL values (median 112).
         loinc_codes=("2571-8", "3043-7", "12951-0", "14927-8"),
         canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("milligram per milliliter", 1.0)),
+        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per milliliter"),
     ),
     MeasurementDefinition(
         canonical_name="total_cholesterol",
         aliases=("tc", "cholesterol"),
         description="Total cholesterol (mg/dL); pre-treatment values preferred.",
-        # 2093-3. The "milligram per milliliter" and "gram per deciliter" rows
-        # carry mg/dL values (medians 175 and 192).
+        # The "milligram per milliliter" and "gram per deciliter" rows carry mg/dL values (medians 175 and 192).
         loinc_codes=("2093-3",),
         canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("milligram per milliliter", 1.0), ("gram per deciliter", 1.0)),
+        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("milligram per milliliter", "gram per deciliter"),
         treatment=TreatmentRule(LDL_LOWERING, TreatmentCorrection.DIVIDE, 0.8, _PELOSO_2014),
     ),
     # --- Glycemia.
@@ -1467,298 +1102,90 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_name="hemoglobin_a1c",
         aliases=("hba1c", "a1c"),
         description="Hemoglobin A1c in people without diabetes (NGSP %); IFCC mmol/mol converted.",
-        # 4548-4; 17856-6; 17855-8; 4549-2; 59261-8.
         loinc_codes=("4548-4", "17856-6", "17855-8", "4549-2", "59261-8"),
         canonical_unit="percent",
         # All of Us percent labels (some mislabeled; all carry % values); NGSP
         # % = 0.09148 * IFCC mmol/mol + 2.152 (ngsp.org/ifccngsp.asp).
         unit_conversions=_units(
-            ("percent", 1.0),
-            (NO_UNIT_LABEL, 1.0),
-            ("of total hemoglobin", 1.0),
-            ("of total h", 1.0),
-            ("percent total protein", 1.0),
-            ("percent hemoglobin a1c", 1.0),
-            ("percent hemoglobin", 1.0),
-            ("percentage of total", 1.0),
-            (
-                "retired snomed uk drug extension concept, do not use, use concept indicated by the "
-                "concept_relationship table, if any",
-                1.0,
-            ),
+            "percent",
+            NO_UNIT_LABEL,
+            "of total hemoglobin",
+            "of total h",
+            "percent total protein",
+            "percent hemoglobin a1c",
+            "percent hemoglobin",
+            "percentage of total",
+            "retired snomed uk drug extension concept, do not use, use concept indicated by the concept_relationship table, if any",
             ("millimole per mole", 0.09148, 2.152),
         ),
         clinical_windows=(DIABETES,),
     ),
     # --- The wide SV-gain screen's laboratory traits (benchmarks/bench_real/FASTPGS_SCREEN_PRESPEC.txt), not the
     # panel's. Unit labels and their value quartiles were read from an aggregate census of each LOINC code in the CDR
-    # (labels and quartiles of cells of 40 or more people only, ~/fp/screen/census.py on the app, 2026-10-22).
-    MeasurementDefinition(
-        canonical_name="alanine_aminotransferase",
-        aliases=(),
-        description="Alanine aminotransferase (U/L).",
-        # The "nl" rows of 1742-6 hold U/L values (quartiles 16, 22, 33).
-        loinc_codes=("1742-6", "1743-4", "1744-2",),
-        canonical_unit="unit per liter",
-        unit_conversions=_units(("unit per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("international unit per liter", 1.0), ("iu/l", 1.0), ("nl", 1.0)),
-        clinical_windows=_CHOLESTASIS_WINDOWS,
-    ),
-    MeasurementDefinition(
-        canonical_name="aspartate_aminotransferase",
-        aliases=(),
-        description="Aspartate aminotransferase (U/L).",
-        # The "nl" rows of 1920-8 hold U/L values (quartiles 18, 23, 30).
-        loinc_codes=("1920-8", "30239-8",),
-        canonical_unit="unit per liter",
-        unit_conversions=_units(("unit per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("international unit per liter", 1.0), ("iu/l", 1.0), ("nl", 1.0)),
-        clinical_windows=_CHOLESTASIS_WINDOWS,
-    ),
-    MeasurementDefinition(
-        canonical_name="alkaline_phosphatase",
-        aliases=(),
-        description="Alkaline phosphatase (U/L).",
-        # The "nl" rows hold U/L values (quartiles 58, 72, 92).
-        loinc_codes=("6768-6",),
-        canonical_unit="unit per liter",
-        unit_conversions=_units(("unit per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("international unit per liter", 1.0), ("iu/l", 1.0), ("nl", 1.0)),
-        clinical_windows=_CHOLESTASIS_WINDOWS,
-    ),
-    MeasurementDefinition(
-        canonical_name="gamma_glutamyltransferase",
-        aliases=(),
-        description="Gamma-glutamyltransferase (U/L).",
-        loinc_codes=("2324-2",),
-        canonical_unit="unit per liter",
-        unit_conversions=_units(("unit per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("international unit per liter", 1.0), ("iu/l", 1.0), ("nl", 1.0)),
-        clinical_windows=_CHOLESTASIS_WINDOWS,
-    ),
-    MeasurementDefinition(
-        canonical_name="albumin",
-        aliases=(),
-        description="Serum/plasma albumin (g/dL).",
-        # The "gram per liter" rows of 1751-7 hold g/L values (quartiles 35, 40, 43): 1 g/L = 0.1 g/dL.
-        loinc_codes=("1751-7", "61151-7", "61152-5",),
-        canonical_unit="gram per deciliter",
-        unit_conversions=_units(("gram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("gram per liter", 0.1)),
-    ),
-    MeasurementDefinition(
-        canonical_name="total_protein",
-        aliases=(),
-        description="Serum/plasma total protein (g/dL).",
-        loinc_codes=("2885-2",),
-        canonical_unit="gram per deciliter",
-        unit_conversions=_units(("gram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("gram per deciliter calculated", 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="calcium",
-        aliases=(),
-        description="Serum/plasma calcium (mg/dL).",
-        # The "milligram per milliliter" rows hold mg/dL values (quartiles 8.8, 9.2, 9.6).
-        loinc_codes=("17861-6",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("mg/dl", 1.0), ("milligram per milliliter", 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="phosphate",
-        aliases=(),
-        description="Serum/plasma phosphate (mg/dL).",
-        # The "milligram per milliliter" rows hold mg/dL values (quartiles 2.9, 3.4, 4.0).
-        loinc_codes=("2777-1",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("mg/dl", 1.0), ("milligram per milliliter", 1.0)),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="magnesium",
-        aliases=(),
-        description="Serum/plasma magnesium (mg/dL).",
-        # Magnesium is 24.305 g/mol and divalent, so 1 mEq/L = 1.215 mg/dL.
-        loinc_codes=("19123-9",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_units(("milligram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("mg/dl", 1.0), ("milliequivalent per liter", 1.215)),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="sodium",
-        aliases=(),
-        description="Serum/plasma sodium (mmol/L).",
-        # Sodium is monovalent (1 mEq/L = 1 mmol/L); the microequivalent and equivalent per liter rows hold mmol/L values (quartiles 137-142).
-        loinc_codes=("2951-2", "2947-0",),
-        canonical_unit="millimole per liter",
-        unit_conversions=_units(("millimole per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("milliequivalent per liter", 1.0), ("microequivalent per liter", 1.0), ("equivalent per liter", 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="potassium",
-        aliases=(),
-        description="Serum/plasma potassium (mmol/L).",
-        # Monovalent; the microequivalent and equivalent per liter rows hold mmol/L values (quartiles 3.7-4.6).
-        loinc_codes=("2823-3",),
-        canonical_unit="millimole per liter",
-        unit_conversions=_units(("millimole per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("milliequivalent per liter", 1.0), ("microequivalent per liter", 1.0), ("equivalent per liter", 1.0)),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="chloride",
-        aliases=(),
-        description="Serum/plasma chloride (mmol/L).",
-        # Monovalent; the microequivalent and equivalent per liter rows hold mmol/L values (quartiles 100-107).
-        loinc_codes=("2075-0",),
-        canonical_unit="millimole per liter",
-        unit_conversions=_units(("millimole per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("milliequivalent per liter", 1.0), ("microequivalent per liter", 1.0), ("equivalent per liter", 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="bicarbonate",
-        aliases=(),
-        description="Serum/plasma total carbon dioxide or bicarbonate (mmol/L).",
-        # The microequivalent per liter and milliequivalent per milliliter rows of 2028-9 hold mmol/L values (quartiles 25-30).
-        loinc_codes=("2028-9", "1963-8",),
-        canonical_unit="millimole per liter",
-        unit_conversions=_units(("millimole per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("microequivalent per liter", 1.0), ("milliequivalent per milliliter", 1.0)),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="urea_nitrogen",
-        aliases=(),
-        description="Serum/plasma urea nitrogen (mg/dL).",
-        # The "milligram per milliliter" rows hold mg/dL values (quartiles 11, 15, 20).
-        loinc_codes=("3094-0",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("mg/dl", 1.0), ("milligram per milliliter", 1.0)),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="urate",
-        aliases=(),
-        description="Serum/plasma urate (mg/dL); values on antigout drugs are not used.",
-        # The "milligram per milliliter" rows hold mg/dL values (quartiles 4.6, 5.7, 7.0).
-        loinc_codes=("3084-1",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("mg/dl", 1.0), ("milligram per milliliter", 1.0)),
-        treatment=_exclude_treated(ANTIGOUT),
-        clinical_windows=(KIDNEY_REPLACEMENT,),
-    ),
-    MeasurementDefinition(
-        canonical_name="glucose",
-        aliases=(),
-        description="Serum/plasma glucose (mg/dL) in people without diabetes.",
-        # The "milligram per milliliter" rows hold mg/dL values (quartiles 93, 107, 136).
-        loinc_codes=("2345-7",),
-        canonical_unit="milligram per deciliter",
-        unit_conversions=_MILLIGRAMS_PER_DECILITER + _units(("mg/dl", 1.0), ("milligram per milliliter", 1.0)),
-        clinical_windows=(DIABETES,),
-    ),
-    MeasurementDefinition(
-        canonical_name="thyrotropin",
-        aliases=(),
-        description="Thyroid stimulating hormone (mIU/L); values on thyroid preparations are not used.",
-        # 1 uIU/mL = 1 mIU/L; the "milli-international unit per milliliter" rows hold mIU/L values (quartiles 0.93-2.93).
-        loinc_codes=("3016-3", "11580-8",),
-        canonical_unit="milli-international unit per liter",
-        unit_conversions=_units(("milli-international unit per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("micro-international unit per milliliter", 1.0), ("microunit per milliliter", 1.0), ("miu/l", 1.0), ("uiu/ml", 1.0), ("no value", 1.0), ("milli-international unit per milliliter", 1.0)),
-        treatment=_exclude_treated(THYROID_PREPARATIONS),
-    ),
-    MeasurementDefinition(
-        canonical_name="free_thyroxine",
-        aliases=(),
-        description="Free thyroxine (ng/dL); values on thyroid preparations are not used.",
-        loinc_codes=("3024-7",),
-        canonical_unit="nanogram per deciliter",
-        unit_conversions=_units(("nanogram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("ng/dl", 1.0)),
-        treatment=_exclude_treated(THYROID_PREPARATIONS),
-    ),
-    MeasurementDefinition(
-        canonical_name="ferritin",
-        aliases=(),
-        description="Serum/plasma ferritin (ng/mL).",
-        # 1 ug/L = 1 ng/mL.
-        loinc_codes=("2276-4",),
-        canonical_unit="nanogram per milliliter",
-        unit_conversions=_units(("nanogram per milliliter", 1.0), (NO_UNIT_LABEL, 1.0), ("microgram per liter", 1.0)),
-        clinical_windows=(TRANSFUSION, ANTIBACTERIAL_COURSE),
-    ),
-    MeasurementDefinition(
-        canonical_name="iron",
-        aliases=(),
-        description="Serum/plasma iron (ug/dL).",
-        # The "mg/dl" rows hold ug/dL values (quartiles 51, 75, 99).
-        loinc_codes=("2498-4",),
-        canonical_unit="microgram per deciliter",
-        unit_conversions=_units(("microgram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("ug/dl", 1.0), ("mg/dl", 1.0), ("no value", 1.0)),
-        clinical_windows=(TRANSFUSION,),
-    ),
-    MeasurementDefinition(
-        canonical_name="iron_binding_capacity",
-        aliases=(),
-        description="Total iron binding capacity (ug/dL).",
-        # The "mg/dl" rows hold ug/dL values (quartiles 274, 320, 365).
-        loinc_codes=("2500-7",),
-        canonical_unit="microgram per deciliter",
-        unit_conversions=_units(("microgram per deciliter", 1.0), (NO_UNIT_LABEL, 1.0), ("mg/dl", 1.0), ("no value", 1.0)),
-        clinical_windows=(TRANSFUSION,),
-    ),
-    MeasurementDefinition(
-        canonical_name="transferrin_saturation",
-        aliases=(),
-        description="Iron saturation of transferrin (%).",
-        loinc_codes=("2502-3",),
-        canonical_unit="percent",
-        unit_conversions=_units(("percent", 1.0), (NO_UNIT_LABEL, 1.0), ("percent calculated", 1.0), ("percentage unit", 1.0)),
-        clinical_windows=(TRANSFUSION,),
-    ),
-    MeasurementDefinition(
-        canonical_name="vitamin_b12",
-        aliases=(),
-        description="Serum/plasma cobalamin (pg/mL).",
-        loinc_codes=("2132-9",),
-        canonical_unit="picogram per milliliter",
-        unit_conversions=_units(("picogram per milliliter", 1.0), (NO_UNIT_LABEL, 1.0), ("pg/ml", 1.0), ("no value", 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="folate",
-        aliases=(),
-        description="Serum/plasma folate (ng/mL).",
-        loinc_codes=("2284-8",),
-        canonical_unit="nanogram per milliliter",
-        unit_conversions=_units(("nanogram per milliliter", 1.0), (NO_UNIT_LABEL, 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="vitamin_d",
-        aliases=(),
-        description="25-hydroxyvitamin D (ng/mL).",
-        loinc_codes=("1989-3", "62292-8",),
-        canonical_unit="nanogram per milliliter",
-        unit_conversions=_units(("nanogram per milliliter", 1.0), (NO_UNIT_LABEL, 1.0)),
-    ),
-    MeasurementDefinition(
-        canonical_name="c_reactive_protein",
-        aliases=(),
-        description="High-sensitivity C-reactive protein (mg/L).",
-        # The unlabelled rows hold mg/L values (quartiles 0.9, 3.1, 10); 1 mg/dL = 10 mg/L.
-        loinc_codes=("30522-7",),
-        canonical_unit="milligram per liter",
-        unit_conversions=_units(("milligram per liter", 1.0), (NO_UNIT_LABEL, 1.0), ("mg/l", 1.0), ("milligram per deciliter", 10.0)),
-        clinical_windows=(ANTIBACTERIAL_COURSE,),
-    ),
-    MeasurementDefinition(
-        canonical_name="eosinophil_count",
-        aliases=(),
-        description="Eosinophil count (10^3/uL).",
-        # Counts per microliter (quartiles 76-220) are 0.001 thousand per microliter; percentages are not counts.
-        loinc_codes=("711-2",),
-        canonical_unit="thousand per microliter",
-        unit_conversions=_BLOOD_COUNT_THOUSANDS_PER_MICROLITER + _units(("cells per microliter", 0.001), ("per microliter", 0.001), ("cells/ul", 0.001), ("no value", 1.0)),
-        clinical_windows=_BLOOD_COUNT_WINDOWS,
-    ),
-    MeasurementDefinition(
-        canonical_name="lymphocyte_count",
-        aliases=(),
-        description="Lymphocyte count (10^3/uL).",
-        # Counts per microliter (quartiles 1,078-2,363) are 0.001 thousand per microliter; percentages are not counts.
-        loinc_codes=("731-0",),
-        canonical_unit="thousand per microliter",
-        unit_conversions=_BLOOD_COUNT_THOUSANDS_PER_MICROLITER + _units(("cells per microliter", 0.001), ("per microliter", 0.001), ("cells/ul", 0.001), ("no value", 1.0)),
-        clinical_windows=_BLOOD_COUNT_WINDOWS,
-    ),
+    # (labels and quartiles of cells of 40 or more people only, 2026-10-22). Labels that name another unit are listed
+    # as canonical where their quartiles are the canonical unit's.
+    _screen_lab("alanine_aminotransferase", "Alanine aminotransferase (U/L).", "1742-6", "1743-4", "1744-2",
+                unit_conversions=_UNITS_PER_LITER, windows=_CHOLESTASIS_WINDOWS),
+    _screen_lab("aspartate_aminotransferase", "Aspartate aminotransferase (U/L).", "1920-8", "30239-8",
+                unit_conversions=_UNITS_PER_LITER, windows=_CHOLESTASIS_WINDOWS),
+    _screen_lab("alkaline_phosphatase", "Alkaline phosphatase (U/L).", "6768-6",
+                unit_conversions=_UNITS_PER_LITER, windows=_CHOLESTASIS_WINDOWS),
+    _screen_lab("gamma_glutamyltransferase", "Gamma-glutamyltransferase (U/L).", "2324-2",
+                unit_conversions=_UNITS_PER_LITER, windows=_CHOLESTASIS_WINDOWS),
+    _screen_lab("albumin", "Serum/plasma albumin (g/dL).", "1751-7", "61151-7", "61152-5",
+                unit_conversions=_units("gram per deciliter", NO_UNIT_LABEL, ("gram per liter", 0.1))),
+    _screen_lab("total_protein", "Serum/plasma total protein (g/dL).", "2885-2",
+                unit_conversions=_units("gram per deciliter", NO_UNIT_LABEL, "gram per deciliter calculated")),
+    _screen_lab("calcium", "Serum/plasma calcium (mg/dL).", "17861-6", unit_conversions=_SCREEN_MILLIGRAMS_PER_DECILITER),
+    _screen_lab("phosphate", "Serum/plasma phosphate (mg/dL).", "2777-1",
+                unit_conversions=_SCREEN_MILLIGRAMS_PER_DECILITER, windows=(KIDNEY_REPLACEMENT,)),
+    # Magnesium is 24.305 g/mol and divalent, so 1 mEq/L = 1.215 mg/dL.
+    _screen_lab("magnesium", "Serum/plasma magnesium (mg/dL).", "19123-9",
+                unit_conversions=_MILLIGRAMS_PER_DECILITER + _units("mg/dl", ("milliequivalent per liter", 1.215)),
+                windows=(KIDNEY_REPLACEMENT,)),
+    _screen_lab("sodium", "Serum/plasma sodium (mmol/L).", "2951-2", "2947-0", unit_conversions=_MONOVALENT_MILLIMOLES_PER_LITER),
+    _screen_lab("potassium", "Serum/plasma potassium (mmol/L).", "2823-3",
+                unit_conversions=_MONOVALENT_MILLIMOLES_PER_LITER, windows=(KIDNEY_REPLACEMENT,)),
+    _screen_lab("chloride", "Serum/plasma chloride (mmol/L).", "2075-0", unit_conversions=_MONOVALENT_MILLIMOLES_PER_LITER),
+    _screen_lab("bicarbonate", "Serum/plasma total carbon dioxide or bicarbonate (mmol/L).", "2028-9", "1963-8",
+                unit_conversions=_units(
+                    "millimole per liter", NO_UNIT_LABEL, "microequivalent per liter", "milliequivalent per milliliter"
+                ), windows=(KIDNEY_REPLACEMENT,)),
+    _screen_lab("urea_nitrogen", "Serum/plasma urea nitrogen (mg/dL).", "3094-0",
+                unit_conversions=_SCREEN_MILLIGRAMS_PER_DECILITER, windows=(KIDNEY_REPLACEMENT,)),
+    _screen_lab("urate", "Serum/plasma urate (mg/dL); values on antigout drugs are not used.", "3084-1",
+                unit_conversions=_SCREEN_MILLIGRAMS_PER_DECILITER, windows=(KIDNEY_REPLACEMENT,), treatment=_exclude_treated(ANTIGOUT)),
+    _screen_lab("glucose", "Serum/plasma glucose (mg/dL) in people without diabetes.", "2345-7",
+                unit_conversions=_SCREEN_MILLIGRAMS_PER_DECILITER, windows=(DIABETES,)),
+    # 1 uIU/mL = 1 mIU/L.
+    _screen_lab("thyrotropin", "Thyroid stimulating hormone (mIU/L); values on thyroid preparations are not used.", "3016-3", "11580-8",
+                unit_conversions=_units(
+                    "milli-international unit per liter", NO_UNIT_LABEL, "micro-international unit per milliliter",
+                    "microunit per milliliter", "miu/l", "uiu/ml", "no value", "milli-international unit per milliliter",
+                ), treatment=_exclude_treated(THYROID_PREPARATIONS)),
+    _screen_lab("free_thyroxine", "Free thyroxine (ng/dL); values on thyroid preparations are not used.", "3024-7",
+                unit_conversions=_units("nanogram per deciliter", NO_UNIT_LABEL, "ng/dl"), treatment=_exclude_treated(THYROID_PREPARATIONS)),
+    # 1 ug/L = 1 ng/mL.
+    _screen_lab("ferritin", "Serum/plasma ferritin (ng/mL).", "2276-4",
+                unit_conversions=_NANOGRAMS_PER_MILLILITER + _units("microgram per liter"), windows=(TRANSFUSION, ANTIBACTERIAL_COURSE)),
+    _screen_lab("iron", "Serum/plasma iron (ug/dL).", "2498-4",
+                unit_conversions=_units("microgram per deciliter", NO_UNIT_LABEL, "ug/dl", "mg/dl", "no value"), windows=(TRANSFUSION,)),
+    _screen_lab("iron_binding_capacity", "Total iron binding capacity (ug/dL).", "2500-7",
+                unit_conversions=_units("microgram per deciliter", NO_UNIT_LABEL, "mg/dl", "no value"), windows=(TRANSFUSION,)),
+    _screen_lab("transferrin_saturation", "Iron saturation of transferrin (%).", "2502-3",
+                unit_conversions=_units("percent", NO_UNIT_LABEL, "percent calculated", "percentage unit"), windows=(TRANSFUSION,)),
+    _screen_lab("vitamin_b12", "Serum/plasma cobalamin (pg/mL).", "2132-9",
+                unit_conversions=_units("picogram per milliliter", NO_UNIT_LABEL, "pg/ml", "no value")),
+    _screen_lab("folate", "Serum/plasma folate (ng/mL).", "2284-8", unit_conversions=_NANOGRAMS_PER_MILLILITER),
+    _screen_lab("vitamin_d", "25-hydroxyvitamin D (ng/mL).", "1989-3", "62292-8", unit_conversions=_NANOGRAMS_PER_MILLILITER),
+    _screen_lab("c_reactive_protein", "High-sensitivity C-reactive protein (mg/L).", "30522-7",
+                unit_conversions=_units("milligram per liter", NO_UNIT_LABEL, "mg/l", ("milligram per deciliter", 10.0)),
+                windows=(ANTIBACTERIAL_COURSE,)),
+    # Rows labelled as percentages are not counts.
+    _screen_lab("eosinophil_count", "Eosinophil count (10^3/uL).", "711-2",
+                unit_conversions=_BLOOD_CELL_SUBTYPE_COUNTS, windows=_BLOOD_COUNT_WINDOWS),
+    _screen_lab("lymphocyte_count", "Lymphocyte count (10^3/uL).", "731-0",
+                unit_conversions=_BLOOD_CELL_SUBTYPE_COUNTS, windows=_BLOOD_COUNT_WINDOWS),
 )
 # Analytes that define a disease through a LabCriterion without being panel traits.
 LAB_ANALYTE_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
@@ -1772,10 +1199,7 @@ LAB_ANALYTE_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
         canonical_unit="milligram per gram",
         # Creatinine is 113.12 g/mol, so 1 mg/mmol (= 1 g/mol) is 8.84 mg/g.
         unit_conversions=_units(
-            ("milligram per gram", 1.0),
-            ("microgram per milligram", 1.0),
-            ("milligram per millimole", 8.84),
-            ("gram per mole", 8.84),
+            "milligram per gram", "microgram per milligram", ("milligram per millimole", 8.84), ("gram per mole", 8.84)
         ),
     ),
 )

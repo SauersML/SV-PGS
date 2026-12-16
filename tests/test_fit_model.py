@@ -7,6 +7,7 @@ around ``full_data_fit.fit_models``; the driver's own accuracy is tested with it
 from __future__ import annotations
 
 import dataclasses
+import errno
 import json
 from pathlib import Path
 from typing import Any
@@ -375,7 +376,8 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
     assert driver.calls[0]["seed"] == fit_model.cohort_seed(store_root, cohort.research_ids)
     held_out = ~cohort.training[:, 0]
-    np.savez(tmp_path / "people.npz", sample_indices=cohort.store_columns[held_out], covariates=cohort.covariates[held_out])
+    np.savez(tmp_path / "people.npz", sample_indices=cohort.store_columns[held_out], covariates=cohort.covariates[held_out],
+             covariate_names=np.array(cohort.covariate_names))
     assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 0
     model = load_model(tmp_path / "model")
     signed = DosageStore.open(store_root).read_codes(0, _VARIANTS).astype(np.float64) - CODES_PER_DOSAGE
@@ -393,18 +395,37 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
         # rounding, not bit for bit: eps per variant of the size the sum reaches.
         rounding = np.finfo(np.float64).eps * _VARIANTS * np.maximum(np.abs(expected.predictive_mean), 1.0)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=float(np.max(rounding)))
-    with pytest.raises(FileExistsError):
-        main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")])
+    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
     assert len(driver.calls) == 1
 
 
-def test_the_fit_command_refuses_a_cohort_file_with_other_arrays(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cohort = _cohort(np.random.default_rng(5))
+    _save_cohort(tmp_path / "cohort.npz", cohort)
+
+    def busy(path: Path) -> None:
+        raise OSError(errno.ENOTEMPTY, "Directory not empty", str(path))
+
+    monkeypatch.setattr(fit_model.shutil, "rmtree", busy)
+    with pytest.raises(OSError, match="Directory not empty"):
+        fit_model.write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", _budget())
+    assert load_model(tmp_path / "model").model_names == cohort.model_names
+
+
+@pytest.mark.parametrize("change, message", [
+    ({"weights": np.ones(_COHORT)}, "not expected ['weights']"), ({"trait_types": np.array(["ordinal"])}, "'binary' or 'quantitative'"),
+])
+def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, capsys, change: dict[str, Any], message: str
+) -> None:
     cohort = _cohort(np.random.default_rng(6))
     _save_cohort(tmp_path / "cohort.npz", cohort)
     with np.load(tmp_path / "cohort.npz") as arrays:
-        np.savez(tmp_path / "extra.npz", **{name: arrays[name] for name in arrays.files}, weights=np.ones(_COHORT))
-    with pytest.raises(ValueError, match="must hold exactly"):
-        main(["fit", str(store_root), str(tmp_path / "extra.npz"), str(tmp_path / "model")])
+        np.savez(tmp_path / "changed.npz", **{**arrays, **change})
+    assert main(["fit", str(store_root), str(tmp_path / "changed.npz"), str(tmp_path / "model")]) == 1
+    assert message in capsys.readouterr().err
     assert not (tmp_path / "model").exists() and driver.calls == []
 
 

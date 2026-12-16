@@ -36,7 +36,7 @@ def test_paired_delta_r2_estimate_is_the_difference_of_squared_correlations():
     outcome = rng.standard_normal(500)
     baseline = outcome + rng.standard_normal(500) * 2.0
     candidate = outcome + rng.standard_normal(500) * 1.5
-    comparison = paired_delta_r2(outcome, baseline, candidate)
+    comparison = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)))
     expected = np.corrcoef(outcome, candidate)[0, 1] ** 2 - np.corrcoef(outcome, baseline)[0, 1] ** 2
     assert comparison.estimate == pytest.approx(expected, rel=1e-12)
     assert comparison.z_score > 0.0
@@ -50,7 +50,7 @@ def test_paired_delta_r2_holds_size_for_equally_accurate_frozen_scores():
         outcome = genetic + rng.standard_normal(2000)
         baseline = genetic + rng.standard_normal(2000) * 0.3
         candidate = genetic + rng.standard_normal(2000) * 0.3
-        z_scores.append(paired_delta_r2(outcome, baseline, candidate).z_score)
+        z_scores.append(paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1))).z_score)
     z_scores = np.asarray(z_scores)
     assert 0.85 < float(np.std(z_scores)) < 1.15
     assert size_gate(z_scores)
@@ -63,9 +63,31 @@ def test_family_clusters_widen_the_standard_error_when_scores_share_family_noise
     outcome = shared + rng.standard_normal(1000)
     baseline = rng.standard_normal(1000)
     candidate = shared * 0.5 + rng.standard_normal(1000)
-    unclustered = paired_delta_r2(outcome, baseline, candidate)
-    clustered = paired_delta_r2(outcome, baseline, candidate, clusters=families)
+    unclustered = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)))
+    clustered = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)), families)
     assert clustered.standard_error > unclustered.standard_error
+
+
+
+@pytest.mark.parametrize("people, family", [(43, 1), (120, 3)])
+def test_the_delta_partial_r2_error_is_the_estimates_spread_with_many_covariates(people: int, family: int):
+    """21 covariates leave 22 of 43 people's directions: an error that divides by all 43 is 0.70 of the estimates' spread."""
+    rng = np.random.default_rng(3)
+    families = np.arange(people) // family
+    found = []
+    for _ in range(1500):
+        covariates = np.column_stack([np.ones(people), rng.standard_normal((people, 20))])
+        structure = covariates.sum(axis=1)
+
+        def series() -> NDArray:
+            return rng.standard_normal(families[-1] + 1)[families] + rng.standard_normal(people)
+
+        genetic = series()
+        outcome, baseline = genetic + series() + 0.3 * structure, genetic + series() + 0.1 * structure
+        found.append(paired_delta_r2(outcome, baseline, 0.7 * baseline + 0.5 * genetic + 0.3 * series(), covariates, families))
+    spread = np.std([result.estimate for result in found], ddof=1)
+    assert np.sqrt(np.mean([result.standard_error**2 for result in found])) == pytest.approx(spread, rel=0.1)
+    assert np.isnan(paired_delta_r2(outcome[:21], baseline[:21], genetic[:21], covariates[:21], families[:21]).standard_error)
 
 
 def _held_out_disease(rng: np.random.Generator, people: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:

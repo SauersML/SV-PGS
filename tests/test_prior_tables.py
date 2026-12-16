@@ -18,7 +18,7 @@ from sv_pgs.scale_mixture_ep import prior_second_moment
 from sv_pgs.workspace_pipeline import ARMS, KEY_FILE, WorkspaceConfig, run_pipeline
 from tests import test_workspace_pipeline as pipeline_tests
 
-workspace = pipeline_tests.workspace
+before_the_fit, fitting = pipeline_tests.before_the_fit, pipeline_tests.fitting
 
 
 def _with_prior(recorder: pipeline_tests._Recorder) -> None:
@@ -74,14 +74,14 @@ def _script_tables(run: Path, out: Path) -> dict[str, str]:
 
 @pytest.mark.parametrize("flagged,threshold", [("quarantined", workspace_pipeline.MINIMUM_REPORTED_PARTICIPANTS), (None, 1)])
 def test_a_finished_run_s_prior_tables_are_its_effects_step_s_without_the_step_runner(
-    workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, flagged: str | None, threshold: int,
+    fitting, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, flagged: str | None, threshold: int,
 ) -> None:
     """The synthetic store holds 1 to 20 records of most classes, so at the export rule every value is hidden; with the
     rule's threshold at 1 for both the effects step and the script, every value is shown and compared too."""
     # both modules' rule: all_of_us.reportable_partition hides the parts of the totals the report writes
     for module in (workspace_pipeline, all_of_us):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", threshold)
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     recorder = pipeline_tests._Recorder()
     _with_prior(recorder)
@@ -105,7 +105,7 @@ def test_a_finished_run_s_prior_tables_are_its_effects_step_s_without_the_step_r
 
 
 def test_a_full_data_fit_saves_its_learned_prior_and_the_script_reads_it(
-    workspace, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+    fitting, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The real fitter (``fit_model.fit``: ``fit_full_data``'s empirical Bayes at its default, mean-field inference),
     saved and read back by ``artifact``: every saved law is the mean-field one, its prior at each record is the fit's
@@ -124,7 +124,7 @@ def test_a_full_data_fit_saves_its_learned_prior_and_the_script_reads_it(
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)
-    synthetic, client = workspace
+    synthetic, client = fitting
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "cross_fit": False, "panel": None})
     bindings = dataclasses.replace(
         pipeline_tests._bindings(pipeline_tests._Recorder(), client), fit=fit_model.fit, save_model=artifact.save_model,

@@ -33,7 +33,7 @@ TILE_ROWS = 64
 
 
 def _signed(codes: np.ndarray) -> np.ndarray:
-    """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, narrowed as ``_iter_store`` does."""
+    """The host's signed codes of store codes: the int8 view less SIGNED_CODE_OFFSET, two's complement."""
     out = np.empty(codes.shape, dtype=np.int8)
     np.subtract(np.ascontiguousarray(codes).view(np.int8), np.int8(SIGNED_CODE_OFFSET), out=out)
     return out
@@ -132,7 +132,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     plain = compute_genotype_statistics(
         DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
     )
-    for name in ("active_rows", "means", "scales", "allele_frequency", "block_of_reduced", "covariate_target", "target_gram"):
+    for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
         np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
     np.testing.assert_array_equal(tee.tie_map.kept_indices, plain.tie_map.kept_indices)
     assert tee.ld.block_count == plain.ld.block_count
@@ -143,7 +143,7 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     np.testing.assert_array_equal(codes.unsigned(candidates), store.read_codes(0, store.n_variants)[candidates][:, training])
 
 
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
     """On the host every read takes its blocks from the kept codes, never the store, and each block's products are a
@@ -154,7 +154,6 @@ def test_host_tiles_from_kept_codes_are_the_store_s_tiles_and_read_nothing(tmp_p
     streamed = _products(_source(store, "cpu", sample_indices, None), 3)
     columns = np.arange(store.n_samples, dtype=np.int64) if sample_indices is None else sample_indices
     source = _source(store, "cpu", sample_indices, _kept(store, columns))
-    monkeypatch.setattr(store, "iter_codes", _no_read)
     monkeypatch.setattr(store, "read_codes", _no_read)
     for _read in range(2):
         assert _identical(_products(source, 3), streamed)
@@ -236,17 +235,16 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     samples = store.n_samples
     held_out = np.arange(samples) >= samples * 4 // 5
-    # Each store read, with the phase of the group's fit it was made in.
+    # The phase of the group's fit each store read was made in.
     phase = ["stage0"]
-    reads: list[tuple[str, str]] = []
-    for method in ("read_codes", "iter_codes", "read_codes_to_device"):
-        original = getattr(dosage_store.DosageStore, method)
+    reads: list[str] = []
+    read_codes = dosage_store.DosageStore.read_codes
 
-        def counted(self, *arguments, _original=original, _method=method, **keywords):
-            reads.append((phase[0], _method))
-            return _original(self, *arguments, **keywords)
+    def counted(self, *arguments, **keywords):
+        reads.append(phase[0])
+        return read_codes(self, *arguments, **keywords)
 
-        monkeypatch.setattr(dosage_store.DosageStore, method, counted)
+    monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
     statistics_of = stage2_wiring.compute_genotype_statistics
     group_fit = stage2_wiring._fit_group
 
@@ -292,10 +290,10 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
             log_variance_offset=None, budget=_wiring_budget(), work_dir=work_dir, seed=5,
         ))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), {method for when, method in reads if when == "stage2"}
+        return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
     plain = fitted("plain", "0")
-    assert plain[3] >= {"read_codes", "iter_codes"}
+    assert plain[3]
     kept = fitted("kept", None)
     assert not kept[3]
     assert len(kept[0]) == len(plain[0]) >= 2
@@ -346,13 +344,13 @@ def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest
     _write_store(tmp_path / "store", _two_half_dosage(), "raw")
     store = DosageStore.open(tmp_path / "store")
     source = _source(store, "cpu", None, None)
-    monkeypatch.setattr(store, "iter_codes", _no_read)
+    monkeypatch.setattr(store, "read_codes", _no_read)
     assert not source.fill() and not source.resident_complete
     store.close()
 
 
 @pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-@pytest.mark.parametrize("codec", ["raw", "zstd", "rowdict"])
+@pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
     """``fill`` from the kept codes reads nothing from the store and leaves the device's resident codes byte for byte
@@ -365,9 +363,7 @@ def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Pa
     expected = _products(from_store, 6)
     columns = np.arange(store.n_samples, dtype=np.int64) if sample_indices is None else sample_indices
     source = _source(store, "cuda", sample_indices, _kept(store, columns))
-    monkeypatch.setattr(store, "iter_codes", _no_read)
     monkeypatch.setattr(store, "read_codes", _no_read)
-    monkeypatch.setattr(store, "read_codes_to_device", _no_read)
     assert source.fill() and source.resident_complete
     for kept, read in zip(source._resident, from_store._resident, strict=True):
         assert np.array_equal(cupy.asnumpy(kept), cupy.asnumpy(read))
@@ -428,9 +424,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
     right = generator.standard_normal((from_store.variant_count, 2))
     expected = [cupy.asnumpy(tile.matmat(cupy.asarray(right[start:stop]))) for start, stop, tile in from_store.blocks()]
     source = stage2_source(store, statistics, budget, WORKSPACE_BYTES, training, codes)
-    monkeypatch.setattr(store, "iter_codes", _no_read)
     monkeypatch.setattr(store, "read_codes", _no_read)
-    monkeypatch.setattr(store, "read_codes_to_device", _no_read)
     assert source.fill()
     found = [cupy.asnumpy(tile.matmat(cupy.asarray(right[start:stop]))) for start, stop, tile in source.blocks()]
     for left, read in zip(found, expected, strict=True):
@@ -450,9 +444,7 @@ def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_res
     assert from_store.fill()
     cache = CodeCache(RestartStore(tmp_path / "restart"), "model0", "store-digest")
     codes = _kept(store, np.arange(store.n_samples, dtype=np.int64))
-    monkeypatch.setattr(store, "iter_codes", _no_read)
     monkeypatch.setattr(store, "read_codes", _no_read)
-    monkeypatch.setattr(store, "read_codes_to_device", _no_read)
     fresh = _source(store, "cuda", None, codes, cache)
     assert fresh.fill() and fresh._origin == "stage0"
     assert len(cache.store.units("codes")) == len(BLOCK_ROWS)

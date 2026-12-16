@@ -46,13 +46,10 @@ with no point mass at zero.
   that tolerance (log Z's error there is bounded), but each node keeps its own
   variance v = u e^t in the kernel, so a density with its mass below the floor
   is a near-zero effect, never a point mass at zero.
-- o_j is the unit offset, log(kappa_j^2 Var(D_j)) of the stored column D_j
-  with calibration slope kappa_j (``imputation_reliability.ColumnMeasurement``),
-  with coefficient exactly 1 by derivation: the prior is on the raw effect per
-  unit of the true genotype, and a standardized column carries kappa_j sd(D_j)
-  of it. A calibrated dosage (kappa = 1) already holds its reliability in
-  Var(D_j); the reliability enters the frequency function's argument
-  log Var(G_j), an annotation, never the offset a second time.
+- o_j is the unit offset, log Var(D_j) of the stored column D_j, a calibrated
+  conditional mean of its genotype (``imputation_reliability``), with
+  coefficient exactly 1 by derivation: the prior is on the raw effect per
+  unit of the true genotype, and a standardized column carries sd(D_j) of it.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 

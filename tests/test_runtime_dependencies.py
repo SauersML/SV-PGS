@@ -56,11 +56,3 @@ def test_every_module_sv_pgs_imports_unconditionally_is_a_runtime_dependency():
             if distributions and not any(normalized(name) in runtime for name in distributions):
                 outside[module] = (str(path.relative_to(ROOT)), sorted(distributions))
     assert outside == {}
-
-
-def test_numba_is_a_runtime_dependency_because_the_mean_field_route_imports_it():
-    assert "numba" in set(module_scope_imports(ROOT / "sv_pgs" / "mean_field.py"))
-    pyproject = manifest()
-    assert "numba" in declared(pyproject["project"]["dependencies"])
-    for name, group in pyproject.get("dependency-groups", {}).items():
-        assert "numba" not in declared(group), f"numba is a runtime dependency, so the {name} group must not repeat it"
