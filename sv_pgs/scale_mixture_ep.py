@@ -5065,6 +5065,11 @@ class _Search:
     def _advance(self) -> _Trials[None]:
         """One plan from the search's place, and the move it asks for."""
         self._check_budget()
+        state, tail = self.place.state, _geometric_tail(self.gains)
+        if state is not None and not state.polished and max(state.decrement, tail) <= self.polish_tolerance:
+            # x is at its maximum without an inner step. Planned as unpolished, the place would be planned again once its
+            # trials were refused, and those solved a second time.
+            self._at_maximum(replace(state, tail=tail))
         weight_tolerance = self.weight_tolerance
         step = self._hyper_step()
         if step is None:
