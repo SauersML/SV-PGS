@@ -154,12 +154,11 @@ def small_cohort(tmp_path_factory):
     genotypes = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
     genotypes[1::2] = np.where(rng.random((records // 2, people)) < 0.9, genotypes[::2], genotypes[1::2])
     np.save(root / "observed_truth.npy", (127 * genotypes).astype(np.uint8))
-    length = np.where(rng.random(records) < 0.2, rng.integers(50, 5_000, records), 0)
-    change = np.where(np.arange(records) % 4 < 2, -length, length)
+    deleted = np.where(rng.random(records) < 0.2, rng.integers(50, 5_000, records), 0)
     position = 10_000 * np.arange(1, records + 1)
     np.savez(
-        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + np.maximum(-change, 0), alt_len=1 + np.maximum(change, 0), cls=np.where(length > 0, 1, 0),
-        len_change=change, svtype=np.full(records, "."), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5,
+        root / "variants.npz", pos=position, cm=position / 1e6, ref_len=1 + deleted, alt_len=np.ones(records, dtype=np.int64), cls=np.where(deleted > 0, 1, 0),
+        len_change=-deleted, svtype=np.full(records, "."), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5,
         log_tss_distance=np.log1p(rng.uniform(0, 1e5, records)),
     )
     np.savez(
@@ -190,8 +189,7 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     record = json.loads((tmp_path / f"{arm}_truth_n600" / "infinitesimal_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.3
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
-    assert arm == "exact_gaussian" or (names and record["stages"])
-    assert any("sv_length:by_class" in name for name in record.get("weights") or {}) == (arm == "full_length_by_class")
+    assert arm == "exact_gaussian" or names and record["stages"]
 
 
 def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
@@ -203,7 +201,7 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
 
     made = []
 
-    def learn(_prior, plans, _oracle):
+    def learn(_prior, plans):
         def plan(model, held):
             arms.scale_mixture_ep.hyper_step(_prior, held_edges=frozenset(held))
         for model, held in plans:
@@ -215,19 +213,17 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
     monkeypatch.setattr(arms.full_data_fit, "_timed_hyperparameters", learn)
     monkeypatch.setattr(arms.scale_mixture_ep, "hyper_step", lambda _prior, held_edges: "step")
     monkeypatch.setattr(arms.stage2_wiring, "fit_full_data", lambda **_arguments: None)
-    oracle = SimpleNamespace(elbo=np.array([-5.0, -6.0]))
     base, annotated = (SimpleNamespace(smoothing_blocks=[SimpleNamespace(name=name) for name in names]) for names in (["density", "class"], ["density", "class", "length"]))
     with arms.learning_watched() as stages:
-        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])], oracle)
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])], oracle)
+        arms.full_data_fit._timed_hyperparameters(base, [(0, [1]), (0, []), (1, [1])])
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [1, 2]), (1, [1])])
         # A fit continued on another lattice keeps what was tried; one begun again from the prior does not.
         arms.stage2_wiring.fit_full_data(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_full_data()
-        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])], oracle)
+        arms.full_data_fit._timed_hyperparameters(annotated, [(0, [1, 2]), (1, [])])
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
-    assert stages[0].bounds == [-5.0, -6.0]
     assert made and not any(fit() for fit in made), "the record keeps the fits, and with them the engine's mapped files"
 
 

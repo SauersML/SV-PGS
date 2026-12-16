@@ -27,7 +27,6 @@ from typing import Any, Iterator, Mapping, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
-from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
@@ -40,6 +39,7 @@ from sv_pgs.fast_scoring import (
     GeneticScores,
     ScoringModel,
     ScoringPlan,
+    posterior_predictive_probability,
     score_genetic,
     score_linear_predictor,
 )
@@ -387,6 +387,11 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
     # Checked before the archive is opened, so arrays.npz of another save, or damaged, is this error and not a zipfile's.
     if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
         raise InputError(f"{directory / _ARRAYS} is damaged or of another model: its checksum is not the one in model.json.")
+    if "noise_variance_of" not in metadata:
+        LOGGER.warning(
+            "%s holds the noise variance of its fit's first mode, so a quantitative trait's predictive variances may be wrong; "
+            "tools/correct_noise.py corrects it without a new fit.", directory,
+        )
     arrays = read_arrays(directory / _ARRAYS, metadata["arrays"])
     scoring = tuple(
         ScoringModel(
