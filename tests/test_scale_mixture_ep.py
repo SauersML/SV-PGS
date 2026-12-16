@@ -1117,9 +1117,30 @@ def test_total_curvature_matches_differences_of_the_evidence_gradient_between_fi
     np.testing.assert_allclose(lazy.on(view.coefficient_map), allowed.T @ whole @ allowed, rtol=1e-8, atol=1e-8 * scale)
     # One direction per independent column of the view's map (M is not injective: eta_bar and the class deviations
     # overlap in z), and only the new ones when every edge is released.
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
+    solved = lambda correction: [directions.shape[1] for directions, _total, _reached in correction._solved]
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(view.coefficient_map) < np.linalg.matrix_rank(mapping)
     np.testing.assert_allclose(lazy.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
-    assert lazy._basis.shape[1] == np.linalg.matrix_rank(mapping)
+    assert sum(solved(lazy)) == np.linalg.matrix_rank(mapping)
+
+    # Solved coarsely and then tightened, it is the whole correction as well, from the same two solves' directions. The
+    # dense answer is exact whatever error it is asked for; this one errs by just that.
+    erring = GaussianPosterior(cavity_response=lambda mean, second, error: tuple((1.0 + error) * part for part in posterior.cavity_response(mean, second, error)))
+    coarse = curvature_correction(prior, coefficients, cavity, erring, _WORKING_BYTES, 0.1 * coefficients.shape[0])
+    coarse.on(view.coefficient_map)
+    far = float(np.max(np.abs(coarse.on(mapping) - whole)))
+    fine = coarse.tightened(1e-12)
+    assert solved(fine) == solved(lazy) and fine.resolution == 1e-12 and np.isclose(coarse.resolution, 0.1)
+    assert coarse.tightened(coarse.resolution) is coarse
+
+    def unanswered(_directions, _relative_tolerance):
+        raise engine.NoResponse("no finer answer (the test's)")
+
+    coarse._columns = unanswered
+    assert coarse.tightened(1e-12) is coarse
+    # A value of V without an error has a C without one, so a share of zero asks for nothing.
+    assert INDEPENDENT_EFFECTS.tightened(0.0) is INDEPENDENT_EFFECTS
+    np.testing.assert_allclose(fine.on(mapping), whole, rtol=1e-8, atol=1e-8 * scale)
+    assert far > 1e-6 * scale
 
 
 def test_the_outer_step_never_certifies_where_the_total_curvature_is_indefinite(capsys):
@@ -2123,10 +2144,10 @@ def test_checked_hyper_steps_compose_and_release_their_correction_without_cyclic
             _EVIDENCE_TOLERANCE, np.eye(prior.coefficient_size), np.zeros(1),
         )
         del anchored, correction
-        resolved = step.resolve(0.25)
+        resolved = step.resolve(0.25, reference())
         tightened = resolved.tighten(0.5)
         assert tightened.evidence == 3.0 and tightened.evidence_error == 0.25 and tightened.stationarity_gain == 0.5
-        again = tightened.resolve(0.25)
+        again = tightened.resolve(0.25, reference())
         assert again.stationarity_gain == 0.5
         del step, resolved, tightened, again
         assert reference() is None
@@ -2792,6 +2813,44 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     ))
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
+
+
+@pytest.mark.parametrize("fall", (0.0, 10.0))
+@pytest.mark.parametrize(("own", "weight"), [(np.inf, 0.0), (0.0, np.inf)], ids=["to a finite weight", "to infinity"])
+def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weight):
+    """The start has no certified value and the first plan places x elsewhere, where the value is certified and the evidence stands
+    ``fall`` nats below the start's. Such a step was accepted whatever it lost."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    start = replace(start, log_smoothing=np.full_like(start.log_smoothing, own))
+    size = start.coefficients.size
+    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.full_like(start.log_smoothing, weight))
+
+    def stands(hyperparameters, place):
+        return np.array_equal(hyperparameters.coefficients, place.coefficients)
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=-fall if stands(model, placed) else 0.0,
+        ) for model in hyperparameters]
+
+    slope = np.full(size, 1e-3)
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: None if stands(hyperparameters, start) else engine._State(
+        value=0.0, rest=0.0, gradient=slope, fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", lambda _prior, hyperparameters, *arguments, **keywords: engine.HyperStep(
+        hyperparameters=placed if stands(hyperparameters, start) else hyperparameters, evidence=0.0, evidence_error=0.0, smoothing_gradient=0.0,
+        stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+    ))
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
 
 
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):

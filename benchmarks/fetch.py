@@ -3,9 +3,9 @@
     python -m benchmarks.fetch FOLDER              # all of them, about 0.5 GB
     python -m benchmarks.fetch FOLDER ped repeats  # some, by the names in FILES
 
-No login is needed. A file that is there already is checked and not fetched again. Every file is tried; one that is gone,
-or is no longer the same at its source, is named at the end, and the command fails. The gene expression has a command of
-its own, ``bench_real.fetch_mage``.
+No login is needed. The first time takes a while; it took us 14 minutes. A file that is there already is checked and not
+fetched again. Every file is tried; one that is gone, or is no longer the same at its source, is named at the end, and
+the command fails. The gene expression has a command of its own, ``bench_real.fetch_mage``.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import shutil
 import urllib.request
+import zipfile
 from collections.abc import Iterable
 from pathlib import Path
 from typing import NamedTuple
@@ -30,6 +31,8 @@ class File(NamedTuple):
     """When it last changed at its source."""
     size: int
     sha256: str
+    member: str = ""
+    """The one file that is unpacked from it, where it is a zip."""
 
 
 FILES = {
@@ -38,8 +41,12 @@ FILES = {
     "ped": File(f"{PANEL}/20130606_g1k_3202_samples_ped_population.txt", "2020-05-25", 97_483, "4e164b717433fc9bfc16e29b20e5b4659b4216185b3275322d421fe3d323c132"),
     "repeats": File(f"{UCSC}/simpleRepeat.txt.gz", "2022-10-19", 29_804_554, "cd8a0d52fcdd254333572e1fd05ce9dea6a5b20396df188d917baae1967c4d3b"),
     "refseq": File(f"{UCSC}/ncbiRefSeqCurated.txt.gz", "2025-08-13", 4_801_131, "67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca"),
+    "beagle": File("https://faculty.washington.edu/browning/beagle/beagle.27Feb25.75f.jar", "2025-02-27", 316_844, "7319f4af9638be05c18dcc1bfb8fb41a58a09293507ebf0d54617d0e40df5a70"),
+    "map": File("https://bochet.gcc.biostat.washington.edu/beagle/genetic_maps/plink.GRCh38.map.zip", "2025-11-03", 47_469_980, "521549889b9ce0236142a4fb7db45d3f00035ec645e01465490d55f5b8ef26d6",
+                "chr_in_chrom_field/plink.chrchr22.GRCh38.map"),
 }
-"""The phased 1000 Genomes panel of chromosome 22 with its index, its pedigree, and UCSC's tables of tandem repeats and genes."""
+"""The phased 1000 Genomes panel of chromosome 22 with its index, its pedigree, UCSC's tables of tandem repeats and genes,
+and for ``bench_sim.measurement`` Beagle with its genetic map of the chromosome."""
 
 
 def sha256(path: Path) -> str:
@@ -62,22 +69,24 @@ def download(address: str, target: Path) -> None:
 
 
 def fetched(file: File, folder: Path) -> Path:
-    """The file's path in ``folder``. It has its name there only when it is whole and the right one."""
+    """The path in ``folder`` of the file, or of what is unpacked from it. It has its name there only when it is whole and the right one."""
     path = folder / file.address.rpartition("/")[2]
-    if path.exists():
-        if (found := sha256(path)) != file.sha256:
-            raise ValueError(f"{path} is not the file the results were made from (SHA-256 {found}, not {file.sha256}). Move it away and run this again.")
+    if not path.exists():
+        partial = path.with_name(path.name + ".partial")
+        try:
+            download(file.address, partial)
+        except OSError as error:
+            raise ValueError(f"{file.address} can't be fetched: {error}. If you get it another way, put it into {folder}; it is checked there too.") from error
+        if (found := sha256(partial)) != file.sha256:
+            raise ValueError(f"{file.address} is no longer the file of {file.version} that the results were made from: {partial} has "
+                             f"{partial.stat().st_size:,} bytes and SHA-256 {found}, not {file.size:,} bytes and {file.sha256}.")
+        partial.replace(path)
+    elif (found := sha256(path)) != file.sha256:
+        raise ValueError(f"{path} is not the file the results were made from (SHA-256 {found}, not {file.sha256}). Move it away and run this again.")
+    if not file.member:
         return path
-    partial = path.with_name(path.name + ".partial")
-    try:
-        download(file.address, partial)
-    except OSError as error:
-        raise ValueError(f"{file.address} can't be fetched: {error}. If you get it another way, put it into {folder}; it is checked there too.") from error
-    if (found := sha256(partial)) != file.sha256:
-        raise ValueError(f"{file.address} is no longer the file of {file.version} that the results were made from: {partial} has "
-                         f"{partial.stat().st_size:,} bytes and SHA-256 {found}, not {file.size:,} bytes and {file.sha256}.")
-    partial.replace(path)
-    return path
+    with zipfile.ZipFile(path) as archive:
+        return Path(archive.extract(file.member, folder))
 
 
 def fetch(folder: Path, names: Iterable[str] = FILES) -> dict[str, Path]:
