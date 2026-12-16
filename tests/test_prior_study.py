@@ -253,6 +253,30 @@ def test_the_recovered_part_is_pooled_over_the_svs_of_the_training_group():
     assert {value for group, value in rows if group == "strength"} == {"1 to 3", "10 to 30", "30 to 100"}
 
 
+def test_the_learned_share_doesnt_depend_on_the_weights_of_the_other_records():
+    # Each trait has one SV that Europeans carry and one that they don't. Of the first the fits with SVs learned 80%. In East
+    # Asians the other records' weights are worth less, and the fit without SVs holds half of what they leave.
+    known = {"scenario": "sv_10_often", "heritability": "0.05", "trained": "EUR", "people": "100"}
+    svs, fits = [], []
+    for seed in ("0", "1"):
+        for scored, carried, new in (("EUR", (0.2, 0.3, 0.6, 0.0, 0.8), (0.0, 0.0, "", "", "")), ("EAS", (0.1, 0.2, -1.0, 0.5, 0.9), (0.3, 0.6, 0.0, 0.0, 0.0))):
+            for record, values in (("7", carried), ("9", new)):
+                found = dict(zip(("frequency", "share", "r2_trained", "recovered full, without SVs", "recovered full, all"), values))
+                svs.append({**dict.fromkeys(sv_gain.SV_COLUMNS, ""), **known, "seed": seed, "scored": scored, "record": record, **{name: str(value) for name, value in found.items()}})
+            for variants, error in (("without SVs", 0.7), ("all", 0.5)):
+                share = sum(float(row["share"]) for row in svs if (row["seed"], row["scored"]) == (seed, scored))
+                fits.append({**dict.fromkeys(sv_gain.FIT_COLUMNS, ""), **known, "seed": seed, "scored": scored, "method": "full", "variants": variants, "error": str(error), "sv_share": str(share)})
+    home, abroad = (dict(zip(sv_gain.LEARNED_COLUMNS, values, strict=True)) for values in sv_gain.learned_rows(svs, fits))
+    assert (home["scored"], abroad["scored"], home["traits"], home["svs"], abroad["svs"]) == ("EUR", "EAS", 2, 2, 2)
+    names = "recovered_without", "recovered_with", "learned_share", "se", "less_training_group", "uncarried_share"
+    assert [home[name] for name in names] == pytest.approx([0.0, 0.8, 0.8, 0.0, 0.0, 0.0])
+    assert [abroad[name] for name in names] == pytest.approx([0.5, 0.9, 0.8, 0.0, 0.0, 0.75])
+    assert abroad["recovered_uncarried"] == pytest.approx(0.0) and np.isnan(home["recovered_uncarried"])
+    # Its weights leave .4 of the carried SV in Europeans. In East Asians they leave 2, of an SV with a quarter of the SVs' variance.
+    assert [one["forecast_per_share"] for one in (home, abroad)] == pytest.approx([0.8 * 0.4, 0.8 * 2.0 * 0.25])
+    assert [one["error_per_share"] for one in (home, abroad)] == pytest.approx([0.2 / 0.3, 0.2 / 0.8])
+
+
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
 def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
     # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
