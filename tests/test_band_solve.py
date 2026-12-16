@@ -8,12 +8,13 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from sv_pgs import full_data_fit
 from sv_pgs.band_solve import BandFactor, inverse_form
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.gram_space import GramBand
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters, _data_objective, curvature_correction, initial_hyperparameters
 from tests.test_binary_streamed import _problem
-from tests.test_full_data_fit import _DRAWS, _two_trait_oracle
+from tests.test_full_data_fit import _DRAWS, _mean_field_fit, _two_trait_oracle
 
 
 @pytest.mark.parametrize("wider", [0, 6], ids=["definite", "indefinite"])
@@ -171,6 +172,15 @@ def test_a_factor_the_host_cannot_hold_leaves_the_curvature_to_the_dual_solver(t
     assert refused.solver_band is None and "the dual solver answers the curvature" in capsys.readouterr().err
     refused._broker = dual._broker
     np.testing.assert_array_equal(_curvature(refused, starts[0], prior), _curvature(dual, starts[0], prior))
+
+
+def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mode search, an annotated second stage and a refit on a moved lattice run beside an oracle whose outer loop is over."""
+    events, search = [], full_data_fit._mode_mixture
+    monkeypatch.setattr(_FullDataMeanField, "factor_band", lambda self, band: SimpleNamespace(release=lambda: events.append("released")))
+    monkeypatch.setattr(full_data_fit, "_mode_mixture", lambda *arguments, **options: events.append("search") or search(*arguments, **options))
+    _mean_field_fit(tmp_path)(solver_band=object(), mode_orders=1)
+    assert events == ["released", "search"]
 
 
 def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
