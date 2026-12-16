@@ -30,10 +30,16 @@ class Group(NamedTuple):
 
 VARIANTS = 10_000_000
 """Variants of at least 0.1% frequency that could be causal; ``count`` over this is the prior's causal share."""
-SHARES = {"as common as SVs are": 0.006, "expression, 2021": 0.027, "common SVs, 2026": 0.047, "a tenth": 0.10, "the highest of 105 traits": 0.32}
-"""The share of heritability in SVs. 0.6%: SVs' share of the analyzed variants (Nguyen et al. 2026, 105 traits), which is
-no enrichment at all. 2.7%: the share of expression signals led by a common SV (Scott et al. 2021, 48 tissues). 4.7%: a
-lower bound for common SVs in UK Biobank traits (Bai et al. 2026). 32%: the largest estimate of any trait in Nguyen et al."""
+SHARES = {"as common as SVs are": 0.006, "gene expression": 0.027, "common SVs, at least": 0.047, "common SVs, extrapolated": 0.08, "the highest of 105 traits": 0.32}
+"""The share of heritability in SVs, when SVs and small variants are fitted together. It is not what SVs add to small
+variants, as SNPs predict a part of them. 0.6%: SVs' share of the analyzed variants (Nguyen et al. 2026), no enrichment
+at all. 2.7%: expression signals led by a common SV (Scott et al. 2021). 4.7% and 8%: 636 traits of UK Biobank (Bai et
+al. 2026): SVs 1.0% of the traits' variance beside 20.2% for small variants, and the authors' extrapolation. Alone, the
+same SVs explain 6.7%, small variants alone 20.9%. 32%: the largest of 105 traits (Nguyen et al.)."""
+GROUPS = (("predicted well", 0.67, 0.90), ("in part", 0.20, 0.60), ("badly", 0.13, 0.20))
+"""Common SVs by how well SNPs predict them: the part of SVs and their R2, rounded from the SVs of chromosome 22 in the
+1000 Genomes panel, where two thirds of the SVs above 5% lie above 0.8."""
+PEOPLE = (10_000, 100_000, 1_000_000)
 
 
 def own_part(tagging: float, quality: float) -> float:
@@ -61,3 +67,24 @@ def genome(share: float, groups: tuple[Group, ...], people: float, count: float,
 def limit(share: float, groups: tuple[Group, ...]) -> float:
     """What the SVs' genotypes add with ever more people."""
     return share * sum(group.part * (1.0 - group.tagging) * own_part(group.tagging, group.quality) for group in groups)
+
+
+def main() -> None:
+    heritability, count = 0.5, 10_000
+    print(f"Heritability {heritability}, {count:,} causal small variants of {VARIANTS:,}. SVs by how well SNPs predict them (part of SVs, R2): "
+          + ", ".join(f"{name} {part:g}, {tagging:g}" for name, part, tagging in GROUPS) + ".")
+    print("What the SVs' genotypes add, in % of the genetic variance. In brackets: what the score explains without them.\n")
+    print("| SVs' share of the heritability | a causal SV explains | genotypes' r2 | " + " | ".join(f"{people:,} people" for people in PEOPLE) + " | ever more |")
+    print("|---|---|---|" + "---|" * (len(PEOPLE) + 1))
+    for label, share in SHARES.items():
+        for ratio, quality in ((1.0, 1.0), (10.0, 1.0), (10.0, 0.8)):
+            groups = tuple(Group(name, part, tagging, quality) for name, part, tagging in GROUPS)
+            cells = []
+            for people in PEOPLE:
+                known, added = genome(share, groups, people, count, ratio, heritability)
+                cells.append(f"{100 * added:.2f} ({100 * known:.0f})")
+            print(f"| {label}: {100 * share:g}% | {ratio:g} times a small variant | {quality:g} | " + " | ".join(cells) + f" | {100 * limit(share, groups):.2f} |")
+
+
+if __name__ == "__main__":
+    main()
