@@ -336,10 +336,11 @@ def linear_response(points: BlockPoints) -> tuple[float, int]:
     return total, indefinite
 
 
-def response_spectrum(points: BlockPoints) -> dict:
+def response_spectrum(points: BlockPoints, values: MixtureHyperparameters) -> dict:
     """The response matrix R in correlation form, V^(1/2) R V^(1/2), whose diagonal is 1: the linear response is -1/2 of its
     log determinants. -R is the bound's Hessian in the posterior means, so R is singular where the mean-field solution
-    splits in two; the term grows without limit there, whatever the exact evidence does."""
+    splits in two; the term grows without limit there, whatever the exact evidence does. Where an eigenvalue is below 0.1
+    the solve goes on to a far tighter tolerance, to tell a solution near a split from one that had not settled."""
     def one(block):
         root = np.sqrt(points.variance[points.spans[block]])
         matrix = points.grams[block] * root[:, None] * root[None, :] / points.noise
@@ -349,7 +350,16 @@ def response_spectrum(points: BlockPoints) -> dict:
     spectra = points.blocks(one)
     definite = [values for values in spectra if values[0] > 0.0]
     kept = np.concatenate(definite) if definite else np.ones(1)
-    return {"smallest_by_block": rounded(values[0] for values in spectra), "indefinite_blocks": len(spectra) - len(definite), "smallest_eigenvalue": float(kept.min()), "smallest_of_all": float(min(values[0] for values in spectra)),
+    near, solved_on = [block for block, spectrum in enumerate(spectra) if spectrum[0] < 0.1], {}
+    if near:
+        mean, variance, reached, tolerance = points.mean.copy(), points.variance.copy(), points.evidence, points.tolerance
+        points.tolerance = 1e-4 * tolerance
+        gained = points.solve_bound(values) - reached
+        points.tolerance = tolerance
+        after, moves = points.blocks(one), (points.mean - mean) / np.sqrt(variance)
+        solved_on = {"bound_gained_by_solving_on": gained, "near_a_split": [
+            {"block": block, "smallest": float(spectra[block][0]), "after_solving_on": float(after[block][0]), "largest_move_in_sd": float(np.abs(moves[points.spans[block]]).max())} for block in near]}
+    return {**solved_on, "smallest_by_block": rounded(values[0] for values in spectra), "indefinite_blocks": len(spectra) - len(definite), "smallest_eigenvalue": float(kept.min()), "smallest_of_all": float(min(values[0] for values in spectra)),
             "blocks_below_0.1_and_0.01": [sum(bool(values[0] < edge) for values in definite) for edge in (0.1, 0.01)],
             "linear_response": -0.5 * float(np.sum(np.log(kept))), "of_it_from_eigenvalues_below_0.1": -0.5 * float(np.sum(np.log(kept[kept < 0.1])))}
 
@@ -374,10 +384,10 @@ def responses(problem: Problem, rows: dict, sweeps: int) -> dict:
     family, found = LogNormalFamily(problem), {"linkage": linkage(problem)}
     for name, row in rows.items():
         if isinstance(row, dict) and "parameters" in row:
-            points = problem.points("bound")
-            points([family.hyperparameters(np.array(row["parameters"]))])
-            found[name] = {"bound_again": points.evidence, "bound_there": row.get("bound_there"), **response_spectrum(points),
-                           **against_exact(problem, family.hyperparameters(np.array(rows["exact"]["parameters"])), family.hyperparameters(np.array(row["parameters"])), sweeps)}
+            points, values = problem.points("bound"), family.hyperparameters(np.array(row["parameters"]))
+            points([values])
+            found[name] = {"bound_again": points.evidence, "bound_there": row.get("bound_there"), **response_spectrum(points, values),
+                           **against_exact(problem, family.hyperparameters(np.array(rows["exact"]["parameters"])), values, sweeps)}
     return found
 
 
@@ -421,12 +431,13 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int) -> dict:
     points, total = problem.points("bound"), problem.exact_evidence(best, max(100, sweeps // 20), 701)
     points([best])
     rows["exact"] = {**problem.summary(best), "climbs": climbs, "exact_evidence": total, "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean)),
-                     "parameters": current.round(3).tolist(), "bound_there": points.evidence, **response_spectrum(points)} | checked(*total, points.evidence)
+                     "parameters": current.round(3).tolist(), "bound_there": points.evidence, **response_spectrum(points, best)} | checked(*total, points.evidence)
     for name, optimum in optima.items():
-        points([family.hyperparameters(optimum)])
+        values = family.hyperparameters(optimum)
+        points([values])
         change, error = found[name]["exact_evidence_less_best"]
         there = total[0] + change, float(np.hypot(total[1], error))
-        rows[name] |= found[name] | {"exact_evidence": there, "bound_there": points.evidence, "parameters": optimum.round(3).tolist(), **response_spectrum(points)} | checked(*there, points.evidence)
+        rows[name] |= found[name] | {"exact_evidence": there, "bound_there": points.evidence, "parameters": optimum.round(3).tolist(), **response_spectrum(points, values)} | checked(*there, points.evidence)
     return rows
 
 
