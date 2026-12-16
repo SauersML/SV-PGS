@@ -81,7 +81,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('code_products.py', 'OPERAND_DIGITS'): ('derived', frozenset({8}), '7 x 8 - 2 >= 53 fp64 mantissa bits (math-epeb)'),
     ('code_products.py', 'INT32_EXACT_DIGIT_ROWS'): ('definitional', frozenset({31}), 'int32 range 2^31 - 1'),
     ('code_products.py', '_FLOAT64_BYTES'): ('derived', frozenset({8}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
-    ('code_products.py', '_FIRST_LEVEL_CACHE_BYTES'): ('spec', frozenset({15}), 'the 32 KB first-level data cache of x86-64 server cores (Intel and AMD optimization manuals; some hold 48 KB)'),
     ('code_products.py', '_INT32_BYTES'): ('derived', frozenset({4}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', '_digit_working_bytes'): ('derived', frozenset({4}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'INT8_GEMM_ALIGNMENT'): ('spec', frozenset({4}), 'cuBLAS int8 GEMM leading dimensions must be multiples of 4'),

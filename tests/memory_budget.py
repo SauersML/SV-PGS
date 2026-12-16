@@ -14,8 +14,7 @@ their processes have no meaningful address-space budget.
 The child runs single-threaded with one glibc arena and a fixed mmap threshold, so that its address space
 is the computation's own: no per-thread BLAS buffers, thread stacks or malloc arenas, and no heap growth
 from glibc raising its mmap threshold after a large free. Its first GEMM runs before the baseline is taken,
-large enough to leave OpenBLAS's small-matrix path, so BLAS's working buffer is part of the baseline. So are
-the compiler and the compiled products of a code tile, from a product of four codes.
+large enough to leave OpenBLAS's small-matrix path, so BLAS's working buffer is part of the baseline.
 
 The limit also allows the allocators' own granularity, which a small allocation can cost in address space
 even when the computation's plan is exact: one CPython object arena, one glibc heap top pad and one page.
@@ -54,9 +53,6 @@ for part in qualified_name.split("."):
     function = getattr(function, part)
 # BLAS allocates its working buffer on its first blocked GEMM; do one before the baseline.
 np.ones((warmup_side, warmup_side)) @ np.ones((warmup_side, warmup_side))
-from sv_pgs.code_products import CodeBlockTile
-tile = CodeBlockTile(np.ones((1, 4), dtype=np.int8), np.zeros(1), np.ones(1), np, 1 << 20)
-tile.matmat(tile.rmatmat(np.ones((4, 1))))
 with open("/proc/self/status", encoding="ascii") as status:
     baseline = next(int(line.split()[1]) * 1024 for line in status if line.startswith("VmSize:"))
 soft, hard = resource.getrlimit(resource.RLIMIT_AS)

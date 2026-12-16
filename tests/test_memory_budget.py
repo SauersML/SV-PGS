@@ -38,9 +38,9 @@ def tile_rmatmat(aligned: np.ndarray, means: np.ndarray, scales: np.ndarray, lef
 
 
 def test_a_code_tile_product_stays_within_its_workspace() -> None:
-    # CodeBlockTile's CPU plan (code_products._codes_times): fixed, the padded operand and the (p, K) float64 result; per
-    # sample chunk, a few rows of codes converted to float64. A workspace with room for an eighth of the converted
-    # samples is far below converting every sample at once.
+    # CodeBlockTile's CPU plan (code_products._codes_times): fixed, the padded operand and two (p, K) float64
+    # arrays; per sample chunk, its codes converted to float64. A workspace holding an eighth of the samples
+    # per chunk is far below converting every sample at once.
     rng = np.random.default_rng(11)
     variants, samples, columns = 8, 200_000, 2
     aligned = rng.integers(-127, 128, size=(variants, samples)).astype(np.int8)
