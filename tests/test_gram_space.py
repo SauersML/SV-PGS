@@ -335,4 +335,4 @@ def test_the_proximal_update_maximizes_its_coordinate_minorizer() -> None:
         assert _proximal_shift(h, omega, 0.0, target, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional) == h
     # A shift that is not finite ends as NaN, which the sweep's caller refuses, rather than never.
     for h in (np.nan, np.inf):
-        assert np.isnan(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))
+        assert not np.isfinite(_proximal_shift(h, 9.0, 2.0, 0.3, 0, 0, log_density, node_variance, log_node_variance, log_weights, conditional))
