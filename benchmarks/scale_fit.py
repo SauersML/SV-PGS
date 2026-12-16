@@ -1,0 +1,224 @@
+"""How a fit's time, memory and empirical Bayes steps grow with people, on one simulated cohort (``simulate``).
+
+    python -m benchmarks.scale_fit cohort DIR --people 6000 --test 2000 --records 20000 --megabases 6 --causal 300 --heritability 0.05
+    python -m benchmarks.scale_fit fit DIR OUT --people 5000 --route samples [--trait binary] [--start 10]
+    python -m benchmarks.scale_fit compare OUT_A OUT_B
+
+``fit`` trains on the cohort's first ``--people`` training people through the command line's own entry and scores the test
+people. ``--start`` multiplies the moment start's prior variance and ``--width`` replaces its log-normal's width, in steps of
+the lattice, for a second starting point. ``--route`` says where a
+quantitative fit's sweeps run (a clock must not choose what is compared); both routes' measured pass times are printed. ``--cap`` is
+the widest LD block, in variants, where the machine would allow a wider one. ``--blas-threads`` is for the few
+large BLAS calls, the products with the genotypes and the band's factor: the fit's many small ones are fastest on one. ``compare`` says how far
+two fits' scores and hyperparameters are apart. ``--dual`` leaves the curvature to the dual solver, as where the host has no room for
+the band's factor. ``--save-plans`` keeps every plan's inputs (``planned``), so that it can be made again without the
+genotypes. The progress log on stderr holds the times by phase; the band's factor and its solves are summed at the end.
+"""
+import argparse
+import functools
+import json
+import pickle
+import resource
+import time
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+
+from benchmarks import run_commit, simulate
+
+
+def cohort(folder: Path, arguments) -> None:
+    size = simulate.Size(
+        training=arguments.people, test=arguments.test, records=arguments.records, chromosomes=1, megabases=arguments.megabases,
+        causal=arguments.causal, heritability=arguments.heritability,
+    )
+    started = time.time()
+    print(json.dumps(simulate.simulate(size, arguments.seed, folder / "cohort")), f"simulated in {time.time() - started:.0f} s", flush=True)
+    started = time.time()
+    run_commit.store(folder / "cohort", folder)
+    print(f"store written in {time.time() - started:.0f} s", flush=True)
+
+
+def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritability: float | None, route: str, cap: int | None = None, width: float | None = None,
+        blas_threads: int | None = None, dual: bool = False, plans: Path | None = None) -> None:
+    from threadpoolctl import ThreadpoolController
+
+    from sv_pgs import full_data_fit, scale_mixture_ep, stage2_wiring
+    from sv_pgs.artifact import load_model
+    from sv_pgs.band_solve import BandFactor
+    from sv_pgs.cli import main
+    from sv_pgs.code_products import CodeBlockTile
+    from sv_pgs.progress import sample_quiet_stacks
+
+    out.mkdir(parents=True)
+    people, traits = np.load(folder / "cohort" / "people.npz"), np.load(folder / "cohort" / "traits.npz")
+    training, test = np.flatnonzero(people["training"])[:count], np.flatnonzero(~people["training"])
+    if training.size < count:
+        raise ValueError(f"the cohort has {training.size} training people")
+    covariates = people["covariates"]
+    targets = traits[trait]
+    if heritability is not None:
+        # The cohort's own trait with its genetic part rescaled; its cases keep their share.
+        genetic, simulated = traits["genetic"], json.loads((folder / "cohort" / "summary.json").read_text())["heritability"]
+        liability = genetic * np.sqrt(heritability / simulated) + (traits["quantitative"] - genetic) * np.sqrt((1 - heritability) / (1 - simulated))
+        targets = liability if trait == "quantitative" else (liability > np.quantile(liability, 1 - simulate.PREVALENCE)).astype(float)
+    np.savez(
+        out / "cohort.npz", research_ids=np.array([f"person{person}" for person in training]), store_columns=training, covariates=covariates[training],
+        covariate_names=people["covariate_names"], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[training][:, None],
+        training=np.ones((count, 1), dtype=bool), model_names=np.array([trait]), trait_types=np.array([trait]),
+    )
+    np.savez(out / "test.npz", sample_indices=test, covariates=covariates[test], covariate_names=people["covariate_names"])
+    moments = full_data_fit.moment_starts
+    full_data_fit.moment_starts = lambda *given: [replace(moment, mean_variance=start * moment.mean_variance) for moment in moments(*given)]
+    if width is not None:
+        begin = full_data_fit.initial_hyperparameters
+
+        def narrower(prior, mean_variance):
+            nodes = prior.log_variance_grid
+            deviation = width * (nodes[1] - nodes[0])
+            # A log-normal's mean is e^(centre + deviation^2 / 2).
+            quadratic = -0.5 * np.square((nodes - np.log(mean_variance) + 0.5 * deviation**2) / deviation)
+            hyperparameters = begin(prior, mean_variance)
+            coefficients = np.zeros_like(hyperparameters.coefficients)
+            coefficients[: prior.pooled_size] = prior.coefficient_map[: prior.grid_size, : prior.pooled_size].T @ (quadratic - quadratic.mean())
+            print("START", json.dumps({"mean_variance": float(mean_variance), "width": width}), flush=True)
+            return replace(hyperparameters, coefficients=coefficients)
+
+        full_data_fit.initial_hyperparameters = narrower
+    measured = stage2_wiring.pass_costs
+
+    def forced(*given) -> tuple[float, float]:
+        samples, band = measured(*given)
+        print("ROUTE", json.dumps({"forced": route, "samples_seconds": samples, "band_seconds": band}), flush=True)
+        return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
+
+    stage2_wiring.pass_costs = forced
+    if cap is not None:
+        widest = stage2_wiring._block_cap
+        stage2_wiring._block_cap = lambda *given: min(cap, widest(*given))
+    if blas_threads is not None:
+        libraries = ThreadpoolController()
+
+        def threaded(work):
+            @functools.wraps(work)
+            def run(*given, **named):
+                with libraries.limit(limits=blas_threads, user_api="blas"):
+                    return work(*given, **named)
+            return run
+
+        for owner, names in (
+            (BandFactor, ("__init__", "solve")),
+            (CodeBlockTile, ("matmat", "accumulate_matmat", "rmatmat", "weighted_column_squares")),
+        ):
+            for name in names:
+                setattr(owner, name, threaded(getattr(owner, name)))
+    if dual:
+        full_data_fit._FullDataMeanField.factor_band = lambda oracle, band: None
+    if plans is not None:
+        plans.mkdir(parents=True)
+        plan = scale_mixture_ep.hyper_step
+
+        def kept(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named):
+            whole = scale_mixture_ep.CurvatureCorrection(coefficient_map=prior.coefficient_map, matrix=correction.on(prior.coefficient_map))
+            with (plans / f"plan{len(list(plans.iterdir()))}.pickle").open("wb") as file:
+                pickle.dump(((prior, hyperparameters, cavity, whole, working_bytes, tolerance), named), file)
+            return plan(prior, hyperparameters, cavity, correction, working_bytes, tolerance, **named)
+
+        scale_mixture_ep.hyper_step = kept
+    spent: dict[str, list] = {}
+
+    def clocked(name, work):
+        @functools.wraps(work)
+        def run(*given, **named):
+            begun = time.perf_counter()
+            try:
+                return work(*given, **named)
+            finally:
+                spent.setdefault(name, []).append(round(time.perf_counter() - begun, 3))
+        return run
+
+    for name, label in (("__init__", "factor"), ("solve", "solve")):
+        setattr(BandFactor, name, clocked(label, getattr(BandFactor, name)))
+    # A stretch without a line says where it is, once a minute.
+    sample_quiet_stacks(60.0)
+    started = time.time()
+    failed = main(["fit", str(folder / "store"), str(out / "cohort.npz"), str(out / "model")])
+    seconds = time.time() - started
+    print("BAND", json.dumps({name: {"calls": len(values), "seconds": round(sum(values), 1), "median": float(np.median(values)), "largest": max(values)} for name, values in spent.items()}), flush=True)
+    if failed:
+        raise SystemExit(failed)
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    model = load_model(out / "model")
+    report = {
+        "people": count, "trait": trait, "route": route, "start": start, "width": width, "cap": cap, "blas_threads": blas_threads, "heritability": heritability, "fit_seconds": round(seconds), "peak_gib": round(peak, 2),
+        "noise": float(np.asarray(model.noise_variance)[0]), "refusals": list(model.refusals), "counts": dict(model.fit_counts),
+        "certificate": {name: np.asarray(value)[0].tolist() for name, value in model.certificate.items() if np.asarray(value).ndim and np.asarray(value)[0].size <= 80 and "digest" not in name},
+        "log_smoothing": np.asarray(model.hyperparameters[0].log_smoothing).tolist(),
+    }
+    # Before the scores: a model may be refused by the scorer where its fit did not converge.
+    print("FIT", json.dumps(report), flush=True)
+    (out / "report.json").write_text(json.dumps(report))
+    if main(["score", str(out / "model"), str(folder / "store"), str(out / "test.npz"), str(out / "scores.npz")]):
+        raise SystemExit("the model was not scored")
+    scores = np.load(out / "scores.npz")
+    score = scores["genetic_mean"][:, 0]
+    design = np.column_stack([np.ones(test.size), covariates[test]])
+    clean = lambda values: values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
+    correlation = lambda left, right: float(np.corrcoef(clean(left), clean(right))[0, 1])
+    report |= {"r2_trait": correlation(score, targets[test]) ** 2, "r2_genetic": correlation(score, traits["genetic"][test]) ** 2}
+    np.savez(out / "result.npz", score=score, coefficients=model.hyperparameters[0].coefficients, log_smoothing=model.hyperparameters[0].log_smoothing)
+    (out / "report.json").write_text(json.dumps(report))
+    print("REPORT", json.dumps(report), flush=True)
+
+
+def planned(file: Path):
+    """The step of a plan kept by ``--save-plans``, made again."""
+    from sv_pgs.scale_mixture_ep import hyper_step
+
+    given, named = pickle.loads(file.read_bytes())
+    return hyper_step(*given, **named)
+
+
+def compare(left: Path, right: Path) -> None:
+    a, b = np.load(left / "result.npz"), np.load(right / "result.npz")
+    same = a["coefficients"].shape == b["coefficients"].shape
+    print("COMPARE", json.dumps({
+        "score_correlation": float(np.corrcoef(a["score"], b["score"])[0, 1]),
+        "score_distance": float(np.linalg.norm(a["score"] - b["score"]) / np.linalg.norm(a["score"] - a["score"].mean())),
+        "log_smoothing": [a["log_smoothing"].tolist(), b["log_smoothing"].tolist()],
+        "largest_coefficient_change": float(np.max(np.abs(a["coefficients"] - b["coefficients"]))) if same else None,
+    }), flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers(dest="command", required=True)
+    making = commands.add_parser("cohort")
+    making.add_argument("folder", type=Path)
+    for name, kind in (("people", int), ("test", int), ("records", int), ("megabases", float), ("causal", int), ("heritability", float)):
+        making.add_argument(f"--{name}", type=kind, required=True)
+    making.add_argument("--seed", type=int, default=1)
+    fitting = commands.add_parser("fit")
+    fitting.add_argument("folder", type=Path)
+    fitting.add_argument("out", type=Path)
+    fitting.add_argument("--people", type=int, required=True)
+    fitting.add_argument("--trait", choices=["quantitative", "binary"], default="quantitative")
+    fitting.add_argument("--start", type=float, default=1.0)
+    fitting.add_argument("--width", type=float)
+    fitting.add_argument("--heritability", type=float)
+    fitting.add_argument("--route", choices=["samples", "band"], required=True)
+    fitting.add_argument("--cap", type=int)
+    fitting.add_argument("--blas-threads", type=int)
+    fitting.add_argument("--dual", action="store_true")
+    fitting.add_argument("--save-plans", type=Path)
+    comparing = commands.add_parser("compare")
+    comparing.add_argument("left", type=Path)
+    comparing.add_argument("right", type=Path)
+    given = parser.parse_args()
+    if given.command == "cohort":
+        cohort(given.folder, given)
+    elif given.command == "fit":
+        fit(given.folder, given.out, given.people, given.trait, given.start, given.heritability, given.route, given.cap, given.width, given.blas_threads, given.dual, given.save_plans)
+    else:
+        compare(given.left, given.right)
