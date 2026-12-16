@@ -496,7 +496,7 @@ def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, site
         if (state.sites is None) != (sites is None):
             raise ValueError("another likelihood")
         if sites is not None and (
-            not isinstance(state.sites, BernoulliSites) or state.sites.xi.shape != sites.xi.shape
+            not isinstance(state.sites, BernoulliSites) or state.sites.weights.shape != sites.weights.shape
             or not np.array_equal(state.sites.training, sites.training) or not np.array_equal(state.sites.labels, sites.labels) or state.noise != 1.0
         ):
             raise ValueError("another binary training problem")

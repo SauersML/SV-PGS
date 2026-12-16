@@ -1,109 +1,159 @@
-"""The Polya-Gamma Bernoulli bound (``binary_likelihood``): the bound against the exact logistic likelihood, the
-weighted Gaussian step against dense algebra, the ascent's monotonicity, recovery and calibration.
-
-Every simulation here is [own-sim]: it checks the mathematics, never accuracy."""
+"""The Bernoulli likelihood (``binary_likelihood``) against references that share none of its code: exact posteriors by
+two-dimensional integration, adaptive quadrature, and dense algebra. Simulated data only."""
 
 from __future__ import annotations
 
 import numpy as np
 import pytest
-from scipy import integrate
-from scipy.special import expit, logit
+from scipy import integrate, optimize
+from scipy.special import expit, log_expit, logit
 
 from sv_pgs.binary_likelihood import (
     BernoulliSites,
-    BoundDecreased,
-    CovariateStep,
-    GaussianPriorStep,
-    WeightedGaussianState,
+    GaussianStep,
+    SeparatedLabels,
     ascertainment_offset,
-    auc,
+    assert_no_separation,
     bernoulli_ascent,
-    bernoulli_log_likelihood,
-    bound_intercept,
-    brier_score,
     calibrated_shift,
-    calibration,
     covariate_evidence,
     fit_binary_covariates,
-    log_loss,
-    polya_gamma_mean,
-    site_bound,
 )
 from sv_pgs.fast_scoring import posterior_predictive_probability
-from sv_pgs.logistic_ep import SeparatedLabels
+from sv_pgs.held_out_comparison import logistic_recalibration_coefficients
 
 
-def test_polya_gamma_mean_is_the_tanh_form_with_its_limit_at_zero() -> None:
-    xi = np.array([1e-3, 0.1, 1.0, 5.0, 40.0])
-    assert np.allclose(polya_gamma_mean(xi), np.tanh(xi / 2.0) / (2.0 * xi), rtol=1e-14, atol=0.0)
-    assert polya_gamma_mean(np.array([0.0]))[0] == 0.25
-    # Continuous at 0 to every digit (the series is 1/4 - xi^2 / 48 + ...).
-    small = np.array([1e-9, 1e-6])
-    assert np.allclose(polya_gamma_mean(small), 0.25 - small**2 / 48.0, rtol=1e-15, atol=0.0)
-    assert np.array_equal(polya_gamma_mean(-xi), polya_gamma_mean(xi))
+def _dense_step(genotypes: np.ndarray, variance: float, bounds: list[float]):
+    """The exact weighted Gaussian solve at a fixed prior variance, by dense joint algebra over (intercept, effects)."""
+    features = np.column_stack([np.ones(genotypes.shape[0]), genotypes])
+    prior = np.diag([0.0] + [1.0 / variance] * genotypes.shape[1])
+
+    def step(sites: BernoulliSites) -> GaussianStep:
+        covariance = np.linalg.inv(features.T @ (sites.weights[:, None] * features) + prior)
+        effects = covariance @ (features.T @ sites.pull)
+        mean, spread = features @ effects, np.einsum("ij,jk,ik->i", features, covariance, features)
+        value = (
+            -0.5 * float(np.sum(sites.weights * ((sites.response - mean) ** 2 + spread)))
+            - 0.5 * float(np.sum(effects[1:] ** 2 + np.diag(covariance)[1:])) / variance
+            - 0.5 * genotypes.shape[1] * np.log(2.0 * np.pi * variance)
+            + 0.5 * features.shape[1] * (1.0 + np.log(2.0 * np.pi)) + 0.5 * np.linalg.slogdet(covariance)[1]
+        )
+        bounds.append(value + sites.constant())
+        return GaussianStep(mean, spread, value, 1e-9, (effects, covariance))
+
+    return step
 
 
-def test_the_bound_is_below_the_exact_log_likelihood_and_tight_at_xi_equal_to_eta() -> None:
-    generator = np.random.default_rng(0)
-    eta = generator.normal(scale=4.0, size=500)
-    labels = (generator.random(500) < 0.5).astype(float)
-    exact = bernoulli_log_likelihood(labels, eta)
-    for xi in (np.zeros(500), np.abs(generator.normal(scale=3.0, size=500)), np.full(500, 30.0)):
-        assert np.all(site_bound(labels, xi, eta, eta * eta) <= exact + 1e-13)
-    tight = site_bound(labels, np.abs(eta), eta, eta * eta)
-    assert np.allclose(tight, exact, rtol=0.0, atol=1e-12)
-    # c(0) = -log 2: at eta = 0 the bound is the likelihood log sigmoid(0).
-    assert bound_intercept(np.zeros(1))[0] == pytest.approx(-np.log(2.0), abs=1e-16)
+def _exact(genotype: np.ndarray, labels: np.ndarray, variance: float) -> tuple[float, float, float]:
+    """(log evidence, E beta, sd beta) of the logistic model with a flat intercept and beta ~ N(0, variance), on a grid."""
+    levels, index = np.unique(genotype, return_inverse=True)
+    counts, cases = np.bincount(index).astype(float), np.bincount(index, weights=labels)
+    features = np.column_stack([np.ones(levels.shape[0]), levels])
+    prior = np.diag([0.0, 1.0 / variance])
+
+    def negative(point: np.ndarray) -> float:
+        eta = features @ point
+        return -float(cases @ eta + counts @ log_expit(-eta)) + 0.5 * point[1] ** 2 / variance
+
+    peak = optimize.minimize(negative, np.array([logit(labels.mean()), 0.0]), method="BFGS").x
+    chance = expit(features @ peak)
+    root = np.linalg.cholesky(np.linalg.inv(features.T @ ((counts * chance * (1.0 - chance))[:, None] * features) + prior))
+    axis = np.linspace(-9.0, 9.0, 241)
+    offsets = np.array(np.meshgrid(axis, axis, indexing="ij")).reshape(2, -1)
+    points = peak[:, None] + root @ offsets
+    eta = features @ points
+    log_density = cases @ eta + counts @ log_expit(-eta) - 0.5 * points[1] ** 2 / variance - 0.5 * np.log(2.0 * np.pi * variance)
+    top = log_density.max()
+    mass = np.exp(log_density - top)
+    evidence = top + np.log(mass.sum() * (axis[1] - axis[0]) ** 2 * abs(np.linalg.det(root)))
+    mass /= mass.sum()
+    mean = float(mass @ points[1])
+    return float(evidence), mean, float(np.sqrt(mass @ (points[1] - mean) ** 2))
 
 
-@pytest.mark.parametrize("mean,variance,label", [(0.3, 0.5, 1.0), (-2.0, 4.0, 1.0), (1.5, 0.01, 0.0), (6.0, 9.0, 0.0)])
-def test_the_bound_under_a_gaussian_q_is_below_the_expected_log_likelihood_at_the_optimal_xi(mean: float, variance: float, label: float) -> None:
-    def integrand(value: float) -> float:
-        density = np.exp(-0.5 * (value - mean) ** 2 / variance) / np.sqrt(2.0 * np.pi * variance)
-        return float(bernoulli_log_likelihood(np.array([label]), np.array([value]))[0] * density)
-
-    spread = np.sqrt(variance)
-    expected, _error = integrate.quad(integrand, mean - 40.0 * spread, mean + 40.0 * spread, limit=400, epsabs=1e-13)
-    second = mean * mean + variance
-    optimal = site_bound(np.array([label]), np.array([np.sqrt(second)]), np.array([mean]), np.array([second]))[0]
-    assert optimal <= expected + 1e-10
-    # xi^2 = E eta^2 maximizes the bound over xi.
-    for other in (0.5 * np.sqrt(second), 2.0 * np.sqrt(second), 0.0):
-        assert site_bound(np.array([label]), np.array([other]), np.array([mean]), np.array([second]))[0] <= optimal + 1e-15
-
-
-def test_the_xi_update_gain_is_exact_and_non_negative() -> None:
+@pytest.mark.parametrize("prevalence", [0.5, 0.02, 0.005])
+@pytest.mark.parametrize("strength", [0.0, 5.0])
+def test_one_variant_matches_the_exact_posterior_at_every_prevalence(prevalence: float, strength: float) -> None:
+    """The Polya-Gamma bound's posterior sd was 0.41 of the exact one at 2% prevalence and 0.24 of it at 0.5%."""
     generator = np.random.default_rng(1)
-    labels = (generator.random(50) < 0.3).astype(float)
-    sites = BernoulliSites(labels=labels, training=np.ones(50, dtype=bool), xi=np.abs(generator.normal(size=50)))
-    mean = generator.normal(size=50)
-    variance = generator.random(50)
-    updated, gain = sites.updated(mean, variance)
-    assert gain >= 0.0
-    assert np.allclose(updated.xi, np.sqrt(mean * mean + variance))
-    assert gain == pytest.approx(updated.value(mean, variance) - sites.value(mean, variance), rel=1e-12)
-    # L's split: the sites' terms equal the weighted Gaussian quadratic plus the constant.
-    weights, response = sites.weights, sites.response
-    quadratic = -0.5 * float(np.sum(weights * ((response - mean) ** 2 + variance)))
-    assert sites.value(mean, variance) == pytest.approx(quadratic + sites.constant(), rel=1e-12)
+    genotype = generator.binomial(2, 0.3, 20_000) - 0.6
+    error = 1.0 / np.sqrt(20_000 * prevalence * (1.0 - prevalence) * 0.42)
+    labels = (generator.random(20_000) < expit(logit(prevalence) + strength * error * genotype)).astype(float)
+    variance = (4.0 * error) ** 2
+    evidence, mean, spread = _exact(genotype, labels, variance)
+    bounds: list[float] = []
+    _sites, state, ascent = bernoulli_ascent(_dense_step(genotype[:, None], variance, bounds), BernoulliSites.start(labels), 1e-8)
+    effects, covariance = state.detail
+    assert effects[1] == pytest.approx(mean, abs=0.01 * error)
+    assert np.sqrt(covariance[1, 1]) == pytest.approx(spread, rel=0.01)
+    assert evidence - 0.01 <= ascent.bound <= evidence + 1e-6
 
 
-def test_rows_off_the_training_mask_carry_no_weight_and_no_term() -> None:
-    labels = np.array([1.0, 0.0, np.nan, 1.0])
-    training = np.array([True, True, False, True])
-    sites = BernoulliSites(labels=labels, training=training, xi=np.array([0.5, 1.0, 3.0, 0.0]))
-    assert sites.weights[2] == 0.0 and sites.response[2] == 0.0 and sites.xi[2] == 0.0
-    full = BernoulliSites(labels=labels[training], training=np.ones(3, dtype=bool), xi=sites.xi[training])
-    assert sites.constant() == pytest.approx(full.constant(), rel=1e-15)
+def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
+    labels = np.array([1.0, 1.0, 0.0, 0.0, np.nan])
+    mean, variance = np.array([0.3, -6.0, 1.5, 6.0, 2.0]), np.array([0.5, 4.0, 0.01, 9.0, 1.0])
+    training = np.array([True, True, True, True, False])
+    sites = BernoulliSites.at(labels, training, mean, variance)
+
+    def expected(row: int, center: float, spread: float) -> float:
+        sign, scale = 2.0 * labels[row] - 1.0, np.sqrt(spread)
+        return integrate.quad(
+            lambda z: log_expit(sign * (center + scale * z)) * np.exp(-0.5 * z * z) / np.sqrt(2.0 * np.pi), -40.0, 40.0,
+            points=[-center / scale] if abs(center / scale) < 40.0 else None, limit=400, epsabs=1e-13, epsrel=1e-13,
+        )[0]
+
+    for row in range(4):
+        m, s = mean[row], variance[row]
+        quadratic = sites.intercept[row] + sites.pull[row] * m - 0.5 * sites.weights[row] * (m * m + s)
+        assert quadratic == pytest.approx(expected(row, m, s), rel=1e-10)
+        step = 1e-4
+        by_mean = (expected(row, m + step, s) - expected(row, m - step, s)) / (2.0 * step)
+        by_variance = (expected(row, m, s + step * s) - expected(row, m, s - step * s)) / (2.0 * step * s)
+        assert sites.pull[row] - sites.weights[row] * m == pytest.approx(by_mean, rel=1e-6)
+        assert -0.5 * sites.weights[row] == pytest.approx(by_variance, rel=1e-5)
+    assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
+
+
+def test_the_ascent_never_lowers_the_objective_even_where_a_full_step_overshoots() -> None:
+    """Three cases among 60 people that one variant nearly separates, under a wide prior: full steps alone overshoot."""
+    generator = np.random.default_rng(3)
+    genotype = generator.normal(size=(60, 1))
+    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
+    start = BernoulliSites.start(labels)
+    solve = _dense_step(genotype, 1e4, [])
+    accepted: list[float] = []
+
+    def step(sites: BernoulliSites) -> GaussianStep:
+        state = solve(sites)
+        _new, correction, _pending = sites.updated(state.mean, state.variance)
+        accepted.append(state.value + sites.constant() + float(correction.sum()))
+        return state
+
+    sites, state, ascent = bernoulli_ascent(step, start, 1e-8)
+    assert ascent.bound == max(accepted)
+    # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
+    rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
+    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
+
+
+def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
+    generator = np.random.default_rng(7)
+    covariates = np.column_stack([np.ones(8000), generator.normal(size=8000)])
+    labels = (generator.random(8000) < expit(-3.5 + 0.8 * covariates[:, 1])).astype(float)
+    state, _ascent = fit_binary_covariates(covariates, labels, tolerance=1e-12)
+    alpha, covariance = state.detail
+    maximum = optimize.minimize(lambda a: -float(np.sum(log_expit((2.0 * labels - 1.0) * (covariates @ a)))), np.zeros(2), method="BFGS").x
+    assert np.all(np.abs(alpha - maximum) < 0.2 * np.sqrt(np.diag(covariance)))
+    # The flat intercept's stationarity: the predictive's mean is the prevalence with no shift.
+    assert np.mean(posterior_predictive_probability(state.mean, state.variance, 0.0)) == pytest.approx(labels.mean(), rel=1e-6)
+    assert calibrated_shift(state.mean, state.variance, labels) == pytest.approx(0.0, abs=1e-5)
 
 
 def test_covariate_evidence_is_the_flat_prior_integral() -> None:
     generator = np.random.default_rng(2)
     covariates = np.column_stack([np.ones(40), generator.normal(size=(40, 2))])
     weights = generator.random(40) + 0.1
-    gram = covariates.T @ (weights[:, None] * covariates)
-    expected = 1.5 * np.log(2.0 * np.pi) - 0.5 * np.linalg.slogdet(gram)[1]
+    expected = 1.5 * np.log(2.0 * np.pi) - 0.5 * np.linalg.slogdet(covariates.T @ (weights[:, None] * covariates))[1]
     assert covariate_evidence(weights, covariates) == pytest.approx(expected, rel=1e-12)
     # A dependent column adds no dimension (the rank rule).
     dependent = np.column_stack([covariates, covariates[:, 1]])
@@ -111,165 +161,44 @@ def test_covariate_evidence_is_the_flat_prior_integral() -> None:
     assert covariate_evidence(weights, dependent) == pytest.approx(1.5 * np.log(2.0 * np.pi) - float(np.sum(np.log(singular[:3]))), rel=1e-12)
 
 
-def _problem(seed: int, samples: int = 120, columns: int = 6, scale: float = 0.8) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    generator = np.random.default_rng(seed)
-    genotypes = generator.normal(size=(samples, columns))
-    genotypes = (genotypes - genotypes.mean(axis=0)) / genotypes.std(axis=0)
-    covariates = np.column_stack([np.ones(samples), generator.normal(size=samples)])
-    effects = generator.normal(scale=scale, size=columns)
-    eta = -0.5 + 0.4 * covariates[:, 1] + genotypes @ effects
-    labels = (generator.random(samples) < expit(eta)).astype(float)
-    return genotypes, covariates, labels, effects
-
-
-def test_the_weighted_gaussian_step_matches_dense_joint_algebra() -> None:
-    genotypes, covariates, labels, _effects = _problem(3)
+def test_separation_is_found_exactly_and_only_where_it_is() -> None:
     generator = np.random.default_rng(4)
-    sites = BernoulliSites(labels=labels, training=np.ones(labels.shape[0], dtype=bool), xi=np.abs(generator.normal(size=labels.shape[0])))
-    relative = generator.random(genotypes.shape[1]) + 0.5
-    step = GaussianPriorStep(genotypes, covariates, relative)
-    state = step(sites.weights, sites.response)
-    scale = state.detail["scale"]
-    # The joint Gaussian over (alpha, beta) with the flat prior on alpha, W = diag(omega), precision
-    # [C'WC, C'WX; X'WC, X'WX + (t U)^-1] and shift [C'kappa; X'kappa].
-    features = np.hstack([covariates, genotypes])
-    weights = sites.weights
-    precision = features.T @ (weights[:, None] * features)
-    precision[covariates.shape[1]:, covariates.shape[1]:] += np.diag(1.0 / (scale * relative))
-    covariance = np.linalg.inv(precision)
-    joint_mean = covariance @ (features.T @ sites.kappa)
-    assert np.allclose(state.detail["effects"], joint_mean[covariates.shape[1]:], rtol=1e-9, atol=1e-11)
-    assert np.allclose(state.predictor_mean, features @ joint_mean, rtol=1e-9, atol=1e-10)
-    assert np.allclose(state.predictor_variance, np.einsum("ij,jk,ik->i", features, covariance, features), rtol=1e-9, atol=1e-12)
-    # The value is the weighted Gaussian integral over (alpha, beta), E_q[-||W^1/2 (z - eta)||^2 / 2] - KL + H: the
-    # log of int exp(-||W^1/2 (z - C a - X b)||^2 / 2) N(b; 0, t U) da db, in closed form.
-    response = sites.response
-    quadratic = float(response @ (weights * response)) - float(joint_mean @ (features.T @ sites.kappa))
-    prior_precision = np.zeros_like(precision)
-    prior_precision[covariates.shape[1]:, covariates.shape[1]:] = np.diag(1.0 / (scale * relative))
-    log_integral = (
-        -0.5 * quadratic - 0.5 * np.linalg.slogdet(precision)[1] + 0.5 * features.shape[1] * np.log(2.0 * np.pi)
-        - 0.5 * float(np.sum(np.log(2.0 * np.pi * scale * relative)))
-    )
-    assert state.value == pytest.approx(log_integral, rel=1e-10)
-
-
-def test_the_ascent_is_monotone_and_the_bound_is_below_the_exact_evidence() -> None:
-    genotypes, covariates, labels, _effects = _problem(5, samples=40, columns=1, scale=1.5)
-    covariates = covariates[:, :1]
-    step = GaussianPriorStep(genotypes, covariates, np.ones(1))
-    ascent = bernoulli_ascent(step, BernoulliSites.start(labels), tolerance=1e-10)
-    assert np.all(np.diff(ascent.history) >= -1e-10)
-    assert ascent.remaining_gain <= 1e-10
-    # The exact log evidence at the ascent's prior variance: int int prod_i p(y_i | a + x_i b) N(b; 0, t) da db, by
-    # quadrature over (a, b); the bound is below it, and the Jaakkola-Jordan gap is small on a 40-sample problem.
-    scale = ascent.state.detail["scale"]
-    x = genotypes[:, 0]
-
-    grid_a = np.linspace(-12.0, 12.0, 801)
-    grid_b = np.linspace(-12.0, 12.0, 801)
-    predictor = grid_a[:, None, None] + grid_b[None, :, None] * x[None, None, :]
-    values = (
-        np.sum(bernoulli_log_likelihood(labels[None, None, :], predictor), axis=2)
-        - 0.5 * grid_b[None, :] ** 2 / scale - 0.5 * np.log(2.0 * np.pi * scale)
-    )
-    peak = values.max()
-    log_evidence = peak + np.log(np.sum(np.exp(values - peak)) * (grid_a[1] - grid_a[0]) * (grid_b[1] - grid_b[0]))
-    assert values[0, :].max() < peak - 40.0 and values[:, 0].max() < peak - 40.0 and values[-1, :].max() < peak - 40.0 and values[:, -1].max() < peak - 40.0
-    assert ascent.bound <= log_evidence + 1e-6
-    assert ascent.bound >= log_evidence - 1.0
-
-
-def test_a_step_that_lowers_the_bound_is_refused() -> None:
-    labels = np.array([1.0, 0.0, 1.0, 1.0, 0.0])
-    calls = []
-
-    def step(weights: np.ndarray, response: np.ndarray) -> WeightedGaussianState:
-        calls.append(1)
-        value = 0.0 if len(calls) == 1 else -100.0
-        return WeightedGaussianState(np.full(5, 2.0), np.ones(5), value)
-
-    with pytest.raises(BoundDecreased):
-        bernoulli_ascent(step, BernoulliSites.start(labels), tolerance=1e-12)
-
-
-def test_recovery_on_a_small_simulation() -> None:
-    """[own-sim] the effects' posterior means track the simulated ones."""
-    genotypes, covariates, labels, effects = _problem(6, samples=3000, columns=5, scale=0.7)
-    step = GaussianPriorStep(genotypes, covariates, np.ones(5))
-    ascent = bernoulli_ascent(step, BernoulliSites.start(labels), tolerance=1e-8)
-    estimate = ascent.state.detail["effects"]
-    standard_error = 1.0 / np.sqrt(0.2 * genotypes.shape[0])
-    assert np.all(np.abs(estimate - effects) < 5.0 * standard_error)
-
-
-def test_the_null_genetic_model_is_the_covariate_logistic_fit() -> None:
-    generator = np.random.default_rng(7)
-    covariates = np.column_stack([np.ones(4000), generator.normal(size=4000)])
-    labels = (generator.random(4000) < expit(-1.0 + 0.8 * covariates[:, 1])).astype(float)
-    ascent, alpha, covariance = fit_binary_covariates(covariates, labels, tolerance=1e-9)
-    assert np.all(np.diff(ascent.history) >= -1e-9)
-    assert np.all(np.abs(alpha - np.array([-1.0, 0.8])) < 5.0 * np.sqrt(np.diag(covariance)))
-    # The variational mean is near the maximum likelihood estimate when the posterior is concentrated.
-    mle = calibration(labels, expit(covariates[:, 1]))
-    assert alpha[1] == pytest.approx(mle.slope, abs=2.0 * np.sqrt(covariance[1, 1]))
-    with pytest.raises(SeparatedLabels):
-        fit_binary_covariates(covariates, (covariates[:, 1] > 0.0).astype(float), tolerance=1e-9)
+    score = generator.normal(size=5000)
+    ones = np.ones(5000)
+    mixed = (generator.random(5000) < 0.02).astype(float)
+    stratum = (generator.random(5000) < 0.3).astype(float)
+    sex_limited = mixed * (1.0 - stratum)
+    for covariates, labels in (
+        (np.column_stack([ones, score]), (score > 0.0).astype(float)),
+        (np.column_stack([ones, stratum]), sex_limited),
+        # The same quasi-separation by a covariate in tiny units beside a large one.
+        (np.column_stack([ones, 1e6 + 1e3 * score, 1e-9 * stratum]), sex_limited),
+    ):
+        with pytest.raises(SeparatedLabels):
+            assert_no_separation(covariates, labels)
+    assert_no_separation(np.column_stack([ones, score, stratum]), mixed)
+    # A nearly constant covariate: its direction against the intercept fits every constraint to the solver's tolerance,
+    # which was reported as a separation.
+    assert_no_separation(np.column_stack([ones, -2.25 + 1e-9 * score]), mixed)
+    assert_no_separation(np.column_stack([ones, np.full(5000, -2.25)]), mixed)
+    assert_no_separation(np.zeros((5000, 0)), mixed)
 
 
 def test_ascertainment_moves_the_intercept_by_the_prevalence_logits() -> None:
-    """[own-sim] a case-control sample of a logistic population recovers the population intercept after the offset."""
+    """A case-control sample of a logistic population recovers the population intercept after the offset."""
     generator = np.random.default_rng(8)
     score = generator.normal(size=400_000)
     population = (generator.random(score.shape[0]) < expit(-3.0 + score)).astype(float)
-    prevalence = float(population.mean())
     cases = np.flatnonzero(population == 1.0)
-    controls = generator.choice(np.flatnonzero(population == 0.0), size=cases.shape[0], replace=False)
-    rows = np.concatenate([cases, controls])
-    fitted = calibration(population[rows], expit(score[rows]))
+    rows = np.concatenate([cases, generator.choice(np.flatnonzero(population == 0.0), size=cases.shape[0], replace=False)])
+    intercept, slope = logistic_recalibration_coefficients(score[rows], population[rows])
     standard_error = np.sqrt(4.0 / cases.shape[0])
-    assert fitted.slope == pytest.approx(1.0, abs=4.0 * standard_error)
-    assert fitted.intercept + ascertainment_offset(0.5, prevalence) == pytest.approx(-3.0, abs=4.0 * standard_error)
-    assert ascertainment_offset(0.2, 0.2) == 0.0
+    assert slope == pytest.approx(1.0, abs=4.0 * standard_error)
+    assert intercept + ascertainment_offset(0.5, float(population.mean())) == pytest.approx(-3.0, abs=4.0 * standard_error)
     with pytest.raises(ValueError):
         ascertainment_offset(0.0, 0.1)
-
-
-def test_calibration_of_the_predicted_probabilities() -> None:
-    """[own-sim] labels drawn from the predictive are calibrated: slope 1, intercept 0, in the large 0, within their SEs;
-    the calibrated shift puts the mean predictive at the training prevalence, and at a population prevalence after the
-    ascertainment offset."""
-    generator = np.random.default_rng(9)
-    mean = generator.normal(scale=1.2, size=20_000) - 1.0
-    variance = generator.random(20_000)
-    chance = posterior_predictive_probability(mean, variance, 0.0)
-    labels = (generator.random(20_000) < chance).astype(float)
-    fitted = calibration(labels, chance)
-    assert abs(fitted.slope - 1.0) < 4.0 * 0.03 and abs(fitted.intercept) < 4.0 * 0.03
-    assert abs(fitted.in_the_large) < 4.0 * np.sqrt(0.25 / labels.shape[0])
+    mean, variance = generator.normal(size=2000) - 1.0, generator.random(2000)
+    labels = (generator.random(2000) < 0.3).astype(float)
     shift = calibrated_shift(mean, variance, labels)
     assert float(np.mean(posterior_predictive_probability(mean, variance, shift))) == pytest.approx(labels.mean(), abs=1e-12)
-    deployed = calibrated_shift(mean, variance, labels, population_prevalence=0.02)
-    assert deployed - shift == pytest.approx(logit(0.02) - logit(labels.mean()), rel=1e-12)
-
-
-def test_evaluation_metrics_by_their_definitions() -> None:
-    labels = np.array([1.0, 0.0, 1.0, 0.0, 1.0])
-    chance = np.array([0.9, 0.2, 0.6, 0.6, 0.3])
-    assert log_loss(labels, chance) == pytest.approx(-np.mean([np.log(0.9), np.log(0.8), np.log(0.6), np.log(0.4), np.log(0.3)]))
-    assert brier_score(labels, chance) == pytest.approx(np.mean((chance - labels) ** 2))
-    # Pairs (case, control): (0.9 > 0.2), (0.9 > 0.6), (0.6 > 0.2), (0.6 = 0.6 half), (0.3 > 0.2), (0.3 < 0.6).
-    assert auc(labels, chance) == pytest.approx(4.5 / 6.0)
-    assert log_loss(np.array([1.0]), np.array([0.0])) == np.inf
-
-
-def test_the_covariate_step_is_the_exact_conditional() -> None:
-    generator = np.random.default_rng(10)
-    covariates = np.column_stack([np.ones(30), generator.normal(size=30)])
-    labels = (generator.random(30) < 0.4).astype(float)
-    sites = BernoulliSites(labels=labels, training=np.ones(30, dtype=bool), xi=np.abs(generator.normal(size=30)))
-    step = CovariateStep(covariates)
-    state = step(sites.weights, sites.response)
-    alpha, covariance = step.coefficients(sites.weights, sites.response)
-    assert np.allclose(state.predictor_mean, covariates @ alpha, rtol=1e-12, atol=1e-12)
-    assert np.allclose(state.predictor_variance, np.einsum("ij,jk,ik->i", covariates, covariance, covariates), rtol=1e-10)
+    assert calibrated_shift(mean, variance, labels, population_prevalence=0.02) - shift == pytest.approx(logit(0.02) - logit(labels.mean()), rel=1e-12)

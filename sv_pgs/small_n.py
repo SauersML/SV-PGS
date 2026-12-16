@@ -51,8 +51,7 @@ from scipy import linalg, sparse
 from scipy.special import logsumexp
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.logistic_ep import assert_no_separation
+from sv_pgs.binary_likelihood import BernoulliSites, GaussianStep, assert_no_separation, bernoulli_ascent, calibrated_shift, covariate_evidence
 from sv_pgs.config import TraitType
 from sv_pgs.data import TieMap
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
@@ -288,7 +287,7 @@ class DenseStatistics:
     # Each group's standardized column less its carrier column, X~_g - g_g (a constant per group): what C'W X~ needs
     # besides C'W G when the metric is weighted (``weighted_statistics``).
     column_constants: F64Array | None = None
-    # A binary model's Polya-Gamma sites where this is its whitened problem (``weighted_statistics``); None for the
+    # A binary model's sites where this is its whitened problem (``weighted_statistics``); None for the
     # unweighted problem.
     sites: "BernoulliSites | None" = None
 
@@ -416,15 +415,15 @@ def dense_statistics(
 
 
 def weighted_statistics(statistics: DenseStatistics, sites: BernoulliSites) -> DenseStatistics:
-    """A binary model's whitened problem at its Polya-Gamma sites (``binary_likelihood``): the same members, columns
+    """A binary model's whitened problem at its sites (``binary_likelihood``): the same members, columns
     and ties in the metric W = diag(omega), so every dense Gaussian algebra of this route serves it at unit noise.
 
     ``design`` is Xt = (I - H_W) W^1/2 X~ (carriers W^1/2 G, basis an orthonormal basis of W^1/2 C: W^1/2 X~_g and
     W^1/2 g_g differ by a multiple of W^1/2 1, which the intercept puts in the basis's span, as for the unweighted
-    design), ``target`` the working response z = kappa / omega and ``projected_target`` (I - H_W) W^1/2 z;
+    design), ``target`` the working response z = b / omega and ``projected_target`` (I - H_W) W^1/2 z;
     ``loading`` is C'W X~ over the members and ``covariate_pseudo_inverse`` (C'WC)^+, so the covariates' conditional
     mean given beta is (C'WC)^+ (C'W z - loading beta). Only the training rows carry weight (every row of a dense
-    problem is a training row), and every weight is positive, since xi is finite."""
+    problem is a training row), and every weight is positive."""
     if statistics.column_constants is None:
         raise ValueError("the statistics must carry their column constants to be reweighted")
     weights = sites.weights
@@ -443,6 +442,16 @@ def weighted_statistics(statistics: DenseStatistics, sites: BernoulliSites) -> D
         projected_target=design.project(root * response),
         sites=sites,
     )
+
+
+def whitened_predictor_moments(statistics: DenseStatistics, mean: F64Array, explained: F64Array) -> tuple[F64Array, F64Array]:
+    """A binary model's E eta_i and Var eta_i on its whitened problem ``statistics`` at unit noise, from q's effect means
+    and ``explained``, Var(Xp beta) per sample: z_i - r_i / sqrt(omega_i) and (explained_i + H_ii) / omega_i, r the residual
+    and H_ii the weighted covariate leverage."""
+    assert statistics.sites is not None
+    weights, basis = statistics.sites.weights, statistics.design.basis
+    residual = statistics.projected_target - statistics.design.image(mean)
+    return statistics.target - residual / np.sqrt(weights), (explained + np.sum(basis * basis, axis=1)) / weights
 
 
 # ------------------------------------------------------------------ q(beta) in kernel form
@@ -1797,6 +1806,8 @@ class GaussianMember:
     variances: F64Array
     log_evidence: float
     statistics: DenseStatistics
+    # Var(Xp beta) per sample over the noise, diag(t K (I + t K)^-1).
+    explained: F64Array
     hyperparameters: None = None
 
     @classmethod
@@ -1831,7 +1842,8 @@ class GaussianMember:
         noise = noise_at(t)
         log_evidence = -0.5 * (dimension * np.log(2.0 * np.pi * noise) + float(np.sum(np.log1p(t * values))) + (quadratic(t) if known else dimension))
         mean = t * weights * (x.T @ (vectors @ (rotated / (1.0 + t * values))))
-        return cls(mean=mean, noise=noise, variances=t * noise * weights, log_evidence=float(log_evidence), statistics=statistics)
+        explained = np.square(vectors) @ (t * values / (1.0 + t * values))
+        return cls(mean=mean, noise=noise, variances=t * noise * weights, log_evidence=float(log_evidence), statistics=statistics, explained=explained)
 
     @property
     def oracle(self) -> "GaussianMember":
@@ -1840,6 +1852,9 @@ class GaussianMember:
     @property
     def profile(self) -> dict:
         return {"elbo": self.log_evidence, "evidence_correction": 0.0}
+
+    def predictor_moments(self) -> tuple[F64Array, F64Array]:
+        return whitened_predictor_moments(self.statistics, self.mean, self.explained)
 
     def prior_variance(self, prior: ScaleMixturePrior) -> F64Array:
         return self.variances
@@ -1936,8 +1951,8 @@ def fit_small_n(
     the definition of done's measurement (item 3: the one that predicts better under the same prior on bench-real is
     kept, the other deleted).
 
-    A binary trait (0/1 ``target``) is fitted by the mean-field route on its Polya-Gamma bound (``binary_likelihood``):
-    every fixed point holds its own sites and reports the Bernoulli bound, the dense end is ``BinaryGaussianMember``,
+    A binary trait (0/1 ``target``) is fitted by the mean-field route on its quadratic sites (``binary_likelihood``):
+    every fixed point holds its own sites and reports the Bernoulli objective, the dense end is ``binary_gaussian_member``,
     and the scoring model's intercept shift calibrates its predictive to the training prevalence, moved by the
     ascertainment offset to ``population_prevalence`` where the training rows are a case-control sample of a population
     with that prevalence."""
@@ -1947,15 +1962,15 @@ def fit_small_n(
     if inference not in ("ep", "mean_field"):
         raise ValueError("inference must be 'ep' or 'mean_field'.")
     if binary and inference != "mean_field":
-        raise ValueError("a binary model is fitted by the mean-field route (its Polya-Gamma bound, ``binary_likelihood``); EP has no binary likelihood.")
+        raise ValueError("a binary model is fitted by the mean-field route (its quadratic sites, ``binary_likelihood``); EP has no binary likelihood.")
     started = time.perf_counter()
     sample_count, record_count = (int(size) for size in np.shape(codes))
     refuse_dense_route(dense_stage0_bytes(sample_count, record_count), working_bytes, "Stage 0's dense pass")
     offsets = np.zeros(record_count) if log_variance_offset is None else np.asarray(log_variance_offset, dtype=np.float64)
     statistics = dense_statistics(codes, covariates, target, offsets)
     refuse_dense_route(dense_kernel_bytes(sample_count, statistics.design.group_count), working_bytes, "the dense design and its n x n kernel")
-    # A binary model (``binary_likelihood``): the separation check, then its Polya-Gamma sites at xi = 0, where the
-    # whitened problem is the equal-weight Gaussian one with response 4 kappa. The prior's lattice, the EB start and the
+    # A binary model (``binary_likelihood``): the separation check, then its sites at the training prevalence, where
+    # the whitened problem is the equal-weight Gaussian one. The prior's lattice, the EB start and the
     # data starts are that problem's; every fixed point then moves its own sites (``MeanFieldFixedPoints``).
     sites = None
     working = statistics
@@ -2054,7 +2069,7 @@ def fit_small_n(
     mixture_unresolved = False
     if inference == "mean_field":
         searched, mixture_unresolved = _mode_mixture(statistics, prior, solves, starts, start_noise, draw_count, working_bytes, seed)
-        dense_end = BinaryGaussianMember.fit(statistics, prior, sites, tolerance) if binary else GaussianMember.fit(statistics, prior)
+        dense_end = binary_gaussian_member(statistics, prior, sites, tolerance) if binary else GaussianMember.fit(statistics, prior)
         components = [*searched, dense_end]
     generator = np.random.default_rng(seed)
     weights = _mixture_weights(components)
@@ -2326,91 +2341,41 @@ def _metric(statistics: DenseStatistics, oracle: object) -> _Design:
     return own.design if own is not None and own.sites is not None else statistics.design
 
 
-@dataclass
-class BinaryGaussianMember:
-    """A binary model's ``GaussianMember``: the prior family's Gaussian member at its marginal-likelihood variance under
-    the Polya-Gamma bound, by ``binary_likelihood.bernoulli_ascent`` over ``GaussianPriorStep`` (the Jaakkola-Jordan
-    variational logistic regression with the Gaussian prior beta_j ~ N(0, t u_j), t and xi jointly at their fixed point).
-    Its q is Gaussian at its sites, so its value is the Bernoulli bound L of that exact conditional q, weighed against the
-    mean-field fixed points' L (``_mixture_weights``), and its draws are exact draws of that q (``GaussianMember.draws``
-    on the whitened problem at unit noise)."""
+def binary_gaussian_member(statistics: DenseStatistics, prior: ScaleMixturePrior, sites: BernoulliSites, tolerance: float) -> GaussianMember:
+    """A binary model's ``GaussianMember``: solved exactly on the whitened problem at each of its sites, to the joint fixed
+    point of its q, its variance t and the sites (``binary_likelihood.bernoulli_ascent``). Its value is the Bernoulli
+    objective there, weighed against the mean-field fixed points' (``_mixture_weights``)."""
 
-    member: GaussianMember
-    ascent: object
-    sites: BernoulliSites
-    hyperparameters: None = None
-
-    @classmethod
-    def fit(cls, statistics: DenseStatistics, prior: ScaleMixturePrior, sites: BernoulliSites, tolerance: float) -> "BinaryGaussianMember":
-        from sv_pgs.binary_likelihood import GaussianPriorStep, bernoulli_ascent
-
-        relative = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
-        design = statistics.design
-        # Each member's oriented column is its group's carrier column: the constant that separates it from X~ lies in the
-        # intercept's span, which the step's projection removes.
-        step = GaussianPriorStep(design.carriers[:, design.members], statistics.covariates, relative)
-        ascent = bernoulli_ascent(step, sites, tolerance)
-        detail = ascent.state.detail
-        member = GaussianMember(
-            mean=np.asarray(detail["effects"], dtype=np.float64), noise=1.0, variances=float(detail["scale"]) * relative,
-            log_evidence=float(ascent.bound), statistics=weighted_statistics(statistics, ascent.sites),
+    def step(current: BernoulliSites) -> GaussianStep:
+        member = GaussianMember.fit(weighted_statistics(statistics, current), prior)
+        dimension = statistics.sample_count - member.statistics.covariate_rank
+        # The member's evidence is a density of the whitened target; the objective's Gaussian value has no 2 pi.
+        value = member.log_evidence + 0.5 * dimension * float(np.log(2.0 * np.pi))
+        return GaussianStep(
+            *member.predictor_moments(), value + covariate_evidence(current.weights, statistics.covariates),
+            2.0 * statistics.sample_count * _EPSILON * abs(value), member,
         )
-        return cls(member=member, ascent=ascent, sites=ascent.sites)
 
-    @property
-    def oracle(self) -> "BinaryGaussianMember":
-        return self
-
-    @property
-    def mean(self) -> F64Array:
-        return self.member.mean
-
-    @property
-    def noise(self) -> float:
-        return 1.0
-
-    @property
-    def statistics(self) -> DenseStatistics:
-        return self.member.statistics
-
-    @property
-    def design(self) -> _Design:
-        return self.member.statistics.design
-
-    @property
-    def profile(self) -> dict:
-        return {"elbo": float(self.ascent.bound), "evidence_correction": 0.0}
-
-    def predictor_moments(self) -> tuple[F64Array, F64Array]:
-        return self.ascent.state.predictor_mean, self.ascent.state.predictor_variance
-
-    def prior_variance(self, prior: ScaleMixturePrior) -> F64Array:
-        return self.member.variances
-
-    def draws(self, generator: np.random.Generator, count: int) -> F64Array:
-        return self.member.draws(generator, count)
+    _sites, state, ascent = bernoulli_ascent(step, sites, tolerance)
+    return replace(state.detail, log_evidence=ascent.bound)
 
 
 def _binary_covariates(
     statistics: DenseStatistics, components: Sequence, weights: F64Array, parts: Sequence[tuple[object, F64Array]], population_prevalence: float | None,
 ) -> tuple[F64Array, F64Array, F64Array, float]:
     """A binary mixture's covariate terms and its predictive's intercept shift, each component in its own metric W_m
-    (its final sites): alpha_m = (C'W_m C)^+ (C'kappa - C'W_m X~ m_m) (the conditional mean given beta at beta's mean),
+    (its final sites): alpha_m = (C'W_m C)^+ (C'b_m - C'W_m X~ m_m) (the conditional mean given beta at beta's mean),
     each draw's alpha_m - (C'W_m C)^+ C'W_m X~ (b - m_m) for the component it came from, and the mixture's alpha and
     within-component covariance sum_m w_m alpha_m and sum_m w_m (C'W_m C)^+ (the between-component spread is the draws').
     The shift puts the mean predictive E sigmoid(eta + shift) over the training rows at their prevalence, under the
     mixture's predictor moments (``binary_likelihood.calibrated_shift``), plus the ascertainment offset to
     ``population_prevalence`` where one is given."""
-    from sv_pgs.binary_likelihood import calibrated_shift
-
-    kappa = statistics.target - 0.5
-    score = statistics.covariates.T @ kappa
     alphas, covariances, means, variances = [], [], [], []
     per_component: dict[int, tuple[F64Array, F64Array, F64Array]] = {}
     for component in components:
         metric = component.oracle.statistics
         component_mean = np.asarray(component.oracle.mean, dtype=np.float64)
-        alpha = metric.covariate_pseudo_inverse @ (score - metric.loading @ component_mean)
+        alpha = metric.covariate_pseudo_inverse @ (metric.covariates.T @ metric.sites.pull - metric.loading @ component_mean)
         alphas.append(alpha)
         covariances.append(metric.covariate_pseudo_inverse)
         per_component[id(component)] = (alpha, metric.covariate_pseudo_inverse @ metric.loading, component_mean)

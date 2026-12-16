@@ -268,7 +268,7 @@ def _prior():
 
 
 def _state(binary=False):
-    sites = BernoulliSites(np.arange(8) % 2, np.ones(8, dtype=bool), np.arange(8) / 10.0) if binary else None
+    sites = BernoulliSites.at(np.arange(8) % 2, np.ones(8, dtype=bool), np.arange(8) / 10.0, np.ones(8)) if binary else None
     return _ModelState(
         mean=np.arange(4, dtype=np.float64), variance=np.ones(4), shift=np.arange(4, dtype=np.float64) / 3.0,
         third=np.zeros(4), fourth=np.full(4, 3.0), residual=np.arange(8, dtype=np.float64),

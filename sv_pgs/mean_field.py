@@ -29,14 +29,13 @@ built from.
 (``scale_mixture_ep.noise_variance``'s form with the mean-field variances), and its gain is
 ``scale_mixture_ep.noise_gain``.
 
-**A binary trait** (``sites``: its Polya-Gamma factors, ``binary_likelihood``). At fixed sites the Bernoulli bound L
-is this ELBO on the whitened problem (y~ = W^1/2 z, Xp = (I - H_W) W^1/2 X, ``small_n.weighted_statistics``) at unit
-noise, known, plus the sites' constant and the covariates' evidence, so the sweeps are unchanged and ``_elbo`` reports
-L. The sites' update xi_i^2 = E eta_i^2 (``predictor_moments``) takes the noise update's place: once the sweeps are
-within the tolerance at the current sites, its exact gain is either within what is left of the tolerance (the joint
-fixed point of (q, xi), the gain reported where the noise's would be) or xi moves with q held, raising L by that gain,
-and the sweeps continue in the new metric. Every metric-bound array (the design, its squares, the device copies) is
-rebuilt from the sites and keyed by them, and a snapshot carries its sites, so a restore restores its metric.
+**A binary trait** (``sites``, ``binary_likelihood``). At fixed sites its quadratic objective is this ELBO on the
+whitened problem (y~ = W^1/2 z, Xp = (I - H_W) W^1/2 X, ``small_n.weighted_statistics``) at unit noise, known, plus the
+sites' constant and the covariates' evidence, so the sweeps are unchanged. The sites' update takes the noise update's
+place: once the sweeps are within the tolerance at the current sites, ``binary_likelihood.SiteAscent`` either accepts
+the joint fixed point, whose ELBO is then the Bernoulli objective itself, or gives the next sites and the sweeps
+continue in their metric. Every metric-bound array (the design, its squares, the device copies) is rebuilt from the
+sites and keyed by them, and a snapshot carries its sites, so a restore restores its metric.
 
 **The fixed point.** Sweeps end when the gain they can still find is at most the fit's resolution, 1/(2K) nats
 for a scorer with K posterior draws: the remaining gain is estimated as the last sweep's gain g_t times
@@ -105,8 +104,8 @@ from sv_pgs.scale_mixture_ep import (
     noise_gain,
     tilted_cumulants,
 )
-from sv_pgs.binary_likelihood import BernoulliSites, covariate_evidence
-from sv_pgs.small_n import DenseStatistics, _Design, _new_profile, weighted_statistics
+from sv_pgs.binary_likelihood import BernoulliSites, SiteAscent, covariate_evidence
+from sv_pgs.small_n import DenseStatistics, _Design, _new_profile, weighted_statistics, whitened_predictor_moments
 from sv_pgs.full_data_fit import SweepBudget, elbo_ceiling, noise_floor
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -312,9 +311,8 @@ class MeanFieldFixedPoints:
         order: np.ndarray | None = None,
         sites: BernoulliSites | None = None,
     ) -> None:
-        # A binary model (``sites``: its Polya-Gamma factors, ``binary_likelihood``) is fitted on its whitened problem at
-        # the current sites (``small_n.weighted_statistics``), rebuilt from the unweighted ``statistics`` whenever xi
-        # moves; its noise is 1, known, and never re-estimated.
+        # A binary model is fitted on its whitened problem at the current ``sites`` (``small_n.weighted_statistics``),
+        # rebuilt from the unweighted ``statistics`` whenever they move; its noise is 1, known, and never re-estimated.
         self.base_statistics = statistics
         self.sites = sites
         self._metrics: dict[bytes, DenseStatistics] = {}
@@ -375,7 +373,7 @@ class MeanFieldFixedPoints:
             self._cold = data
             self._first_starts[0] = zero
 
-    # the metric: the design, and for a binary model its Polya-Gamma weights
+    # the metric: the design, and for a binary model its sites' weights
 
     def _weighted(self, sites: BernoulliSites) -> DenseStatistics:
         """The whitened problem at ``sites``, held for the sites the state and one restore point use (keyed by the
@@ -390,8 +388,8 @@ class MeanFieldFixedPoints:
 
     def _install(self, statistics: DenseStatistics) -> None:
         """Every metric-bound array from ``statistics``: the design, its dense projected columns and their squares, and
-        for a binary model L's terms outside the Gaussian value (``binary_likelihood``: the sites' constant and the
-        covariates' evidence at these weights)."""
+        for a binary model its objective's terms outside the Gaussian value (the sites' constant and the covariates'
+        evidence at these weights)."""
         self.statistics = statistics
         self.design = statistics.design
         self.sample_count = statistics.sample_count
@@ -408,28 +406,22 @@ class MeanFieldFixedPoints:
         self._bernoulli_offset = 0.0
         self._bernoulli_size = 0.0
         if self.sites is not None:
-            self._bernoulli_offset = self.sites.constant() + covariate_evidence(self.sites.weights, statistics.covariates)
-            self._bernoulli_size = self.sites.constant_size() + abs(covariate_evidence(self.sites.weights, statistics.covariates))
+            evidence = covariate_evidence(self.sites.weights, statistics.covariates)
+            self._bernoulli_offset = self.sites.constant() + evidence
+            self._bernoulli_size = self.sites.constant_size() + abs(evidence)
 
     def _reweight(self, sites: BernoulliSites) -> None:
-        """The xi update's new sites with q held: the metric moves, and the residual is q's in it."""
+        """New sites with q held: the metric moves, and the residual is q's in it."""
         self.sites = sites
         self._install(self._weighted(sites))
         self.residual = np.asarray(self.statistics.projected_target, dtype=np.float64) - self.design.image(self.mean)
         self.profile["reweights"] = self.profile.get("reweights", 0) + 1
 
     def predictor_moments(self) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q (``binary_likelihood``): z_i - r_i / sqrt(omega_i) and
-        (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the variance of group g's column's effect (its members' sum, since each
-        member is its own independent factor) and H_ii the weighted covariate leverage."""
-        assert self.sites is not None
-        root = np.sqrt(self.sites.weights)
-        mean = np.asarray(self.statistics.target, dtype=np.float64) - self.residual / root
+        """A binary model's E eta_i and Var eta_i under q (``small_n.whitened_predictor_moments``), Var(Xp beta) summed
+        over the groups, since each member is its own independent factor."""
         group_variance = np.bincount(self.members, weights=self.variance, minlength=self.design.group_count)
-        explained = np.square(self.projected) @ group_variance
-        basis = self.design.basis
-        leverage = np.sum(basis * basis, axis=1)
-        return mean, (explained + leverage) / (root * root)
+        return whitened_predictor_moments(self.statistics, self.mean, np.square(self.projected) @ group_variance)
 
     # the ELBO and its pieces
 
@@ -440,7 +432,7 @@ class MeanFieldFixedPoints:
         summation of N terms adds at most N eps of their sizes (Higham, Accuracy and Stability of Numerical
         Algorithms, 2nd ed., Lemma 3.1 with gamma_N <= N eps at N eps << 1): |rounding| <= (K + 1 + N) eps S.
 
-        A binary model's is its Bernoulli bound L (``binary_likelihood``): the Gaussian value at unit noise,
+        A binary model's is its quadratic objective at its sites (``binary_likelihood``): the Gaussian value at unit noise,
         -(||r||^2 + sum_j ||x_j||^2 v_j) / 2 - sum_j KL_j, plus the sites' constant and the covariates' evidence, whose
         n + 1 terms add their sizes to S."""
         if self.sites is not None:
@@ -712,6 +704,7 @@ class MeanFieldFixedPoints:
         the next sweep does not confirm (its ELBO below the pre-correction sweep's) is undone, and the call sweeps
         on without corrections."""
         tolerance = 0.5 / self.draw_count
+        ascent = SiteAscent(tolerance)
         # The hyperparameters changed since the last call, so the state's ELBO is unknown until a sweep measures it:
         # the first sweep's gain is not a gain, and the extrapolation starts at the second.
         elbo: float | None = None
@@ -726,8 +719,8 @@ class MeanFieldFixedPoints:
         direction: F64Array | None = None
         promised = 0.0
         # The derived work budget (``full_data_fit.SweepBudget``): the ELBO ceiling at the noise floor of the prior's
-        # smallest lattice variance per member at these hyperparameters; for a binary trait the ELBO bounds the
-        # Bernoulli log marginal likelihood, the log probability of the observed outcomes, so its ceiling is 0.
+        # smallest lattice variance per member at these hyperparameters; a binary trait's
+        # objective is at most the log probability of the observed outcomes, so its ceiling is 0.
         smallest = np.exp(log_scale(self.prior, hyperparameters.coefficients) + float(np.min(self.prior.log_variance_grid)))
         floor = noise_floor(self.member_squares, smallest, float(self.residual_dimension), float(self.noise))
         ceiling = 0.0 if self.sites is not None else elbo_ceiling(float(self.residual_dimension), floor)
@@ -771,8 +764,8 @@ class MeanFieldFixedPoints:
                 raise FloatingPointError("a mean-field sweep is not finite")
             value, rounding = self._elbo(divergence, weighted_variance, residual_square, sizes)
             # The noise's stationary value at this q, and the gain it would bring (both exact); applied before the
-            # next sweep, if there is one. A binary model's noise is known (1): its likelihood's own update, xi's, is
-            # taken at the fixed point below, and its gain stands where the noise's does.
+            # next sweep, if there is one. A binary model's noise is known (1): its sites' update is taken
+            # at the fixed point below, and its gain stands where the noise's does.
             if self.sites is None:
                 pending_noise = (residual_square + weighted_variance) / self.residual_dimension
                 self.noise_gain = noise_gain(pending_noise, self.noise, self.sample_count, self.covariate_count)
@@ -844,11 +837,9 @@ class MeanFieldFixedPoints:
             # The remainder in the certificate's units: KL(q || q') = move / 2, so the move is twice the remaining gain.
             self.mean_move = 2.0 * remaining
             if remaining + self.noise_gain <= tolerance:
-                point = self._fixed_point(hyperparameters)
                 # The certificate reads the decrement with the fresh factorization; where it is not within the
                 # tolerance the corrections continue in that metric.
-                assert self._response is not None
-                fresh, fresh_step = self._decrement(gap, self._response, self._response_noise)
+                fresh, fresh_step = self._decrement(gap, self._refresh(), self.noise)
                 if fresh >= 0.0:
                     # A negative form is no bound (R indefinite along the gap): the measured remainder stands.
                     remaining = fresh
@@ -857,18 +848,17 @@ class MeanFieldFixedPoints:
                 self.mean_move = 2.0 * remaining
                 if remaining + self.noise_gain <= tolerance:
                     if self.sites is None:
-                        return point
-                    # A binary model at its fixed point for these sites: the xi update's exact gain at q
-                    # (``binary_likelihood``). Within the tolerance with the sweeps' remainder, this is the joint fixed
-                    # point of (q, xi) and the gain stands as the likelihood's pending one; otherwise xi moves (q held),
-                    # which raises L by the gain, and the sweeps go on in the new metric from that value (the first
-                    # sweep also re-profiles the covariates at the new weights, which cannot lower L).
-                    updated, site_gain = self.sites.updated(*self.predictor_moments())
-                    if remaining + site_gain <= tolerance:
-                        self.noise_gain = site_gain
-                        return point
-                    self._reweight(updated)
-                    elbo = value + site_gain
+                        return self._fixed_point(hyperparameters)
+                    # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, in
+                    # whose metric the sweeps go on from the objective's value at q (the first sweep also re-profiles
+                    # the covariates at the new weights, which cannot lower it).
+                    following = ascent.advance(self.sites, value, rounding, self.predictor_moments(), remaining, self._snapshot, self._restore)
+                    if following is None:
+                        self.noise_gain = ascent.pending
+                        self.profile["elbo"] = ascent.bound
+                        return self._fixed_point(hyperparameters)
+                    self._reweight(following)
+                    elbo = ascent.bound
                     gain = previous_gain = None
                     direction, promised = None, 0.0
                     continue
@@ -892,10 +882,9 @@ class MeanFieldFixedPoints:
             return None
         return _Response(self.design, scaled, live)
 
-    def _fixed_point(self, hyperparameters: MixtureHyperparameters) -> FixedPoint:
-        """The certified state as the outer loop's fixed point: the pseudo-likelihoods as the cavity, q's own local
-        metric for the prediction check (``norm``), p_eff = sum_j omega_j v_j, and the linear response through
-        ``_Response``."""
+    def _refresh(self) -> _Response:
+        """The response factorization at the current state (``_Response``), with p_eff = sum_j omega_j v_j and the
+        evidence's correction, which are read from it."""
         omega = self.member_squares / self.noise
         live = self.variance > 0.0
         with np.errstate(divide="ignore"):
@@ -919,6 +908,14 @@ class MeanFieldFixedPoints:
             0.5 * (float(np.sum(np.log(tau[live] + omega[live]))) - (response.log_determinant - live_count * float(np.log(self.noise))))
             if response.determinant_sign > 0.0 and np.all(tau[live] + omega[live] > 0.0) else None
         )
+        return response
+
+    def _fixed_point(self, hyperparameters: MixtureHyperparameters) -> FixedPoint:
+        """The certified state, its response fresh (``_refresh``), as the outer loop's fixed point: the pseudo-likelihoods
+        as the cavity, q's own local metric for the prediction check (``norm``), and the linear response."""
+        response = self._response
+        assert response is not None
+        omega, live = self.member_squares / self.noise, self.variance > 0.0
         if self._moments_stale:
             self.third, self.fourth = tilted_cumulants(self.prior, hyperparameters, Cavity(precision=omega, shift=self.shift), self.working_bytes)
             self._moments_stale = False
@@ -956,8 +953,8 @@ class MeanFieldFixedPoints:
             mean_step = noise * response.solve(scaled)
             shift_step = -off_diagonal_gram(mean_step) / noise
             if binary:
-                # A binary model's noise is known, so it has no response. Its sites' response (xi_i^2 = E eta_i^2 moves
-                # with q, and the metric with xi) is left out of the curvature: an n x n implicit response the outer
+                # A binary model's noise is known, so it has no response. Its sites' response (they move with q, and the
+                # metric with them) is left out of the curvature: an n x n implicit response the outer
                 # loop's monotonicity test does not need (its steps are accepted on the objective itself), at the
                 # cost the noise's omission once had, linear convergence of the outer Newton steps.
                 self.profile["response_seconds"] += time.perf_counter() - started

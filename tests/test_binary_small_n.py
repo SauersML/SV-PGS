@@ -1,14 +1,15 @@
-"""The gene-scale route's binary trait (``small_n``, ``mean_field`` with ``binary_likelihood``'s Polya-Gamma sites): the
-whitened problem against dense weighted algebra, the fixed point's predictor moments, the joint (q, xi) fixed point,
+"""The gene-scale route's binary trait (``small_n``, ``mean_field`` with ``binary_likelihood``'s sites): the whitened
+problem against dense weighted algebra, the fixed point's predictor moments, the joint fixed point of q and its sites,
 and the whole fit's calibration and recovery. Synthetic data only [own-sim]: machinery checks, never accuracy."""
 
 import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs.binary_likelihood import BernoulliSites, auc
+from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.fast_scoring import posterior_predictive_probability
 from sv_pgs.config import TraitType, VariantClass
+from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.mean_field import MeanFieldFixedPoints
 from sv_pgs.small_n import dense_statistics, fit_small_n, small_n_prior, small_n_start, weighted_statistics
 
@@ -39,7 +40,7 @@ def test_the_whitened_problem_is_the_dense_weighted_one():
     codes, covariates, labels, _classes, _standardized, _effects = _problem(0)
     statistics = dense_statistics(codes, covariates, labels)
     rng = np.random.default_rng(1)
-    sites = BernoulliSites(labels=labels, training=np.ones(labels.shape[0], dtype=bool), xi=np.abs(rng.normal(size=labels.shape[0])))
+    sites = BernoulliSites.at(labels, np.ones(labels.shape[0], dtype=bool), rng.normal(size=labels.shape[0]), rng.random(labels.shape[0]))
     weighted = weighted_statistics(statistics, sites)
     weights = sites.weights
     root = np.sqrt(weights)
@@ -65,14 +66,14 @@ def _binary_oracle(seed: int):
     return codes, covariates, statistics, prior, start, oracle
 
 
-def test_the_binary_fixed_point_is_joint_in_q_and_xi_and_its_moments_are_the_dense_ones():
+def test_the_binary_fixed_point_is_joint_in_q_and_its_sites_and_its_moments_are_the_dense_ones():
     codes, covariates, statistics, _prior, start, oracle = _binary_oracle(2)
     (point,) = oracle([start])
     assert point is not None
     assert oracle.noise == 1.0
     assert oracle.profile.get("reweights", 0) >= 1
-    # The returned sites are xi's own update of q to within the tolerance: the pending gain is the certificate's.
-    _updated, gain = oracle.sites.updated(*oracle.predictor_moments())
+    # The returned sites are those of q's own moments to within the tolerance: the pending gain is the certificate's.
+    _updated, _correction, gain = oracle.sites.updated(*oracle.predictor_moments())
     assert gain <= 0.5 / 64
     assert oracle.noise_gain == pytest.approx(gain, abs=1e-12)
     # E eta and Var eta against dense algebra in the oracle's metric: alpha given beta is (C'WC)^-1 C'W (z - X m), and
@@ -126,8 +127,8 @@ def test_the_binary_fit_calibrates_and_ranks():
     # Calibration in the large on the training rows holds to the Monte Carlo spread of the draws' variance.
     assert float(np.mean(predictive(train))) == pytest.approx(float(labels[train].mean()), abs=0.02)
     held_out = predictive(test)
-    oracle_auc = auc(labels[test], standardized[test] @ effects)
-    assert auc(labels[test], held_out) > 0.5 + 0.5 * (oracle_auc - 0.5)
+    oracle_auc = auc_components(labels[test], standardized[test] @ effects).auc
+    assert auc_components(labels[test], held_out).auc > 0.5 + 0.5 * (oracle_auc - 0.5)
     assert np.all(np.isin([2, 11, 25], np.argsort(-np.abs(scoring.coefficients))[:6]))
 
 

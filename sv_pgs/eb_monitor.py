@@ -39,8 +39,8 @@ from typing import Any, Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array
-from sv_pgs.binary_likelihood import auc
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
+from sv_pgs.held_out_comparison import auc_components
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.progress import log
 
@@ -344,7 +344,7 @@ class EbMonitor:
         text = f"pgs_partial_r2 {partial_r2(targets, score[rows], covariates):.5g}"
         if evaluation.disease[model]:
             cases = int(targets.sum())
-            value = auc(targets, score[rows]) if 0 < cases < targets.shape[0] else float("nan")
+            value = auc_components(targets, score[rows]).auc if 0 < cases < targets.shape[0] else float("nan")
             text += f" pgs_auc {value:.5g}"
         return text
 
