@@ -613,6 +613,15 @@ def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Arra
     return total if keepdims else np.squeeze(total, axis=axis)
 
 
+def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
+    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: the log sum is as large as the
+    weights, and rounded at that size it leaves a density that sums to one only to eps times it. The Hessian's
+    diag(pi) - pi pi' reads the difference as curvature: at coefficients near 1e7 it was 1e-11 of either sign where the
+    exact curvature is below 1e-15, and the trust region followed it in short steps, more than 20,000 in one climb."""
+    log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
+    return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
+
+
 @dataclass(frozen=True)
 class MomentStart:
     """Where EB starts on a trait: its phenotypic variance split into genetic and noise parts.
@@ -671,8 +680,7 @@ def _density_and_scale(prior: ScaleMixturePrior, coefficients: F64Array) -> tupl
 
 def class_log_density(prior: ScaleMixturePrior, coefficients: F64Array) -> F64Array:
     """log pi_ck = eta_ck - log sum_m e^eta_cm: the lattice mass of node k (C x K); the uniform weight h cancels."""
-    log_weights, _scale = _density_and_scale(prior, coefficients)
-    return log_weights - _log_sum_exp(log_weights, axis=1, keepdims=True)
+    return _log_normalized(_density_and_scale(prior, coefficients)[0], axis=1)
 
 
 def without_annotations(prior: ScaleMixturePrior) -> ScaleMixturePrior:
@@ -2931,8 +2939,7 @@ def _lines(
         log_density_of = {}
         totals = {}
         for column, steps in steps_of.items():
-            log_weights = density[None] + steps[:, None, None] * density_steps[column][None]
-            log_density_of[column] = log_weights - _log_sum_exp(log_weights, axis=2, keepdims=True)
+            log_density_of[column] = _log_normalized(density[None] + steps[:, None, None] * density_steps[column][None], axis=2)
             totals[column] = -(penalty + steps * penalty_slopes[column] + 0.5 * np.square(steps) * penalty_curvatures[column])
         xp = _DEVICE.get()
 

@@ -1671,6 +1671,34 @@ def test_a_joint_step_halved_with_no_certified_value_at_rho_hat_moves_its_weight
     assert any(" (x and weights) " in line and line.endswith((": accepted", ": refused")) for line in trials), "\n".join(trials)
 
 
+def test_the_density_sums_to_one_however_large_its_coefficients():
+    # Two neighbouring nodes share the mass and every other lies 2e6 or more below them, so the log weights and their log
+    # sum are of the size of 1e7. Rounded at that size, the density summed to one only to 1e-10.
+    prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
+    bowl = -1e6 * np.square(np.arange(10) - 4.5)
+    log_weights = np.concatenate([np.tile(bowl - bowl.mean(), prior.class_count), np.zeros(prior.scale_size)])
+    coefficients = np.linalg.lstsq(prior.coefficient_map, log_weights, rcond=None)[0]
+    density = np.exp(class_log_density(prior, coefficients))
+    np.testing.assert_allclose(density[:, 4:6], 0.5, rtol=1e-6)
+    np.testing.assert_allclose(density.sum(axis=1), 1.0, rtol=0.0, atol=10 * engine._EPSILON)
+    # Every other weight is 0 in double precision, so the curvature along a direction d of the log weights is exactly
+    # (d_4 - d_5)^2 (sum_j r_j (1 - r_j) - p / 4), r_j the share of node 4 in variant j's likelihood: none along a constant
+    # or along the bowl itself, where the lost digits showed curvature of either sign.
+    hessian = _data_objective(prior, coefficients, cavity, _WORKING_BYTES).hessian
+    variance = np.exp(prior.log_variance_offset[:, None] + prior.log_variance_grid[None, 4:6])
+    ratio = 1.0 + variance * cavity.precision[:, None]
+    log_likelihood = 0.5 * np.square(cavity.shift)[:, None] * variance / ratio - 0.5 * np.log(ratio)
+    share = 1.0 / (1.0 + np.exp(log_likelihood[:, 1] - log_likelihood[:, 0]))
+    for position, rows in enumerate(prior.class_rows):
+        block = hessian[10 * position : 10 * (position + 1), 10 * position : 10 * (position + 1)]
+        between = np.sum(share[rows] * (1.0 - share[rows])) - 0.25 * rows.shape[0]
+        rounding = 100 * rows.shape[0] * engine._EPSILON
+        for direction in (np.ones(10), bowl / np.max(np.abs(bowl)), np.arange(10) / 9.0):
+            exact = (direction[4] - direction[5]) ** 2 * between
+            assert abs(direction @ block @ direction - exact) <= rounding + 1e-6 * abs(exact)
+        assert between < -1e-3
+
+
 def test_total_curvature_is_the_fixed_cavity_curvature_for_independent_effects():
     prior, cavity = _problem(variant_count=40, seed=48, node_count=10)
     coefficients = _hyperparameters(prior, 49).coefficients
