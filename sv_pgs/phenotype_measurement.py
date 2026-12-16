@@ -251,8 +251,9 @@ class _NoiseTables(NamedTuple):
 
 def _log_density_table(log_heights: F64Array, rates: F64Array, extent: float, tolerance: float, working_bytes: int) -> tuple[float, F64Array, F64Array]:
     """h, e^2 and log f = log sum_k e^(log_heights_k - rates_k e^2) at the points up to past ``extent``, each with its
-    derivatives. h is halved until the interpolated log f meets the exact one within ``tolerance`` (or its rounding)
-    at every cell's midpoint, where a Hermite interpolant errs most."""
+    derivatives. h shrinks until the interpolated log f meets the exact one within ``tolerance`` (or the rounding of
+    its K terms) at every cell's midpoint, where a Hermite interpolant errs most: by its order, error ~ h^6, and at
+    least by half."""
     spacing, floor = 1.0, 0.5 / rates[0]
 
     def exponents(squares: F64Array) -> F64Array:
@@ -270,9 +271,10 @@ def _log_density_table(log_heights: F64Array, rates: F64Array, extent: float, to
         slope, bend = -squares[:, 1] * mean, np.square(squares[:, 1]) * spread - squares[:, 2] * mean
         middle = _logsumexp(exponents(floor * np.square(np.sinh(points[:-1] + 0.5 * spacing))), axis=1)
         interpolated = 0.5 * (value[:-1] + value[1:]) + 5.0 / 32.0 * (slope[:-1] - slope[1:]) + (bend[:-1] + bend[1:]) / 64.0
-        if np.all(np.abs(interpolated - middle) <= tolerance + rates.shape[0] * _EPSILON * np.abs(middle)):
+        excess = float(np.max(np.abs(interpolated - middle) / (tolerance + rates.shape[0] * _EPSILON * (1.0 + np.abs(middle)))))
+        if excess <= 1.0:
             return spacing, squares, np.stack([value, slope, bend], axis=1)
-        spacing *= 0.5
+        spacing *= min(0.5, excess ** (-1.0 / 6.0))
 
 
 def _product(left: F64Array, right: F64Array) -> F64Array:
@@ -655,7 +657,8 @@ def level_posterior(
     narrowest = widest / np.sqrt(1.0 + float(occasion_counts.max()) * level_variance / variances[0])
     strips = np.concatenate([[0.0], narrowest * np.exp2(np.arange(np.ceil(np.log2(widest / narrowest)) + 1.0))])
     chunks = np.unique(np.append(np.searchsorted(first, np.linspace(0.0, first[-1], int(np.ceil(np.sqrt(persons))) + 1)[:-1]), persons))
-    node_limit = working_bytes / (_FLOAT64_BYTES * numba.get_num_threads() * (grid_size + 2))
+    # A person's float64 numbers per node: its log and weight, and its sums of the features.
+    node_limit = working_bytes / (_FLOAT64_BYTES * numba.get_num_threads() * (2 + (grid_size + 2) * louis))
     while True:
         tables = _noise_tables(log_masses, variances, extent, strips, _HALF_PRECISION * relative_tolerance, louis, working_bytes)
         directions = tables.directions

@@ -162,7 +162,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('phenotype_measurement.py', 'FIT_TOLERANCE'): ('derived', frozenset({4}), 'searches compare spans of four evidence values to EVIDENCE_TOLERANCE; fits short of their maxima by a quarter of it move a span by at most half'),
     ('phenotype_measurement.py', '_SPLIT_OPERATIONS_PER_TERM'): ('derived', frozenset({16}), "the rounded operations behind each (node, occasion) term of the split information, counted in its comment"),
     ('phenotype_measurement.py', '_LATTICE_MATRICES'): ('derived', frozenset({8}), "the noise lattice's rows x K float64 matrices live at once, counted in its comment"),
-    ('phenotype_measurement.py', '_log_density_table'): ('math', frozenset({5.0, 32.0, 64.0}), "the quintic Hermite interpolant at a cell's middle: 1/2, 5/32 and 1/64 of the ends' values, slopes and bends"),
+    ('phenotype_measurement.py', '_log_density_table'): ('math', frozenset({5.0, 6.0, 32.0, 64.0}), "the quintic Hermite interpolant at a cell's middle: 1/2, 5/32 and 1/64 of the ends' values, slopes and bends; its error's order, h^6"),
     ('phenotype_measurement.py', '_noise_tables'): ('definitional', frozenset({3}), "a table's entries per point: a value and its first two derivatives"),
     ('phenotype_measurement.py', '_hermite'): ('math', frozenset({3.0, 4.0, 6.0, 7.0, 8.0, 10.0, 15.0}), 'the quintic Hermite basis: 10 x^3 - 15 x^4 + 6 x^5, x - 6 x^3 + 8 x^4 - 3 x^5 and -4 x^3 + 7 x^4 - 3 x^5'),
     ('phenotype_measurement.py', '_tail_holds'): ('derived', frozenset({3, 4.0}), 'moments m = 0, 1, 2; |T|^m N(T; 0, tau^2) has four monotone pieces for m > 0 (two for m = 0)'),
