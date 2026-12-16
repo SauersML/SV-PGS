@@ -1,12 +1,12 @@
 """The contest: SV-PGS and other methods on the people and traits of ``benchmarks/prior_study``, over seeds.
 
     python -m benchmarks.contest prepare --source <prior_study cohort/chr22> --training 10000 --out COHORT
-    python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits sparse_h0.05_s0
+    python -m benchmarks.contest fit --cohort COHORT --out RESULTS --methods gmrm megaprs --traits 'sparse_h0.05_s*' --workers 8
     python -m benchmarks.contest table --cohort COHORT --out RESULTS
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
-``COHORT.small`` the same without structural variants and repeats. ``fit`` runs methods one after the other on all cores
-of the machine and keeps each one's scores, seconds and memory; a method that fails is recorded as such. ``table`` gives
+``COHORT.small`` the same without structural variants and repeats. ``fit`` keeps each method's scores, seconds and
+memory, and skips what it finds in RESULTS; a method that fails is recorded as such. ``table`` gives
 each scenario's mean over seeds, and each method's paired difference from the first with its 95% interval.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
@@ -19,7 +19,11 @@ import argparse
 import json
 import os
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from fnmatch import fnmatch
+from itertools import product
 from pathlib import Path
+from queue import SimpleQueue
 
 import numpy as np
 from scipy.stats import t as student
@@ -66,24 +70,34 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
         print(f"{folder}: {rows.size} records, {training} training and {held_out.size} test people, {len(traits) // 2} traits", flush=True)
 
 
-def fit(cohort: Path, names: list[str], traits: list[str], out: Path) -> None:
-    cores = len(os.sched_getaffinity(0))
-    for trait in traits:
-        for name in names:
-            target = out / cohort.name / trait / f"{name}.json"
-            if target.exists():
-                continue
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
-                try:
-                    measured, scores = methods.run_method(name, trait, cohort, Path(scratch), cores)
-                except RuntimeError as error:
-                    result = {"failed": str(error)}
-                else:
-                    np.savez(target.with_suffix(".npz"), **scores)
-                    result = {**measured, **compare_commits.evaluate(cohort, trait, scores)}
-            target.write_text(json.dumps({**result, "commit": compare_commits.git("rev-parse", "HEAD"), "cores": cores}, indent=1))
-            print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
+def fit_one(cohort: Path, name: str, trait: str, out: Path) -> None:
+    target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
+    if target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
+        try:
+            measured, scores = methods.run_method(name, trait, cohort, Path(scratch), cores)
+        except RuntimeError as error:
+            result = {"failed": str(error)}
+        else:
+            np.savez(target.with_suffix(".npz"), **scores)
+            result = {**measured, **compare_commits.evaluate(cohort, trait, scores)}
+    target.write_text(json.dumps({**result, "commit": compare_commits.git("rev-parse", "HEAD"), "cores": cores}, indent=1))
+    print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
+
+
+def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, out: Path) -> None:
+    """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores."""
+    with np.load(cohort / "traits.npz") as traits:
+        chosen = [name for name in traits.files if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns)]
+    if not chosen:
+        raise SystemExit(f"no trait of {cohort} matches {' '.join(patterns)}")
+    places: SimpleQueue[set[int]] = SimpleQueue()
+    for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
+        places.put(set(part.tolist()))
+    with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
+        list(pool.map(lambda task: fit_one(cohort, task[1], task[0], out), product(chosen, names)))
 
 
 def interval(values: np.ndarray) -> str:
@@ -133,12 +147,13 @@ def main() -> None:
         step.add_argument("--out", type=Path, required=True)
         step.add_argument("--methods", nargs="+", default=[*methods.METHODS, *methods.rivals()])
         if name == "fit":
-            step.add_argument("--traits", nargs="+", required=True)
+            step.add_argument("--traits", nargs="+", default=["*"], help="names or patterns, such as '*_h0.05_s*'")
+            step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
-        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.out)
+        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.out)
     else:
         print(table(arguments.cohort, arguments.out, arguments.methods))
 
