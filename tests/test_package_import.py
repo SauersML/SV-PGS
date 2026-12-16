@@ -37,7 +37,7 @@ def test_importing_the_package_loads_no_jax_and_keeps_the_cuda_math_mode():
     assert loaded == {
         "jax": [],
         "CUPY_TF32": None,
-        "exports": ["ModelConfig", "TraitType", "VariantClass"],
+        "exports": ["TraitType", "VariantClass"],
     }
 
 
@@ -63,7 +63,7 @@ def test_import_sv_pgs_succeeds_without_bigquery():
                 import sv_pgs
 
                 print(json.dumps({
-                    "ModelConfig": hasattr(sv_pgs, "ModelConfig"),
+                    "TraitType": hasattr(sv_pgs, "TraitType"),
                     "sv_pgs.all_of_us": "sv_pgs.all_of_us" in __import__("sys").modules,
                 }))
                 """
@@ -76,7 +76,7 @@ def test_import_sv_pgs_succeeds_without_bigquery():
 
     loaded_symbols = json.loads(completed.stdout.strip())
     assert loaded_symbols == {
-        "ModelConfig": True,
+        "TraitType": True,
         "sv_pgs.all_of_us": False,
     }
 

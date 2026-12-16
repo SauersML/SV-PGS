@@ -13,7 +13,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
-from sv_pgs.config import ModelConfig, TraitType
+from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_buffers import SIGNED_CODE_OFFSET
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -156,10 +156,10 @@ def test_stage0_through_the_tee_is_stage0_and_keeps_every_candidate_s_training_c
     candidates = np.flatnonzero(np.arange(store.n_variants) % 7 != 3).astype(np.int64)
     codes = TrainingCodes(candidates, training)
     tee = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "tee",
     )
     plain = compute_genotype_statistics(
-        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
+        DosageStoreTileSource(store, candidates), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "plain",
     )
     for name in ("active_rows", "means", "scales", "block_of_reduced", "covariate_target", "target_gram"):
         np.testing.assert_array_equal(getattr(tee, name), getattr(plain, name), err_msg=name)
@@ -239,7 +239,7 @@ def test_the_far_field_from_kept_codes_is_the_far_field_from_the_store(tmp_path:
     candidates = np.arange(store.n_variants, dtype=np.int64)
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
-        CodeTee(store, candidates, codes), training, covariates, targets[training, None], ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        CodeTee(store, candidates, codes), training, covariates, targets[training, None], _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     ld = statistics.ld
     starts = np.asarray(ld.block_boundaries, dtype=np.int64)
@@ -441,7 +441,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
     codes = TrainingCodes(candidates, training)
     statistics = compute_genotype_statistics(
         CodeTee(store, candidates, codes), training, np.column_stack([np.ones(_TRAINING), covariate[training]]), targets[training, None],
-        ModelConfig(), _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
+        _fit_budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     budget = ComputeBudget(
         device_kind="cuda", device_ids=(0, 1), device_names=("test", "test"), device_bytes=(1 << 33, 1 << 33),

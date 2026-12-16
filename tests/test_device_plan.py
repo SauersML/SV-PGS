@@ -237,7 +237,6 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     read summed over the devices is within the reassociation bound of the streamed one, and a mean-field fit is the
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
-    from sv_pgs.config import ModelConfig
     from sv_pgs.device_plan import ShardedDualSource
     from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_full_data, stage0_lattice
     from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
@@ -249,7 +248,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     covariates = np.column_stack([np.ones(_TRAINING), covariate[training]])
     host = _budget(())
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, targets[training, None], ModelConfig(), host,
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, covariates, targets[training, None], host,
         _BLOCK_CAP, tmp_path / "ld",
     )
     host_source = store_block_source.StoreGenotypeBlockSource

@@ -154,7 +154,6 @@ def _arm(xp, problem, samples, members):
     weights on them), covariate pseudo-inverse, starting residual, prior on its own lattice and log scales, and their
     ``ArmTraits`` (each trait's standardization of the codes on its training rows, and its members)."""
     import numpy as np
-    from sv_pgs.config import ModelConfig
     from sv_pgs.device_plan import native_blocks
     from sv_pgs.device_sweep import ArmTraits, trait_lattices
 
@@ -176,7 +175,7 @@ def _arm(xp, problem, samples, members):
         density = rng.normal(size=(1, nodes))
         densities.append(density - np.log(np.exp(density).sum(axis=1, keepdims=True)))
     grid, node_counts, log_density = trait_lattices(grids, densities)
-    standards = ArmTraits.from_tiles(xp, native_blocks(problem["sharded"], xp), masks > 0, ModelConfig(), CODE_ROWS_PER_DRAW)
+    standards = ArmTraits.from_tiles(xp, native_blocks(problem["sharded"], xp), masks > 0, CODE_ROWS_PER_DRAW)
     return dict(
         training=masks > 0, masks=masks, pinvs=pinvs, residuals=np.stack(residuals), grid=grid, node_counts=node_counts, log_density=log_density,
         log_scale=rng.normal(-2.0, 0.5, (members, ARM_TRAITS)), squares=np.tile((masks * masks).sum(axis=1), (members, 1)), noise=np.ones(ARM_TRAITS),
