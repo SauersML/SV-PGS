@@ -19,7 +19,7 @@ import numpy as np
 from scipy.linalg import blas, lapack
 
 from sv_pgs._typing import F64Array
-from sv_pgs.host_kernels import _blas
+from sv_pgs.host_kernels import _blas, cross, product as dense_product, promoted_product, solve_lower
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -27,13 +27,13 @@ _EPSILON = float(np.finfo(np.float64).eps)
 class BandFactor:
     """diag(t) + Xp'Xp / sigma^2 on the band = L L', for t >= 0, in units of its diagonal D = t + omega: I + F (C - I) F, C the
     band's correlations and F = (omega / D)^1/2, block
-    tridiagonal over the band's parts and stored in float32, as the band is. The solves promote it a part at a time: it is then
+    tridiagonal over the band's parts and stored in float32, as the band is. The solves promote it a cache-sized piece at a time: it is then
     one symmetric matrix to float64's rounding, which conjugate gradients need, where solves in float32 are not.
 
     Leaving out the LD beyond the band can cost positive definiteness. The off-diagonal part is then halved
     until the factor exists, which it does once the part's most negative eigenvalue is above -1.
 
-    The factor and its solves are BLAS calls on whole parts, on the fit's cores whatever the threads BLAS has elsewhere."""
+    The factor is BLAS calls on whole parts, on the fit's cores whatever the threads BLAS has elsewhere."""
 
     def __init__(self, band: Any, diagonal: F64Array, omega: F64Array) -> None:
         if not np.all(diagonal > 0.0):
@@ -74,21 +74,17 @@ class BandFactor:
 
     def solve(self, right: F64Array) -> F64Array:
         """R_band^-1 right (groups x r)."""
-        with _blas().limit(limits=numba.get_num_threads(), user_api="blas"):
-            return self._solved(right)
-
-    def _solved(self, right: F64Array) -> F64Array:
         values = self.scale[:, None] * right
         spans = [self.band.span(block) for block in range(self.band.block_count)]
         for block, own in enumerate(spans):
             if self._across[block] is not None:
-                values[own] -= self._across[block].T.astype(np.float64) @ values[spans[block - 1]]
-            values[own] = blas.dtrsm(1.0, self._lower[block].astype(np.float64), values[own], lower=1)
+                values[own] -= promoted_product(self._across[block].T, values[spans[block - 1]])
+            solve_lower(self._lower[block], values[own])
         for block in reversed(range(len(spans))):
             own = spans[block]
             if block + 1 < len(spans) and self._across[block + 1] is not None:
-                values[own] -= self._across[block + 1].astype(np.float64) @ values[spans[block + 1]]
-            values[own] = blas.dtrsm(1.0, self._lower[block].astype(np.float64), values[own], lower=1, trans_a=1)
+                values[own] -= promoted_product(self._across[block + 1].T, values[spans[block + 1]], transposed=True)
+            solve_lower(self._lower[block], values[own], transposed=True)
         return self.scale[:, None] * values
 
 
@@ -112,13 +108,13 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         takes both for granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
         solved, scale = solve(columns), np.eye(columns.shape[1])
         for _pass in range(2):
-            along = last_solved.T @ columns
-            columns, solved = columns - last @ along, solved - last_solved @ along
-            square = columns.T @ solved
+            along = cross(last_solved, columns)
+            columns, solved = columns - dense_product(last, along), solved - dense_product(last_solved, along)
+            square = cross(columns, solved)
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
             seen = lengths > _EPSILON * lengths.shape[0] * max(float(np.max(lengths, initial=0.0)), 0.0)
             roots, axes = np.sqrt(lengths[seen]), axes[:, seen]
-            columns, solved, scale = columns @ (axes / roots), solved @ (axes / roots), roots[:, None] * (axes.T @ scale)
+            columns, solved, scale = dense_product(columns, axes / roots), dense_product(solved, axes / roots), roots[:, None] * (axes.T @ scale)
         return columns, solved, scale
 
     before = np.zeros((right.shape[0], 0))
@@ -131,10 +127,10 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     while True:
         image = product(direction)
         products += 1
-        own = direction.T @ image
+        own = cross(direction, image)
         across = np.hstack([np.zeros((link.shape[0], ritz.shape[0] - link.shape[1])), link])
         ritz = np.block([[ritz, across.T], [across, 0.5 * (own + own.T)]])
-        remainder = image - block @ own - before @ link.T
+        remainder = image - dense_product(block, own) - dense_product(before, link.T)
         before = block
         block, direction, link = orthonormal(remainder, block, direction)
         values, vectors = np.linalg.eigh(ritz)

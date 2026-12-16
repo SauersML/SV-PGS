@@ -288,3 +288,25 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
     assert product.shape == size.shape == bound.shape
     assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
+
+
+@pytest.mark.parametrize("size, columns", [(1, 1), (63, 3), (64, 1), (200, 13)])
+def test_a_solve_with_a_stored_factor_is_the_substitution_s(monkeypatch, size, columns):
+    """In both directions, over corners of 64, with a factor as LAPACK leaves it: what lies above its diagonal isn't read."""
+    monkeypatch.setattr(host_kernels, "_block_side", lambda: 64)
+    rng = np.random.default_rng([size, columns])
+    stored = np.asfortranarray(rng.standard_normal((size, size)), dtype=np.float32)
+    stored[np.arange(size), np.arange(size)] = 2.0 * np.sqrt(size)
+    exact, right = np.tril(stored).astype(np.float64), rng.standard_normal((size, columns))
+    for transposed in (False, True):
+        found, matrix = right.copy(), exact.T if transposed else exact
+        host_kernels.solve_lower(stored, found, transposed)
+        # the backward error of a substitution: size eps |L| |x|
+        assert np.all(np.abs(matrix @ found - right) <= 4 * size * np.finfo(float).eps * (np.abs(matrix) @ np.abs(found) + np.abs(right)))
+
+
+def test_dense_products_without_columns_are_zero_or_empty():
+    some, none = np.ones((5, 2)), np.empty((5, 0))
+    assert host_kernels.cross(some, none).shape == (2, 0) and host_kernels.cross(none, some).shape == (0, 2)
+    assert host_kernels.product(some, np.empty((2, 0))).shape == (5, 0)
+    np.testing.assert_array_equal(host_kernels.product(none, np.empty((0, 3))), np.zeros((5, 3)))

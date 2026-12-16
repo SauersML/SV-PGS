@@ -1,5 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of int8 genotype codes (``HostCodes``), those of dense blocks of
-sample-side columns (``cross``, ``add_product``, ``complement``) and those of stored float32 matrices (``promoted_product``)."""
+sample-side columns (``cross``, ``product``, ``complement``) and those of stored float32 matrices (``promoted_product``, ``solve_lower``)."""
 from __future__ import annotations
 
 import math
@@ -15,6 +15,7 @@ import numba
 import numpy as np
 import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
 from numpy.typing import NDArray
+from scipy.linalg.blas import dtrsm
 from threadpoolctl import ThreadpoolController
 
 
@@ -599,6 +600,8 @@ def cross(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.f
     (samples, first), second = left.shape, right.shape[1]
     if right.shape[0] != samples:
         raise ValueError(f"both operands must have {samples} rows")
+    if not left.size * right.size:  # BLAS takes no operand without columns
+        return np.zeros((first, second))
     with workers_for(samples * first * second):
         # A worker's even share, and no more tasks than keep their parts together within the size of an operand.
         rows = max(-(-samples // numba.get_num_threads()), first, second, 1)
@@ -612,8 +615,17 @@ def add_product(left: NDArray[np.float64], right: NDArray[np.float64], out: NDAr
     index = np.arange(out.shape[1])[columns]
     if left.shape != (out.shape[0], right.shape[0]) or right.shape[1] != index.shape[0]:
         raise ValueError(f"{left.shape} times {right.shape} does not fit {index.shape[0]} columns of {out.shape[0]} rows")
+    if not left.size * right.size:
+        return
     with workers_for(left.size * right.shape[1]):
         _launch_blas(_add_product, np.ascontiguousarray(left), np.ascontiguousarray(right), _task_rows(out.shape[0], _block_side()), index, out)
+
+
+def product(left: NDArray[np.float64], right: NDArray[np.float64]) -> NDArray[np.float64]:
+    """left right [n, L] for left [n, K] and right [K, L]."""
+    out = np.zeros((left.shape[0], right.shape[1]))
+    add_product(left, right, out, slice(None))
+    return out
 
 
 def complement(
@@ -642,7 +654,7 @@ def complement(
 def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False, absolute: bool = False) -> Any:
     """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``; with ``absolute``
     also |matrix| |values|."""
-    matrix, values = np.ascontiguousarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
+    matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
     depth, height = matrix.shape if transposed else matrix.shape[::-1]
     if values.ndim != 2 or values.shape[0] != depth:
         raise ValueError(f"the operand must be [{depth}, K]")
@@ -651,3 +663,17 @@ def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool 
     with workers_for(matrix.size * values.shape[1]):
         _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
     return (out, magnitude) if absolute else out
+
+
+def solve_lower(lower: NDArray[np.float32], values: NDArray[np.float64], transposed: bool = False) -> None:
+    """values = L^-1 values in place (L'^-1 values where ``transposed``) for values [n, K], in float64 with the stored float32 L (its
+    lower triangle): a cache-sized corner at a time, and what lies beside it by ``promoted_product``."""
+    size, side, upper = lower.shape[0], _block_side(), lower.T
+    for first in range(0, size, side)[:: -1 if transposed else 1]:
+        last = min(first + side, size)
+        beside = upper[first:last, last:]
+        if transposed and last < size:
+            values[first:last] -= promoted_product(beside, values[last:])
+        values[first:last] = dtrsm(1.0, lower[first:last, first:last].astype(np.float64), values[first:last], lower=1, trans_a=int(transposed))
+        if not transposed and last < size:
+            values[last:] -= promoted_product(beside, values[first:last], transposed=True)
