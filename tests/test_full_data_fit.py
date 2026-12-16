@@ -393,10 +393,11 @@ def test_a_trial_whose_solve_ended_at_its_budget_does_not_count_against_the_stat
 
     def with_a_spent_trial(prior, starts, oracle, working_bytes, tolerance):
         fits = search(prior, starts, oracle, working_bytes, tolerance)
+        engine = oracle._oracle  # the loop holds it inside its timer
         with monkeypatch.context() as patch:
-            patch.setattr(oracle, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
+            patch.setattr(engine, "_sweep_budget", lambda *_arguments: SweepBudget(ceiling=-np.finfo(np.float64).max, tolerance=tolerance))
             trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
-            refused.append((oracle([trial]), int(oracle.unresolved[0])))
+            refused.append((engine([trial]), int(engine.unresolved[0])))
         return fits
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", with_a_spent_trial)
