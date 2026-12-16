@@ -184,7 +184,7 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
     """The empirical Bayes side of a warm start (a seed's or any earlier fit's state, ``stage2_wiring``): continued from
     a converged fit's hyperparameters, noise, main fixed point (``component_means[0]``) and mode mixture
     (``mixture_start``), the fit reaches the same fixed point and mixture, to the draws' resolution, in a handful of
-    sweeps, where the cold fit took dozens: its empirical Bayes in at most 10. Its mode mixture solves the earlier
+    sweeps, where the cold fit took dozens: its empirical Bayes in at most 13. Its mode mixture solves the earlier
     components from their own means and noise; the earlier ridge component moves off its plateau into the main mode
     (``_mode_mixture``), where it is merged, and the main fixed point comes back, so the settled search stands: neither
     the ridge start nor an order runs again."""
@@ -232,7 +232,8 @@ def test_a_fit_continued_from_its_own_fixed_point_and_mixture_is_the_same_fit_in
         f"warm start: cold fit {cold_sweeps} sweeps ({cold_searches} searches); continued from its own fixed point and its {components} "
         f"components' mixture {sweeps} sweeps ({searches[0]} searches), {int(warm.certificate.mixture_components[0])} modes"
     )
-    assert sweeps["eb"] <= 10 < sum(cold_sweeps.values())
+    # Ten on the ELBO alone; where the noise's divisor settles on C (``_settle_noise``) one more solve, of three sweeps at least.
+    assert sweeps["eb"] <= 13 < sum(cold_sweeps.values())
     # The cold fit searches its whole budget, the ridge start and K orders; the continuation's main fixed point comes
     # back, so that search stands and its mixture costs only its components' solves.
     assert cold_searches == _DRAWS + 1 and searches[0] == 0
@@ -657,16 +658,19 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
 
-    def fitted(refused: int):
-        """The fits where the ``refused``-th factor (0: none) has no room, nor any later one with that model at that place."""
+    def fitted(refused: str | None):
+        """The fits where the first factor asked for ("start"), or the first of a trial ("trial"), has no room, nor any later one with
+        that model at that place."""
         oracle = oracle_of(columns)
-        iterate, factored, full = oracle._iterate, [], []
+        iterate, first, full = oracle._iterate, [], []
 
         def iterated(precision, shift, noise, only=None):
-            factored.append(precision.copy())
-            if len(factored) == refused:
-                model = [model for model in range(len(columns)) if refused == 1 or not np.array_equal(precision[:, model], factored[0][:, model])][-1]
-                full.append((model, precision[:, model].copy()))
+            if oracle.refreshes <= 1:
+                # The first call's last factor is the starting points': the noise's divisor settles on them.
+                first[:] = [precision.copy()]
+            if not full and (refused == "start" or (refused == "trial" and oracle.refreshes > 1)):
+                moved = [model for model in range(len(columns)) if refused == "start" or not np.array_equal(precision[:, model], first[0][:, model])]
+                full.extend((model, precision[:, model].copy()) for model in moved[-1:])
             if any(only in (None, model) and np.array_equal(precision[:, model], place) for model, place in full):
                 raise MemoryError("a device allocation needs 5.007 GB of device0 memory that the budget does not hold | leases")
             return iterate(precision, shift, noise, only)
@@ -674,22 +678,22 @@ def test_a_trial_whose_dual_solve_does_not_fit_is_refused(tmp_path: Path, monkey
         monkeypatch.setattr(oracle, "_iterate", iterated)
         return fit_hyperparameters(prior, [starts[column] for column in columns], oracle, 1 << 22, 0.5 / _DRAWS), oracle.refusals
 
-    whole, none = fitted(0)
-    fits, refusals = fitted(2)
+    whole, none = fitted(None)
+    fits, refusals = fitted("trial")
     assert not none and {refusal.split(":")[0] for refusal in refusals} == {"the dual solver has no room at q's sites"}
     assert sum(fit.unresolved for fit in whole) == 0
     # The last model's place is the one without room.
     assert [fit.unresolved for fit in fits] == [0] * (len(columns) - 1) + [len(refusals)]
     assert [fit.certified for fit in fits] == [fit.certified for fit in whole]
     with pytest.raises(MemoryError):
-        fitted(1)
+        fitted("start")
 
 
 @pytest.mark.parametrize("route", ["samples", "band"])
 def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
-    """A trial of a higher ELBO is the best state only while its response can be solved: where the dual solver has no
-    factor there, or the band's curvature no solution, the best state is the one before it, which ``restore_best`` returns."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters, NoResponse
+    """A trial of a higher ELBO whose response has no solution is refused, since C's slope is one: where the dual solver has no factor
+    there, or the band's curvature no solution, the best state stays the one before it, which ``restore_best`` returns."""
+    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
     oracle_of, starts, statistics, _prior = _two_trait_oracle(tmp_path)
     oracle = oracle_of([0])
@@ -697,22 +701,21 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
         from sv_pgs.gram_space import GramBand
 
         oracle.solver_band = GramBand(statistics, 1 << 22)
-    answer, solver = ("curvature", "_inverse_form") if route == "band" else ("cavity_response", "_iterate")
-    moves = np.random.default_rng(1).standard_normal((oracle.mean.shape[0], 1))
+    moved = MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())
     (point,) = oracle(starts[:1])
-    getattr(point.posterior, answer)(moves, moves, 1e-3)
     first = oracle.best_state[0]
+    assert first is oracle._at[0]
     oracle.best_elbo[0] = -np.inf
-    (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
-    assert oracle.best_state[0] is oracle._at[0] is not first
 
     def singular(*_arguments):
         raise np.linalg.LinAlgError("singular (the test's)")
 
-    monkeypatch.setattr(oracle, solver, singular)
-    with pytest.raises(NoResponse):
-        getattr(point.posterior, answer)(moves, moves, 1e-3)
-    assert oracle.best_state[0] is first and oracle.best_hyperparameters[0] is starts[0]
+    solver = "_inverse_form" if route == "band" else "_iterate"
+    with monkeypatch.context() as patched:
+        patched.setattr(oracle, solver, singular)
+        assert oracle([moved]) == [None] and "singular (the test's)" in oracle.refusals[-1]
+    assert oracle.best_state[0] is first and oracle.best_hyperparameters[0] is starts[0] and oracle._held[0][2] is point
+    assert oracle([moved])[0] is not None and oracle.best_state[0] is oracle._at[0] is not first
 
 
 def test_a_restored_model_waits_while_another_model_solves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -772,6 +775,8 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
     skipping, running = oracle_of([0]), oracle_of([0])
     # Per oracle, each solve's (budget, passes, outcome, ELBO).
     solves: dict[int, list[tuple[int | None, int, str, float]]] = {id(skipping): [], id(running): []}
+    # The calls before the present one: ``_solved``'s solves come before it is counted, those of ``_settle_noise`` after.
+    earlier = {id(skipping): 0, id(running): 0}
     for oracle in (skipping, running):
         def counted(model, hyperparameters, pass_budget, oracle=oracle, steps=oracle._solve_steps):
             before = oracle.passes
@@ -780,7 +785,8 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
             except _PassBudget:
                 solves[id(oracle)].append((pass_budget, oracle.passes - before, "abandoned", float(oracle.elbo[model])))
                 raise
-            solves[id(oracle)].append((pass_budget, oracle.passes - before, "solved", float(oracle.elbo[model])))
+            if oracle.refreshes == earlier[id(oracle)]:
+                solves[id(oracle)].append((pass_budget, oracle.passes - before, "solved", float(oracle.elbo[model])))
 
         monkeypatch.setattr(oracle, "_solve_steps", counted)
         assert oracle([starts[0]])[0] is not None
@@ -793,6 +799,7 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
         hyperparameters = MixtureHyperparameters(coefficients=starts[0].coefficients * factor, log_smoothing=starts[0].log_smoothing.copy())
         skipping._cold_need[0], running._cold_need[0] = unreachable, 0
         counts = {key: len(values) for key, values in solves.items()}
+        earlier.update({id(oracle): oracle.refreshes for oracle in (skipping, running)})
         assert skipping([hyperparameters])[0] is not None and running([hyperparameters])[0] is not None
         return solves[id(skipping)][counts[id(skipping)]:], solves[id(running)][counts[id(running)]:]
 

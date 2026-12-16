@@ -197,11 +197,13 @@ def test_the_factor_s_memory_is_free_when_the_modes_are_searched(tmp_path: Path,
 
 
 def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
+    """With C's slope solved to half precision on both routes: it moves the sites, so a looser one gives each route its own fixed point."""
     curvatures = []
     for name in ("dual", "banded"):
         (tmp_path / name).mkdir()
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
         oracle = _FullDataMeanField(gaussian, statistics, prior, _DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle.draw_count = 2**20
         if name == "banded":
             oracle.solver_band = GramBand(statistics, 1 << 22)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))

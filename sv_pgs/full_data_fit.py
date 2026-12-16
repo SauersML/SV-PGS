@@ -1716,65 +1716,78 @@ class _FullDataMeanField:
         if entry is None:
             return [None] * self.model_count
         self.refreshes += 1
-        try:
-            self._settle_noise(hyperparameters, solving)
-        except (np.linalg.LinAlgError, FloatingPointError) as error:
-            # C's slope is a response (``_unanswered``), and what it moves may not settle: such a trial is refused whole too.
-            if not isinstance(error, NoResponse):
-                self.refusals.append(str(error))
-            for model, state in zip(solving, entry):
+        records = list(self._held)
+        refused = self._settle_noise(hyperparameters, solving)
+        for model, state in zip(solving, entry):
+            if model in refused:
                 self._restore_state(state, model)
-            return [None] * self.model_count
+                self._held[model] = records[model]
         del entry
         for model in solving:
-            if self.elbo[model] > self.best_elbo[model]:
+            if model not in refused and self.elbo[model] > self.best_elbo[model]:
                 self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], self._at[model], hyperparameters[model]
                 # The slope may have factored this state before it was the best one.
                 self._responds(model, int(self._solver_version[model]))
-        return [None if model in ended else self._held[model][2] for model in range(self.model_count)]
+        return [None if model in ended or model in refused else self._held[model][2] for model in range(self.model_count)]
 
-    def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> None:
+    def _settle_noise(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> set[int]:
         """The noise's divisor, or where a binary model's sites are built, and the fixed point solved in turn, until what the
         last change can gain is within ``_first_order_tolerance``: for the divisor 1/4 n' (dn / n)^2 nats, half the curvature n / 2 of the
         evidence in log sigma^2 times (dn / n)^2, for the sites their own bound (``BernoulliSites.updated``). A change that does not
-        shrink has no such end, and the point is refused."""
+        shrink has no such end. Returns the models refused, for that or because C's slope, a response, has no solution there
+        (``_unanswered``); the others settle without them."""
         change = np.full(self.model_count, np.inf)
-        asked = list(solving)
+        asked, refused = list(solving), set()
+
+        def refuse(model: int, error: BaseException) -> None:
+            refused.add(model)
+            if not isinstance(error, NoResponse):
+                self.refusals.append(str(error))
+
+        def settles(model: int) -> bool:
+            self._fixed_point(model, hyperparameters[model])
+            held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
+            model_sites = self.sites[model]
+            if model_sites is not None:
+                moments = self._predictor_moments(model)
+                following, _correction, gain = replace(model_sites, beyond=self._beyond(model, *moments)).updated(*moments)
+                if gain <= self._first_order_tolerance:
+                    return True
+                if not gain < change[model]:
+                    raise FloatingPointError(f"model {model}: the sites do not settle on the objective with C")
+                change[model] = gain
+                self._reweight(model, following)
+                return False
+            if not wanted > 0.0:
+                raise FloatingPointError(f"model {model}: ELBO + C has no maximum in the noise here")
+            if 0.5 * (0.5 * held) * ((wanted - held) / held) ** 2 <= self._first_order_tolerance:
+                return True
+            if not abs(wanted - held) < change[model]:
+                raise FloatingPointError(f"model {model}: the noise's divisor does not settle on ELBO + C")
+            change[model] = abs(wanted - held)
+            self.noise_dimension[model] = wanted
+            return False
+
         while asked:
             stale = []
             for model in asked:
-                self._fixed_point(model, hyperparameters[model])
-                held, wanted = float(self.noise_dimension[model]), float(self.wanted_dimension[model])
-                model_sites = self.sites[model]
-                if model_sites is not None:
-                    moments = self._predictor_moments(model)
-                    following, _correction, gain = replace(model_sites, beyond=self._beyond(model, *moments)).updated(*moments)
-                    if gain > self._first_order_tolerance:
-                        if not gain < change[model]:
-                            raise FloatingPointError(f"model {model}: the sites do not settle on the objective with C")
-                        change[model] = gain
-                        self._reweight(model, following)
+                try:
+                    if not settles(model):
                         stale.append(model)
-                    continue
-                if not wanted > 0.0:
-                    raise FloatingPointError(f"model {model}: ELBO + C has no maximum in the noise here")
-                if 0.5 * (0.5 * held) * ((wanted - held) / held) ** 2 > self._first_order_tolerance:
-                    if not abs(wanted - held) < change[model]:
-                        raise FloatingPointError(f"model {model}: the noise's divisor does not settle on ELBO + C")
-                    change[model] = abs(wanted - held)
-                    self.noise_dimension[model] = wanted
-                    stale.append(model)
-            asked = stale
+                except (np.linalg.LinAlgError, FloatingPointError) as error:
+                    refuse(model, error)
             for model in stale:
                 self._at[model] = None
-            for outcome in self._solve_models(stale, hyperparameters, [None] * len(stale)) if stale else ():
+            for model, outcome in zip(stale, self._solve_models(stale, hyperparameters, [None] * len(stale)) if stale else ()):
                 if outcome is not None:
-                    raise FloatingPointError(str(outcome))
-            for model in stale:
+                    refuse(model, outcome)
+            asked = [model for model in stale if model not in refused]
+            for model in asked:
                 # The dual solver's sites and the effective number of effects are the solved q's.
                 omega, self.site_precision[:, model], self.site_shift[:, model], _live = self._sites(model)
                 self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
                 self._at[model] = self._state(model)
+        return refused
 
     def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[_ModelState] | None:
         """The models ``solving`` each at the fixed point of the higher ELBO between the solve from the carried state and,
