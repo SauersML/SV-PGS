@@ -5403,8 +5403,6 @@ class _Search:
             raise self._ends(np.inf, newton.decrement, "the inner trial's gradient is not finite")
         if not np.any(gradient):
             # The density has collapsed onto a lattice node, V's supremum at its family's boundary, where V has no value.
-            # That is the answer, also where the walk had left a certified place.
-            self.departure = None
             return self._out_of_sight(newton, trial, point, "density collapsed to the family's boundary")
         gain, rounding = _inner_step_agreement(newton.gradient, gradient, proposal)
         if not _ratio_defined(gain, _predicted_gain(newton, proposal)):
