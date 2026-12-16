@@ -22,7 +22,8 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.full_data_fit import FitCertificate
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, OuterFit
+from sv_pgs.empirical_bayes import OuterFit
+from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 from tests.test_dosage_store import _write_store
 
 _SAMPLES = 60

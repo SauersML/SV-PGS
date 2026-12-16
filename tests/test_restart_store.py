@@ -157,7 +157,7 @@ _STAGE0 = ("sv_pgs.genotype_statistics", "sv_pgs.dosage_store")
         ("sv_pgs.lag_profiles", "def lag_excess_rows(", "def lag_excess_rows( ", False, False, True, True),
         # The engine: its mean-field oracle and its outer loop.
         ("sv_pgs.full_data_fit", "class _FullDataMeanField:", "class _FullDataMeanField:  # edited", False, False, False, True),
-        ("sv_pgs.scale_mixture_ep", "def fit_hyperparameters(", "def fit_hyperparameters( ", False, False, False, True),
+        ("sv_pgs.empirical_bayes", "def fit_hyperparameters(", "def fit_hyperparameters( ", False, False, False, True),
         # Stage 0 and the store's reads, which every product after it reads.
         ("sv_pgs.genotype_statistics", "def compute_genotype_statistics(", "def compute_genotype_statistics( ", False, False, True, True),
         ("sv_pgs.dosage_store", "class DosageStore:", "class DosageStore:  # edited", False, True, True, True),

@@ -109,7 +109,7 @@ def fit(root: Path, work: Path, seed: int, trait_type: TraitType) -> dict:
     from benchmarks.bench_sim.submissions.svpgs_full import _array_module, task_budget
     from sv_pgs import stage2_wiring
     from sv_pgs.fit_model import DRAW_COUNT
-    from sv_pgs.scale_mixture_ep import device_scope
+    from sv_pgs.tilted_moments import device_scope
 
     peaks = {"pool_bytes": 0}
 

@@ -1,5 +1,5 @@
 """The small-n fit with its variant side on the device against the same fit on the host: one route, two array modules,
-the same certified answer (``scale_mixture_ep.device_scope``)."""
+the same certified answer (``tilted_moments.device_scope``)."""
 from __future__ import annotations
 
 import sys
@@ -52,7 +52,7 @@ def test_the_device_pass_reaches_the_host_sweeps_fixed_point():
     # v (h* - h) is within it on the device as on the host.
     from sv_pgs import small_n
     from sv_pgs.mean_field import MeanFieldFixedPoints
-    from sv_pgs.scale_mixture_ep import device_scope
+    from sv_pgs.tilted_moments import device_scope
 
     codes, covariates, target, classes = _problem(9, samples=160, variants=50)
     statistics = small_n.dense_statistics(codes, covariates, target)

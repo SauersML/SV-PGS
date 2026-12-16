@@ -10,7 +10,7 @@ of line:
 - ``resources: ...`` once a minute (launcher/workspace/sample_resources.py): the GPUs' utilization, the CPU, the run
   disk's and the network's MiB/s, the host memory in use, each over the minute before the line;
 - the driver's other progress lines: their resident memory (the ``| <n> MB]`` of each), the empirical Bayes'
-  ``eb curvature:`` and ``joint trial at fraction`` lines, and the quiet-stack lines (sv_pgs/progress.py) that name where
+  ``eb curvature:`` and ``eb outer:`` trial lines, and the quiet-stack lines (sv_pgs/progress.py) that name where
   the driver's main thread was in a silent stretch.
 
 It prints, with every time an offset from the log's start (its first line, or the restore's start where that is
@@ -49,7 +49,7 @@ TIMING = re.compile(r"^timing: (\S+) ([0-9.]+) s(.*)$")
 EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")
 CURVATURE = re.compile(r"^eb curvature: .*derivatives ([0-9.]+) s, response ([0-9.]+) s")
-TRIAL = re.compile(r"^eb outer: model \d+ joint trial at fraction ([0-9.eE+-]+) of a step")
+TRIAL = re.compile(r"^eb outer: model \d+ trial at ([0-9.eE+-]+) of the step")
 LEGACY_SOLVE = re.compile(r"^mean-field solve: model \d+ (\w+) after (\d+) sweeps in ([0-9.]+) s")
 GPU = re.compile(r"gpu\d+ (\d+)% ([0-9.]+)/([0-9.]+) GiB")
 CPU = re.compile(r"cpu (\d+)% iowait (\d+)%")

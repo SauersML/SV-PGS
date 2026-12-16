@@ -126,7 +126,7 @@ def _derivatives(cp):
     """
     import numpy as np
     from scipy.special import log_softmax
-    from sv_pgs import engine_kernels, scale_mixture_ep as engine
+    from sv_pgs import engine_kernels, tilted_moments as engine
 
     rng = np.random.default_rng(51)
     rows, nodes = 257, 40
@@ -282,7 +282,7 @@ def _reads(source, store, statistics, cp, device_ids):
 def _fit(source, statistics, prior, covariates, target, binary):
     """Observe the real fit without changing its results, retaining only host diagnostics after it returns."""
     import numpy as np
-    from sv_pgs import full_data_fit as full, scale_mixture_ep as engine
+    from sv_pgs import full_data_fit as full, prior_curvature as engine, tilted_moments
     from sv_pgs.binary_likelihood import BernoulliSites
     from sv_pgs.device_sweep import PANEL
     from sv_pgs.dual_solve import DualGaussian
@@ -294,8 +294,8 @@ def _fit(source, statistics, prior, covariates, target, binary):
         covariates=covariates, grams=full.block_grams(statistics), probe_count=DRAWS, seed=11,
         sample_weights=None if sites is None else sites.weights[:, None], probe_sample_indices=np.arange(TRAINING),
     )
-    observed = {"curvature": 0, "responses": 0, "derivatives": 0, "sweeps": 0, "widths": []}
-    curvature, derivatives, sweep, mixture = engine.curvature_correction, engine._variant_derivatives, full.sweep_models, full._mode_mixture
+    observed = {"responses": 0, "derivatives": 0, "sweeps": 0, "widths": []}
+    derivatives, sweep, mixture = engine._variant_derivatives, full.sweep_models, full._mode_mixture
 
     response_columns = engine._total_curvature_columns
 
@@ -305,14 +305,9 @@ def _fit(source, statistics, prior, covariates, target, binary):
         observed["responses"] += 1
         return result
 
-    def counted_curvature(*args, **kwargs):
-        result = curvature(*args, **kwargs)
-        observed["curvature"] += 1
-        return result
-
     def counted_derivatives(*args, **kwargs):
         result = derivatives(*args, **kwargs)
-        _require(engine._DEVICE.get() is source.array_module, "derivatives ran on the wrong array module")
+        _require(tilted_moments._DEVICE.get() is source.array_module, "derivatives ran on the wrong array module")
         observed["derivatives"] += 1
         return result
 
@@ -333,7 +328,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
     resident_read = nullcontext() if source.array_module is np else patch(
         "sv_pgs.store_block_source.StoreGenotypeBlockSource._iter_streamed", side_effect=AssertionError("resident fit touched disk")
     )
-    with resident_read, patch.object(engine, "curvature_correction", counted_curvature), patch.object(engine, "_variant_derivatives", counted_derivatives), \
+    with resident_read, patch.object(engine, "_variant_derivatives", counted_derivatives), \
             patch.object(full, "sweep_models", counted_sweep), patch.object(full, "_mode_mixture", measured_mixture), \
             patch.object(engine, "_total_curvature_columns", counted_response):
         fit = full.fit_full_data(
@@ -346,7 +341,7 @@ def _fit(source, statistics, prior, covariates, target, binary):
         _require(observed["sweeps"] > 0 and max(observed["widths"]) > PANEL, "device panels were not swept")
         _require(max(observed["widths"]) <= PANEL + 7, "the piece working set was not respected")
         _resident_shards(source)
-    print(f"INFO EB steps={fit.certificate.outer_iterations.tolist()} curvature={observed['curvature']} "
+    print(f"INFO EB steps={fit.certificate.outer_iterations.tolist()} "
           f"responses={observed['responses']} derivatives={observed['derivatives']} batched_sweeps={observed['sweeps']} "
           f"certified={fit.certificate.outer_criterion_met.tolist()}", flush=True)
     return dict(mean=fit.member_mean.copy(), elbo=observed["elbo"], noise=fit.noise_variance.copy(),

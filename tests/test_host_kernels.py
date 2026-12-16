@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import host_kernels
 from sv_pgs.code_products import _fp64_codes
 from sv_pgs.host_kernels import row_kernel
-from sv_pgs.scale_mixture_ep import _LOST_BELOW, _moving_line_rows, _objective_rows
+from sv_pgs.tilted_moments import _objective_rows
 
 
 def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch):
@@ -44,24 +44,18 @@ def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch
 def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     rng = np.random.default_rng(817)
     grid = np.linspace(-9., 4., 33)
-    steps = np.linspace(-1., 1., 15)
-    density = rng.normal(size=(steps.size, grid.size))
-    density -= np.logaddexp.reduce(density, axis=1)[:, None]
-    scales, slopes, shift = rng.normal(size=(3, rows))
+    density = rng.normal(size=grid.size)
+    density -= np.logaddexp.reduce(density)
+    scales, shift = rng.normal(size=(2, rows))
     precision = np.exp(rng.normal(size=rows))
     # Exercise the log-space fallback as well as ordinary finite scales.
-    scales[:2], slopes[:2] = [700., -760.], 0.
-    args = (density, scales, slopes, steps, grid, precision, shift, _LOST_BELOW)
-    expected, actual = np.empty((rows, steps.size)), np.empty((rows, steps.size))
-    bad = _moving_line_rows(*args, expected)
-    assert row_kernel(_moving_line_rows, rows * steps.size * grid.size, *args, actual) == bad
-    np.testing.assert_array_equal(actual, expected)
+    scales[:2] = [700., -760.]
 
     def outputs():
         return (np.empty((rows, grid.size + 1)), np.empty((rows, grid.size + 1)), np.empty(rows), np.empty(rows))
 
     expected_outputs, actual_outputs = outputs(), outputs()
-    args = (density[0], np.exp(density[0]), grid, scales, precision, shift)
+    args = (density, np.exp(density), grid, scales, precision, shift)
     bad = _objective_rows(*args, *expected_outputs)
     assert row_kernel(_objective_rows, rows * grid.size, *args, *actual_outputs) == bad
     for actual, expected in zip(actual_outputs, expected_outputs):
