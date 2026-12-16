@@ -168,7 +168,8 @@ loop's own endings do not bound a walk outside every basin: the whole-genome arm
 EB without one, at about 45 minutes a trial [real]. On the CPU fixtures the longest such run in a fit that certified
 was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first. A start far outside every basin can
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
-and its test raises the budget."""
+and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
+stays within their errors of the place it last rose to."""
 
 
 @dataclass(frozen=True)
@@ -526,8 +527,8 @@ def scale_mixture_prior(
             # additive models", 2011). Under a flat prior there, a direction along which the evidence rises without
             # bound, such as a scale shrinking a group of signal-free variants' variance to zero (for each, log Z_j
             # climbs as its variance falls wherever its z^2 < 1), had no maximum: the empirical Bayes walked log
-            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step
-            # (tests/test_bench_sim_derived.py). With a proper prior the evidence's Occam term, (1/2) log lambda per
+            # tss-distance's linear coefficient to 5e4 and its maximizations to 1e15, minutes per step.
+            # With a proper prior the evidence's Occam term, (1/2) log lambda per
             # direction, falls without bound as the precision does, so the weight has a maximum or its lambda = infinity
             # edge, where the term is removed (the start, as for every block).
             blocks.append(SmoothingBlock(f"{name} null space", coordinates, eigenvectors[:, ~kept].T))
@@ -4550,6 +4551,11 @@ def hyper_step(
     # The weights, evidence and check before a band move (below), until the check after it has judged it.
     band: tuple[F64Array, _Evidence, _Stationarity] | None = None
     recheck_structure = False
+    # The highest V the search was certified to have reached. V is read again at a place it moved to, and a second reading can
+    # lie below the first by more than their errors: judged from the last reading alone, moves can then all rise while the
+    # search goes round. A move has to rise above this too, and V is bounded, so the search ends. Two readings that agree
+    # within their errors never come to this: the second one's upper bound is above it.
+    reached = -np.inf
     while not released:
         interior = (weights > lower) & (weights < upper)
         check = _stationarity(final_view, weights, evidence, interior, cavity, correction, working_bytes, tolerance)
@@ -4563,6 +4569,8 @@ def hyper_step(
                 break
             band = None
         moved = check.better
+        if moved is not None and not moved[1].value - moved[1].error > reached + tolerance:
+            break
         structural_retry = False
         if moved is None and check.gain <= tolerance:
             if not recheck_structure:
@@ -4603,13 +4611,15 @@ def hyper_step(
                 # The gain's lower bound (both values at their certified bounds, as ``_stationarity``'s better side) must
                 # exceed the tolerance: a rise within the certificate's resolution is not resolved, and only a resolved
                 # gain per move bounds the number of moves by V's range, so the search ends.
-                if trial is not None and trial.value - trial.error > evidence.value + evidence.error + tolerance:
+                least = -np.inf if trial is None else trial.value - trial.error
+                before = max(evidence.value + evidence.error, reached)
+                if least > before + tolerance:
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
                 # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
                 # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and trial is not None and trial.value - trial.error > evidence.value + evidence.error:
+                if step_length == 1.0 and least > before:
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4617,6 +4627,7 @@ def hyper_step(
         if moved is None:
             break
         weights, evidence = moved
+        reached = max(reached, evidence.value - evidence.error)
         if check.better is None and not structural_retry:
             recheck_structure = True
             continue
@@ -4913,6 +4924,16 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     return max(2.0 * radius, radius / (2.0 * deviation)) if deviation * predicted > resolution else 2.0 * radius
 
 
+def _penalized_evidence(newton: _NewtonB, coefficients: F64Array, point: FixedPoint, working_bytes: int) -> float:
+    """E - P at ``coefficients`` (in ``newton``'s view, at its weights) and their fixed point; NaN where the oracle gives
+    E no value (EP's)."""
+    if not np.isfinite(point.evidence_offset):
+        return np.nan
+    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
+    value = _data_value(newton.view, coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
+    return value - _penalty_value(newton.view, weights, coefficients)[0]
+
+
 def _inner_step_agreement(start_gradient: F64Array, end_gradient: F64Array, proposal: F64Array) -> tuple[float, float]:
     """Local trapezoid gain for the objective whose gradient defines the inner Newton step.
 
@@ -5031,6 +5052,15 @@ def _path_gain(prior: ScaleMixturePrior, start: _State, end: _State, move: F64Ar
     return gain, abs(end_correction) + start.error + end.error
 
 
+def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
+    """The gain that may be left at ``state``: ``predicted``, from V there to the end of the weights' search, the model's
+    measured error on such a prediction, and what more work can lower. Infinite where that end lies below the state for
+    certain: the search began at the state, so it did not end at the maximum of V's model, and a fall bounds no gain."""
+    if predicted + state.error + step.evidence_error < -tolerance:
+        return np.inf
+    return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move whose realized gain is ``gain`` with ``resolution`` (``_path_gain``: both states' errors) raises
     V(rho) by more than ``tolerance`` at its lower bound.
@@ -5124,11 +5154,11 @@ def fit_hyperparameters(
       every accepted joint step lands in a certified state, so only an inner step can leave one (and one from a state
       whose error is mostly x's decrement is refused where it would).
     - Otherwise x takes inner steps at rho_k. An inner step ascends L_rho, not V (a function of the weights alone),
-      so it is accepted on any certified rise: the natural monotonicity test where B + S is positive definite
-      (Deuflhard, Newton Methods for Nonlinear Problems, 2004, Section 3.1.4: at the trial's fixed point
-      g'(B + S)^-1 g, in the step's own B + S, must fall), the trapezoid rule of the gradient's path integral where
-      it is not (the step then maximizes the model inside a radius, More and Sorensen, starting at the Cauchy step's
-      length on |B + S|, ``_cauchy_radius``, and doubling when an accepted step reached it); a refused one halves.
+      so L_rho's own values at the fixed points decide wherever they differ by more than ``tolerance``, which each is
+      solved to: a rise above the step's start is accepted, a fall below the walk's highest value is refused. Between
+      them, and where the oracle gives no value (EP's), the trapezoid rule of the gradient's path integral decides. The
+      step maximizes the model inside a radius (More and Sorensen), starting at the Cauchy step's length on |B + S|,
+      ``_cauchy_radius``; a refused one halves.
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
@@ -5168,6 +5198,8 @@ def fit_hyperparameters(
     fits: list[OuterFit | None] = [None] * count
     pending: list[_OuterTrial | None] = [None] * count
     radii: list[float | None] = [None] * count
+    # The last accepted inner step's state and the highest E - P its walk reached: it holds only while the state stands.
+    peaks: list[tuple[MixtureHyperparameters | None, float]] = [(None, np.nan)] * count
     iterations, halvings, unresolved = [0] * count, [0] * count, [0] * count
     # |G - pi| at the model's last whole joint trial: the local model's measured error (unknown before the first).
     remainders = [np.inf] * count
@@ -5225,6 +5257,10 @@ def fit_hyperparameters(
     # The trials each model has taken since its last certified rise of V (a step accepted into a certified state): its
     # no-progress budget (``EB_STALL_TRIALS``).
     stalled = [0] * count
+    # V at the polished place it last rose to for certain, that value's error, and the polished places planned from since.
+    # An accepted step only shows that x's objective rose: V can fall again on the way to the next polished place, or
+    # not move at all, and a search that takes such a step after every refused trial would never use up its trials.
+    risen: list[tuple[float, float, int]] = [(-np.inf, 0.0, 0)] * count
     # The certified state a polish left where x's decrement was within half its error. A walk that finds no basin
     # again ends there, as a stalled release ends at its anchor, rather than returning the uncertified departure.
     departures: list[tuple | None] = [None] * count
@@ -5384,8 +5420,8 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
         resolvable = float(sum(pieces))
-        remaining = predicted + fixed + resolvable
-        if not (predicted + fixed < tolerance < remaining) or not 0.0 < resolvable < np.inf:
+        remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
+        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
             return state, step, predicted, remaining
         theta = (tolerance - predicted - fixed) / resolvable
         if state.tail > 0.0:
@@ -5419,7 +5455,7 @@ def fit_hyperparameters(
                 # further, to the resolution their share asks (a continued search, warm from these weights).
                 weight_tolerances[model] = min(weight_tolerances[model], share)
         predicted = step.evidence - state.value
-        return state, step, predicted, predicted + fixed + state.tail + state.error + step.evidence_error + step.stationarity_gain
+        return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
@@ -5498,6 +5534,14 @@ def fit_hyperparameters(
             uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
                         "planned twice from one state")
             return None
+        if state.polished and np.isfinite(state.offset):
+            level, (highest, known, rounds) = state.value + state.offset, risen[model]
+            risen[model] = (level, state.error, 0) if level - highest > state.error + known else (highest, known, rounds + 1)
+            if remaining > tolerance and risen[model][2] >= EB_STALL_TRIALS:
+                histories[model].append(float(remaining))
+                uncertified(model, _OuterTrial(step.hyperparameters, step, remaining, False, predicted=predicted, weights_tolerance=planned), step, state.decrement,
+                            f"no certain rise of V over {EB_STALL_TRIALS} polished places")
+                return None
         histories[model].append(float(remaining))
         released = frozenset(
             int(position) for position in np.flatnonzero(np.isfinite(step.hyperparameters.log_smoothing) & ~np.isfinite(hyperparameters[model].log_smoothing))
@@ -5728,7 +5772,7 @@ def fit_hyperparameters(
                             iterations[model] += 1
                             progressed(model)
                             continue
-                        measured = entry.predicted + remainders[model] + unjudged[model] + state.tail + state.error + entry.step.evidence_error + entry.step.stationarity_gain
+                        measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
@@ -5871,6 +5915,7 @@ def fit_hyperparameters(
             assert proposal is not None
             length = float(np.linalg.norm(proposal))
             resolved = length > _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
+            rise = there = peak = np.nan
             if trial_point is None:
                 accepted = False
                 unresolved[model] += 1
@@ -5883,7 +5928,12 @@ def fit_hyperparameters(
                 if not np.all(np.isfinite(gradient)):
                     end_walk(model, entry.step, newton.decrement, "the inner trial's gradient is not finite")
                     continue
-                if not np.any(gradient):
+                here = _penalized_evidence(newton, newton.origin, points[model], working_bytes)
+                there = _penalized_evidence(newton, newton.origin + proposal, trial_point, working_bytes)
+                walked, highest = peaks[model]
+                rise, peak = there - here, max(here, highest) if walked is hyperparameters[model] else here
+                falls = there < peak - tolerance
+                if not np.any(gradient) and not falls:
                     # The data no longer see x at the trial: every derivative is at rounding, the density has collapsed
                     # onto a lattice node (the mixing density's width -> 0 boundary: on gene 1 [real] with the
                     # mean-field fixed point solved to its Newton decrement, V's supremum lies there, Newton's steps
@@ -5906,17 +5956,18 @@ def fit_hyperparameters(
                         continue
                     uncertified(model, replace(entry, remaining=np.inf), last_step, newton.decrement, "density collapsed to the family's boundary")
                     continue
-                # The step is an ascent where the trapezoid rule of the two fixed points' gradients along it is
-                # positive (the path integral of E's gradient to first order). A decrement test in the origin's
-                # metric refused every step inside the radius on the mean-field test problem: with B + S's
-                # eigenvalues 2e-5 and 1e-2 the decrement is the weak direction's g^2 / lambda, which no step shorter
-                # than Newton's thousand units lowers, so the loop halved to x's resolution and read a maximum where
-                # the state's own error was 9.6 nats.
+                # Where the values leave it open, the step is an ascent if the trapezoid rule of the two fixed points'
+                # gradients along it is positive (the path integral of E's gradient to first order; past a maximum it
+                # can be positive over a fall, and a walk that trusts it goes round in circles). A decrement test in
+                # the origin's metric refused every step inside the radius on the mean-field test problem: with B +
+                # S's eigenvalues 2e-5 and 1e-2 the decrement is the weak direction's g^2 / lambda, which no step
+                # shorter than Newton's thousand units lowers, so the loop halved to x's resolution and read a maximum
+                # where the state's own error was 9.6 nats.
                 mode_gain = 0.5 * float((newton.gradient + gradient) @ proposal)
                 # The trust-region test (Nocedal and Wright, Algorithm 4.1): a step whose ratio of realized to predicted
                 # gain is undefined (either gain not finite, a prediction of no gain, or a quotient past double
                 # precision's range) is refused and shortened.
-                accepted = _ratio_defined(mode_gain, _predicted_gain(newton, proposal))
+                accepted = rise > tolerance or (not falls and _ratio_defined(mode_gain, _predicted_gain(newton, proposal)))
             left = False
             # A walk from a state with no certified value and none to return to (no release in flight, no departed
             # state): the model has never held a certified state, and the walk is the search for a first one.
@@ -5998,10 +6049,11 @@ def fit_hyperparameters(
                     inner_gains[model] = []
                 log(
                     f"eb outer: model {model} inner step accepted: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g} "
-                    f"{'definite' if newton.definite else 'indefinite'}, gain {inner_gain:.4g}, state error "
+                    f"{'definite' if newton.definite else 'indefinite'}, evidence rose by {rise:.3g}, gain {inner_gain:.4g}, state error "
                     f"{trial_state.error if trial_state is not None else np.inf:.3g} (decrement {trial_state.decrement if trial_state is not None else np.inf:.3g})"
                 )
                 hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
+                peaks[model] = (trial, max(peak, there))
                 displaced[model] = False
                 iterations[model] += 1
                 if trial_state is not None:
@@ -6022,7 +6074,7 @@ def fit_hyperparameters(
             inner_gains[model] = []
             log(
                 f"eb outer: model {model} inner step refused: length {length:.3g} (radius {entry.radius:.3g}), decrement {newton.decrement:.3g}, "
-                f"{'unresolved trial' if trial_point is None else 'below resolution' if not resolved else 'no certified value' if left else 'no ascent'}"
+                f"evidence rose by {rise:.3g}, {'unresolved trial' if trial_point is None else 'below resolution' if not resolved else 'no certified value' if left else 'no ascent'}"
             )
             if not resolved:
                 if departures[model] is not None:

@@ -1,7 +1,7 @@
 """Stage 2 end to end: a dosage store, Stage 0, decoupled EP-EB from the prior, and scoring held-out samples.
 
-A correctness test of the wiring on synthetic data, not an accuracy claim (accuracy comes from bench-real and
-bench-sim): the fit must be certified, its in-sample predictor must equal what the scorer computes from the store,
+A correctness test of the wiring on synthetic data, not an accuracy claim (accuracy comes from
+benchmarks/): the fit must be certified, its in-sample predictor must equal what the scorer computes from the store,
 and its held-out scores must carry the simulated signal.
 """
 from __future__ import annotations
