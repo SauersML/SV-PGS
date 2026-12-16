@@ -2938,6 +2938,44 @@ def test_a_polished_state_is_planned_again_at_its_own_fixed_point(monkeypatch):
     assert planned[:2] == [-1.0, -1.0] and fit.certified and fit.remaining_gain == 0.0
 
 
+@pytest.mark.parametrize("fall", (0.0, 10.0))
+@pytest.mark.parametrize(("own", "weight"), [(np.inf, 0.0), (0.0, np.inf)], ids=["to a finite weight", "to infinity"])
+def test_a_first_step_into_a_worse_basin_is_refused(monkeypatch, fall, own, weight):
+    """The start has no certified value and the first plan places x elsewhere, where the value is certified and the evidence stands
+    ``fall`` nats below the start's. Such a step was accepted whatever it lost."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    start = initial_hyperparameters(prior)
+    start = replace(start, log_smoothing=np.full_like(start.log_smoothing, own))
+    size = start.coefficients.size
+    placed = MixtureHyperparameters(coefficients=start.coefficients + 1e-6, log_smoothing=np.full_like(start.log_smoothing, weight))
+
+    def stands(hyperparameters, place):
+        return np.array_equal(hyperparameters.coefficients, place.coefficients)
+
+    def fixed_points(hyperparameters):
+        return [FixedPoint(
+            cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=-fall if stands(model, placed) else 0.0,
+        ) for model in hyperparameters]
+
+    slope = np.full(size, 1e-3)
+    monkeypatch.setattr(engine, "curvature_correction", lambda *arguments: INDEPENDENT_EFFECTS)
+    monkeypatch.setattr(engine, "_outer_state", lambda _prior, hyperparameters, *arguments: None if stands(hyperparameters, start) else engine._State(
+        value=0.0, rest=0.0, gradient=slope, fixed_curvature=np.eye(size), correction=INDEPENDENT_EFFECTS, error=0.0, decrement=0.0, offset=0.0,
+    ))
+    monkeypatch.setattr(engine, "hyper_step", lambda _prior, hyperparameters, *arguments, **keywords: engine.HyperStep(
+        hyperparameters=placed if stands(hyperparameters, start) else hyperparameters, evidence=0.0, evidence_error=0.0, smoothing_gradient=0.0,
+        stationarity_steps=np.zeros(0), stationarity_errors=np.zeros(0), stationarity_gain=0.0,
+    ))
+    monkeypatch.setattr(engine, "_penalized_gradient", lambda *arguments: 0.5 * slope)
+    monkeypatch.setattr(engine, "_newton_b", lambda view, weights, coefficients, *arguments: engine._NewtonB(
+        view=view, allowed=np.eye(size), log_smoothing=weights, origin=coefficients, gradient=slope, total=np.eye(size),
+        eigenvectors=np.eye(size), eigenvalues=np.ones(size), definite=True, decrement=0.5 * float(slope @ slope),
+    ))
+    (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    assert fit.certified and stands(fit.hyperparameters, placed) == (fall == 0.0) and (fit.halvings > 0) == (fall > 0.0)
+
+
 def test_a_loop_that_ends_below_an_earlier_state_says_by_how_much(monkeypatch):
     """An inner step is judged on the gradient along it, so the evidence can stand lower after it: here 3 nats lower, each
     value certified to 0.001. The fit certifies there, and says that it ended 2.998 below a place it had."""
