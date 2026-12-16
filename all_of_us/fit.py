@@ -219,6 +219,12 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
     return {arm: fit_model.offset_digest(arm_log_reliability(store.variant_table, reliability, arm)) for arm in ARMS}
 
 
+def _endings(fitted: Any) -> dict[str, list[Any]]:
+    """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
+    criterion, its penalty weights and how many were never tried."""
+    return {term: np.asarray(fitted.certificate[term]).tolist() for term in (CERTIFICATE_STATUS, "open_stages", "penalty_weights", "never_tried")}
+
+
 def _recorded_model(
     run: Run, cohort: Cohort, arm: str, trait: int, folder: Path, record: Mapping[str, Any], problem: str, offsets: Mapping[str, str],
 ) -> dict[str, Any]:
@@ -233,7 +239,7 @@ def _recorded_model(
         **record,
         "models": list(fitted.model_names),
         "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
-        CERTIFICATE_STATUS: [bool(met) for met in np.asarray(fitted.certificate[CERTIFICATE_STATUS])],
+        **_endings(fitted),
         "refusals": [str(refusal) for refusal in fitted.refusals],
         "acceptance": acceptance(fitted),
         "offset_digests": dict(offsets),

@@ -16,6 +16,7 @@ from numpy.typing import NDArray
 from scipy.linalg import solve_triangular
 
 from sv_pgs.code_products import DIGIT_BITS
+from sv_pgs.dosage_store import encode_dosage_milli
 from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, _host, sequential_map_reduce
 from sv_pgs.marginal_variances import BlockCertificate, BulkSolve, _certificate
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
@@ -25,6 +26,7 @@ from sv_pgs.scale_mixture_ep import (
     GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
+    TiltedMoments,
     _line_log_integrals,
     _lines,
     _log_sum_exp,
@@ -32,7 +34,19 @@ from sv_pgs.scale_mixture_ep import (
     _total_curvature_columns,
     class_log_density,
     log_scale,
+    tilted_moments,
 )
+
+
+def recalibrated_codes(codes, groups, scales):
+    """The codes of D* = mu_g + kappa (DS - mu_g), written out on whole arrays of dosage thousandths."""
+    milli = (codes.astype(np.int64) * 2000 + 127) // 254
+    recalibrated = np.empty_like(milli)
+    for group in np.unique(groups):
+        members = groups == group
+        mean = milli[:, members].mean(axis=1, keepdims=True)
+        recalibrated[:, members] = np.clip(np.floor(mean + scales[:, group : group + 1] * (milli[:, members] - mean) + 0.5), 0, 2000)
+    return encode_dosage_milli(recalibrated)
 
 
 def far_field_trace(bulk_trace: float, bulk_square_trace: float, sample_count: int, eigenvalues: NDArray[np.float64]) -> float:
@@ -221,7 +235,7 @@ def level_posterior_at(
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()
-"""No EP correction: independent effects (normal means), whose cavities do not move with the prior, so C = 0."""
+"""No correction: independent effects (normal means), whose cavities do not move with the prior, so C = 0."""
 
 
 def quadrature_majorant_ratio(
@@ -248,10 +262,51 @@ def quadrature_majorant_ratio(
 
 
 def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
-    """The posterior of independent effects (orthogonal design, normal means): Sigma = diag(variance). There the
+    """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
     cavities do not move with the prior, so B equals the fixed-cavity curvature."""
-    column = np.asarray(variance, dtype=np.float64)[:, None]
-    return GaussianPosterior(solve=lambda right, _relative_tolerance: column * right, variance_jvp=lambda weights: -np.square(column) * weights, exact=True)
+    return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+
+def dense_mean_field(
+    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], likelihood_precision: NDArray[np.float64], linear_term: NDArray[np.float64],
+    mean: NDArray[np.float64], working_bytes: int,
+) -> tuple[Cavity, TiltedMoments]:
+    """(cavity, moments) of the product q that maximizes the evidence bound of exp(-b' Lambda b / 2 + l' b), to machine precision: each effect's
+    cavity has Lambda's diagonal and the shift l - O E b, O = Lambda off its diagonal. Coordinate ascent finds the maximum's
+    neighbourhood from ``mean``, Newton's method on the means its place."""
+    hyperparameters = MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks)))
+    precision = np.diag(likelihood_precision)
+    apart = likelihood_precision - np.diag(precision)
+    variances = np.exp(log_scale(prior, coefficients)[:, None] + prior.log_variance_grid)
+    shrunk = variances / (1.0 + precision[:, None] * variances)
+    plain = class_log_density(prior, coefficients)[prior.class_index] - 0.5 * np.log1p(precision[:, None] * variances)
+    mean = np.array(mean, copy=True)
+    for _sweep in range(20000):
+        before = mean.copy()
+        for variant in range(mean.shape[0]):
+            shift = linear_term[variant] - apart[variant] @ mean
+            log_weight = plain[variant] + 0.5 * shift**2 * shrunk[variant]
+            weight = np.exp(log_weight - np.max(log_weight))
+            mean[variant] = shift * (weight @ shrunk[variant]) / np.sum(weight)
+        if np.max(np.abs(mean - before)) < 1e-6 * np.max(np.abs(mean)):
+            break
+    for _step in range(20):
+        cavity = Cavity(precision=precision, shift=linear_term - apart @ mean)
+        moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
+        move = np.linalg.solve(np.eye(mean.shape[0]) + moments.variance[:, None] * apart, moments.mean - mean)
+        if np.max(np.abs(move)) < 1e-14 * np.max(np.abs(mean)):
+            return cavity, moments
+        mean = mean + move
+    raise AssertionError("the dense mean field did not converge")
+
+
+def dense_mean_field_posterior(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> GaussianPosterior:
+    """Its response: a direction that changes the means by m at fixed cavities changes them by (I + diag(v) O)^-1 m in all."""
+    apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
+    whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
+    return GaussianPosterior(
+        cavity_response=lambda mean, second, _tolerance: (-apart @ np.linalg.solve(whole, mean), np.zeros_like(second)), exact=True,
+    )
 
 
 def _total_curvature(
@@ -352,9 +407,3 @@ def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, 
         mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
     count.note(int(duals.shape[1]), 0.0, "mean")
     return mean
-
-
-def cavities(posterior_mean: NDArray[np.float64], posterior_variance: NDArray[np.float64], site_precision: NDArray[np.float64], site_shift: NDArray[np.float64]) -> Cavity:
-    """Divide each site out of q's marginal."""
-    marginal_precision = 1.0 / posterior_variance
-    return Cavity(precision=marginal_precision - site_precision, shift=posterior_mean * marginal_precision - site_shift)

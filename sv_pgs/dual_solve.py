@@ -1,7 +1,7 @@
 """Stage 2's Gaussian E-step in dual form: every model, fold, probe and draw rides one pass.
 
 A model is a trait on a sample mask. It has likelihood weights w (n,), zero off the mask (1/sigma^2
-for a quantitative trait; the logistic curvature or EP likelihood-site precision, positive because
+for a quantitative trait; the logistic curvature or a bound's site precision, positive because
 the logistic likelihood is log-concave, for a binary one), Gaussian site variances D = 1/Pi (p,)
 >= 0, and the covariates C profiled out in its own weighted metric:
 
@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import contextlib
 import time
-import weakref
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Protocol
 
@@ -1027,7 +1026,7 @@ class DualGaussian:
                     + len(_DUAL_MEMBER_ARRAYS) * source.variant_count * model_count
                 ), "the dual Gaussian's arrays",
             )
-            weakref.finalize(self, lease.release)
+            lease.release_with(self)
         self.source = source
         self.windows = _WindowLayout(grams, source)
         self.array_module = array_module

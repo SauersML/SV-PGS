@@ -464,7 +464,7 @@ def _direct_chromosome_task(task: tuple[Any, ...]) -> str:
     config, budget, directory, source_root, root, chromosome, *rest = task
     with DosageStore.open(source_root) as source:
         fact = _direct_chromosome(config, budget, directory, source, source_root, root, chromosome, *rest)
-        record_chromosome(directory, chromosome, len(source.half_sample_starts) - 1, fact)
+        record_chromosome(directory, chromosome, len(source.half_sample_starts) - 1, fact, [f"rows/{chromosome}.npz"])
     remove_own(directory / "blocks" / chromosome, directory)
     return chromosome
 
