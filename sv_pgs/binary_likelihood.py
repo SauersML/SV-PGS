@@ -33,7 +33,8 @@ effects, whose slopes in b_i and -omega_i / 2 are that Gaussian's E eta_i and E 
 
 C's slopes taken along q's fixed points, and the ascent is the one above at M and S: L = value + sum_i [l_i - site_i](M_i, S_i). Along a
 change D of the sites (b, -omega / 2) towards those at M and S its slope is D'H D, H the value's second derivative in them: not negative
-where the value is convex, as a log evidence is. At its end L is stationary in every site.
+where the value is convex, as a log evidence is. At its end L is stationary in every site. C takes a person's genotypes for typical ones,
+so S_i can come out below 0, where l_i continues along its slope in s: l_i(m, s) = l_i(m, 0) - sigmoid'(m) s / 2.
 
 **The covariates.** Given beta, q(alpha | beta) = N((C'WC)^+ C'W (z - X beta), (C'WC)^+), which profiling alpha by the
 projector H of W^1/2 C does, and the covariates add k/2 log(2 pi) - 1/2 log pdet(C'WC) (``covariate_evidence``, k the
@@ -234,7 +235,7 @@ class BernoulliSites:
     @classmethod
     def at(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
         """The sites at the predictor moments ``mean`` and ``variance`` (n,)."""
-        outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
+        outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, np.maximum(variance, 0.0)))
         chance, weights, softplus = np.where(training, normal_expectation(_logistic_terms, center, spread), 0.0)
         pull = outcome - chance + weights * center
         intercept = outcome * center - softplus - pull * center + 0.5 * weights * (center * center + spread)
@@ -278,7 +279,7 @@ class BernoulliSites:
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
         weights = new.weights[rows]
-        pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * spread[rows]))
+        pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * np.maximum(spread[rows], 0.0)))
         return new, correction, pending
 
     def toward(self, other: "BernoulliSites", correction: F64Array, length: float) -> "BernoulliSites":

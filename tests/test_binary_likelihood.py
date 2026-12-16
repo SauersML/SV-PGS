@@ -116,6 +116,25 @@ def test_the_sites_hold_the_expected_log_likelihood_and_its_gradient() -> None:
     assert sites.weights[4] == sites.pull[4] == sites.intercept[4] == sites.response[4] == 0.0
 
 
+def test_the_new_sites_are_the_objectives_slope_at_every_moment_below_no_variance_too() -> None:
+    """sum_i [l_i - site_i](m, s) moves with m and s by the difference of the two sites' coefficients, also where s < 0."""
+    generator = np.random.default_rng(3)
+    count = 60
+    labels, rows = (generator.random(count) < 0.2).astype(float), np.ones(count, dtype=bool)
+    held = BernoulliSites.at(labels, rows, generator.normal(size=count), generator.random(count))
+    mean, variance = generator.normal(-1.0, 1.0, count), generator.uniform(-0.3, 0.6, count)
+    new, _correction, gain = held.updated(mean, variance)
+    slopes = new.pull - held.pull - (new.weights - held.weights) * mean, -0.5 * (new.weights - held.weights)
+    assert gain >= 0.0
+    for part, slope in enumerate(slopes):
+        ends = []
+        for step in (1e-5, -1e-5):
+            moments = [mean.copy(), variance.copy()]
+            moments[part] += step
+            ends.append(held.updated(*moments)[1])
+        np.testing.assert_allclose((ends[0] - ends[1]) / 2e-5, slope, atol=1e-8)
+
+
 def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     """Three cases among 60 people that one variant nearly separates, under a wide prior."""
     generator = np.random.default_rng(3)

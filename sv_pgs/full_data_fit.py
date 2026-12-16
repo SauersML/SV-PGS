@@ -995,7 +995,7 @@ class _FullDataMeanField:
                       = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
 
         C moves the mean by a_i = sum_g xi_g xt_ig, and the variance by -2 sum_g p_g xt_ig^2 - 2 dC / d omega_i - a_i^2. That sum is right
-        over all rows and not for each one: where it leaves less than nothing, the row's predictor has no variance.
+        over all rows and not for each one, whose variance can come out below 0 (``binary_likelihood``, With C).
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_squares``), or this read's where the ledger holds them no more."""
@@ -1026,7 +1026,8 @@ class _FullDataMeanField:
         variance, ahead = (np.where(rows, np.asarray(_host(values), dtype=np.float64), 0.0) for values in (variance, (image - moved)[:, rank]))
         if slopes is not None:
             variance[rows] -= np.square(ahead[rows]) + 2.0 * slopes[2]
-        return mean + ahead, np.maximum(variance, 0.0)
+            return mean + ahead, variance
+        return mean, np.maximum(variance, 0.0)
 
     # state
 
