@@ -195,6 +195,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('scale_mixture_ep.py', '_DIRECTIONAL_ROW_ARRAYS'): ('derived', frozenset({10}), "byte accounting of a block of _scale_direction_moments: three centred derivatives, six weighted arrays and one temporary, then the six with the pieces' four"),
     ('scale_mixture_ep.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
     ('scale_mixture_ep.py', '_standardized'): ('math', frozenset({8.0, 5.0, 24.0}), 'Tierney and Kadane (1986): the O(1) Laplace term E[u^4]/24 k4 + E[u^6]/72 k3^2 = k4/8 + 5 k3^2/24'),
+    ('scale_mixture_ep.py', '_remaining_gains'): ('math', frozenset({4, 6.0, 8.0, 24.0}), "a line's top to fourth order in its slope: s^2/2 + k3 s^3/3! + (k4/4! + k3^2/8) s^4 at t = s + k3 s^2/2 + ..."),
     ('krylov_recycle.py', 'block_gcro_dr'): ('derived', frozenset({3}), 'byte accounting: the solution, residual and right-hand side are the three p x r arrays kept beside the cycle'),
     ('full_data_fit.py', '_FullDataFixedPoints._solve'): ('math', frozenset({0.25}), "KL(q || q') to second order in a site change: 1/2 r'Sigma r + 1/4 dtau'(Sigma o Sigma) dtau, the Fisher metric of q's statistics (beta, -beta^2/2); the variance part's 1/4 = 1/2 x 1/2"),
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
