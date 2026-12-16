@@ -4392,9 +4392,9 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     law holds each member's log u_j = o_j + d_j' theta (its unit offset and every annotation smooth at the fitted
     coefficients) and its class's lattice masses log pi_ck on the nodes t_k (``draw_laws.ProductMixtureDraws``), so the
     prior beta_j ~ sum_k pi_ck N(0, u_j e^t_k) has variance u_j sum_k pi_ck e^t_k and expected |beta_j|
-    sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit's default (mean-field)
-    inference saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws,
-    which hold no prior: the full-data fit's EP inference."""
+    sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit
+    saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws, which hold
+    no prior."""
     law = scoring.posterior_draws
     if not hasattr(law, "log_density"):
         return None
