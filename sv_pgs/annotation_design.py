@@ -20,22 +20,6 @@ the rest of the hyperparameters. Nothing here is chosen by hand:
 The design is class-centred and rank-screened in the order its columns are built, at the bound the prior itself tests
 (``scale_mixture_prior``): a column enters where it adds something resolvable to the ones before it, and a dropped
 column of a penalized group restricts that group's quadratic form.
-
-Class smooths (``by_class``). By default an annotation is one function shared by every variant class. An annotation
-named in ``by_class`` keeps that smooth and gains a second group, ``<name>:by_class``, in which each class bends it by
-a deviation in the same function space, the deviations exchangeable about their mean with their own learned weights
-(model "GS" of Pedersen, Miller, Simpson and Ross, "Hierarchical generalized additive models in ecology: an
-introduction with mgcv", PeerJ 2019, in sum-to-zero form). Its columns are the annotation's times the Helmert basis
-over the classes in which they vary, and its penalty is the annotation's on every contrast, P kron I, which is the sum
-over classes of each deviation's roughness; relabelling the classes changes neither.
-
-A class whose rows support only part of the function space leaves contrast directions that no row resolves. Dropping
-columns in order would make the last class a reference, so those directions are found as one subspace
-(``_unresolved_directions``, ``_below_the_bound``) and held at their smoothest given the rest
-(``_smoothest_complement``), which for the roughness is the exact marginal prior of what the rows resolve.
-
-The deviation groups follow every annotation's own columns, and at their lambda = infinity edges the prior is the one
-without them, where the nested empirical Bayes starts (``scale_mixture_ep.embed_hyperparameters``).
 """
 
 from __future__ import annotations
@@ -61,12 +45,6 @@ pairs a smooth is one cubic over [1, the longest SV], effectively linear across 
 FREQUENCY = "log_genotype_variance"
 """The frequency function's annotation: each member's log true-genotype variance log Var(G_j)
 (``imputation_reliability.standardized_terms``)."""
-BY_CLASS = ":by_class"
-"""The suffix of an annotation's class-deviation group (``annotation_design``'s ``by_class``)."""
-BY_CLASS_ANNOTATIONS = ("sv_length",)
-"""The annotations the hierarchical length-by-type prior (``stage2_wiring``'s ``length_by_class``) gives class
-deviations: a record's log length, whose effect on the prior variance may differ between deletions, duplications,
-insertions and the other structural classes."""
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
@@ -197,41 +175,18 @@ def annotation_design(
     *,
     class_index: I64Array,
     exclude: Sequence[str] = (),
-    by_class: Sequence[str] = (),
-    class_labels: Sequence[str] | None = None,
 ) -> AnnotationDesign:
     """The prior's annotation design over the rows of ``annotations`` (already restricted to the prior's members),
     one named group per annotation in name order, rank-screened after class centring; ``exclude`` names the columns
-    that are not annotations (a reliability column is the unit contract's). ``by_class`` names the annotations whose
-    smooth each variant class bends (the module docstring's hierarchical class smooths): each adds a group
-    ``<name>:by_class`` after every annotation's own, its contrasts named by ``class_labels`` (one per class index;
-    the indices where None). A name there that is no annotation, or whose values vary within fewer than two classes,
-    adds nothing, so the snv_indel arm's one class leaves the prior as it was."""
+    that are not annotations (a reliability column is the unit contract's)."""
     classes = np.asarray(class_index, dtype=np.int64)
     variant_count = classes.shape[0]
-    class_count = int(classes.max()) + 1 if variant_count else 0
     candidates = [
         _candidate(name, _on_its_scale(name, annotations[name]), annotation_legends.get(name), variant_count)
         for name in sorted(annotations) if name not in exclude
     ]
     design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
-    centred = _class_centred(design, classes)
-    labels = [str(position) for position in range(class_count)] if class_labels is None else [str(label) for label in class_labels]
-    if len(labels) != class_count:
-        raise ValueError("class_labels needs one label per class index")
-    deviations = [
-        deviation for deviation in (_class_deviation_candidate(candidate, classes, class_count, labels) for candidate in candidates if candidate.name in by_class)
-        if deviation.names
-    ]
-    # The rank bound of the whole candidate design where class deviations join it (``_restricted_deviations``), else
-    # the screen's own.
-    bound = None
-    if deviations:
-        deviations, bound = _restricted_deviations(deviations, centred, classes)
-        candidates += deviations
-        block = np.column_stack([np.zeros((variant_count, 0)), *(deviation.columns for deviation in deviations)])
-        design, centred = np.column_stack([design, block]), np.column_stack([centred, _class_centred(block, classes)])
-    kept = _screened(centred, bound)
+    kept = _screened(_class_centred(design, classes))
     groups = []
     stop = 0
     for candidate in candidates:
@@ -248,14 +203,13 @@ def smooth_shift_record(
     scale_design: F64Array, groups: Sequence[AnnotationGroup], theta: F64Array, name: str, class_index: I64Array, lengths: F64Array,
     class_labels: Sequence[str],
 ) -> str:
-    """For a fit's log, the learned shift of each class's log prior variance by an annotation's smooth and its class
-    deviations (the groups ``name`` and ``name:by_class``), averaged over the class's members in each decade
-    [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach two decades. A class's shift has mean zero over its
-    members, since its density carries the level. Empty where neither group is in the prior."""
-    selected = [group.columns for group in groups if group.name in (name, f"{name}{BY_CLASS}")]
-    if not selected:
+    """For a fit's log, the learned shift of each class's log prior variance by an annotation's smooth (the group ``name``),
+    averaged over the class's members in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach
+    two decades. A class's shift has mean zero over its members, since its density carries the level. Empty where the
+    group is not in the prior."""
+    columns = next((group.columns for group in groups if group.name == name), None)
+    if columns is None:
         return ""
-    columns = np.concatenate(selected)
     shift = scale_design[:, columns] @ np.asarray(theta, dtype=np.float64)[columns]
     values = np.asarray(lengths, dtype=np.float64)
     observed = np.isfinite(values)
@@ -272,154 +226,15 @@ def smooth_shift_record(
     return "; ".join(parts)
 
 
-def _class_deviation_candidate(candidate: _Candidate, classes: I64Array, class_count: int, labels: Sequence[str]) -> _Candidate:
-    """The class deviations of ``candidate``'s function, unrestricted: each of its columns on the rows of every class
-    whose values of its columns vary, times the orthonormal sum-to-zero basis over those classes (contrast m sets class
-    m + 1 against the ones before it, ``_sum_to_zero_rows``), column (k, m) at k (C - 1) + m, and the function's
-    penalty on every contrast, P kron I_(C-1): with deviations D = E H' (H the basis), sum_c d_c' P d_c = tr(E' P E)
-    since H'H = I. Empty where fewer than two classes vary: one class's curve is the shared curve itself."""
-    name = f"{candidate.name}{BY_CLASS}"
-    columns = candidate.columns
-    varying = [
-        position for position in range(class_count)
-        if np.any(classes == position) and bool(np.any(np.ptp(columns[classes == position], axis=0) > 0.0))
-    ]
-    if len(varying) < 2:
-        return _Candidate(name, np.zeros((columns.shape[0], 0)), [], np.zeros((0, 0)))
-    level = np.full(class_count, -1, dtype=np.int64)
-    level[varying] = np.arange(len(varying))
-    member = level[classes]
-    contrasts = np.where((member >= 0)[:, None], _sum_to_zero_rows(np.maximum(member, 0), len(varying)), 0.0)
-    suffixes = [column_name[len(candidate.name) + 1 :] for column_name in candidate.names]
-    return _Candidate(
-        name,
-        (columns[:, :, None] * contrasts[:, None, :]).reshape(columns.shape[0], -1),
-        [f"{name}({labels[varying[contrast + 1]]}):{suffixes[function]}" for function in range(columns.shape[1]) for contrast in range(contrasts.shape[1])],
-        np.kron(candidate.penalty, np.eye(contrasts.shape[1])),
-    )
-
-
-def _restricted_deviations(
-    deviations: Sequence[_Candidate], centred: F64Array, classes: I64Array,
-) -> tuple[list[_Candidate], float]:
-    """Each deviation group restricted to a complement of its contrast directions that add nothing resolvable to every
-    column before it, the annotations' own (as the screen keeps them) and the earlier deviation groups'
-    (``_unresolved_directions``, at the prior's rank bound over the whole candidate design), the complement that holds
-    them at their smoothest (``_smoothest_complement``); unchanged, names and all, where every direction adds something.
-    A restricted group's columns are its contrasts on an orthonormal basis W of that complement, named by position, and
-    its penalty W' P W, the restriction of the quadratic form; a group with nothing resolvable is dropped. With the
-    bound, which the final screen then takes (``_screened``).
-
-    The complement is not the resolved directions' own span: it holds the unresolved part at its smoothest, so a kept
-    direction can carry a little of an unresolved one, and the design with it can fall to the bound where the residual
-    alone stood above it. The restriction is therefore repeated on what it kept until the residual and then the
-    screen's own test pass (``_below_the_bound``, the Gram of every column before the group with it above the bound);
-    each pass removes at least one direction, so it ends. The design then passes the final screen whole: its main
-    columns are screened at the same bound as here, and every subset of the kept deviations passes by interlacing, so
-    no column order picks a class."""
-    centred_blocks = [_class_centred(deviation.columns, classes) for deviation in deviations]
-    stacked = np.column_stack(centred_blocks)
-    cross = centred.T @ stacked
-    gram = np.block([[centred.T @ centred, cross], [cross.T, stacked.T @ stacked]])
-    bound = _EPSILON * centred.shape[0] * max(float(np.linalg.eigvalsh(gram)[-1]), 1.0)
-    previous = centred[:, _screened(centred, bound)]
-    restricted: list[_Candidate] = []
-    for deviation, centred_block in zip(deviations, centred_blocks):
-        directions = np.eye(centred_block.shape[1])
-        while directions.shape[1]:
-            candidate = centred_block @ directions
-            unresolved = _unresolved_directions(previous, candidate, bound)
-            if not unresolved.shape[1]:
-                unresolved = _below_the_bound(previous, candidate, bound)
-            if not unresolved.shape[1]:
-                break
-            directions = directions @ _smoothest_complement(unresolved, directions.T @ deviation.penalty @ directions)
-        if directions.shape[1] < centred_block.shape[1]:
-            centred_block = centred_block @ directions
-            deviation = _Candidate(
-                deviation.name,
-                deviation.columns @ directions,
-                [f"{deviation.name}:direction{position + 1}" for position in range(directions.shape[1])],
-                directions.T @ deviation.penalty @ directions,
-            )
-        if deviation.names:
-            restricted.append(deviation)
-            previous = np.column_stack([previous, centred_block])
-    return restricted, bound
-
-
-def _unresolved_directions(previous: F64Array, block: F64Array, bound: float) -> F64Array:
-    """V, an orthonormal basis (columns) of the coefficient directions of the class-centred ``block`` whose columns add
-    at most ``bound`` to the span of ``previous``: the residual's right singular vectors whose squared singular value,
-    the residual Gram's eigenvalue, is not above it (none: zero columns). A rotation of the block's coordinates (a
-    relabelling of the classes, for contrasts) rotates V with it. The singular vectors of the residual itself, not the
-    eigenvectors of its Gram, whose squared condition number left the subspace of a class's barely resolved directions
-    (a narrow class's cubic, at 1e-4 of the largest singular value) to 1e-7."""
-    residual = block
-    if previous.shape[1]:
-        basis, _triangle = np.linalg.qr(previous)
-        residual = block - basis @ (basis.T @ block)
-    # The reduced factorization's right factor is square only where the rows are at least the columns.
-    _left, singular, right = np.linalg.svd(residual, full_matrices=residual.shape[0] < residual.shape[1])
-    resolved = np.zeros(right.shape[0], dtype=bool)
-    resolved[: singular.shape[0]] = np.square(singular) > bound
-    return right[~resolved].T
-
-
-def _below_the_bound(previous: F64Array, block: F64Array, bound: float) -> F64Array:
-    """V, an orthonormal basis of the coefficient directions of the class-centred ``block`` along which the Gram of
-    ``previous`` with the block reaches ``bound`` or below, the screen's own test, where ``previous``'s Gram is above it
-    (the screen kept it at that bound): with G - bI positive definite on ``previous``, it is positive definite on both
-    exactly where the Schur complement S = R'R - bI - Z' diag(b / (s_i^2 - b)) Z is, R the block's residual on
-    ``previous``, s_i the singular values of its triangular factor and Z the block's coordinates on their left vectors
-    (so S is block'block - bI less the projected part's (A - bI)^-1 term); V spans the eigenvectors with eigenvalue at or
-    below zero. Read after ``_unresolved_directions``, which has the singular vectors' accuracy for the plainly
-    unresolved directions, it finds only those at the bound's edge."""
-    if previous.shape[1]:
-        basis, triangle = np.linalg.qr(previous)
-        projected = basis.T @ block
-        residual = block - basis @ projected
-        left, singular, _right = np.linalg.svd(triangle)
-        coordinates = left.T @ projected
-        complement = residual.T @ residual - coordinates.T @ ((bound / (np.square(singular) - bound))[:, None] * coordinates)
-    else:
-        complement = block.T @ block
-    eigenvalues, eigenvectors = np.linalg.eigh(complement - bound * np.eye(block.shape[1]))
-    return eigenvectors[:, eigenvalues <= 0.0]
-
-
-def _smoothest_complement(unresolved: F64Array, penalty: F64Array) -> F64Array:
-    """W, an orthonormal basis of the deviation directions P-orthogonal to the ``unresolved`` ones, and orthogonal to
-    those of them P does not see. Restricting to it holds each unresolved direction at its smoothest given the resolved
-    ones (the minimizer of the roughness over the unresolved part: for P alone, their conditional mean, so the
-    restriction is the exact marginal prior of what the rows resolve), and the ones the roughness cannot see at zero.
-    A deviation linear on its class's rows stays linear, charged no roughness for the rows it never reaches; the
-    Euclidean complement bent it there, which the roughness weight then penalized. Both constraint sets are
-    independent (P's range is orthogonal to its null space) and their count is the unresolved dimension, so W has the
-    rest, and no unresolved direction lies in its span (one would have u'Pu = 0, so lie in P's null space, where W is
-    orthogonal to it). The null test is the prior's own (``scale_mixture_prior``'s group penalty eigenvalues), relative
-    to the penalty's largest eigenvalue, never to the unresolved directions' own: where every one of them lies in P's
-    null space (a missing state's contrast) their roughness is roundoff, which a test relative to itself took for
-    roughness, constraining a spline direction in place of the missing state."""
-    seen = unresolved.T @ penalty @ unresolved
-    eigenvalues, eigenvectors = np.linalg.eigh(seen)
-    scale = max(float(np.linalg.eigvalsh(penalty)[-1]), np.finfo(np.float64).tiny)
-    rough = eigenvalues > _EPSILON * penalty.shape[0] * scale
-    constraints = np.column_stack([penalty @ unresolved @ eigenvectors[:, rough], unresolved @ eigenvectors[:, ~rough]])
-    basis, _triangle = np.linalg.qr(constraints, mode="complete")
-    return basis[:, constraints.shape[1] :]
-
-
-def _screened(centred: F64Array, bound: float | None = None) -> I64Array:
+def _screened(centred: F64Array) -> I64Array:
     """The columns of the class-centred design kept, in order: a column enters when the Gram of the kept columns with it
     has its least eigenvalue above the prior's bound, eps p max(largest, 1) (``scale_mixture_prior``), the largest taken
     over the whole candidate Gram, which is at least every subset's. So a column is dropped only for what it adds to the
-    ones before it. ``bound`` replaces that bound (``_restricted_deviations``)."""
+    ones before it."""
     count, size = centred.shape
     gram = centred.T @ centred
-    if bound is None:
-        largest = float(np.linalg.eigvalsh(gram)[-1]) if size else 0.0
-        bound = _EPSILON * count * max(largest, 1.0)
+    largest = float(np.linalg.eigvalsh(gram)[-1]) if size else 0.0
+    bound = _EPSILON * count * max(largest, 1.0)
     kept: list[int] = []
     for column in range(size):
         trial = [*kept, column]

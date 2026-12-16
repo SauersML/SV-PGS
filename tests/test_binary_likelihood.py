@@ -77,7 +77,7 @@ def _exact(genotype: np.ndarray, labels: np.ndarray, variance: float) -> tuple[f
 @pytest.mark.parametrize("prevalence", [0.5, 0.02, 0.005])
 @pytest.mark.parametrize("strength", [0.0, 5.0])
 def test_one_variant_matches_the_exact_posterior_at_every_prevalence(prevalence: float, strength: float) -> None:
-    """The Polya-Gamma bound's posterior sd was 0.41 of the exact one at 2% prevalence and 0.24 of it at 0.5%."""
+    """Also where cases are rare, so that every person's weight p (1 - p) is far below the 1/4 of even odds."""
     generator = np.random.default_rng(1)
     genotype = generator.binomial(2, 0.3, 20_000) - 0.6
     error = 1.0 / np.sqrt(20_000 * prevalence * (1.0 - prevalence) * 0.42)
@@ -129,7 +129,7 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     generator = np.random.default_rng(3)
     genotype = generator.normal(size=(60, 1))
     labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
-    solve = _dense_step(genotype, 100.0, [])
+    solve = _dense_step(genotype, 1e4, [])
 
     def objective(sites: BernoulliSites, state: GaussianStep) -> tuple[BernoulliSites, float]:
         proposal, correction, _pending = sites.updated(state.mean, state.variance)
@@ -145,7 +145,7 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     assert ascent.bound >= max(undamped) - 1e-8
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
-    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-2, atol=1e-6)
+    np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:
@@ -189,8 +189,7 @@ def test_separation_is_found_exactly_and_only_where_it_is() -> None:
         with pytest.raises(SeparatedLabels):
             assert_no_separation(covariates, labels)
     assert_no_separation(np.column_stack([ones, score, stratum]), mixed)
-    # A nearly constant covariate: its direction against the intercept fits every constraint to the solver's tolerance,
-    # which was reported as a separation.
+    # A nearly constant covariate: its direction against the intercept fits every constraint to the solver's tolerance.
     assert_no_separation(np.column_stack([ones, -2.25 + 1e-9 * score]), mixed)
     assert_no_separation(np.column_stack([ones, np.full(5000, -2.25)]), mixed)
     assert_no_separation(np.zeros((5000, 0)), mixed)
