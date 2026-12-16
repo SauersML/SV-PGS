@@ -409,6 +409,8 @@ def test_every_fit_has_a_row_and_a_failed_one_says_why(tmp_path):
     assert (failed["method"], failed["r2"], failed["note"]) == ("gmrm", "", "failed: no")
     assert (ours["scenario"], ours["heritability"], ours["seed"], ours["records"], ours["r2"], ours["converged"], ours["seconds"], ours["note"]) == ("sparse", "0.05", "0", "6", "0.25", "yes", "7", "")
     assert (without["variants"], without["tool"], without["r2"]) == ("without SVs", "bigsnpr 1.12.21", "0.09")
+    _results(tmp_path, {("gene", "expression_s3", "svpgs"): 0.25})
+    assert contest.rows([tmp_path / "gene"], tmp_path, ["svpgs"], ["*"]).splitlines()[1].startswith("gene\t\t3\t")
 
 
 def test_the_pooled_table_is_that_of_the_contests_table(tmp_path):

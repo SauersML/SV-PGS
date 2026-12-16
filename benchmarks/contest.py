@@ -283,7 +283,8 @@ def rows(cohorts: list[Path], out: Path, names: list[str], patterns: list[str]) 
             run = json.loads(path.read_text())
             reason = run.get("failed", "").strip()
             run |= {} if reason else measures(cohort, path)
-            (scenario, _, heritability), seed = path.parent.name.rpartition("_s")[0].rpartition("_h"), path.parent.name.rpartition("_s")[2]
+            name, _, seed = path.parent.name.rpartition("_s")
+            scenario, _, heritability = name.rpartition("_h") if "_h" in name else (cohort.name, "", None)  # a gene's expression has its own cohort
             row = run | {"scenario": scenario, "heritability": heritability, "seed": seed, "trained": "all", "people": int(training.sum()), "records": records, "variants": variants,
                          "method": path.stem, "scored": "all", "r2": run.get("genetic_r2"), "slope": run.get("calibration_slope"), "tested": int((~training).sum()), "trait_r2": run.get("r2"),
                          "tool": TOOLS[path.stem], "note": None if not reason else "stopped at the time limit" if "did not finish in" in reason else f"failed: {reason.splitlines()[-1]}"}
