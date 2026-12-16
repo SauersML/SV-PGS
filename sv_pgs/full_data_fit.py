@@ -1199,8 +1199,11 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         models, root = metric
         xp, weight = self.gaussian.array_module, root[:, model][:, None]
+        leases: list[Lease] = []
 
         def product(values: F64Array) -> F64Array:
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
             image = np.zeros((self.sample_count, values.shape[1]))
             for start, stop, tile in self.gaussian.source.blocks():
                 image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
@@ -1210,7 +1213,11 @@ class _FullDataMeanField:
                 result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
             return result
 
-        form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        try:
+            form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
             products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
