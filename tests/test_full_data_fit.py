@@ -882,6 +882,8 @@ def test_orders_side_by_side_end_where_each_ends_alone(tmp_path: Path, monkeypat
     """Every order of two traits' searches ends at the fixed point that it reaches with its own reads of the genotypes, after as many
     sweeps, also where the memory holds one order at a time; the reads are the slowest order's, not the sum. A Gram that is off by
     a thousandth shows."""
+    from types import SimpleNamespace
+
     from sv_pgs import full_data_fit
     from sv_pgs.full_data_fit import _FullDataMeanField, _OrderSearch
 
@@ -914,10 +916,14 @@ def test_orders_side_by_side_end_where_each_ends_alone(tmp_path: Path, monkeypat
     with memory_scope(_budget()):
         single = full_data_fit._mode_mixture(main, main.gaussian, statistics, prior, 3, 1 << 22, 13, tuple(starts))
     assert batches == [1, 1, 1]
-    np.testing.assert_array_equal(whole.mean, single.mean)
-    np.testing.assert_array_equal(whole.weights, single.weights)
+    # The same states to rounding: a product with more columns adds its terms in another order.
+    np.testing.assert_allclose(single.mean, whole.mean, rtol=0.0, atol=1e-10 * np.max(np.abs(whole.mean)))
+    np.testing.assert_allclose(single.weights, whole.weights, rtol=0.0, atol=1e-10)
     # The same comparison finds a wrong Gram: its fixed point is the same, the way there is not.
-    main.grams = replace(main.grams, within=tuple(0.999 * np.asarray(gram) for gram in main.grams.within))
+    ld = main._ld
+    main._ld = SimpleNamespace(
+        block_count=ld.block_count, block=lambda index: replace(ld.block(index), projected_gram=0.999 * ld.block(index).projected_gram),
+    )
     wrong = _OrderSearch(main, [0, 1], [1], 13)
     wrong._sweeps(dict(enumerate(starts)))
     assert np.max(np.abs(wrong.mean - first[0].mean)) > 1e-5 * np.max(np.abs(first[0].mean))
@@ -1147,17 +1153,21 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
     for it, on the modes its components reach, two that reach one mode merged (so no more modes than the earlier
     search held); here its mixture is the earlier one to the draws' resolution. A model whose earlier search did not
     settle solves none of them and searches as without a start, alone."""
-    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField, _mode_mixture
+    from sv_pgs.full_data_fit import MixtureStart, _FullDataMeanField, _mode_mixture, _OrderSearch
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     moments = moment_starts(statistics, prior)
-    solved = _FullDataMeanField._solved
+    solved, searched_orders = _FullDataMeanField._solved, _OrderSearch.solved
     # Per solve: the models solved and whether it started from zero (an order) rather than from given means.
     solves: list[tuple[list[int], bool]] = []
 
     def counted(self, hyperparameters, solving):
         solves.append((list(solving), self is not mains[-1] and not np.any(self.mean)))
         return solved(self, hyperparameters, solving)
+
+    def counted_orders(self, hyperparameters):
+        solves.extend((self.models_of[self.order_of == order].tolist(), True) for order in np.unique(self.order_of))
+        return searched_orders(self, hyperparameters)
 
     mains: list[_FullDataMeanField] = []
 
@@ -1169,6 +1179,7 @@ def test_a_continuation_s_mode_mixture_starts_from_the_earlier_fit_s_components(
         return main, _mode_mixture(main, main.gaussian, statistics, prior, _DRAWS, 1 << 22, 13, tuple(starts), moments, start)
 
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
+    monkeypatch.setattr(_OrderSearch, "solved", counted_orders)
     _main, plain = mixture(None)
     assert np.all(plain.settled) and len(plain.component_means) == int(plain.counts.max())
     # The ridge start, then all K orders for both models, from zero.
