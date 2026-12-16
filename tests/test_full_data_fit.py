@@ -75,7 +75,7 @@ def _store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = 
     return store, covariate, targets, genetic
 
 
-@pytest.mark.slow  # the whole EP driver on the synthetic store: 108 s on acl42 with the double loop (structured-genome, 2026-09-23)
+@pytest.mark.slow  # the whole EP driver on the synthetic store, with the double loop
 def test_stage2_from_the_prior_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
     store, covariate, targets, genetic = _store(tmp_path / "store", 7)
     training = np.arange(_TRAINING)
@@ -1099,7 +1099,7 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
 def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     """A posterior-solve column whose certificate stopped above its request (float64's floor, ``posterior_solve``) is
     accepted, and the posterior reports the relative error it reached; B's response is charged that, not the request,
-    which reported the solve as 50 times more accurate than it was (Codex EB review 4)."""
+    which can claim a solve 50 times more accurate than it is."""
     from types import SimpleNamespace
     from sv_pgs.full_data_fit import _norm_bounds, _relative_solve
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution

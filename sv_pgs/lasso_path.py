@@ -84,8 +84,8 @@ def lasso_path(x: F64Array, y: F64Array, penalties: F64Array) -> F64Array:
     solutions = np.zeros((penalties.shape[0], x.shape[1]))
     explained = 0.0
     # |X'r| / n: the one p x n product each penalty needs. The KKT check's product after penalty k is at the residual
-    # the strong rule reads at penalty k + 1, so it is kept rather than formed again (the products were 93% of a
-    # path's time [real, ENSG00000138468.16: 10.1 s of products against 0.8 s of sweeps]).
+    # the strong rule reads at penalty k + 1, so it is kept rather than formed again: the products are most of a path's
+    # time.
     # The product runs on a float32 copy of X (half the bytes it streams); its error on column j is at most
     # (n + 3) eps32 ||x_j|| ||r|| (x_ij and r_i each round once to float32, their product once, the n-term sum by n eps32,
     # and Cauchy-Schwarz), so a column can violate KKT only where its float32 value is within that bound of the penalty,
