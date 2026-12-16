@@ -394,7 +394,6 @@ class SolveResult:
     restarts: int
     relative_errors: list
     operator_scale: float
-    model_scales: dict
     # The bound each column's exact residual met: the one asked for, or float64's floor where that lies below it.
     residual_bound: Any
 
@@ -452,32 +451,21 @@ def certified_block_cg(
 ) -> SolveResult:
     """Solve S_m z = b for every column; each model's columns share one block Krylov space.
 
-    A column is done when its exact residual meets ||b - S z|| <= residual_bound (the certificate).
-    Iterations run with relaxed operand error (van den Eshof and Sleijpen 2004): iteration k's
-    product error F_k moves the true residual away from the recursive one by at most
-    ||F_k|| ||r_k|| (S >= I and orthonormal directions give ||alpha_k|| <= ||r_k||), and
-    ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k. Each restart cycle splits a
-    column's bound B into s B for the recursive residual and (1 - s) B for the drift, with s from
-    recursive_share, and each iteration spends at most the drift budget still left over the
-    iterations still expected, eps_k = (budget left) / (2 lambda ||r_k|| N_left), so the spent drift
-    never exceeds (1 - s) B whatever N_left turns out to be. A column stops when its recursive
-    residual plus its spent drift is below B. lambda is the largest Ritz value seen, a lower bound on
-    lambda_max, so the drift bound is an estimate: the certificate is the exact residual each
-    restart begins with, and a column that misses it continues.
+    A column is done when its exact residual meets ||b - S z|| <= residual_bound; ``SolveResult.residual_bound`` says which
+    bound it met. float64 cannot resolve a residual below the rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with
+    lambda the largest Ritz value seen, so a bound below that is raised to it at each restart, and a column whose exact
+    residual did not fall across a restart stops at that residual. That progress is what bounds the loop. A residual that is
+    not finite raises: NaN is below no bound and above none, so it would pass as certified.
 
-    With no scale known (operator_scale 1) the first iteration runs exact to find one. ``relaxed`` is
-    for an operator without spikes (``DualGaussian`` eliminates them exactly, ``ResolvedSites``): with
-    them still in S, relaxed products delayed CG by 3-22 iterations (finite-precision CG re-converges
-    its outlying Ritz values), and without them they cost none (measured on the s1M_100k real-haplotype
-    subset). A restart from a zero start needs no product, since then r = b.
-
-    There is no iteration cap; the residual's own progress bounds the loop. float64 cannot resolve a
-    residual below the rounding of forming b - S z, eps (||b|| + (n + p) lambda ||z||) (lambda the
-    largest Ritz value seen), so a column's bound below that estimate is raised to it at each restart, and a
-    column whose exact residual did not fall across a restart has reached what float64 attains for it
-    and stops at that residual. ``residual_bound`` reports the bound each column met, the one asked for
-    or the one float64 set, so the caller sees which. A residual that is not finite fails loudly: NaN
-    compares false against every bound, so it would otherwise pass as certified.
+    ``relaxed`` lets the products' operands be rounded (van den Eshof and Sleijpen 2004): iteration k's product error F_k
+    moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and orthonormal directions give
+    ||alpha_k|| <= ||r_k||), and ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k. Each restart cycle
+    splits a column's bound B into s B for the recursive residual and (1 - s) B for this drift (``recursive_share``), and
+    an iteration spends the drift still left over the iterations still expected, eps_k = left / (2 lambda ||r_k|| N_left), so
+    never more than (1 - s) B in all. lambda is a lower bound on lambda_max, so the drift bound is an estimate: the
+    exact residual each restart begins with is the certificate, and a column that misses it continues. With no scale known
+    (operator_scale 1) the first iteration runs exact to find one. Columns far above the bulk slow relaxed CG by several
+    iterations (it converges to their Ritz values again and again); ``DualGaussian`` eliminates them (``resolved_spikes``).
     """
     array_module = source.array_module
     host_models = _host(column_models)
@@ -486,7 +474,6 @@ def certified_block_cg(
     bound = requested
     right_norms = array_module.linalg.norm(right_hand_side, axis=0)
     relative_errors: list = []
-    model_scales: dict[int, float] = {}
     scale_known = operator_scale > 1.0
     iterations = 0
     restarts = 0
@@ -512,7 +499,7 @@ def certified_block_cg(
                 bound = array_module.maximum(requested, floor)
                 open_mask &= ~stalled
         if not open_mask.any():
-            return SolveResult(solution, residual, norms, iterations, restarts, relative_errors, operator_scale, model_scales, bound)
+            return SolveResult(solution, residual, norms, iterations, restarts, relative_errors, operator_scale, bound)
         previous_norms = norms
         restarts += 1
         open_columns = array_module.asarray(np.flatnonzero(open_mask))
@@ -558,7 +545,6 @@ def certified_block_cg(
                 offset += width
                 curvature = 0.5 * (block.T @ applied + applied.T @ block)
                 ritz = float(array_module.linalg.eigvalsh(curvature)[-1])
-                model_scales[model] = max(model_scales.get(model, 1.0), ritz)
                 device_columns = array_module.asarray(columns)
                 spent[device_columns] += 2 * operator_scale * relative_error * residual_norms[device_columns]
                 operator_scale = max(operator_scale, ritz)
