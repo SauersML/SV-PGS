@@ -1610,7 +1610,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     assert all(row["value"] != "nan" for row in rows if row["cell"] == "all" and row["value"])
     # A baseline's held-out scores placed in the run make the report again with the baseline beside both arms, on the
     # same people and covariates; nothing upstream is redone, and every table the report lists passes the export check.
-    loaded = workspace_pipeline._read_cohort(workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {}))
+    loaded = workspace_pipeline._fit_cohort(workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {}))
     genetic = np.load(run / "score" / "predictions.npz")["held_out_genetic"]
     noise = np.random.default_rng(3).normal(size=genetic.shape[1])
     (run / workspace_pipeline.BASELINE_DIRECTORY).mkdir()
@@ -2195,7 +2195,7 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
     disease = config.diseases[0]
     assert summaries["score"][flagged][disease]
     assert disease not in summaries["score"]["quarantined" if flagged == "uncertified" else "uncertified"]
-    cohort = workspace_pipeline._read_cohort(workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {}))
+    cohort = workspace_pipeline._fit_cohort(workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {}))
     run = workspace_pipeline._Run(config, _artifact_bindings(resumed, client), BUDGET, {})
     with DosageStore.open(workspace_pipeline._final_store(run)) as store:
         signed = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float64) - 127.0
@@ -2503,7 +2503,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     bindings = _bindings(_Recorder(), client)
     run_pipeline(config, bindings, BUDGET, through="score")
     run = workspace_pipeline._Run(config, bindings, BUDGET, {})
-    cohort = workspace_pipeline._read_cohort(run)
+    cohort = workspace_pipeline._fit_cohort(run)
     cohort.held_out[:] = False
     # These are report inputs alone: no retraining, and no changes to a keyed cohort on disk.
     from unittest.mock import patch
@@ -2589,46 +2589,24 @@ def test_an_entirely_unscorable_fit_finishes_with_only_quarantine_rows(fitting) 
     assert (config.run_directory / "export" / COMPLETE_FILE).is_file()
 
 
-def test_a_validation_split_tests_another_fold_and_reuses_every_step_before_the_fit(fitting) -> None:
-    """test_fold: each trait's model trains on neither the reserved fold 0 nor the test fold and is scored on the test
-    fold; the steps before the fit keep their keys, so the final split reuses them and refits."""
+def test_a_locus_panel_s_windows_are_in_the_effects_step_s_tables(fitting) -> None:
     synthetic, client = fitting
-    raw = {**synthetic.raw, "cross_fit": False, "panel": None, "fold_count": 3}
-    for change, message in (({"test_fold": 0}, "test_fold must be a fold"), ({"test_fold": 3}, "test_fold must be a fold"),
-                            ({"fold_count": 2, "test_fold": 1}, "fold_count >= 3"), ({"cross_fit": True, "test_fold": 1}, "cross_fit false"),
-                            ({"test_fold": True}, "cross_fit false"), ({"locus_panel": ""}, "locus_panel must be a path")):
-        with pytest.raises(ValueError, match=message):
-            WorkspaceConfig.from_mapping({**raw, **change})
+    raw = {**synthetic.raw, "cross_fit": False, "panel": None}
+    with pytest.raises(ValueError, match="locus_panel must be a path"):
+        WorkspaceConfig.from_mapping({**raw, "locus_panel": ""})
     panel = synthetic.raw["run_directory"] + "_panel.json"
     names = [*synthetic.raw["diseases"], *synthetic.raw["traits"]]
     chromosome = workspace_pipeline.chromosome_number(synthetic.raw["chromosomes"][0])
     Path(panel).write_text(json.dumps({"loci": [{"name": "whole", "kind": "control", "chromosome": chromosome, "start": 0, "end": 10**9, "traits": names}]}))
-    config = WorkspaceConfig.from_mapping({**raw, "test_fold": 1, "locus_panel": panel})
+    config = WorkspaceConfig.from_mapping({**raw, "locus_panel": panel})
     summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET)
     run = config.run_directory
-    # The cohort step's masks are the final split's; every step after the ones before the fit reads the validation split.
-    stored = np.load(run / "cohort" / "cohort.npz")
-    np.testing.assert_array_equal(stored["held_out"], np.isfinite(stored["targets"]) & (stored["folds"] == 0)[:, None])
-    cohort = workspace_pipeline._fit_cohort(workspace_pipeline._Run(config, _bindings(_Recorder(), client), BUDGET, {}))
-    assert not np.any(cohort.training & np.isin(cohort.folds, (0, 1))[:, None]) and np.any(cohort.training)
-    np.testing.assert_array_equal(cohort.held_out, np.isfinite(cohort.targets)[:, cohort.model_traits] & (cohort.folds == 1)[:, None])
-    assert cohort.model_names == tuple(f"{cohort.trait_names[trait]}/fold1" for trait in cohort.model_traits.tolist())
-    with (run / "report" / "accuracy.tsv").open() as handle:
-        assert {row["level"] for row in csv.DictReader(handle, delimiter="\t") if row["cell"] == "fold"} == {"1"}
-    # The panel's window, per trait and arm, in the effects step's tables.
     locus = pd.read_csv(run / "effects" / "locus_variance.tsv", sep="\t", dtype=str, keep_default_na=False)
     whole = locus[locus["variant_class"] == "all"]
     assert set(zip(whole["trait"], whole["arm"])) == {(name, arm) for name in names for arm in ARMS} - {
         (name, arm) for name in summaries["score"]["quarantined"] for arm in ARMS
     }
     check_exportable(run / "effects" / "locus_variance.tsv")
-    # The final split reuses every step before the fit and refits.
-    reused = [step for step in STEP_NAMES[:STEP_NAMES.index("fit")] if (run / step / "_COMPLETE.json").is_file()]
-    assert {"store", "cohort", "measurement"} <= set(reused)
-    before = {step: _completed_at(run, step) for step in reused}
-    recorder = _Recorder()
-    run_pipeline(dataclasses.replace(config, test_fold=None), _bindings(recorder, client), BUDGET, refit=True)
-    assert {step: _completed_at(run, step) for step in reused} == before and recorder.fit_calls
 
 
 def test_the_locus_table_counts_short_indels_apart_from_the_structural_classes() -> None:

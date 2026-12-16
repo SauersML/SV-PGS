@@ -29,7 +29,7 @@ def _no_quarantine(step: str) -> dict:
 
 def _report_run(tmp_path, fold_count: int) -> SimpleNamespace:
     """The run as the report step reads it: no trait quarantined, no baseline in its run directory."""
-    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, test_fold=None, baselines=lambda: tmp_path / "run" / "baselines")
+    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, baselines=lambda: tmp_path / "run" / "baselines")
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 

@@ -107,7 +107,7 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
     panel = pipeline.PanelInputs.from_mapping({"primary_fold": primary_fold, "weights": weights}, cohort.trait_names, 3)
     run = SimpleNamespace(
         summary=lambda step: {"quarantined": {}}, budget=SimpleNamespace(host_bytes=1 << 28),
-        config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, test_fold=None, baselines=lambda: tmp_path / "run" / "baselines"),
+        config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, baselines=lambda: tmp_path / "run" / "baselines"),
     )
     summary = pipeline._report_step(run, tmp_path)
     with (tmp_path / "panel.tsv").open() as handle:

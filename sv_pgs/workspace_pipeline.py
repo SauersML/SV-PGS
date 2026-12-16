@@ -424,10 +424,6 @@ class WorkspaceConfig:
     fit_regions: tuple[tuple[str, tuple[int, int, int]], ...] | None = None
     """Named windows as fit_region's, each fitted alone: its steps from the fit on run in REGIONS_DIRECTORY/<name>
     (``region_runs``), on the steps before the fit that all share. A run sets fit_region or fit_regions, never both."""
-    test_fold: int | None = None
-    """A single split's fold for choosing priors and settings, or None for the final split. The model trains without this fold and
-    the reserved one (``model_folds``) and is scored on this one, so the reserved fold stays unseen. Only the fit's key and
-    those after it name it (``_split_cohort``)."""
     baseline_directory: Path | None = None
     """Where the report reads other methods' held-out scores (``baselines``); None is BASELINE_DIRECTORY of the run directory. The
     run mirror carries steps only, so scores written after a job's driver are kept in the bucket and named here."""
@@ -503,15 +499,7 @@ class WorkspaceConfig:
             values["fit_regions"] = _named_fit_windows(values["fit_regions"], numbers)
         if values["mode_seed_models"] and values["mode_orders"] is None:
             raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
-        folds, test_fold = values["fold_count"], values["test_fold"]
-        panel = values["panel"] = PanelInputs.from_mapping(values["panel"], phenotypes, folds)
-        if test_fold is not None:
-            reserved = 0 if panel is None else panel.primary_fold
-            if values["cross_fit"] or not _is_integer(test_fold):
-                raise ValueError("test_fold is an integer fold of a single split (cross_fit false), or null.")
-            # Some fold besides the reserved and the test fold trains.
-            if not 0 <= test_fold < folds or test_fold == reserved or folds <= len({reserved, test_fold}):
-                raise ValueError(f"test_fold must be a fold in [0, fold_count) other than the reserved test fold {reserved}, with fold_count >= 3 so some fold trains.")
+        values["panel"] = PanelInputs.from_mapping(values["panel"], phenotypes, values["fold_count"])
         return cls(**values)
 
     def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
@@ -1258,13 +1246,12 @@ def development_calibration(
 
 def _model_rows(
     config: WorkspaceConfig, targets: F64Array, folds: I64Array, families: I64Array, model_traits: I64Array, model_folds: I64Array,
-    reserved: Sequence[int] = (),
 ) -> dict[str, BoolArray]:
-    """Each model's training, held-out and calibration rows [rows, models]: its trait's observed rows outside its fold and the
-    ``reserved`` ones less its disease's calibration families, those in its fold, and those families'."""
+    """Each model's training, held-out and calibration rows [rows, models]: its trait's observed rows outside its fold less
+    its disease's calibration families, those in its fold, and those families'."""
     observed = np.isfinite(targets)[:, model_traits]
     held_out = observed & (folds[:, None] == model_folds)
-    training = observed & ~held_out & ~np.isin(folds, reserved)[:, None]
+    training = observed & ~held_out
     calibration = development_calibration(training, model_traits, model_folds, len(config.diseases), families, config.calibration_fraction, config.seed)
     return {"training": training & ~calibration, "held_out": held_out, "calibration": calibration}
 
@@ -1308,34 +1295,18 @@ class _Cohort:
         return tuple(sorted(int(fold) for fold in self.model_folds[self.model_traits == trait] if fold < fold_count))
 
 
-def _split_cohort(cohort: _Cohort, config: WorkspaceConfig) -> _Cohort:
-    """The cohort as a validation split reads it (``WorkspaceConfig.test_fold``): each trait's one model holds out the test fold,
-    for which it is named, and trains outside it and the fold the final split reserves (``_model_rows``). The final split's cohort
-    is returned as it is."""
-    if config.test_fold is None:
-        return cohort
-    model_folds = np.full_like(cohort.model_folds, config.test_fold)
-    rows = _model_rows(config, cohort.targets, cohort.folds, cohort.families, cohort.model_traits, model_folds, config.model_folds()[:1])
-    names = tuple(f"{cohort.trait_names[trait]}/fold{config.test_fold}" for trait in cohort.model_traits.tolist())
-    return dataclasses.replace(cohort, model_folds=model_folds, model_names=names, **rows)
-
-
 def _fit_cohort(run: _Run) -> _Cohort:
-    """The cohort as the fit and every step after it read it, and a baseline method reading a finished run: a
-    validation split's (``_split_cohort``)."""
-    return _split_cohort(_read_cohort(run), run.config)
-
-
-def _read_cohort(run: _Run) -> _Cohort:
-    """The cohort step's cohort with its own masks, the final split's, which the steps before the fit read: measurement
-    and direct SV read only its fit rows' genotypes, never a label, so a validation split (``WorkspaceConfig.test_fold``)
-    reuses them."""
+    """The cohort step's cohort, as every later step reads it."""
     directory = run.output("cohort")
     arrays = np.load(directory / "cohort.npz")
     named = {name: arrays[name] for name in arrays.files if name != "research_ids"}
     names = {name: tuple(values) for name, values in json.loads((directory / "cohort.json").read_text(encoding="utf-8")).items()}
     names["trait_types"] = tuple(map(TraitType, names["trait_types"]))
     return _Cohort(research_ids=tuple(arrays["research_ids"].tolist()), **({"calibration": np.zeros_like(named["training"])} | named), **names)
+
+
+_read_cohort = _fit_cohort
+"""The same, by the other name that registered analyses import."""
 
 
 # ---------------------------------------------------------------------------
@@ -2369,7 +2340,7 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
     """The measurement model from the calibration pairs (``calibrating_pairs``), or its form without truth calls, and the store
     rewritten where it recalibrates the dosages."""
     samples = _read_samples(run)
-    cohort = _read_cohort(run)
+    cohort = _fit_cohort(run)
     store_directory = run.output("store")
     source_root = store_directory / "store"
     group_count = len(samples.legend)
@@ -2879,7 +2850,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
             "gatksv_calls": statement,
         }
     samples = _read_samples(run)
-    cohort = _read_cohort(run)
+    cohort = _fit_cohort(run)
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
     source_root = config.run_directory / measured
     root = directory / "store"
@@ -5114,9 +5085,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         **held_out_tables,
     }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
-    if run.config.panel is not None and run.config.test_fold is not None:
-        panel_summary = "a validation split (test_fold) tests no pre-registered panel: its primary fold is reserved"
-    elif run.config.panel is not None:
+    if run.config.panel is not None:
         tables[PANEL.name], panel_summary = _panel_rows(run, cohort, readings, quarantined)
     return {
         **write_tables(directory, tables),
@@ -5180,8 +5149,7 @@ _STEPS = (
     # What a config leaves unset adds nothing to the fit's key, so a new option moves no finished fit's.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
-         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
-        *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
+        None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
         *(() if config.fit_memory_gb is None else (("fit_memory_gb", config.fit_memory_gb),)),
@@ -5206,7 +5174,7 @@ stops after its own arms: each scores or summarizes those arms while the store i
 that part, which the run holding every arm finishes from with no store."""
 FINISH_INPUTS = ("samples", "cohort")
 """The steps before the fit whose files a finishing run reads: the samples step's, which the store's key reads
-(``_store_sample_layout``), and the cohort (``_read_cohort``); of the others it reads only their COMPLETE_FILE, for
+(``_store_sample_layout``), and the cohort (``_fit_cohort``); of the others it reads only their COMPLETE_FILE, for
 their keys (``run_mirror.restore``'s ``finishing``)."""
 
 

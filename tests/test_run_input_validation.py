@@ -66,4 +66,4 @@ def test_every_key_of_a_run_config_is_checked():
     fields = {field.name for field in dataclasses.fields(WorkspaceConfig)}
     assert len(checked) == len(set(checked))
     assert set(checked) - fields == {"strata_directory", "bubble_split"}
-    assert fields - set(checked) == {"imputed_halves", "popped", "direct_sv", "panel", "fit_region", "fit_regions", "test_fold"}
+    assert fields - set(checked) == {"imputed_halves", "popped", "direct_sv", "panel", "fit_region", "fit_regions"}
