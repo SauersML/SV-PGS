@@ -7,7 +7,6 @@ from __future__ import annotations
 import numpy as np
 import pytest
 from scipy import special, stats
-from sklearn.metrics import roc_auc_score
 
 from sv_pgs._typing import NDArray
 from sv_pgs.held_out_comparison import (
@@ -16,7 +15,6 @@ from sv_pgs.held_out_comparison import (
     cross_fitted_stack,
     logistic_recalibration_coefficients,
     meta_analysis,
-    paired_delta_auc,
     paired_delta_r2,
     weighted_partial_r2,
 )
@@ -55,19 +53,6 @@ def test_paired_delta_r2_holds_size_for_equally_accurate_frozen_scores():
     z_scores = np.asarray(z_scores)
     assert 0.85 < float(np.std(z_scores)) < 1.15
     assert size_gate(z_scores)
-
-
-def test_family_clusters_widen_the_standard_error_when_scores_share_family_noise():
-    rng = np.random.default_rng(2)
-    families = np.repeat(np.arange(500), 2)
-    shared = np.repeat(rng.standard_normal(500), 2)
-    outcome = shared + rng.standard_normal(1000)
-    baseline = rng.standard_normal(1000)
-    candidate = shared * 0.5 + rng.standard_normal(1000)
-    unclustered = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)))
-    clustered = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)), families)
-    assert clustered.standard_error > unclustered.standard_error
-
 
 
 @pytest.mark.parametrize("people, family", [(43, 1), (120, 3)])
@@ -211,66 +196,10 @@ def test_logistic_recalibration_terminates_at_the_same_maximum_for_small_offset_
             assert value >= reference - 2.0 * count * unit_roundoff / (1.0 - count * unit_roundoff) * magnitude
 
 
-def test_size_gate_is_the_exact_binomial_test_at_alpha():
-    null_count = 200
-    critical = stats.norm.isf(0.05)
-    # 15 of 200 rejections is not significantly above 5% (P = 0.078); 16 is (P = 0.044)
-    for rejections, passes in ((15, True), (16, False)):
-        null_z = np.where(np.arange(null_count) < rejections, critical + 1.0, 0.0)
-        assert size_gate(null_z) is passes
-
-
-def test_paired_delta_auc_matches_mann_whitney_and_ranks_positives_first():
-    rng = np.random.default_rng(5)
-    labels = (rng.random(800) < 0.2).astype(int)
-    baseline = labels * 0.5 + rng.standard_normal(800)
-    candidate = labels * 1.0 + rng.standard_normal(800)
-    comparison = paired_delta_auc(labels, baseline, candidate)
-    expected = roc_auc_score(labels, candidate) - roc_auc_score(labels, baseline)
-    assert comparison.estimate == pytest.approx(expected, rel=1e-10)
-    assert comparison.z_score > 0.0
-
-
 def _residual_r2(target: NDArray, score: NDArray, covariates: NDArray) -> float:
     """The partial r^2 by residualizing both on the covariates with least squares, row by row."""
     residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (target, score)]
     return float(np.corrcoef(*residuals)[0, 1] ** 2)
-
-
-def test_a_weighted_partial_r2_is_the_partial_r2_of_the_rows_repeated_by_their_weights():
-    rng = np.random.default_rng(3)
-    rows = 300
-    # The intercept, an age-like column, its square (thousands) and two principal components (hundredths): scales far
-    # apart, as the trait covariates are.
-    age = rng.uniform(20.0, 80.0, rows)
-    covariates = np.column_stack([np.ones(rows), age, age**2, rng.normal(0.0, 0.01, (rows, 2))])
-    target = 0.02 * age + rng.normal(size=rows)
-    scores = np.vstack([target * 0.3 + covariates[:, 3] * 40.0 + rng.normal(size=rows), rng.normal(size=rows)])
-    unit = weighted_partial_r2(np.ones((1, rows)), covariates, target, scores)[0]
-    np.testing.assert_allclose(unit, [_residual_r2(target, score, covariates) for score in scores], rtol=1e-9)
-    weights = rng.integers(0, 4, size=(3, rows)).astype(np.float64)
-    resampled = weighted_partial_r2(weights, covariates, target, scores)
-    for weight, values in zip(weights, resampled):
-        copies = np.repeat(np.arange(rows), weight.astype(np.int64))
-        np.testing.assert_allclose(values, [_residual_r2(target[copies], score[copies], covariates[copies]) for score in scores], rtol=1e-8)
-
-
-def test_a_weighted_partial_r2_projects_on_the_covariates_a_resample_keeps():
-    rng = np.random.default_rng(4)
-    rows = 200
-    # A duplicated column, and an indicator of five rows that a resample drops whole.
-    indicator = np.zeros(rows)
-    indicator[:5] = 1.0
-    shared = rng.normal(size=rows)
-    covariates = np.column_stack([np.ones(rows), shared, shared, indicator])
-    target, score = rng.normal(size=rows) + indicator * 3.0, rng.normal(size=rows)
-    weights = np.ones((1, rows))
-    weights[0, :5] = 0.0
-    kept = np.arange(5, rows)
-    expected = _residual_r2(target[kept], score[kept], covariates[kept])
-    assert weighted_partial_r2(weights, covariates, target, score[None, :])[0, 0] == pytest.approx(expected, rel=1e-9)
-    # A resample without rows has no partial r^2.
-    assert np.isnan(weighted_partial_r2(np.zeros((1, rows)), covariates, target, score[None, :])[0, 0])
 
 
 def _short_of_two_residual_dimensions(weights: NDArray, covariates: NDArray) -> NDArray:

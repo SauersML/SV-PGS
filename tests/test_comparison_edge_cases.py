@@ -71,39 +71,29 @@ def test_binary_metrics_reject_misaligned_or_invalid_data(function, labels, scor
         function(np.asarray(labels), np.asarray(score))
 
 
-def test_family_auc_variance_is_invariant_to_duplicating_each_person_within_family():
+def test_the_auc_its_difference_and_both_variances_are_those_of_every_case_control_pair():
     rng = np.random.default_rng(41)
-    labels = np.tile([0., 1.], 100)
-    baseline = rng.normal(size=200) + labels
-    candidate = rng.normal(size=200) + labels
-    families = np.arange(200)
-    original = comparison.paired_delta_auc(labels, baseline, candidate, families)
-    duplicated = comparison.paired_delta_auc(
-        np.repeat(labels, 2), np.repeat(baseline, 2), np.repeat(candidate, 2), np.repeat(families, 2),
-    )
-    independent = comparison.paired_delta_auc(np.repeat(labels, 2), np.repeat(baseline, 2), np.repeat(candidate, 2))
-    assert duplicated.estimate == pytest.approx(original.estimate)
-    assert duplicated.standard_error == pytest.approx(original.standard_error)
-    assert duplicated.standard_error > independent.standard_error
+    labels = np.tile([0., 1., 0.], 20)
+    baseline, candidate = np.round(rng.normal(size=(2, 60)) + labels, 1)  # tenths, so scores tie
+    families = np.arange(60) // 2 * 100  # a case and a control in most
 
-
-def test_family_auc_includes_cross_case_control_covariance():
-    labels = np.array([0., 1., 0., 1., 0., 1.])
-    baseline = np.array([0., 2., 1., 3., 4., 5.])
-    candidate = np.array([3., 1., 5., 2., 0., 4.])
-    families = np.repeat([100, 700, 900], 2)
-    # Independent reference: pairwise wins, including half credit for ties.
     def wins(score):
         difference = score[labels == 1, None] - score[None, labels == 0]
         return (difference > 0).astype(float) + .5 * (difference == 0)
+
+    for score in (baseline, candidate):
+        assert comparison.auc_components(labels, score).auc == pytest.approx(wins(score).mean())
     delta = wins(candidate) - wins(baseline)
-    influence = np.empty(6)
-    influence[labels == 1] = (delta.mean(axis=1) - delta.mean()) / 3
-    influence[labels == 0] = (delta.mean(axis=0) - delta.mean()) / 3
-    totals = np.array([influence[families == family].sum() for family in np.unique(families)])
+    alone = comparison.paired_delta_auc(labels, baseline, candidate)
+    assert alone.estimate == pytest.approx(delta.mean())
+    assert alone.standard_error**2 == pytest.approx(delta.mean(axis=1).var(ddof=1) / 20 + delta.mean(axis=0).var(ddof=1) / 40)
+    influence = np.empty(60)
+    influence[labels == 1] = (delta.mean(axis=1) - delta.mean()) / 20
+    influence[labels == 0] = (delta.mean(axis=0) - delta.mean()) / 40
+    totals = influence.reshape(30, 2).sum(axis=1)
     result = comparison.paired_delta_auc(labels, baseline, candidate, families)
     assert result.estimate == pytest.approx(delta.mean())
-    assert result.standard_error**2 == pytest.approx(totals @ totals * 3 / 2)
+    assert result.standard_error**2 == pytest.approx(totals @ totals * 30 / 29)
 
 
 @pytest.mark.parametrize("fold_count", [1, 2])
