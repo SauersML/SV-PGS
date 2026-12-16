@@ -28,7 +28,7 @@ from sv_pgs import workspace_pipeline
 from sv_pgs.run_mirror import push, restore
 from sv_pgs.workspace_pipeline import COMPLETE_FILE, KEY_FILE, STEP_NAMES, WorkspaceConfig, run_pipeline
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, DIRECT_SV_NULL, _bindings, _Recorder, _single_model_batches, make_workspace
+from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, _single_model_batches, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' committed batches (``postfit_checkpoint``): restart state whose records carry a fresh
@@ -92,7 +92,7 @@ STOPS = [
     ("score", "bindings.predict", 1, True),
     ("report", "_paired", 1, False),
     ("effects", "variant_effects", 1, True),
-    ("export", "check_exportable", 1, False),
+    ("export", "exportable_tables", 0, False),
 ]
 
 
@@ -133,7 +133,7 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
         # With a GATK-SV call set, so the direct_sv step has chromosomes to merge and with_sv fits its rows.
         config = WorkspaceConfig.from_mapping({
             **synthetic.raw, "calibration_fraction": .3, "annotated_prior": False,
-            "direct_sv": {**DIRECT_SV_NULL, "gatksv_calls": synthetic.gatksv_pattern},
+            "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern},
         })
         run = config.run_directory
 

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import held_out_comparison as comparison, workspace_pipeline as pipeline
+from sv_pgs import held_out_comparison as comparison, output_tables, workspace_pipeline as pipeline
 from sv_pgs.config import TraitType
 from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
 
@@ -187,7 +187,7 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
     pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
     probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}
     for name in ('accuracy.tsv', 'comparison.tsv'):
-        pipeline.check_exportable(tmp_path / name)
+        output_tables.check_exportable(tmp_path / name)
         with (tmp_path / name).open() as handle:
             for row in csv.DictReader(handle, delimiter='\t'):
                 # Every cell but the other two folds' reads fold 0; a comparison reads both arms.
@@ -219,7 +219,7 @@ def test_a_cells_rows_show_no_small_count_by_their_difference_and_stay_exportabl
     monkeypatch.setattr(pipeline, '_read_scores', lambda run: scores)
     pipeline._report_step(_report_run(tmp_path, 3), tmp_path)
     for name in ('accuracy.tsv', 'comparison.tsv'):
-        pipeline.check_exportable(tmp_path / name)
+        output_tables.check_exportable(tmp_path / name)
         with (tmp_path / name).open() as handle:
             rows = list(csv.DictReader(handle, delimiter='\t'))
         for level in ('small', 'thin'):

@@ -64,8 +64,8 @@ class StoreGenotypeBlockSource:
     columns in the model's variant order (what the dual solver hands its local step); ``means``
     and ``scales`` are per block row, in signed-code units, concatenated over blocks.
     ``workspace_bytes`` is each tile's product workspace from the caller's memory plan.
-    ``sample_indices`` optionally restricts all products to those store samples;
-    means and scales still come from the caller's training statistics.
+    ``sample_indices`` optionally restricts all products to those store samples, which have to be the
+    ones that ``means`` were taken over: a device compares them with its codes' sums (``_uploaded``).
     ``codes``, the training codes Stage 0's pass kept (``training_codes.TrainingCodes``), serve
     every read while they hold every block's rows on this source's samples (the module docstring).
     """
@@ -274,6 +274,22 @@ class StoreGenotypeBlockSource:
     def _tile(self, block_index: int, slot: int) -> CodeBlockTile:
         return self._resident_tile(block_index, self._signed[slot][: _aligned(int(self._block_rows[block_index].shape[0]))])
 
+    def _uploaded(self, block_index: int, slot: int) -> CodeBlockTile:
+        """The block's tile on the codes just uploaded, which join the resident set once each variant's add up to Stage 0's
+        mean of them times the samples, an integer. An exchange of two samples within a variant leaves the sum as it is."""
+        # The tile clears its slot's padding, so the resident copy is made after it.
+        tile = self._tile(block_index, slot)
+        sums = tile.aligned_codes[: tile.variant_count, : self._samples].sum(axis=1, dtype=np.int64)
+        wrong = self._cupy.flatnonzero(sums != self._cupy.rint(tile.means * self._samples))
+        if wrong.size:
+            raise RuntimeError(
+                f"block {block_index}: on {self._pool} the codes of {wrong.size} of its {tile.variant_count} variants do not add up to "
+                f"Stage 0's sums, the first of store row {int(self._block_rows[block_index][int(wrong[0])])}. The copy to the device, its "
+                "memory, or the codes it was given are at fault"
+            )
+        self._keep(block_index, slot)
+        return tile
+
     def iter_tiles(self) -> Iterator[tuple[int, CodeBlockTile]]:
         """Yield (block_index, tile) in block order; a tile is valid until the next is requested."""
         if self._cupy is not None and self._resident_complete and self._resident is not None:
@@ -373,9 +389,7 @@ class StoreGenotypeBlockSource:
                 if block_index + 1 < count:
                     upload(block_index + 1)
                 compute.wait_event(copied[slot])
-                # The tile clears its slot's padding, so the resident copy is made after it.
-                tile = self._tile(block_index, slot)
-                self._keep(block_index, slot)
+                tile = self._uploaded(block_index, slot)
                 yield block_index, tile
                 computed[slot].record(compute)
         finally:
@@ -413,8 +427,7 @@ class StoreGenotypeBlockSource:
                     self._signed[slot][:shape[0]].set(values)
                     self._cupy.cuda.get_current_stream().synchronize()
                 del values
-                self._keep(block_index, slot)
-                yield block_index, self._tile(block_index, slot)
+                yield block_index, self._uploaded(block_index, slot)
             return
         for (block_index, tile), unit in zip(self._iter_read(first_block), units):
             if unit is None:

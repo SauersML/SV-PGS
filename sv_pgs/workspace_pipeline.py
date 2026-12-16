@@ -1,61 +1,13 @@
-"""The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores.
+"""The pipeline that runs inside the All of Us workspace: imputed batches to held-out scores, one step after another (``_STEPS``).
 
-One driver, restartable step by step. A step writes into
-``<run>/<step>.partial`` and is complete once that directory, holding ``_COMPLETE.json`` with the
-step's key, is renamed to ``<run>/<step>``. The key is a digest of the configuration the step
-reads, the keys of the steps it depends on, and the step's version (``STEP_VERSIONS``). A rerun:
+A step writes into ``<run>/<step>.partial`` and is complete once that directory, holding COMPLETE_FILE with the step's key, is
+renamed to ``<run>/<step>``. The key is a digest of the config and files the step reads, the keys of the steps before it and its
+version (STEP_VERSIONS). A rerun skips every step whose key is unchanged, resumes a partial step from what it has finished, and
+moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished step
+that no run makes again unasked (``_Step.if_finished``).
 
-- skips every step whose key is unchanged;
-- resumes a partial step from its sub-checkpoints (the store's decoded batches and finished
-  chromosomes);
-- moves a step whose key changed aside as ``<step>.superseded-<key>``, but stops first where that would repeat a finished store or fit.
-
-Nothing is deleted except the store step's own decoded batch files and the direct_sv step's blocks
-of rows, once their chromosome is written.
-
-Steps:
-
-1. ``samples``: the halves' typed sample manifests from the batch headers. Then the cohort rows
-   (``cohort.resolve_cohort_rows``: the truth row wins, an imputed sample maps to a person only
-   through the crosswalk, KING duplicates of a truth genome are dropped), and the trait-agnostic
-   kinship folds over both halves, frozen before any phenotype exists.
-2. ``phenotypes``: each configured disease's and trait's sample table from the CDR (``all_of_us``).
-3. ``cohort``: over the cohort rows, the structure covariates every trait shares, each trait's own
-   covariates from its own table, one target column per trait (``cohort.build_cohort``), and every
-   (trait, fold) training set.
-4. ``store``: the dosage store from the imputed batches (``store_converter``): popped BCFs, every
-   batch checked in lockstep against the strata sidecar and the popped records against the
-   sidecar's sites and ids md5; or plain imputed VCF/BCFs (GLIMPSE2, Beagle 5, Minimac4, IMPUTE5),
-   every batch checked in lockstep against the first batch's records. Each half's sample manifest
-   is typed by its namespace.
-5. ``measurement``: the measurement model, fitted on the calibration pairs from the truth rows
-   outside the imputation reference panel and its members' close relatives (``calibrating_pairs``),
-   or its explicit no-truth form, and the fit's prior offset from it. Where it recalibrates, the store
-   is rewritten with D*.
-5b. ``direct_sv``: the direct read-based channel. Every kept record of the GATK-SV call set becomes
-   a store row of its own beside the imputed records, its no-calls filled from a paired imputed DS
-   or its observed mean, with the measurement model's no-truth reliability; the store and the model
-   the fit reads cover the merged rows. With ``direct_sv`` null the step adds nothing and says so.
-6. ``fit``: both arms (``ARMS``: SNVs and short indels alone, then with every structural record)
-   of every trait, each trait's fold models and its all-rows model in one call, each projecting
-   out its own trait's covariates. Each (arm, trait) model is saved as it finishes, so a rerun
-   resumes at the first one not on disk.
-7. ``score``: every model of both arms scored for the whole cohort from one read of the store.
-   Each person's held-out prediction is the one from their own fold's model.
-8. ``effects``: each trait's all-rows model's per-record effects (kept in the workspace) and
-   their summaries by variant class and length, the learned prior's among them.
-9. ``report``: held-out accuracy of both arms and their paired comparison per trait, in cells by
-   fold, ancestry and half, with any count of 1 to 20 suppressed (and any the shown ones would give
-   back); each arm's held-out partial r^2 beside a baseline method's on the same people, with
-   bootstrap intervals, paired differences and their meta-analysis across traits.
-10. ``export``: stages in ``<run>/export`` the report and effects summaries the user named in the
-    config, and nothing else.
-
-Nothing is ever sent anywhere. Moving a staged file out of the workspace is the user's action.
-Everything here reads and writes participant-derived data, so every output stays in the
-workspace. Progress is visible only as empty marker files whose names
-hold the step and the event.
-"""
+Every output is derived from participants and stays in the workspace: nothing is sent anywhere, and moving a staged file out is a
+person's action. Progress shows only as empty marker files named by step and event."""
 
 from __future__ import annotations
 
@@ -69,7 +21,6 @@ import glob
 import gzip
 import hashlib
 import importlib
-import itertools
 import json
 import logging
 import multiprocessing
@@ -118,7 +69,7 @@ from sv_pgs.cohort import (
 from sv_pgs.artifact import CERTIFICATE_STATUS, NonFinitePredictions, cohort_digest, model_part, model_subset, sites_digest
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.draw_laws import tile_rows
+from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, require_scorable, unscorable_codes
@@ -126,7 +77,6 @@ from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
     MAXIMUM_CODE,
     MISSING_CODE,
     VARIANT_CLASS_LEGEND,
@@ -147,6 +97,36 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.gatksv_source import GatksvSource
 from sv_pgs.gatksv_store_rows import RELIABILITY_SOURCES, ImputedSvRecords, PairEvidence, gatksv_block_rows, gatksv_sites, one_to_one
+from sv_pgs.output_tables import (
+    ACCURACY,
+    COMPARISON,
+    EFFECT_BY_FREQUENCY,
+    EFFECTS_BY_CLASS,
+    EXPORTABLE_FILE,
+    FREQUENCY_ALPHA,
+    GENETIC_VARIANCE,
+    HETEROGENEITY,
+    LOCUS_VARIANCE,
+    META_ANALYSIS,
+    PAIRED_DIFFERENCES,
+    PANEL,
+    PARTIAL_R2,
+    PRIOR_BY_LENGTH,
+    PRIOR_ENRICHMENT,
+    QUARANTINED,
+    TRAIT_COVARIANCE,
+    UNCERTIFIED,
+    cases_text,
+    exportable_tables,
+    hidden_counts,
+    hidden_records,
+    number_text,
+    read_table,
+    shown_counts,
+    suppressed_levels,
+    values_shown,
+    write_tables,
+)
 from sv_pgs.sample_crosswalk import ABSENT_COLUMN, SampleCrosswalk, source_columns_for_store_samples, store_research_ids
 from sv_pgs.sample_ids import ResearchId
 from sv_pgs.store_converter import (
@@ -171,7 +151,8 @@ from sv_pgs.store_converter import (
     unbreakable_group_first,
     write_store_manifest,
 )
-from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
+from sv_pgs.store_rows import StoreRowReader
+from sv_pgs.sv_fusion import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
 from sv_pgs.restart_store import RestartStore
@@ -181,52 +162,16 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 1, "store": 1, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1, "measurement": 1, "direct_sv": 1,
-    "fit": 8, "score": 2, "report": 3, "effects": 2, "export": 2,
+    "samples": 1, "store": 2, "store of truth_calls": 2, "phenotypes of diseases": 1, "phenotypes of traits": 2, "cohort": 1,
+    "measurement": 2, "direct_sv": 3, "fit": 13, "score": 2, "report": 3, "effects": 4, "export": 2,
 }
-"""The version of what each step writes. A step's key holds its version, its inputs and the keys of the steps it reads,
-and no source code. Raise a step's version in the commit that makes it write something else from the same inputs, and in
-no other: without that, a run goes on from what the old code wrote; with it, the step and all that read it are made
-again. The phenotypes step has a version for each of the config's lists, so a change to how diseases are prepared makes no
-trait's run again; what a definition or its query changes is in the step's inputs (``phenotype_fingerprint``)."""
-FIRST_VERSIONS = {
-    "samples": (
-        "db0b8fffe3ed721365b1620ef0354a789907a1f7b1237007860b1c673ebef4c3",
-        "dc4d513953a2c30c90848854b502c846b33703eee408f54b904e068bbf3f87bc",
-        "5faca24835812d153f7d6dcef3463143bb31c156dc83e61e6e638b1aaa8c93df",
-    ),
-    "store": (
-        "d01908eb899e3904ecd814bc432387166ca903abdedea1e28d91a97a9631a995",
-        "c6a1085f52e67ad25aed6b430d2e6f8f83cd78ab329e6fc16c1a64c12d9002b6",
-    ),
-    "phenotypes of diseases": ("d5aa40f017b00ec3d7bc836a43417064efe0699675c03aa25117cd222c9aa89e",),
-    "cohort": (
-        "fc386b451add278c262e9bde9cbfcdfc3da3334e4b6716473886f152ced01ff6",
-        "8cc8d00451e4591e6075b87738da28933b86b4dcb92a2840281becdb15d2ec48",
-    ),
-    "measurement": (
-        "3e55d943cd08a557847711c57f1e6fdafb904f1406f61ba16da531c205d50a24",
-        "3a23cb36baa757ea2ad4bfc4fc1f95a55a06c6f18b0e9c50907693b5eecf5cb0",
-        "1df3826578f1a9b2604476f50a83c231b2bacd6b33197d1b48ac887290bc5bb6",
-        "fd2c0395e6a5f4c6e5f939f30223f255b39653ff67cd39b859f5e5fa71b66f39",
-    ),
-    "direct_sv": (
-        "0f0a351c341b1b814b162187c37d6ee9738378d49b9fd57a6018991bc196df48",
-        "097ba5586603a08005ce92bd147f0e367ddda66204aec91acd7969d70ae58077",
-        "81af132ee2ae8a2942b378dc3e6cfb0fef4c67d9d85cad15e6f74175c0cac4c7",
-        "52c5d6f0bc4410246008ade88b96dee4100f36aa39ca40e406a894de78829a7b",
-        "170daa240257b1ebaf4167e072e3e790946ed5e1ac1556e8d5b07de3d39b9c72",
-    ),
-}
-"""What stands for version 1 in a step's key: the digests of its source that keyed it before steps had versions. A step
-is keyed by the first, and a finished step whose record is keyed by any of them is kept: each is of source that writes
-the same (every state of the repository's history was compared). A step's lines go when its version is raised."""
+"""The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
+inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
+makes of that key of the config, in the key of the runs that set it: a change to how diseases are prepared makes no trait's run
+again, and one to how truth calls are stored no run without them."""
 ARMS = ("snv_indel", "with_sv")
-"""The study's two arms, fitted on the same people, folds and seeds so that their held-out predictions are paired.
-``snv_indel`` fits every record shorter than a structural variant (``COMMUNITY_SV_MINIMUM_LENGTH``: SNVs, short indels
-and short repeat-length changes) and no copy-number record; ``with_sv`` fits every record. The two differ by exactly the
-structural variation of the abstract's definition (>= 50 bp, and copy number), which the baseline leaves out through a
--inf log reliability: the fit drops a record with no signal exactly (``fit_model.FitRequest``)."""
+"""The study's two arms, fitted on the same people, folds and seeds, so that their held-out predictions are paired: ``snv_indel``
+without the records of COMMUNITY_SV_MINIMUM_LENGTH and longer and the copy numbers, ``with_sv`` with every record."""
 ARM_KEEPS_STRUCTURAL = {"snv_indel": False, "with_sv": True}
 ALL_ROWS_MODEL = "all"
 """The model of a trait trained on every person who has the trait: the released score and the effects step's source.
@@ -239,36 +184,10 @@ RESTART_DIRECTORY = "restart"
 """The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: a fit step
 set aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
-EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
 REGION_NAME = re.compile(r"[a-z0-9_]+")
 """A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
-CONFIG_KEYS = (
-    "run_directory",
-    "marker_directory",
-    "chromosomes",
-    "imputed_halves",
-    "truth_calls",
-    "imputation_reference_ids",
-    "strata_directory",
-    "bubble_split",
-    "genetic_map",
-    "tandem_repeats",
-    "gene_annotation",
-    "crosswalk",
-    "crosswalk_columns",
-    "ancestry",
-    "relatedness",
-    "relatedness_columns",
-    "diseases",
-    "traits",
-    "fold_count",
-    "seed",
-    "codec",
-    "export",
-    "direct_sv",
-)
 KEY_HINTS = {
     "gene_annotation": (
         "gene_annotation is the public GENCODE v38 basic annotation GTF, gencode.v38.basic.annotation.gtf.gz from "
@@ -287,9 +206,7 @@ KEY_HINTS = {
     "direct_sv": (
         "direct_sv is null (no direct read-based rows) or {\"gatksv_calls\": a path pattern over {chromosome} to the CDR's "
         "GATK-SV call set, one VCF per chromosome, e.g. "
-        "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz, "
-        "or null; \"read_depth_cnv_calls\", \"ctyper_copy_numbers\", \"cn_estimator_copy_numbers\" and "
-        "\"truth_copy_numbers\": null, as none of them is implemented}."
+        "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
     ),
 }
 """What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
@@ -306,6 +223,61 @@ _FLOAT64_BYTES = np.dtype(np.float64).itemsize
 # ---------------------------------------------------------------------------
 # Configuration and bindings
 # ---------------------------------------------------------------------------
+
+
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _are_texts(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and all(_is_text(item) for item in value)
+
+
+def _is_text_or_null(value: Any) -> bool:
+    return value is None or _is_text(value)
+
+
+def _path_or_null(value: str | None) -> Path | None:
+    return None if value is None else Path(value)
+
+
+def _unchanged(value: Any) -> Any:
+    return value
+
+
+def _column_names(*columns: str) -> tuple[str, Callable[[Any], bool], Callable[[Any], Any]]:
+    return f"the names of the columns ({', '.join(columns)})", lambda value: _are_texts(value) and len(value) == len(columns), tuple
+
+
+CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tuple[str, ...]], ...] = (
+    ("a path", _is_text, Path, ("run_directory", "tandem_repeats", "gene_annotation", "crosswalk", "ancestry", "relatedness")),
+    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "imputation_reference_ids", "baseline_directory")),
+    ("a path or null", _is_text_or_null, _unchanged,
+     ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
+    ("a list of names", _are_texts, tuple, ("chromosomes", "diseases", "traits", "export")),
+    (*_column_names("research", "sequencing"), ("crosswalk_columns",)),
+    (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
+    ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("warm_start_models", "mode_seed_models")),
+    ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
+    ("gaussian_working or bernoulli", lambda value: value in ("gaussian_working", "bernoulli"), _unchanged, ("disease_likelihood",)),
+    ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
+    ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
+    ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
+     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2")),
+    ("an integer of at least 2, never rounded or coerced", lambda value: _is_integer(value) and value >= 2, _unchanged, ("fold_count",)),
+    ("an integer of at least 0, never rounded or coerced", lambda value: _is_integer(value) and value >= 0, _unchanged, ("seed",)),
+    (f"a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search",
+     lambda value: value is None or _is_integer(value) and 0 <= value <= fit_model.DRAW_COUNT, _unchanged, ("mode_orders",)),
+)
+"""What the run config's plain values must be: how an error says it, its check, what the value becomes, and its keys."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -331,11 +303,6 @@ class PoppedSidecars:
         return Path(self.bubble_split.format(chromosome=chromosome))
 
 
-DIRECT_SV_KEYS = ("gatksv_calls", "read_depth_cnv_calls", "ctyper_copy_numbers", "cn_estimator_copy_numbers", "truth_copy_numbers")
-"""The ``direct_sv`` config's keys: the GATK-SV call set,
-the one source implemented, then the optional sources, each of which must be null."""
-
-
 @dataclass(frozen=True, slots=True)
 class PanelInputs:
     """The pre-registered panel test, frozen before any test phenotype is
@@ -352,13 +319,13 @@ class PanelInputs:
         if not isinstance(raw, Mapping) or set(raw) != {"primary_fold", "weights"}:
             raise ValueError("panel is null or {primary_fold, weights}.")
         fold = raw["primary_fold"]
-        if isinstance(fold, bool) or not isinstance(fold, (int, np.integer)) or not 0 <= fold < fold_count:
+        if not _is_integer(fold) or not 0 <= fold < fold_count:
             raise ValueError(f"panel primary_fold must be an integer fold in [0, {fold_count}).")
         weights = raw["weights"]
         if not isinstance(weights, Mapping) or set(weights) != set(phenotypes):
             raise ValueError("panel weights name every disease and trait of the run, each once.")
         values = [weights[name] for name in phenotypes]
-        if any(isinstance(value, bool) or not isinstance(value, (int, float)) or not np.isfinite(value) or value < 0 for value in values):
+        if not all(_is_number(value) and 0 <= value < np.inf for value in values):
             raise ValueError("panel weights are finite and non-negative.")
         if not sum(values) > 0:
             raise ValueError("panel weights cannot all be 0.")
@@ -368,66 +335,45 @@ class PanelInputs:
 @dataclass(frozen=True, slots=True)
 class DirectSvInputs:
     """The ``direct_sv`` config: the GATK-SV call set as a path pattern over ``{chromosome}``, one VCF per store
-    chromosome (samples named by research ID), or None, which adds no direct row."""
+    chromosome (samples named by research ID)."""
 
-    gatksv_calls: str | None
+    gatksv_calls: str
 
     @classmethod
     def from_mapping(cls, raw: Any) -> DirectSvInputs | None:
-        """None for a null ``direct_sv``; otherwise every DIRECT_SV_KEYS key is required, and every source but the
-        GATK-SV call set must be null: a non-null one is refused, never ignored."""
+        """None for a null ``direct_sv``, which adds no direct row; any key but ``gatksv_calls`` is refused."""
         if raw is None:
             return None
-        if not isinstance(raw, Mapping) or set(raw) != set(DIRECT_SV_KEYS):
-            raise ValueError(f"direct_sv is null or names exactly {list(DIRECT_SV_KEYS)}. {KEY_HINTS['direct_sv']}")
-        for key in DIRECT_SV_KEYS[1:]:
-            if raw[key] is not None:
-                raise ValueError(
-                    f"direct_sv.{key} is not implemented: the driver reads only the GATK-SV call set (gatksv_calls); set {key} to null."
-                )
-        calls = raw["gatksv_calls"]
-        if calls is not None and "{chromosome}" not in str(calls):
+        if not isinstance(raw, Mapping) or set(raw) != {"gatksv_calls"}:
+            raise ValueError(f"direct_sv is null or names gatksv_calls and nothing else. {KEY_HINTS['direct_sv']}")
+        calls = str(raw["gatksv_calls"])
+        if "{chromosome}" not in calls:
             raise ValueError("direct_sv.gatksv_calls is a path pattern over {chromosome}: the call set is one VCF per chromosome.")
-        return cls(None if calls is None else str(calls))
+        return cls(calls)
 
     def gatksv_path(self, chromosome: str) -> Path:
-        if self.gatksv_calls is None:
-            raise ValueError("this run reads no GATK-SV call set.")
         return Path(self.gatksv_calls.format(chromosome=chromosome))
 
 
 @dataclass(frozen=True, slots=True)
 class WorkspaceConfig:
-    """The run's inputs, from the JSON config supplied inside the workspace.
-
-    Every key is required, so nothing runs on a default nobody chose. ``truth_calls`` is either a
-    path pattern over ``{chromosome}`` for the long-read hard calls on the imputed site list
-    (samples named by research ID), or an explicit null. Null runs without truth rows: no stacked
-    long-read half, no calibration pairs, no D*, and each step's summary says so. ``export`` lists
-    the report files the user has approved for staging, by name.
-
-    ``imputation_reference_ids`` is the file of research IDs whose genomes were in the imputation's
-    reference panel, which the calibration pairs leave out with their close relatives
-    (``calibrating_pairs``), or null. It is read only with truth calls; with truth calls and null,
-    no calibration pair is used.
-
-    ``strata_directory`` and ``bubble_split`` are set together for popped batches (``popped``), or
-    null together for plain imputed VCF/BCFs (``popped`` None). ``genetic_map`` is a path pattern
-    over ``{chromosome}`` to a PLINK-format map, read for a chromosome whose records (popped or plain)
-    do not all carry INFO/CM, or null.
-
-    ``direct_sv`` is the direct read-based channel's sources (``DirectSvInputs``), or None. With it None or its
-    GATK-SV call set None, the ``direct_sv`` step adds no row and says so.
-    """
+    """The run's inputs, from the JSON config supplied inside the workspace. Every field without a default is a required key, so
+    nothing runs on a default nobody chose. A path pattern names its chromosome as ``{chromosome}``."""
 
     run_directory: Path
     marker_directory: Path | None
     chromosomes: tuple[str, ...]
     imputed_halves: tuple[ImputedHalfInput, ...]
     truth_calls: str | None
+    """Path pattern of the long-read hard calls on the imputed site list, samples named by research ID. None: no stacked
+    long-read half, no calibration pairs, no D*, and each step's summary says so."""
     imputation_reference_ids: Path | None
+    """The research IDs whose genomes were in the imputation's reference panel: the calibration pairs leave out these people and
+    their close relatives (``calibrating_pairs``). With truth calls and None, no calibration pair is used."""
     popped: PoppedSidecars | None
+    """Popped batches' two keys, ``strata_directory`` and ``bubble_split``; None (both null) for plain imputed VCF/BCFs."""
     genetic_map: str | None
+    """Path pattern of a PLINK-format map, read for a chromosome whose records do not all carry INFO/CM."""
     tandem_repeats: Path
     gene_annotation: Path
     crosswalk: Path
@@ -441,80 +387,50 @@ class WorkspaceConfig:
     seed: int
     codec: Codec
     export: tuple[str, ...]
+    """The report files the user has approved for staging, by name."""
     direct_sv: DirectSvInputs | None
+    """The direct read-based channel's call set. None: the step adds no row and says so."""
     genome_build: str = "unspecified"
     disease_likelihood: str = "gaussian_working"
     calibration_fraction: float = 0.0
     annotated_prior: bool = True
-    length_by_class: bool = False
-    """The hierarchical length-by-type prior (``fit_model.FitRequest.length_by_class``): each variant class's own learned
-    deviation from the shared length smooth, shrunk to it where the class's records resolve little; False (the default)
-    keeps one length curve for every class, the prior of the runs so far."""
     panel: PanelInputs | None = None
     cross_fit: bool = True
-    """True: one model per fold, each scored on the fold it left out, and an all-rows model per trait. False: a single
-    train/test split, one model per trait trained on every fold but the test fold (the panel's primary fold, else fold
-    0) and scored on it, which also serves as the trait's released model: 1 / fold_count of the rows test, the rest train."""
+    """True: one model per fold, each scored on the fold it left out, and an all-rows model per trait. False: one model per trait,
+    trained on every fold but the test fold (the panel's primary fold, else fold 0), scored on that one, and released."""
     fit_minimum_minor_allele_frequency: float = 0.0
     fit_minimum_r2: float = 0.0
-    """The fit leaves out every record whose minor allele frequency over the store's samples (its code sums; for a copy
-    number its variance, ``fit_filtered``) or whose reliability (the measurement model's r^2) is below these; 0 keeps
-    every record. A fit's cost grows with
-    its records: the All of Us chr22 store's 1.8M candidates made a 364 GB LD store and a 10-minute pass on an A100."""
+    """The fit leaves out records below these floors: the minor allele frequency over the store's samples (of a copy number the
+    variance, ``fit_filtered``) and the measurement model's r^2."""
     fit_variant_sites: str | None = None
-    """A site list (``listed_sites``): the fit keeps only the single-base substitutions at its sites and every structural
-    record, each still subject to the floors above; None keeps every record. The floors alone left 8M of the All of Us
-    genome's 128M records, 67 times chr22's, whose filtered fit took half an hour an arm on two A100s; HapMap3's 1.05M
-    sites are the usual polygenic-score set."""
+    """A site list (``listed_sites``), such as HapMap3's: of the records above the floors, the fit keeps the single-base
+    substitutions at its sites and every structural record. None keeps them all."""
     fit_region: tuple[int, int, int] | None = None
-    """A window of one store chromosome, (its number, the first position, the last position) in the store's build, both
-    ends included: the fit keeps only the records whose position lies in it (``region_records``), SNVs, short indels and
-    structural records alike, each still subject to the floors and the site list above; None keeps every chromosome
-    whole. A regional score is fitted on one locus's records alone: the APOE locus's for Alzheimer's disease."""
+    """A window (chromosome number, first position, last position), both ends included: the fit keeps only its records, of every
+    class (``region_records``), under the same floors and site list. None keeps every chromosome whole."""
     fit_regions: tuple[tuple[str, tuple[int, int, int]], ...] | None = None
-    """Named windows, (name, fit_region's window), each fitted as its own model set: a region's fit, score, effects,
-    report and export steps run in REGIONS_DIRECTORY/<name> of the run directory, as a run whose fit_region is its
-    window (``region_runs``), on the run's steps before the fit, which every region shares (``run_pipeline``). Names
-    are distinct and REGION_NAME's; windows may overlap, each fitted alone. None fits the run's own models; a run sets
-    fit_region or fit_regions, never both. A window's fit is minutes on a small machine, so one job fits a panel of
-    loci on one store."""
+    """Named windows as fit_region's, each fitted alone: its steps from the fit on run in REGIONS_DIRECTORY/<name>
+    (``region_runs``), on the steps before the fit that all share. A run sets fit_region or fit_regions, never both."""
     test_fold: int | None = None
-    """A single split's validation fold for method iteration, or None for the final split. The final split tests on its
-    reserved fold (the panel's primary fold, else fold 0: ``model_folds``) and trains on the rest; with ``test_fold`` the
-    model trains on every fold but these two and is scored on ``test_fold``, so the reserved fold is neither trained on
-    nor seen while priors, annotations and fit settings are chosen, and stays untouched for the final numbers. Only the
-    steps that read labels see it (``_split_cohort``): the cohort step's masks are the final split's, and the store,
-    phenotypes, cohort, measurement and direct-SV steps keep their keys (measurement and direct SV read only the
-    genotypes of the final split's fit rows), while the fit's key names the fold, so the fit and every step after it are
-    the validation run's own."""
+    """A single split's fold for choosing priors and settings, or None for the final split. The model trains without this fold and
+    the reserved one (``model_folds``) and is scored on this one, so the reserved fold stays unseen. Only the fit's key and
+    those after it name it (``_split_cohort``)."""
     baseline_directory: Path | None = None
-    """Where the report reads other methods' held-out scores (``baselines``), or None for the run directory's
-    BASELINE_DIRECTORY. The run mirror carries completed steps, not other files of the run directory, so a baseline
-    written after a job's driver (benchmarks/bench_real/aou_ldpred2.sh) is kept in the workspace bucket's mount and
-    named here for the next job's report."""
+    """Where the report reads other methods' held-out scores (``baselines``); None is BASELINE_DIRECTORY of the run directory. The
+    run mirror carries steps only, so scores written after a job's driver are kept in the bucket and named here."""
     locus_panel: str | None = None
-    """A curated panel of genome windows (benchmarks/bench_real/locus_panel.json's format: its ``loci``, each with a
-    ``name``, ``kind``, store ``chromosome``, first and last position and the ``traits`` it bears on), whose genetic
-    variance the effects step reports per trait, arm and class (``locus_variance``), or None for none."""
+    """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
+    per trait, arm and class (``locus_variance``), or None."""
     warm_start_models: tuple[str, ...] = ()
-    """Where earlier fits' saved models are (``warm_seeds``): path patterns (``glob``) over ``{arm}`` and ``{trait}``, such as
-    "/mnt/disks/ops/svpgs/*/run/fit*/models/{arm}/{trait}" for every run in the ops bucket's mirror (``run_mirror``: a
-    completed fit's models and a partial's saved ones); a pattern naming an arm in place of ``{arm}`` seeds every arm
-    from that one. Each fitted model starts its empirical Bayes from the best of them (``_warm_seeds``) instead of the
-    prior's moment start; none keeps the cold start. The patterns are in the fit step's key, since an empirical Bayes
-    started elsewhere can end at another of the evidence's modes. A pattern naming an earlier round's runs (their
-    RUN_IDs in place of the ``*``) matches models that no longer change, so a preempted fit's restart starts from the
-    model its first start did."""
+    """Earlier fits' saved models, as ``glob`` patterns over ``{arm}`` and ``{trait}``: each model's empirical Bayes starts from the
+    best of them (``_warm_seeds``). They are in the fit's key, since another start can end at another optimum. Name runs that
+    no longer change, or a restarted fit can find another start."""
     mode_seed_models: tuple[str, ...] = ()
-    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``): path patterns as
-    ``warm_start_models``'s, each naming its arm (both arms' models in the matched comparison, so each arm searches from
-    its own modes and the other's). Every matching model of this store's sites is a start, mapped onto the fit's
-    members (``warm_seeds.start_components``). Needs ``mode_orders``; in the fit step's key."""
+    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``), as patterns that each name their arm.
+    Needs ``mode_orders``; in the fit's key."""
     mode_orders: int | None = None
-    """The seeded mode search's random orders (``full_data_fit._mode_mixture``), 0 to fit_model.DRAW_COUNT: every fit's
-    search is then its start components (its seed's and ``mode_seed_models``'), the ridge start and this many orders,
-    alike in both arms, in place of the whole-budget search of DRAW_COUNT orders; None keeps that search. In the fit
-    step's key."""
+    """The random orders of every fit's mode search after its seeds' components and the ridge start, 0 to fit_model.DRAW_COUNT.
+    None: the whole-budget search of DRAW_COUNT orders. In the fit's key."""
 
     @classmethod
     def read(cls, path: str | Path) -> WorkspaceConfig:
@@ -522,149 +438,66 @@ class WorkspaceConfig:
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
-        missing = sorted(set(CONFIG_KEYS) - set(raw))
-        unknown = sorted(set(raw) - set(CONFIG_KEYS) - {
-            "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "length_by_class", "panel", "cross_fit",
-            "fit_variant_sites", "fit_region", "fit_regions", "test_fold", "locus_panel", "baseline_directory", "warm_start_models",
-            "mode_seed_models", "mode_orders", *_FIT_FILTER_KEYS,
-        })
+        """The config ``raw`` holds: every field without a default is required, a popped batch's two files as
+        ``strata_directory`` and ``bubble_split``. A value that is not what its key takes (``CONFIG_VALUES``) is refused,
+        never converted into one that is."""
+        optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
+        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped"} | {"strata_directory", "bubble_split"}
+        missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
             raise ValueError(f"the run config lacks {missing} and has unknown keys {unknown}; every key is required." + hints)
-        if not isinstance(raw.get("calibration_fraction", 0.0), (int, float)) or not 0 <= raw.get("calibration_fraction", 0.0) < 1:
-            raise ValueError("calibration_fraction must be in [0, 1)")
-        if raw.get("disease_likelihood", "gaussian_working") not in ("gaussian_working", "bernoulli"):
-            raise ValueError("disease_likelihood must be gaussian_working or bernoulli")
-        if not isinstance(raw.get("annotated_prior", True), bool):
-            raise ValueError("annotated_prior must be a boolean")
-        if not isinstance(raw.get("length_by_class", False), bool):
-            raise ValueError("length_by_class must be a boolean")
-        if not isinstance(raw.get("cross_fit", True), bool):
-            raise ValueError("cross_fit must be a boolean")
-        for key in _FIT_FILTER_KEYS:
-            value = raw.get(key, 0.0)
-            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < 1:
-                raise ValueError(f"{key} must be a number in [0, 1)")
-        if raw.get("fit_variant_sites") is not None and (not isinstance(raw["fit_variant_sites"], str) or not raw["fit_variant_sites"]):
-            raise ValueError("fit_variant_sites must be a site list's path or null")
-        for key in ("locus_panel", "baseline_directory"):
-            if raw.get(key) is not None and (not isinstance(raw[key], str) or not raw[key]):
-                raise ValueError(f"{key} must be a path or null")
-        test_fold = raw.get("test_fold")
-        if test_fold is not None:
-            reserved = 0 if raw.get("panel") is None else raw["panel"].get("primary_fold")
-            if raw.get("cross_fit", True) or isinstance(test_fold, bool) or not isinstance(test_fold, (int, np.integer)):
-                raise ValueError("test_fold is an integer fold of a single split (cross_fit false), or null.")
-            # Some fold besides the reserved and the test fold trains.
-            if not 0 <= test_fold < raw["fold_count"] or test_fold == reserved or raw["fold_count"] <= len({reserved, test_fold}):
-                raise ValueError(f"test_fold must be a fold in [0, fold_count) other than the reserved test fold {reserved}, with fold_count >= 3 so some fold trains.")
-        patterns = raw.get("warm_start_models", [])
-        if not isinstance(patterns, list) or any(not isinstance(pattern, str) or not pattern for pattern in patterns):
-            raise ValueError("warm_start_models must be a list of saved-model path patterns over {arm} and {trait}")
-        mode_patterns, mode_orders = raw.get("mode_seed_models", []), raw.get("mode_orders")
-        if not isinstance(mode_patterns, list) or any(not isinstance(pattern, str) or not pattern for pattern in mode_patterns):
-            raise ValueError("mode_seed_models must be a list of saved-model path patterns over {arm} and {trait}")
-        if mode_orders is not None and (isinstance(mode_orders, bool) or not isinstance(mode_orders, int) or not 0 <= mode_orders <= fit_model.DRAW_COUNT):
-            raise ValueError(f"mode_orders must be a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search")
-        if mode_patterns and mode_orders is None:
-            raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
-        for key, minimum in (("fold_count", 2), ("seed", 0)):
-            value = raw[key]
-            if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
-                raise ValueError(f"{key} must be an integer >= {minimum}; it is never rounded or coerced.")
-        halves = tuple(
+        values = {**optional, **raw}
+        for what, accepts, convert, keys in CONFIG_VALUES:
+            for key in keys:
+                if not accepts(values[key]):
+                    raise ValueError(f"{key} must be {what}.")
+                values[key] = convert(values[key])
+
+        halves = values["imputed_halves"] = tuple(
             ImputedHalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))
             for half in raw["imputed_halves"]
         )
         labels = [half.label for half in halves]
         if not halves or len(set(labels)) != len(labels) or LONG_READ_SOURCE in labels or any(not half.batches for half in halves):
             raise ValueError(f"imputed_halves needs distinct labels other than {LONG_READ_SOURCE!r}, each with its batches.")
-        diseases = tuple(str(name) for name in raw["diseases"])
-        traits = tuple(str(name) for name in raw["traits"])
-        for name in diseases:
-            if resolve_disease_definition(name).canonical_name != name:
-                raise ValueError(f"name the disease {name!r} by its canonical name, which model names and files carry.")
-        for name in traits:
-            if resolve_measurement_definition(name).canonical_name != name:
-                raise ValueError(f"name the trait {name!r} by its canonical name, which model names and files carry.")
-        if len(set(diseases + traits)) != len(diseases + traits) or not diseases + traits:
-            raise ValueError("diseases and traits must name at least one phenotype, each once.")
-        if raw["codec"] not in ("raw", "zstd"):
-            raise ValueError("codec must be 'raw' or 'zstd'.")
-        chromosomes = tuple(str(chromosome) for chromosome in raw["chromosomes"])
-        for chromosome in chromosomes:
-            chromosome_number(chromosome)
-        if not chromosomes or len({chromosome_number(chromosome) for chromosome in chromosomes}) != len(chromosomes):
-            raise ValueError("chromosomes must list each store chromosome once.")
-        numbers = {chromosome_number(chromosome) for chromosome in chromosomes}
-        region = None if raw.get("fit_region") is None else _fit_window(raw["fit_region"], numbers, "fit_region")
-        regions = raw.get("fit_regions")
-        if regions is not None:
-            if region is not None:
-                raise ValueError("a run sets fit_region (its own models' window) or fit_regions (a model set per named window), never both.")
-            if not isinstance(regions, Sequence) or isinstance(regions, str) or not regions or not all(isinstance(entry, Mapping) for entry in regions):
-                raise ValueError("fit_regions is null or a non-empty list of {name, chromosome, start, end}.")
-            names = [entry.get("name") for entry in regions]
-            if any(not isinstance(name, str) or not REGION_NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
-                raise ValueError(f"each of fit_regions has a distinct name matching {REGION_NAME.pattern}: it names the region's directory.")
-            regions = tuple(
-                (name, _fit_window({key: value for key, value in entry.items() if key != "name"}, numbers, f"fit_regions[{index}]"))
-                for index, (name, entry) in enumerate(zip(names, regions))
-            )
-        try:
-            research_column, sequencing_column = (str(column) for column in raw["crosswalk_columns"])
-            first_column, second_column, kinship_column = (str(column) for column in raw["relatedness_columns"])
-        except ValueError as error:
-            raise ValueError("crosswalk_columns names (research, sequencing); relatedness_columns (first, second, kinship).") from error
-        if (raw["strata_directory"] is None) != (raw["bubble_split"] is None):
-            raise ValueError(
-                "strata_directory and bubble_split are set together (popped batches) or null together (plain imputed VCF/BCFs)."
-            )
-        if raw["truth_calls"] is None and raw["imputation_reference_ids"] is not None:
+        strata, bubbles = values.pop("strata_directory"), values.pop("bubble_split")
+        if (strata is None) != (bubbles is None):
+            raise ValueError("strata_directory and bubble_split are set together (popped batches) or null together (plain imputed VCF/BCFs).")
+        values["popped"] = None if strata is None else PoppedSidecars(Path(strata), bubbles)
+        if values["truth_calls"] is None and values["imputation_reference_ids"] is not None:
             raise ValueError("imputation_reference_ids is read only for the calibration pairs of truth_calls; set it null.")
-        marker_directory = raw["marker_directory"]
-        return cls(
-            run_directory=Path(raw["run_directory"]),
-            marker_directory=None if marker_directory is None else Path(marker_directory),
-            chromosomes=chromosomes,
-            imputed_halves=halves,
-            truth_calls=None if raw["truth_calls"] is None else str(raw["truth_calls"]),
-            imputation_reference_ids=None if raw["imputation_reference_ids"] is None else Path(raw["imputation_reference_ids"]),
-            popped=None if raw["strata_directory"] is None else PoppedSidecars(Path(raw["strata_directory"]), str(raw["bubble_split"])),
-            genetic_map=None if raw["genetic_map"] is None else str(raw["genetic_map"]),
-            tandem_repeats=Path(raw["tandem_repeats"]),
-            gene_annotation=Path(raw["gene_annotation"]),
-            crosswalk=Path(raw["crosswalk"]),
-            crosswalk_columns=(research_column, sequencing_column),
-            ancestry=Path(raw["ancestry"]),
-            relatedness=Path(raw["relatedness"]),
-            relatedness_columns=(first_column, second_column, kinship_column),
-            diseases=diseases,
-            traits=traits,
-            fold_count=int(raw["fold_count"]),
-            seed=int(raw["seed"]),
-            codec=raw["codec"],
-            export=tuple(str(name) for name in raw["export"]),
-            direct_sv=DirectSvInputs.from_mapping(raw["direct_sv"]),
-            genome_build=str(raw.get("genome_build", "unspecified")),
-            disease_likelihood=str(raw.get("disease_likelihood", "gaussian_working")),
-            calibration_fraction=float(raw.get("calibration_fraction", 0.0)),
-            annotated_prior=raw.get("annotated_prior", True),
-            length_by_class=raw.get("length_by_class", False),
-            panel=PanelInputs.from_mapping(raw.get("panel"), diseases + traits, int(raw["fold_count"])),
-            cross_fit=raw.get("cross_fit", True),
-            fit_minimum_minor_allele_frequency=float(raw.get("fit_minimum_minor_allele_frequency", 0.0)),
-            fit_minimum_r2=float(raw.get("fit_minimum_r2", 0.0)),
-            fit_variant_sites=raw.get("fit_variant_sites"),
-            fit_region=region,
-            fit_regions=regions,
-            test_fold=None if test_fold is None else int(test_fold),
-            locus_panel=raw.get("locus_panel"),
-            baseline_directory=None if raw.get("baseline_directory") is None else Path(raw["baseline_directory"]),
-            warm_start_models=tuple(raw.get("warm_start_models", [])),
-            mode_seed_models=tuple(raw.get("mode_seed_models", [])),
-            mode_orders=raw.get("mode_orders"),
-        )
+        values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
+
+        phenotypes = values["diseases"] + values["traits"]
+        for names, definition in ((values["diseases"], resolve_disease_definition), (values["traits"], resolve_measurement_definition)):
+            for name in names:
+                if definition(name).canonical_name != name:
+                    raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
+        if len(set(phenotypes)) != len(phenotypes) or not phenotypes:
+            raise ValueError("diseases and traits must name at least one phenotype, each once.")
+        numbers = [chromosome_number(chromosome) for chromosome in values["chromosomes"]]
+        if not numbers or len(set(numbers)) != len(numbers):
+            raise ValueError("chromosomes must list each store chromosome once.")
+
+        if values["fit_region"] is not None and values["fit_regions"] is not None:
+            raise ValueError("a run sets fit_region (its own models' window) or fit_regions (a model set per named window), never both.")
+        if values["fit_region"] is not None:
+            values["fit_region"] = _fit_window(values["fit_region"], numbers, "fit_region")
+        if values["fit_regions"] is not None:
+            values["fit_regions"] = _named_fit_windows(values["fit_regions"], numbers)
+        if values["mode_seed_models"] and values["mode_orders"] is None:
+            raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
+        folds, test_fold = values["fold_count"], values["test_fold"]
+        panel = values["panel"] = PanelInputs.from_mapping(values["panel"], phenotypes, folds)
+        if test_fold is not None:
+            reserved = 0 if panel is None else panel.primary_fold
+            if values["cross_fit"] or not _is_integer(test_fold):
+                raise ValueError("test_fold is an integer fold of a single split (cross_fit false), or null.")
+            # Some fold besides the reserved and the test fold trains.
+            if not 0 <= test_fold < folds or test_fold == reserved or folds <= len({reserved, test_fold}):
+                raise ValueError(f"test_fold must be a fold in [0, fold_count) other than the reserved test fold {reserved}, with fold_count >= 3 so some fold trains.")
+        return cls(**values)
 
     def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
         """Each of ``fit_regions`` by name, as the run its steps from the fit on make: in REGIONS_DIRECTORY/<name> of the
@@ -765,14 +598,8 @@ def _digest(value: Any) -> str:
 
 
 def _file_digest(path: Path) -> str:
-    """The SHA-256 of every byte of ``path``. A file on a bucket mount (``content_identity.GCS_MOUNTS``) is read from its
-    object through the storage API, the generation its metadata names, with the API's own checksum check, and not
-    through the mount: the same bytes, as an object without a content encoding has no other. One with a content
-    encoding (gzip), which the API would hand over decoded, is read through the mount as before. A run keys every
-    step at its start, a completed one too, and the samples and store steps' keys read their single files whole
-    (crosswalk, ancestry and relatedness; strata manifests, tandem repeats and gene annotation): on a resumed
-    whole-genome run those two keys took 3.3 and 1.6 minutes, and the direct_sv step's, 22 generation lookups on the
-    same mounts and no read, under a second [real]."""
+    """The SHA-256 of every byte of ``path``. A file on a bucket mount (``content_identity.GCS_MOUNTS``) is read from its object
+    through the storage API; one with a content encoding, which the API would decode, through the mount."""
     from sv_pgs.content_identity import _mounted_object, _storage_client
 
     located = _mounted_object(Path(path).resolve())
@@ -791,8 +618,7 @@ def _file_digest(path: Path) -> str:
 
 
 def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
-    """Size and complete content hash, including same-size interior edits, of a file that is whole: the records a cut one lost
-    are missed nowhere else where the site list comes from files cut alike, or, as for a call set, there is none."""
+    """Size and complete content hash of a file that is whole. Nothing later would notice the records that a cut file has lost."""
     from sv_pgs.content_identity import file_digest, require_whole_vcf
 
     require_whole_vcf(path)
@@ -800,15 +626,8 @@ def genotype_file_fingerprint(path: Path) -> tuple[int, str]:
 
 
 def _each(identity: Callable[[Path], Any], paths: Sequence[Path]) -> list[Any]:
-    """``identity`` (``genotype_file_fingerprint``, ``_file_digest``) of each of ``paths``, in their order, several at
-    a time. A step's key names its input files by their contents, and every run computes each step's key, a completed
-    step's too: on the workspace's bucket mounts each file is a request to the storage API (its generation, or its
-    bytes), which the samples, store and direct_sv steps' keys made one at a time for every chromosome's batch, strata
-    and call files before a resumed run reached its fit. The threads are as many as the storage client's connections
-    (requests' DEFAULT_POOLSIZE), past which it drops a connection with a warning line apiece. Each call ends with a
-    ``timing: <identity> <s>`` line (``phase_timer``) giving its files and its slowest file's seconds: a resumed
-    whole-genome run's samples and store keys took 5.1 minutes with no line between them [real], so which files cost
-    what was left to code reading."""
+    """``identity`` of each of ``paths``, in their order, as many at a time as the storage client keeps connections: on a bucket
+    mount each file is a request. The ``timing`` line gives the files and the slowest one's seconds."""
     from requests.adapters import DEFAULT_POOLSIZE
 
     from sv_pgs.phase_timer import timing
@@ -827,41 +646,59 @@ def _each(identity: Callable[[Path], Any], paths: Sequence[Path]) -> list[Any]:
     return [value for value, _seconds in identities]
 
 
-_FIT_FILTER_KEYS = ("fit_minimum_minor_allele_frequency", "fit_minimum_r2")
-
-
-def _fit_window(window: Any, chromosomes: set[int], key: str) -> tuple[int, int, int]:
+def _fit_window(window: Any, chromosomes: Sequence[int], key: str) -> tuple[int, int, int]:
     """A fit window (``WorkspaceConfig.fit_region``) from the config's {chromosome, start, end}: the number of one of
     the store's ``chromosomes`` and the window's first and last positions, integers never rounded or coerced."""
     if (
-        not isinstance(window, Mapping) or set(window) != {"chromosome", "start", "end"}
-        or any(isinstance(window[name], bool) or not isinstance(window[name], (int, np.integer)) for name in window)
+        not isinstance(window, Mapping) or set(window) != {"chromosome", "start", "end"} or not all(_is_integer(value) for value in window.values())
         or window["chromosome"] not in chromosomes or not 1 <= window["start"] <= window["end"]
     ):
         raise ValueError(
             f"{key} is {{chromosome, start, end}}: the number of one of the store's chromosomes and the window's first and last "
             "positions (1-based, both included, in the store's build); never rounded or coerced."
         )
-    return int(window["chromosome"]), int(window["start"]), int(window["end"])
+    return window["chromosome"], window["start"], window["end"]
+
+
+def _named_fit_windows(regions: Any, chromosomes: Sequence[int]) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+    """``WorkspaceConfig.fit_regions`` from the config's list of {name, chromosome, start, end}."""
+    if not isinstance(regions, Sequence) or isinstance(regions, str) or not regions or not all(isinstance(entry, Mapping) for entry in regions):
+        raise ValueError("fit_regions is null or a non-empty list of {name, chromosome, start, end}.")
+    names = [entry.get("name") for entry in regions]
+    if any(not isinstance(name, str) or not REGION_NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
+        raise ValueError(f"each of fit_regions has a distinct name matching {REGION_NAME.pattern}: it names the region's directory.")
+    return tuple(
+        (name, _fit_window({key: value for key, value in entry.items() if key != "name"}, chromosomes, f"fit_regions[{index}]"))
+        for index, (name, entry) in enumerate(zip(names, regions))
+    )
 
 
 def _utc() -> str:
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
 
+def _sync(*paths: Path) -> None:
+    """Bring each file, or each folder with all it holds, to the disk: a record written after it names nothing that a power cut takes."""
+    for path in paths:
+        for held in (path, *path.rglob("*")):
+            descriptor = os.open(held, os.O_RDONLY)
+            try:
+                os.fsync(descriptor)
+            finally:
+                os.close(descriptor)
+
+
 def _write_json(path: Path, value: Any) -> None:
-    """Write JSON atomically: a reader sees the old file or the whole new one."""
+    """Write JSON atomically: a reader sees the old file or the whole new one, also after a power cut."""
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True, default=str) + "\n", encoding="utf-8")
+    _sync(temporary)
     os.replace(temporary, path)
 
 
 def _mark(config: WorkspaceConfig, step: str, event: str) -> None:
-    """An empty marker file named by time, step and event, and never by any value computed from data.
-
-    A marker is a status signal only, so one that cannot be written is logged and the run goes on: on the bucket mount,
-    a store fan-out's tasks touching the same name in the same second failed with "Stale file handle", which ended two
-    chromosome tasks before they converted anything."""
+    """An empty marker file named by time, step and event, never by a value computed from data. One that cannot be written is
+    logged, and the run goes on."""
     if config.marker_directory is None:
         return
     try:
@@ -899,9 +736,6 @@ class _Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
     """The arms this run's fit step fits, or None for every one (``run_pipeline``'s ``fit_arms``)."""
-    recorded: dict[str, str] = dataclasses.field(default_factory=dict)
-    """The key in each finished step's record: its key in ``keys``, or the one it was finished under before steps had
-    versions (``FIRST_VERSIONS``), which keys the steps finished after it then."""
     finish: bool = False
     """Whether this run only finishes the steps from the fit on from the parts its arms' runs left in it (``run_pipeline``'s
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
@@ -947,37 +781,16 @@ def _definition_entries(config: WorkspaceConfig) -> list[str]:
 
 def step_versions(step: _Step, config: WorkspaceConfig) -> dict[str, int]:
     """The versions (``STEP_VERSIONS``) of what ``step`` writes for ``config``."""
-    names = [f"{step.name} of {name}" for name in ("diseases", "traits") if getattr(config, name)] if step.definitions else [step.name]
-    return {name: STEP_VERSIONS[name] for name in names}
+    parts = {name: name.partition(" of ") for name in STEP_VERSIONS}
+    return {name: STEP_VERSIONS[name] for name, (made_by, _of, key) in parts.items() if made_by == step.name and (not key or getattr(config, key))}
 
 
-def step_codes(step: _Step, config: WorkspaceConfig) -> list[str]:
-    """What stands for ``step``'s code in its key, its versions with the trait definitions it reads, and then what may
-    stand for it in the key of a step finished before steps had versions (``FIRST_VERSIONS``): each digest with those
-    definitions, and alone, as the first drivers keyed it."""
-    versions = step_versions(step, config)
-    if set(versions.values()) == {1}:
-        version, *earlier = FIRST_VERSIONS[" and ".join(versions)]
-    else:
-        version, *earlier = [", ".join(f"{name}: version {number}" for name, number in versions.items())]
-    if not step.definitions:
-        return [version, *earlier]
-    entries = _definition_entries(config)
-    return [*(_digest([code, entries]) for code in (version, *earlier)), *earlier]
-
-
-def step_key(step: _Step, inputs: Any, upstream: Mapping[str, str], code: str) -> str:
-    """The key of ``step``: the digest of its ``inputs``, the keys of the steps it reads and its ``code``."""
-    return _digest({"step": step.name, "inputs": inputs, "upstream": {name: upstream[name] for name in step.upstream}, "code": code})
-
-
-def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
-    """Every file under the fit partial's models/ by path, size and modification time: what ``_check_fit_records``
-    reads, so an unchanged state is one it has already checked."""
-    root = directory / "models"
-    if not root.is_dir():
-        return []
-    return sorted((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns) for path in root.rglob("*") if path.is_file() for status in [path.stat()])
+def step_key(step: _Step, config: WorkspaceConfig, upstream: Mapping[str, str]) -> str:
+    """The key of ``step``: the digest of its inputs, its versions, the trait definitions it reads and the keys of the steps it reads."""
+    return _digest({
+        "step": step.name, "inputs": step.inputs(config), "upstream": {name: upstream[name] for name in step.upstream},
+        "versions": step_versions(step, config), "definitions": _definition_entries(config) if step.definitions else [],
+    })
 
 
 def _steps_read(name: str) -> set[str]:
@@ -1011,17 +824,16 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     # Every run keys every step, a completed one too, so a resumed run's start pays each step's input identities
     # (``_each``): ``timing: <step>_key`` gives what each one cost.
     started = time.perf_counter()
-    inputs, codes = step.inputs(run.config), step_codes(step, run.config)
-    key = step_key(step, inputs, run.keys, codes[0])
+    key = step_key(step, run.config, run.keys)
     timing(f"{step.name}_key", time.perf_counter() - started)
     root = run.config.run_directory
     final = root / step.name
     if (final / COMPLETE_FILE).is_file():
         record = json.loads((final / COMPLETE_FILE).read_text(encoding="utf-8"))
-        if record["key"] in {step_key(step, inputs, upstream, code) for upstream in (run.keys, run.recorded) for code in codes}:
+        if record["key"] == key:
             # A completed fit was checked when its partial was finalized (below); checking it again here would load
             # every saved model on each later pass, which a resumed score or effects step must not do.
-            run.keys[step.name], run.recorded[step.name] = key, record["key"]
+            run.keys[step.name] = key
             _mark(run.config, step.name, "skipped")
             timing(f"step_{step.name}", time.perf_counter() - started, state="reused")
             return dict(record["summary"])
@@ -1051,25 +863,10 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
     (partial / KEY_FILE).write_text(key, encoding="utf-8")
     _mark(run.config, step.name, "started")
     try:
-        summary = None
-        if step.name == "fit":
-            _check_fit_records(run, partial, key)
-            checked = _fit_records_state(partial)
-            summary = _recorded_fit(run, partial)
-        if summary is None:
-            try:
-                summary = step.body(run, partial)
-            except StepPart:
-                if step.name == "fit":
-                    _check_fit_records(run, partial, key)
-                raise
-            # A body that saved or recorded nothing (a merge, whose arms were all handed over) leaves the models just
-            # checked: checking them again loaded every model and read the store's variant table a second time.
-            if step.name == "fit" and _fit_records_state(partial) != checked:
-                _check_fit_records(run, partial, key)
+        summary = step.body(run, partial)
     except StepPart:
         # The steps after this one key their parts by it (ARM_PARTS), as they would key their whole steps.
-        run.keys[step.name] = run.recorded[step.name] = key
+        run.keys[step.name] = key
         run.parts.add(step.name)
         _mark(run.config, step.name, "part-done")
         timing(f"step_{step.name}", time.perf_counter() - started, state="part")
@@ -1078,9 +875,10 @@ def _run_step(run: _Run, step: _Step) -> dict[str, Any]:
         _mark(run.config, step.name, f"failed-{type(error).__name__}")
         timing(f"step_{step.name}", time.perf_counter() - started, state="failed")
         raise
+    _sync(partial)
     _write_json(partial / COMPLETE_FILE, {"key": key, "versions": step_versions(step, run.config), "summary": summary, "finished": _utc()})
     os.rename(partial, final)
-    run.keys[step.name] = run.recorded[step.name] = key
+    run.keys[step.name] = key
     _mark(run.config, step.name, "completed")
     timing(f"step_{step.name}", time.perf_counter() - started, state="computed")
     return summary
@@ -1162,16 +960,10 @@ def read_imputation_reference_ids(path: Path) -> frozenset[ResearchId]:
 def calibrating_pairs(
     config: WorkspaceConfig, pairs: Sequence[tuple[str, int, int, int]], kinship_pairs: Sequence[tuple[ResearchId, ResearchId, float]]
 ) -> tuple[list[int], dict[str, str]]:
-    """The positions of ``pairs`` the measurement model is fitted on, and the account of the others.
-
-    The long-read people come from the assembly panel the imputation used as its reference. A panel member's imputed row
-    is a leave-in imputation, and a close relative's is partly one: the panel holds the haplotypes they share (a KING
-    pair above SECOND_DEGREE_KINSHIP, the bound the folds group relatives by). Calibrating on either makes the
-    imputation look better than it is for a new person, so both are left out. The list is the user's statement of the
-    panel: the run cannot see which genomes the imputation read, and the account says so. With truth calls and no
-    reference list that overlap is unchecked, so no pair is used: the measurement model takes its no-truth form rather
-    than an optimistic calibration. Counts of 1 to 20 are suppressed.
-    """
+    """The positions of ``pairs`` the measurement model is fitted on, and the account of the others. A person whose genome was in
+    the imputation's reference panel is left out, and so is a close relative (KING above SECOND_DEGREE_KINSHIP): the panel holds
+    haplotypes of theirs, so their imputation looks better than a new person's. With truth calls and no list of the panel no pair
+    is used. Counts of 1 to 20 are suppressed."""
     if config.truth_calls is None:
         return [], {"reference_overlap": "not applicable: no long-read half"}
     if config.imputation_reference_ids is None:
@@ -1223,6 +1015,8 @@ def _samples_inputs(config: WorkspaceConfig) -> Any:
 
 
 def _samples_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """The halves' sample manifests from the batch headers, then the cohort rows (``cohort.resolve_cohort_rows``) and the kinship
+    folds over both halves, fixed before any phenotype is read."""
     config = run.config
     halves = store_half_samples(config)
     labels = config.half_labels()
@@ -1317,6 +1111,7 @@ def _phenotype_inputs(config: WorkspaceConfig) -> Any:
 
 
 def _phenotypes_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """Each configured disease's and trait's sample table from the CDR (``all_of_us``)."""
     client = run.bindings.bigquery_client()
     for disease in run.config.diseases:
         prepare_all_of_us_disease_sample_table(disease, directory / f"{disease}.tsv", client=client)
@@ -1328,11 +1123,6 @@ def _phenotypes_step(run: _Run, directory: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Step 3: cohort
 # ---------------------------------------------------------------------------
-
-
-def _read_table(path: Path) -> list[dict[str, str]]:
-    with path.open(newline="", encoding="utf-8") as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
 
 
 def trait_table(rows: Sequence[Mapping[str, str]], covariate_columns: Sequence[str]) -> TraitTable:
@@ -1357,13 +1147,15 @@ def trait_table(rows: Sequence[Mapping[str, str]], covariate_columns: Sequence[s
 
 
 def _cohort_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """Over the cohort rows: the covariates, one target column per trait (``cohort.build_cohort``), and every model's training,
+    held-out and calibration rows."""
     config = run.config
-    kept = _read_table(run.output("samples") / "rows.tsv")
+    kept = read_table(run.output("samples") / "rows.tsv")
     trait_names = (*config.diseases, *config.traits)
     tables = {}
     for name in trait_names:
         metadata = json.loads((run.output("phenotypes") / f"{name}.tsv.metadata.json").read_text(encoding="utf-8"))
-        tables[name] = trait_table(_read_table(run.output("phenotypes") / f"{name}.tsv"), metadata["covariate_columns"])
+        tables[name] = trait_table(read_table(run.output("phenotypes") / f"{name}.tsv"), metadata["covariate_columns"])
     research_ids = [ResearchId(row["research_id"]) for row in kept]
     sources = [row["genotype_source"] for row in kept]
     cohort = build_cohort(
@@ -1429,13 +1221,9 @@ def _cohort_step(run: _Run, directory: Path) -> dict[str, Any]:
 def development_calibration(
     training: BoolArray, model_traits: I64Array, model_folds: I64Array, disease_count: int, families: I64Array, fraction: float, seed: int,
 ) -> BoolArray:
-    """Each disease model's reserved calibration rows (``probability_calibration.calibration_mask``): whole families of
-    its development rows, drawn by the run's seed and the model's fold alone, never its trait.
-
-    Every disease's fold-k families are disjoint from its own training and evaluation rows whatever the draw, so the
-    outer validation does not depend on it. Drawn without the trait, two diseases with the same eligible rows reserve
-    the same families and keep the same training rows, so the fit fits them together and they share its store passes
-    (``stage2_wiring.model_groups``); drawn per trait, no two diseases' fold models shared a training row set."""
+    """Each disease model's reserved calibration rows (``probability_calibration.calibration_mask``): whole families of its
+    development rows, so disjoint from its training and evaluation rows. They are drawn by the run's seed and the model's fold,
+    never its trait, so that diseases with the same eligible rows keep the same training rows and share the fit's store passes."""
     calibration = np.zeros_like(training)
     for model, trait in enumerate(np.asarray(model_traits).tolist()):
         if trait < disease_count:
@@ -1592,13 +1380,9 @@ def strata_manifest(directory: Path, chromosome: str) -> Path:
 
 
 def read_strata_sites(directory: Path, chromosome: str, complexity_legend: tuple[str, ...] | None) -> StrataSites:
-    """The STRATA_COLUMNS of ``chrK.strata.tsv.gz``, once ``_done/chrK.json`` marks the contig complete, with the
-    popped records' sites and ids md5s from the contig's manifest ``chrK.json`` (the strata build's counts, md5s and
-    checks).
-
-    ``cx`` is numeric where ``complexity_legend`` is None, and is otherwise coded by that legend, the store's one legend
-    over every chromosome (``strata_complexity_legend``).
-    """
+    """The STRATA_COLUMNS of ``chrK.strata.tsv.gz``, once ``_done/chrK.json`` marks the contig complete, with the popped records'
+    sites and ids md5s from the contig's manifest ``chrK.json``. ``cx`` is numeric where ``complexity_legend`` is None, and
+    otherwise coded by that legend, the store's one over every chromosome (``strata_complexity_legend``)."""
     done = directory / "_done" / f"{chromosome}.json"
     if not done.is_file():
         raise ValueError(f"the strata sidecar of {chromosome} is not complete: {done} does not exist.")
@@ -1650,15 +1434,10 @@ def _checked_genetic_positions(path: Path, centimorgans: F64Array, source: str) 
 
 
 def read_popped_sites(path: Path, strata: StrataSites) -> RecordSites:
-    """One popped batch file's site fields, checked against the strata sidecar, with INFO/CM NaN where a record has none
-    (``_popped_chromosome_sites`` fills those).
-
-    Each record is checked against its sidecar row (POS, INFO/ID, REF/ALT md5, allele lengths).
-    The whole file is then checked against the sidecar's sites md5 (the md5 of the records'
-    "CHROM\\tPOS\\tREF\\tALT\\n" lines) and ids md5 (the same over "INFO/ID\\n"). The popped
-    records are sequence-resolved atomic alleles, typed from their alleles and |SVLEN|, so no
-    SVTYPE or END is read.
-    """
+    """One popped batch file's site fields, INFO/CM NaN where a record has none. Each record is checked against its row of
+    ``strata`` (position, INFO/ID, md5 of REF/ALT, allele lengths), then the file against the sidecar's md5 of the
+    "CHROM\\tPOS\\tREF\\tALT\\n" lines and of the "INFO/ID\\n" lines. Popped records are atomic alleles, typed from their alleles
+    and |SVLEN|: no SVTYPE or END is read."""
     sites = hashlib.md5()
     ids = hashlib.md5()
     refs: list[str] = []
@@ -1857,13 +1636,9 @@ bp)."""
 
 
 def read_genetic_map(path: Path, chromosome: str) -> tuple[I64Array, F64Array]:
-    """One store chromosome's PLINK-format genetic map (the public Beagle GRCh38 maps) as positions (bp, strictly
-    increasing) and genetic positions (cM, finite and non-decreasing), at least two rows.
-
-    The chromosome field names the store chromosome as ``_chromosome_spellings`` does: the Beagle zip ships both
-    spellings, plink.chrchr21.GRCh38.map under chr_in_chrom_field/ and plink.chr21.GRCh38.map under
-    no_chr_in_chrom_field/. A row naming any other chromosome is an error.
-    """
+    """One store chromosome's PLINK-format genetic map as positions (bp, strictly increasing) and genetic positions (cM, finite
+    and non-decreasing), at least two rows. The chromosome field may be spelled in any of ``_chromosome_spellings``; a row naming
+    another chromosome is an error."""
     table = pd.read_csv(
         path, sep=r"\s+", header=None, names=GENETIC_MAP_COLUMNS,
         dtype={"chromosome": str, "identifier": str, "centimorgans": np.float64, "position": np.int64}, comment="#",
@@ -1941,32 +1716,36 @@ def read_gene_annotation(path: Path) -> dict[str, GeneIntervals]:
     return genes
 
 
+_SPANS_REFERENCE = frozenset({VariantClass.DELETION, VariantClass.DUPLICATION, VariantClass.INVERSION, VariantClass.COPY_NUMBER})
+
+
 def store_core_spans(positions: NDArray, sites: RecordSites) -> tuple[I64Array, I64Array]:
     """Each record's core, the reference bases it changes (``core_spans``, 0-based half-open).
 
     A symbolic or breakend ALT (a plain record's; a popped record is sequence-resolved) carries no
     bases to trim: its core is the bases after its padding base through INFO/END, [POS, END), where
-    END passes POS, and otherwise, as an insertion's, the two bases around its padding base.
+    END passes POS. VCF 4.5 lets a record leave END out: a deletion, duplication, inversion or copy
+    number then spans its |SVLEN|. Any other, and one that states neither, has the two bases around
+    its padding base, as an insertion. In a record that states both differently, END counts here and
+    SVLEN for the length (``variant_class_and_length``).
     """
     positions = np.asarray(positions, dtype=np.int64)
     starts, ends = core_spans(positions, sites.refs, sites.alts)
-    symbolic = np.array([alt_is_symbolic_or_breakend(alt) for alt in sites.alts], dtype=bool)
-    info_ends = np.array([-1 if end is None else end for end in sites.ends], dtype=np.int64)
-    spanning = symbolic & (info_ends > positions)
-    point = symbolic & ~spanning
-    starts[spanning], ends[spanning] = positions[spanning], info_ends[spanning]
-    starts[point], ends[point] = positions[point] - 1, positions[point] + 1
+    for row, alt in enumerate(sites.alts):
+        if not alt_is_symbolic_or_breakend(alt):
+            continue
+        position, end, sv_length = int(positions[row]), sites.ends[row], float(sites.sv_lengths[row])
+        if end is None or end <= position:
+            variant_class, _length = variant_class_and_length(pos=position, ref=sites.refs[row], alt=alt, svtype=sites.sv_types[row], svlen=None, info_end=None)
+            end = position + int(sv_length) if variant_class in _SPANS_REFERENCE and sv_length > 1 else None
+        starts[row], ends[row] = (position - 1, position + 1) if end is None else (position, end)
     return starts, ends
 
 
 def store_variant_classes(sites: RecordSites, positions: NDArray, record_locus: NDArray) -> tuple[U8Array, F64Array]:
-    """Each record's store class code (an index of VARIANT_CLASSES) and length, by the store's first-match rules.
-
-    A record that is not an SNV and whose core overlaps a tandem-repeat locus is str_vntr_repeat.
-    Every other record is typed from its alleles, INFO/SVTYPE, |SVLEN| and INFO/END by
-    variant_typing. A record typed copy_number is refused: that class's stored value is a copy
-    number, and the store holds every record's DS as an ALT count.
-    """
+    """Each record's store class code (an index of VARIANT_CLASSES) and length. A record that is not an SNV and whose core
+    overlaps a tandem-repeat locus is str_vntr_repeat; every other is typed from its alleles, INFO/SVTYPE, |SVLEN| and INFO/END
+    (``variant_typing``). One typed copy_number is refused: the store holds every record's DS as an ALT count."""
     code = {variant_class: index for index, variant_class in enumerate(VARIANT_CLASSES)}
     classes = np.empty(len(sites.refs), dtype=np.uint8)
     lengths = np.empty(len(sites.refs), dtype=np.float64)
@@ -2002,15 +1781,10 @@ def store_group_first(bubble: NDArray, positions: NDArray, classes: NDArray, rec
 
 @dataclass(frozen=True, slots=True)
 class ChromosomeSites:
-    """One chromosome's store records as either input gives them, in batch-file order.
-
-    ``expected`` holds the keys every batch is decoded against by ``decoder`` (or, for the
-    long-read half, by ``decode_called_batch``), and ``sites_md5`` the md5 every imputed batch's
-    site lines must give. ``records`` are each record's site fields and ``bubble`` its bubble (-1
-    outside one). ``annotations`` are the variant-table columns only this input carries, and
-    ``facts`` what the store step reports of it: the genetic positions' source, the reported r^2
-    fields, and how many imputed batch files gate G4 checked of all of them.
-    """
+    """One chromosome's store records as either input gives them, in batch-file order: the keys every batch is decoded against
+    (``expected``, by ``decoder``), the md5 every imputed batch's site lines must give, each record's site fields and its bubble
+    (-1 outside one), the variant-table columns only this input carries (``annotations``), and what the store step reports of it
+    (``facts``)."""
 
     expected: ExpectedSites
     sites_md5: str
@@ -2065,13 +1839,9 @@ def _popped_chromosome_sites(popped: PoppedSidecars, config: WorkspaceConfig, ch
 
 
 def _plain_chromosome_sites(config: WorkspaceConfig, chromosome: str) -> ChromosomeSites:
-    """The plain site list: the first half's first batch's records (``read_plain_sites``), each its own single path.
-
-    The genetic position is INFO/CM where every record carries it, and is otherwise interpolated
-    from ``genetic_map``. Every batch's header must declare DS and one r^2 field
-    (``plain_batch_fields``), read here before any batch is decoded. A plain record has no strata
-    annotations: its own are its TR locus, length and gene columns.
-    """
+    """The plain site list: the first half's first batch's records (``read_plain_sites``), each its own single path, once every
+    batch's header declares DS and one r^2 field (``plain_batch_fields``). The genetic position is INFO/CM where every record
+    carries it, and is otherwise interpolated from ``genetic_map``."""
     first_half = config.imputed_halves[0]
     path = first_half.path(chromosome, first_half.batches[0])
     listed = read_plain_sites(path, chromosome)
@@ -2120,13 +1890,13 @@ class _DecodeTask:
 _DECODER: dict[str, Any] = {}
 
 
-def _start_decoder(expected: ExpectedSites, group_count: int, budget: ComputeBudget) -> None:
-    _DECODER.update(expected=expected, group_count=group_count, budget=budget)
+def _start_decoder(expected: ExpectedSites, group_count: int) -> None:
+    _DECODER.update(expected=expected, group_count=group_count)
 
 
 def _decode(task: _DecodeTask) -> None:
     """Decode one batch file and write its codes, then its statistics, whose presence marks the batch done."""
-    decoded = task.decoder(task.path, _DECODER["expected"], task.groups, _DECODER["group_count"], task.codes_path, _DECODER["budget"])
+    decoded = task.decoder(task.path, _DECODER["expected"], task.groups, _DECODER["group_count"], task.codes_path)
     temporary = task.statistics_path.with_name(task.statistics_path.stem + ".partial.npz")
     np.savez(
         temporary,
@@ -2141,26 +1911,23 @@ def _decode(task: _DecodeTask) -> None:
         dosage_range=decoded.dosage_range,
         code_range=decoded.code_range,
     )
+    _sync(task.codes_path, temporary)
     os.replace(temporary, task.statistics_path)
 
 
 def _decode_all(tasks: Sequence[_DecodeTask], expected: ExpectedSites, group_count: int, budget: ComputeBudget) -> None:
-    """Decode every batch whose statistics are not written yet, one process per CPU thread, each with its share of host memory."""
+    """Decode every batch whose statistics are not written yet, one process per CPU thread."""
     pending = [task for task in tasks if not task.statistics_path.is_file()]
     if not pending:
         return
     workers = min(budget.cpu_threads, len(pending))
-    worker_budget = dataclasses.replace(
-        budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(),
-        host_bytes=budget.host_bytes // workers, cpu_threads=1,
-    )
     if workers == 1:
-        _start_decoder(expected, group_count, worker_budget)
+        _start_decoder(expected, group_count)
         for task in pending:
             _decode(task)
         return
     with ProcessPoolExecutor(
-        max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_decoder, initargs=(expected, group_count, worker_budget)
+        max_workers=workers, mp_context=multiprocessing.get_context("spawn"), initializer=_start_decoder, initargs=(expected, group_count)
     ) as pool:
         list(pool.map(_decode, pending))
 
@@ -2196,13 +1963,26 @@ def _decode_tasks(
     return tasks
 
 
+def _chromosome_arrays(root: Path, chromosome: str, half_count: int) -> list[Path]:
+    """The folders of the store at ``root`` that hold a chromosome's arrays."""
+    halves = [
+        directory for half_index in range(half_count)
+        for directory in (dosage_array_directory(root, half_index, chromosome), statistic_column_directory(root, half_index, chromosome, "sum_code").parent)
+    ]
+    return [*halves, root / "variants" / chromosome, root / "loci" / chromosome]
+
+
 def _clear_chromosome(root: Path, chromosome: str, half_count: int, owner: Path) -> None:
     """Remove a chromosome's store arrays left by an interrupted attempt, so it is written again from the start."""
-    for half_index in range(half_count):
-        _remove_own(dosage_array_directory(root, half_index, chromosome), owner)
-        _remove_own(statistic_column_directory(root, half_index, chromosome, "sum_code").parent, owner)
-    _remove_own(root / "variants" / chromosome, owner)
-    _remove_own(root / "loci" / chromosome, owner)
+    for directory in _chromosome_arrays(root, chromosome, half_count):
+        _remove_own(directory, owner)
+
+
+def _record_chromosome(directory: Path, chromosome: str, half_count: int, fact: Mapping[str, Any]) -> None:
+    """Write the fact file that marks a chromosome of the step in ``directory`` done, after its arrays and its files beside the store."""
+    beside = [directory / kind / f"{chromosome}{suffix}" for kind, suffix in (("fill", ".npy"), ("reported", ".npy"), ("calibration", ".npz"), ("rows", ".npz"))]
+    _sync(*(path for path in (*_chromosome_arrays(directory / "store", chromosome, half_count), *beside) if path.exists()))
+    _write_json(directory / "chromosomes" / f"{chromosome}.json", fact)
 
 
 def _write_loci(root: Path, chromosome: str, loci: TrLoci) -> None:
@@ -2354,10 +2134,9 @@ def _store_inputs(config: WorkspaceConfig) -> Any:
 
 
 def _store_sample_layout(config: WorkspaceConfig) -> str:
-    """The samples step's outputs the store reads (each half's typed manifest, its samples' ancestry groups, and the
-    calibration pairs whose codes it gathers), by content: the store depends on those alone, not on the whole samples
-    key, whose folds, seed, relatedness file and reference list would otherwise rebuild a genome's store when they
-    change."""
+    """A digest of what the store reads of the samples step: each half's typed manifest, its samples' ancestry groups and the
+    calibration pairs. The store depends on these alone, so new folds, a new seed or another relatedness file does not rebuild
+    it."""
     directory = config.run_directory / "samples"
     record = json.loads((directory / "samples.json").read_text(encoding="utf-8"))
     return _digest({
@@ -2388,7 +2167,11 @@ def _store_gates(config: WorkspaceConfig, facts: Sequence[Mapping[str, Any]]) ->
     }
 
 
+
+
 def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """The dosage store, with its variant table, from popped BCFs checked against their strata sidecar, or from plain imputed
+    VCF/BCFs checked against the first batch's records."""
     config = run.config
     samples = _read_samples(run)
     root = directory / "store"
@@ -2409,9 +2192,11 @@ def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
         done = directory / "chromosomes" / f"{chromosome}.json"
         if not done.is_file():
             _clear_chromosome(root, chromosome, len(samples.halves), directory)
-            _write_json(done, _convert_chromosome(run, directory, root, chromosome, samples, repeats, genes, complexity_legend))
-            _remove_own(directory / "batches" / chromosome, directory)
+            fact = _convert_chromosome(run, directory, root, chromosome, samples, repeats, genes, complexity_legend)
+            _record_chromosome(directory, chromosome, len(samples.halves), fact)
             _mark(config, "store", f"converted-{chromosome}")
+        # Also where an earlier run was stopped after it wrote the record: what stays here is a part of the finished store.
+        _remove_own(directory / "batches" / chromosome, directory)
     remaining = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     if remaining:
         raise StepPart(f"the store holds {len(config.chromosomes) - len(remaining)} of its chromosomes; {remaining} are another shard's.")
@@ -2455,13 +2240,8 @@ def _store_step(run: _Run, directory: Path) -> dict[str, Any]:
 
 
 def _group_code_moments(store: DosageStore, columns: I64Array, column_groups: I64Array, group_count: int, budget: ComputeBudget) -> tuple[I64Array, I64Array, I64Array]:
-    """Per record and group, the count, sum and sum of squares of the codes of ``columns`` (exact, in int64), from one read.
-
-    Half the host budget goes to the store's read-ahead ring, the other half to each block's
-    copies of one group's codes and their squares. Each block's rows are split over the budget's
-    CPU threads (numpy's take and reduce release the GIL): on one thread, the whole-genome All of
-    Us store's 6e12 fit entries took hours on the GPU VM.
-    """
+    """Per record and group, the count, sum and sum of squares of the codes of ``columns`` (exact, in int64), from one read: half
+    the host budget is the store's read-ahead, half each block's copies, over the budget's CPU threads."""
     record_count = store.n_variants
     sums = np.zeros((record_count, group_count), dtype=np.int64)
     squares = np.zeros((record_count, group_count), dtype=np.int64)
@@ -2533,7 +2313,7 @@ def rewrite_recalibrated_store(
         gates = dict(source.manifest_attributes["gates"])
         chromosomes, starts = source.chromosomes, source.chromosome_starts
     for half_index, measurement in enumerate(measurements):
-        # linear_recalibration takes a kappa for each group up to the half's highest one.
+        # assemble_half takes a kappa for each group up to the half's highest one.
         half_groups = int(groups[half_index].max()) + 1
         with DosageStore.open(source_root, half_indices=[half_index]) as half:
             for position, chromosome in enumerate(chromosomes):
@@ -2564,6 +2344,8 @@ def rewrite_recalibrated_store(
 
 
 def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """The measurement model from the calibration pairs (``calibrating_pairs``), or its form without truth calls, and the store
+    rewritten where it recalibrates the dosages."""
     samples = _read_samples(run)
     cohort = _read_cohort(run)
     store_directory = run.output("store")
@@ -2596,7 +2378,7 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
                 sample_ids=tuple(ResearchId(samples.pairs[position][0]) for position in members),
                 moments=_group_calibration(run, store_directory, chromosomes, members),
             )
-        result = run.bindings.fit_measurement_model(calibration, variance, strata, reported_reliability=reported)
+        result = run.bindings.fit_measurement_model(calibration, group_means[-1], variance, strata, reported_reliability=reported)
         results.append(result)
         certificates[label] = {"pairs_supplied": len(members), "calibration": samples.calibration, **dict(result.certificate)}
     scales = np.column_stack([np.asarray(result.scales, dtype=np.float64) for result in results])
@@ -2621,7 +2403,6 @@ def _measurement_step(run: _Run, directory: Path) -> dict[str, Any]:
         "recalibrated": bool(calibrated),
         "groups_with_calibration_pairs": calibrated,
         "calibration": samples.calibration,
-        "leakage_maps": "not built: the LD blocks are the fit's, so no mapped block pairs are passed",
     }
 
 
@@ -2641,15 +2422,11 @@ GATKSV_FILTER_POLICY = (
 )
 DIRECT_RELIABILITY = (
     "no truth pairs, so every direct row takes the measurement model's no-truth form (fit_measurement_model without "
-    "calibration, per ancestry group, pooled over the fit rows' groups) from its reported r^2 (gatksv_store_rows): 1 for "
-    "a hard-call ALT count, the call set's own claim of exactness; the CNQ bound 1 - sum e_i / (n Var(called CN)), "
-    "e_i = 10^(-CNQ_i / 10), for a copy number (CN reliability from CNQ, at least one copy per miscall: an upper bound); "
-    "0, a -inf offset that leaves the row out, for a row whose called samples share one value, a bound at or below 0, or "
-    "a called copy number without a quality"
-)
-DIRECT_FUSION = (
-    "not applied: fit_model.fit takes no leakage map, so each one-to-one pair stays two columns, kept in one unbreakable "
-    "group (group_first) so that no engine block splits it"
+    "calibration, per ancestry group, pooled over the fit rows' groups) from its reported r^2 (gatksv_store_rows): "
+    "Var(row) / (Var(row) + v) within groups, v the mean over the store's samples of a call's error (0 for a hard-call "
+    "ALT count, the call set's own claim of exactness; e_i = 10^(-CNQ_i / 10) for a copy number, at least one copy per "
+    "miscall: an upper bound) and of a filled no-call's prediction error; 0, a -inf offset that leaves the row out, for a "
+    "row whose called samples share one value or a called copy number without a quality"
 )
 _CALL_SET_BYTES_PER_ENTRY = np.dtype(np.uint8).itemsize + np.dtype(np.bool_).itemsize + np.dtype(np.uint16).itemsize
 """A call-set entry's bytes in a ``GatksvBlock``: its value, its no-call flag and its quality."""
@@ -2714,23 +2491,6 @@ def _site_rows(sites: SvSites, rows: I64Array) -> SvSites:
     )
 
 
-def _store_rows(store: DosageStore, rows: I64Array, host_bytes: int) -> U8Array:
-    """The codes of ``rows`` (ascending store rows) over every store sample. Rows within an inner chunk
-    (DEFAULT_INNER_CHUNK_ROWS) of each other share one read, as their chunks are decoded either way, and a read spans
-    at most ``host_bytes``."""
-    codes = np.empty((rows.shape[0], store.n_samples), dtype=np.uint8)
-    span = max(1, int(host_bytes // max(store.n_samples, 1)))
-    first = 0
-    while first < rows.shape[0]:
-        last = first
-        while last + 1 < rows.shape[0] and rows[last + 1] - rows[last] <= DEFAULT_INNER_CHUNK_ROWS and rows[last + 1] - rows[first] < span:
-            last += 1
-        read = store.read_codes(int(rows[first]), int(rows[last]) + 1)
-        codes[first : last + 1] = read[rows[first : last + 1] - rows[first]]
-        first = last + 1
-    return codes
-
-
 class _StackedRows:
     """Row blocks saved one .npy file each, read as one array [rows, columns] by row ranges."""
 
@@ -2772,8 +2532,8 @@ def _merged_code_blocks(
 
 def merged_measurement_model(imputed: Any, direct: Any, is_direct: BoolArray) -> Any:
     """The measurement model over a store holding direct rows: ``imputed``'s values at the imputed records, in their
-    order, and ``direct``'s at the direct rows, both models of one class (``measurement_model.MeasurementModel``). A
-    leakage map's records are renumbered to the merged rows, and the certificate keeps both models'."""
+    order, and ``direct``'s at the direct rows, both models of one class (``measurement_model.MeasurementModel``). The
+    certificate keeps both models'."""
     imputed_rows = np.flatnonzero(~is_direct)
     direct_rows = np.flatnonzero(is_direct)
     if np.asarray(imputed.log_reliability).shape != imputed_rows.shape or np.asarray(direct.log_reliability).shape != direct_rows.shape:
@@ -2785,24 +2545,18 @@ def merged_measurement_model(imputed: Any, direct: Any, is_direct: BoolArray) ->
         values[direct_rows] = getattr(direct, name)
         return values
 
-    maps = tuple(
-        dataclasses.replace(leakage, records=rows[np.asarray(leakage.records, dtype=np.int64)])
-        for model, rows in ((imputed, imputed_rows), (direct, direct_rows))
-        for leakage in model.leakage_maps
-    )
     return dataclasses.replace(
         imputed,
         scales=merged("scales"),
         residual_variance=merged("residual_variance"),
         log_reliability=merged("log_reliability"),
-        leakage_maps=maps,
         certificate={"imputed_records": imputed.certificate, "direct_rows": direct.certificate},
     )
 
 
 def _direct_chromosome(
     config: WorkspaceConfig, budget: ComputeBudget, directory: Path, source: DosageStore, source_root: Path, root: Path, chromosome: str,
-    crosswalk: SampleCrosswalk, gene: GeneIntervals, complexity_legend: tuple[str, ...] | None, fit_columns: I64Array, fit_groups: I64Array,
+    crosswalk: SampleCrosswalk, gene: GeneIntervals, complexity_legend: tuple[str, ...] | None, fit_columns: I64Array, column_groups: I64Array,
     group_count: int,
 ) -> dict[str, Any]:
     """One chromosome of the store with its GATK-SV rows merged in, and the direct rows' reported r^2 and fitted-cohort moments for the measurement model.
@@ -2823,6 +2577,7 @@ def _direct_chromosome(
     if identifiers != tuple(table.variant_ids(np.arange(start, stop))):
         raise ValueError(f"{chromosome}: the imputed site list names other records than the store holds.")
     candidate_rows, candidate_sites = imputed_sv_sites(chromosome, positions, records, table.variant_class[start:stop])
+    fit_groups = column_groups[fit_columns]
 
     path = config.direct_sv.gatksv_path(chromosome)
     call_set = GatksvSource(path)
@@ -2843,6 +2598,7 @@ def _direct_chromosome(
     )}
     evidence_parts: list[PairEvidence] = []
     block_count = offset = unobserved = 0
+    reader = StoreRowReader(source)
     for block in call_set.blocks(block_records):
         foreign = sorted(set(block.chromosomes) - set(spellings))
         if foreign:
@@ -2854,9 +2610,9 @@ def _direct_chromosome(
         needed = reachable[np.unique(candidate_pairs(_site_rows(candidate_sites, reachable), sites).first_rows)]
         imputed = ImputedSvRecords(
             sites=_site_rows(candidate_sites, needed),
-            codes=_store_rows(source, start + candidate_rows[needed], budget.host_bytes // 2),
+            codes=reader.read(start + candidate_rows[needed]),
         )
-        rows, evidence = gatksv_block_rows(aligned, imputed)
+        rows, evidence = gatksv_block_rows(aligned, imputed, column_groups)
         np.save(blocks / f"block{block_count}.npy", rows.codes)
         block_count += 1
         evidence_parts.append(dataclasses.replace(
@@ -3050,6 +2806,7 @@ def _direct_chromosome(
         "uncalled_records": int(unobserved),
         "candidate_pairs": int(evidence.pairing_z.shape[0]),
         "pairs": int(chosen.shape[0]),
+        "pairs_in_conflict": int(np.sum(evidence.conflicts[chosen] > MINIMUM_PAIRING_Z)),
         "filled_from_paired_imputed_ds": int(filled.sum()),
         "filled_from_observed_mean": int(direct_count - filled.sum()),
         "clipped_entries": int(joined("clipped", np.int64).sum()),
@@ -3063,7 +2820,7 @@ def _direct_chromosome_task(task: tuple[Any, ...]) -> str:
     config, budget, directory, source_root, root, chromosome, *rest = task
     with DosageStore.open(source_root) as source:
         fact = _direct_chromosome(config, budget, directory, source, source_root, root, chromosome, *rest)
-    _write_json(directory / "chromosomes" / f"{chromosome}.json", fact)
+        _record_chromosome(directory, chromosome, len(source.half_sample_starts) - 1, fact)
     _remove_own(directory / "blocks" / chromosome, directory)
     return chromosome
 
@@ -3073,8 +2830,6 @@ def _direct_sv_inputs(config: WorkspaceConfig) -> Any:
     written with; the crosswalk, the store's inputs and the measurement model enter through the upstream keys."""
     if config.direct_sv is None:
         return {"direct_sv": None}
-    if config.direct_sv.gatksv_calls is None:
-        return {"gatksv_calls": None}
     paths = [config.direct_sv.gatksv_path(chromosome) for chromosome in config.chromosomes]
     return {
         "gatksv_calls": [(path.name, fingerprint) for path, fingerprint in zip(paths, _each(genotype_file_fingerprint, paths))],
@@ -3089,26 +2844,24 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
 
     Each chromosome is a sub-checkpoint, merged in a process of its own with its share of the host, its blocks of rows
     removed once it is written. A direct row's reliability is
-    the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY); no pair is fused (DIRECT_FUSION).
-    With ``direct_sv`` or its call set null the step adds nothing: the measurement step's store and model pass through
-    unchanged, and the summary and certificate say so.
+    the measurement model's no-truth form from its reported r^2 (DIRECT_RELIABILITY). The two records of a pair stay columns
+    of their own, in one unbreakable group (``group_first``), so that no engine block splits them.
+    With ``direct_sv`` null the step adds nothing: the measurement step's store and model pass through unchanged, and the
+    summary and certificate say so.
     """
     config = run.config
     measured = run.summary("measurement")["store"]
-    optional = {key: "null: not implemented, not read" for key in DIRECT_SV_KEYS[1:]}
-    if config.direct_sv is None or config.direct_sv.gatksv_calls is None:
-        absent = "direct_sv is null" if config.direct_sv is None else "direct_sv.gatksv_calls is null"
+    if config.direct_sv is None:
         statement = (
-            f"not read: {absent}, so no direct row is added; the measurement step's store and measurement model pass "
+            "not read: direct_sv is null, so no direct row is added; the measurement step's store and measurement model pass "
             "through unchanged"
         )
-        _write_json(directory / "certificate.json", {"gatksv_calls": statement, "optional_sources": optional})
+        _write_json(directory / "certificate.json", {"gatksv_calls": statement})
         return {
             "store": measured,
             "measurement_model": (Path("measurement") / MEASUREMENT_MODEL_FILE).as_posix(),
             "direct_rows": 0,
             "gatksv_calls": statement,
-            "optional_sources": optional,
         }
     samples = _read_samples(run)
     cohort = _read_cohort(run)
@@ -3121,7 +2874,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     complexity_legend = None if config.popped is None else strata_complexity_legend(config.popped.strata_directory, config.chromosomes)
     group_count = len(samples.legend)
     fit_columns = np.sort(cohort.store_columns[cohort.fit_rows])
-    fit_groups = np.concatenate(samples.groups)[fit_columns]
+    column_groups = np.concatenate(samples.groups)
     with DosageStore.open(source_root) as source:
         halves = source.half_samples()
         attributes = dict(source.manifest_attributes)
@@ -3136,7 +2889,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         host_bytes=run.budget.host_bytes // workers, cpu_threads=max(1, run.budget.cpu_threads // workers),
     )
     tasks = [
-        (config, worker_budget, directory, source_root, root, chromosome, crosswalk, genes[chromosome], complexity_legend, fit_columns, fit_groups, group_count)
+        (config, worker_budget, directory, source_root, root, chromosome, crosswalk, genes[chromosome], complexity_legend, fit_columns, column_groups, group_count)
         for chromosome in pending
     ]
     if workers == 1:
@@ -3145,9 +2898,18 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
             list(pool.map(_direct_chromosome_task, tasks))
+    _remove_own(directory / "blocks", directory)  # with those of a run stopped after it wrote a chromosome's record
     facts = [json.loads((directory / "chromosomes" / f"{chromosome}.json").read_text(encoding="utf-8")) for chromosome in config.chromosomes]
     from sv_pgs.feature_identity import IDENTITY_FILE
     _write_json(root / IDENTITY_FILE, {chromosome: fact["feature_identity"] for chromosome, fact in zip(config.chromosomes, facts)})
+    # A single pair can contradict its row, such as two events taken for one; most of many pairs do only where the rows'
+    # reported r^2 are wrong as a whole. One or two pairs, in a small region, cannot tell the two apart and stop it too.
+    pairs, conflicts = (sum(fact[name] for fact in facts) for name in ("pairs", "pairs_in_conflict"))
+    if conflicts > pairs - conflicts:
+        raise ValueError(
+            f"the reported r^2 of the GATK-SV rows cannot be right: {conflicts} of the {pairs} rows that have an imputed record of the "
+            "same SV correlate with it as no row of their r^2 can."
+        )
     call_set = {
         "caller": "GATK-SV",
         "files": {chromosome: fact["call_set"] for chromosome, fact in zip(config.chromosomes, facts)},
@@ -3181,7 +2943,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     strata = np.asarray(VARIANT_CLASS_LEGEND)[np.concatenate([arrays["classes"] for arrays in rows]).astype(np.int64)]
     sums = np.concatenate([arrays["sums"] for arrays in rows])
     squares = np.concatenate([arrays["squares"] for arrays in rows])
-    counts = np.bincount(fit_groups, minlength=group_count).astype(np.int64)
+    counts = np.bincount(column_groups[fit_columns], minlength=group_count).astype(np.int64)
     pooled = sums.sum(axis=1) / fit_columns.shape[0], squares.sum(axis=1) / fit_columns.shape[0]
     results, group_means, group_variances = [], [], []
     for group in range(group_count):
@@ -3190,7 +2952,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         variance = np.maximum(second - mean * mean, 0.0)
         group_means.append(mean)
         group_variances.append(variance)
-        results.append(run.bindings.fit_measurement_model(None, variance, strata, reported_reliability=reliability))
+        results.append(run.bindings.fit_measurement_model(None, mean, variance, strata, reported_reliability=reliability))
     direct_model = run.bindings.pooled_measurement_model(
         results, np.column_stack(group_means).reshape(-1, group_count), np.column_stack(group_variances).reshape(-1, group_count), counts
     )
@@ -3200,7 +2962,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     total = {
         name: int(sum(fact[name] for fact in facts))
         for name in (
-            "direct_rows", "kept_records", "uncalled_records", "candidate_pairs", "pairs", "filled_from_paired_imputed_ds",
+            "direct_rows", "kept_records", "uncalled_records", "candidate_pairs", "pairs", "pairs_in_conflict", "filled_from_paired_imputed_ds",
             "filled_from_observed_mean", "clipped_entries",
         )
     }
@@ -3209,7 +2971,7 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
     for fact in facts:
         skipped.update(fact["skipped_records"])
         sources.update(fact["reliability_sources"])
-    excluded = int(sum(count for name, count in sources.items() if name not in ("hard_call", "cnq_bound")))
+    excluded = int(sum(count for name, count in sources.items() if name not in ("hard_call", "copy_number_quality")))
     certificate = {
         "caller": "GATK-SV",
         "call_set": call_set,
@@ -3217,9 +2979,6 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         "reliability_source": DIRECT_RELIABILITY,
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
-        "direct_calls_fused": 0,
-        "fusion": DIRECT_FUSION,
-        "optional_sources": optional,
         "measurement_model": direct_model.certificate,
     }
     _write_json(directory / "certificate.json", certificate)
@@ -3233,13 +2992,11 @@ def _direct_sv_step(run: _Run, directory: Path) -> dict[str, Any]:
         "reliability": DIRECT_RELIABILITY,
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
-        "fusion": DIRECT_FUSION,
         "no_call_fill": (
-            "E_lin[B | DS] from the paired imputed DS with the largest Fisher z (a defined slope), else the record's observed "
-            "mean; never zero. E[B | SL] is not built"
+            "E_lin[B | ancestry group, DS] from the paired imputed DS with the largest Fisher z (a defined slope), else the "
+            "observed mean of the person's ancestry group (the record's where the group has no call); never zero"
         ),
         "arms": "snv_indel leaves every direct row out (-inf log reliability); with_sv fits them",
-        "optional_sources": optional,
     }
 
 
@@ -3258,16 +3015,18 @@ def _final_measurement_model(run: _Run) -> Path:
 # ---------------------------------------------------------------------------
 
 
+def structural_lengths(lengths: F64Array) -> BoolArray:
+    """COMMUNITY_SV_MINIMUM_LENGTH and longer, or unknown (NaN), which only a symbolic record's length is."""
+    return ~(lengths < COMMUNITY_SV_MINIMUM_LENGTH)
+
+
 def structural_records(table: VariantTable) -> BoolArray:
-    """Whether each store record is structural: its typed length (the store's ``sv_length``, written by the store step
-    for every record) is at least COMMUNITY_SV_MINIMUM_LENGTH, it is a copy number, or it is a direct read-based row
-    (ROW_SOURCE), whatever its length: a GATK-SV insertion of unknown length writes SVLEN -1."""
+    """Whether each store record is structural: its typed length (the store's ``sv_length``) is one of a structural record
+    (``structural_lengths``), it is a copy number, or it is a direct read-based row (ROW_SOURCE), whatever its length."""
     if "sv_length" not in table.annotations:
         raise ValueError("the store has no sv_length column, so its structural records cannot be told apart for the arms.")
     lengths = np.asarray(table.annotations["sv_length"], dtype=np.float64)
-    if not np.all(np.isfinite(lengths)):
-        raise ValueError("every store record needs a finite sv_length to be assigned to an arm.")
-    structural = (lengths >= COMMUNITY_SV_MINIMUM_LENGTH) | (np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER))
+    structural = structural_lengths(lengths) | (np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER))
     if ROW_SOURCE in table.annotations:
         if tuple(table.annotation_legends.get(ROW_SOURCE, ())) != ROW_SOURCES:
             raise ValueError(f"the store's {ROW_SOURCE} legend is not {ROW_SOURCES}.")
@@ -3321,14 +3080,10 @@ def fit_filtered(
     table: VariantTable, sample_count: int, log_reliability: F64Array, minimum_frequency: float, minimum_r2: float, variant_sites: str | Path | None = None,
     region: tuple[int, int, int] | None = None,
 ) -> F64Array:
-    """``log_reliability`` with -inf on every record the fit leaves out (``WorkspaceConfig.fit_minimum_r2``, its
-    frequency floor, its site list and its region): one whose minor allele frequency over the store's ``sample_count``
-    samples, from its code sums, or whose reliability (the measurement model's r^2, ``log_reliability``) is below its
-    floor (a copy number has no allele frequency, so it is kept where its variance in copies reaches 2f(1 - f), the
-    genotype variance of an allele at the floor f under Hardy-Weinberg: the same rule for a duplication or deletion of
-    two alleles); with a site list, a record that is neither structural (``structural_records``) nor at a listed site
-    (``listed_sites``); with a region, a record outside it (``region_records``). A region's kept records are logged by
-    variant class, short and structural apart: the snv_indel arm fits the short ones, with_sv every one."""
+    """``log_reliability`` with -inf on every record the fit leaves out: one below the floor of minor allele frequency (from its
+    code sums) or of reliability, one that is neither structural nor at a site of ``variant_sites``, and one outside ``region``. A
+    copy number has no allele frequency: it is kept where its variance in copies reaches 2f(1 - f), an allele's at the floor f
+    under Hardy-Weinberg. A region's kept records are logged by class."""
     kept = np.ones(np.asarray(table.sum_code).shape[0], dtype=bool)
     if minimum_frequency > 0.0:
         sums = np.asarray(table.sum_code).astype(np.int64)
@@ -3370,16 +3125,13 @@ def arm_log_reliability(table: VariantTable, log_reliability: F64Array, arm: str
 
 
 FIT_TRAIT_TYPE = TraitType.QUANTITATIVE
-"""Default working likelihood. ``disease_likelihood=bernoulli`` selects the binary likelihood explicitly.
-Gaussian disease coefficients are in observed 0/1 status units, not log odds or liability units. Both execution
-routes retain the full-data operator; an LD band accelerates it without dropping realized far-field correlations.
-A disease's linear predictor is made a probability by a logistic calibration fitted only on reserved development
-families, whose scores and labels are independent of the outer evaluation labels."""
+"""A disease's likelihood unless ``disease_likelihood`` is bernoulli: Gaussian, with coefficients in units of the observed 0/1
+status, neither log odds nor liability."""
 
 
 def fit_request(
     cohort: _Cohort, store: DosageStore, log_variance_offset: F64Array, budget: ComputeBudget, work_dir: Path, seed: int,
-    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True, length_by_class: bool = False,
+    disease_likelihood: str = "gaussian_working", annotated_prior: bool = True,
 ) -> FitRequest:
     """Every trait's models (each trait's folds' and its all-rows model, in the cohort's model order) as one fit, on the
     rows any of them trains on, so the models of different traits that share their training rows and covariates are
@@ -3414,7 +3166,6 @@ def fit_request(
         work_dir=work_dir,
         seed=seed,
         annotated_prior=annotated_prior,
-        length_by_class=length_by_class,
     )
 
 
@@ -3425,13 +3176,8 @@ def _fitted_model_directory(run: _Run, arm: str, trait_name: str) -> Path:
 
 
 def _checked_trait_model(run: _Run, cohort: _Cohort, arm: str, trait: int, folder: Path) -> Any:
-    """Read one saved trait in the cohort's model order, checking its named axes before any score is used.
-
-    A copied arm can list the same fold models in a different order; names bind those models, never their positions
-    in a directory. Covariates are different: the prediction API takes a matrix without column names, so the saved
-    names and each model's mask must agree with the cohort before that matrix is handed to it. A different name,
-    likelihood or covariate design is a different fitting problem, not a reason to refit an expensive arm in silence.
-    """
+    """One saved trait's model with its fold models in the cohort's order, whatever order they are saved in. A name, likelihood or
+    covariate design other than the cohort's is an error: a different fitting problem, never refitted in silence."""
     if sum(path.stat().st_size for path in folder.iterdir() if path.is_file()) > run.budget.host_bytes:
         raise MemoryError(f"saved model {folder} exceeds the host budget before it is loaded.")
     fitted = run.bindings.load_model(folder)
@@ -3565,12 +3311,8 @@ def _request_people(request: FitRequest, model: int) -> str:
 
 
 def _seed_compatible(metadata: Mapping[str, Any], name: str, people: str) -> bool:
-    """Whether the saved model ``metadata`` describes may seed the model ``name``, whose training research IDs have the
-    digest ``people``: it holds a model of that name, and its fit trained on exactly those people (its provenance's
-    ``cohort_digest``, of every person any of its models trained on). So a seed never carries the outcome of a person
-    this model holds out or calibrates on. A released or all-rows model, a model of another fold, and a fit over more
-    people (other traits', another cohort's) are passed over, as is a saved model with no cohort digest. Taking the
-    trait's released model where the name was missing could start a fold's fit from its own test outcomes."""
+    """Whether the saved model of ``metadata`` may seed the model ``name``: it holds a model of that name and was trained on
+    exactly the people whose digest is ``people``, so a seed never carries the outcome of a person this model holds out."""
     return name in metadata.get("model_names", ()) and metadata.get("provenance", {}).get("cohort_digest") == people
 
 
@@ -3597,12 +3339,9 @@ def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
 
 
 def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
-    """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
-    ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
-    that indexes this store's sites and holds a mean-field model, in path order, and of each its model of this model's
-    name where its fit trained on this model's training people alone (``_seed_compatible``), read whole (an unreadable
-    one is skipped and logged). The patterns name both arms' models, and the arms share their training people, so the
-    two arms' fits get the same starts."""
+    """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``), or None where none is configured: from every
+    readable saved model that ``WorkspaceConfig.mode_seed_models`` names on this store's sites, in path order, its model of the
+    same name if that trained on the same people alone (``_seed_compatible``). Both arms get the same ones."""
     if not run.config.mode_seed_models:
         return None
     sites = sites_digest(store.root)
@@ -3623,18 +3362,11 @@ def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequ
 
 
 def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[Seed | None, ...] | None:
-    """Each of ``request``'s models' seed (``warm_seeds``) from the saved models ``WorkspaceConfig.warm_start_models``
-    names for this ``arm``, or None where none is configured: per trait, every saved model the patterns match that
-    indexes this store's sites (``artifact.sites_digest``, which ``warm_start`` maps rows by) and holds a mean-field
-    model, ranked by ``_seed_rank`` from its ``model.json`` alone. A model takes the best one that holds a model of its
-    own name (the same trait and fold) and whose fit trained on this model's training people alone
-    (``_seed_compatible``), read whole; a model with no such seed starts cold. A pattern that names an arm in place of
-    ``{arm}`` seeds this arm from that one (with_sv from snv_indel: the shared records' effects, the structural records'
-    at zero); the two arms of a comparison started alike (both cold, or each from its own arm) keep their difference the
-    data's, not the starts' (the study's rule: each arm from its own arm's earlier model). The patterns key the fit step
-    and each seed's digest its engine checkpoints (``warm_seeds``), so patterns that name an earlier round's runs, whose
-    models no longer change, start a preempted fit's restart where it first started. An unreadable candidate is skipped
-    (``warm_seeds.read_seeds``) for the next."""
+    """Each of ``request``'s models' start from the saved models that ``WorkspaceConfig.warm_start_models`` names for this
+    ``arm``, or None where none is configured: the best (``_seed_rank``) on this store's sites that holds a model of the same
+    name trained on the same people alone (``_seed_compatible``); without one a model starts cold, and an unreadable one is
+    passed over. A pattern can start an arm from the other's models, but then part of the arms' difference is the starts' and
+    not the data's."""
     if not run.config.warm_start_models:
         return None
     sites = sites_digest(store.root)
@@ -3690,39 +3422,32 @@ def _recorded_fit(run: _Run, directory: Path) -> dict[str, Any] | None:
         "measurement_terms": (
             "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
             "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "
-            "target is taken as measured exactly, and none for the measurement model's residual variances or leakage maps"
+            "target is taken as measured exactly, and none for the measurement model's residual variances"
         ),
     }
 
 
-def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
-    """Each arm's fit of every trait's models as one request (``fit_request``), so the models of different traits that
-    share training rows and covariates share their store passes (``stage2_wiring.model_groups``); each trait's models
-    are then saved on their own (``artifact.model_subset``), in the layout a fit of that trait alone has, so the score,
-    effects and report steps read one model directory per (arm, trait). ``artifact.save_model`` renames a complete model
-    into place, so a model directory that exists is whole, and each saved model's outcome is recorded beside it, from
-    the saved model. A rerun after a preemption fits only an arm with a trait not on disk, and every group of that arm
-    whose models all finished resumes from their checkpoints (``stage2_wiring.fit_models``).
+def _fit_records_state(directory: Path) -> list[tuple[str, int, int]]:
+    """Every file under the fit partial's models/ by path, size and modification time: what ``_check_fit_records``
+    reads, so an unchanged state is one it has already checked."""
+    root = directory / "models"
+    if not root.is_dir():
+        return []
+    return sorted((path.relative_to(root).as_posix(), status.st_size, status.st_mtime_ns) for path in root.rglob("*") if path.is_file() for status in [path.stat()])
 
-    A run given ``fit_arms`` (``run_pipeline``) fits only those arms and leaves the step to the run that finds every arm
-    on disk (the run mirror carries each run's models to it), so the arms can be fitted at once on their own machines.
 
-    Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
-    step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
-    them), and a completed model's checkpoint, keyed by its inputs and the package's source (``fit_model.fit_identity``),
-    survives where this step is set aside for another reason. Once an arm's models are saved, its units
-    but the completed checkpoints are released.
-
-    The arms run in ARMS order, each whole before the next, so a run its budget stops (``launcher/workspace``: each
-    job's runtime is bounded) holds the first arm's every trait before the second begins; the comparison of the arms
-    needs both. After each arm the log gives the hours its fit took and the step's projected total."""
+def _fit_models(run: _Run, directory: Path) -> dict[str, Any]:
+    """Each arm's fit of every trait's models as one request, so that models with the same training rows and covariates share
+    their store passes; each trait's models are then saved in a directory of their own, renamed into place whole. The arms run in
+    ARMS order; a run given ``fit_arms`` fits only those. An arm's restart units (``restart_store``) lie outside this step's
+    directory."""
     from sv_pgs.phase_timer import timing
 
     opened = time.perf_counter()
     cohort = _fit_cohort(run)
     # The measurement model reaches the fit as the records' log reliabilities (its scales already rewrote the store's
-    # dosages in the measurement step). The fit has no term for its residual variances or its leakage maps, and none for
-    # a target variance, so it is not handed either.
+    # dosages in the measurement step). The fit has no term for its residual variances and none for a target variance,
+    # so it is handed neither.
     measurement = run.bindings.load_measurement_model(_final_measurement_model(run))
     fitted_seconds: list[float] = []
     trait_model_names = {trait: tuple(cohort.model_names[model] for model in cohort.trait_models(trait)) for trait in range(len(cohort.trait_names))}
@@ -3752,7 +3477,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     )
                     request = dataclasses.replace(fit_request(
                         cohort, store, arm_log_reliability(store.variant_table, kept, arm), run.budget, work, run.config.seed,
-                        run.config.disease_likelihood, run.config.annotated_prior, run.config.length_by_class,
+                        run.config.disease_likelihood, run.config.annotated_prior,
                     ), restart_dir=run.config.run_directory / RESTART_DIRECTORY / arm)
                     timing("fit_filter", time.perf_counter() - filtering)
                     # Earlier fits' saved models as the models' starts, where configured and found (``_warm_seeds``).
@@ -3805,14 +3530,29 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     return summary
 
 
+def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """The models still to fit (``_fit_models``), or none where every arm's are recorded (``_recorded_fit``). The records
+    are checked before anything is fitted or passed on, and again once the step ends, whole or in its part, where it saved any."""
+    key = (directory / KEY_FILE).read_text(encoding="utf-8")
+    _check_fit_records(run, directory, key)
+    checked = _fit_records_state(directory)
+    part = None
+    try:
+        summary = _recorded_fit(run, directory) or _fit_models(run, directory)
+    except StepPart as ended:
+        part = ended
+    if _fit_records_state(directory) != checked:
+        _check_fit_records(run, directory, key)
+    if part is not None:
+        raise part
+    return summary
+
+
 @dataclass(frozen=True, slots=True)
 class _Scores:
-    """The score step's arrays that the report and effects steps read: ``genetic_mean`` [arms, cohort rows, models] over
-    every model, each person's own-fold held-out values [arms, cohort rows, traits] (NaN where the person has no held-out prediction of the trait),
-    ``structural_genetic`` [cohort rows, traits], the genetic score of the structural part (STRUCTURAL_PART) of each
-    trait's all-rows ``with_sv`` model, and ``held_out_structural`` [cohort rows, traits], each person's own-fold
-    ``with_sv`` model's structural part, as ``held_out_genetic`` is its whole score (the report's stacked baselines: the
-    all-rows model trained on everyone, so its part is never a held-out score)."""
+    """The score step's arrays: ``genetic_mean`` [arms, cohort rows, models]; each person's own-fold held-out values [arms, cohort
+    rows, traits], NaN without one; and of the ``with_sv`` arm the structural part's score, by each trait's all-rows model
+    (``structural_genetic``) and by each person's own-fold model (``held_out_structural``) [cohort rows, traits]."""
 
     genetic_mean: F64Array
     held_out_linear_predictor: F64Array
@@ -3842,12 +3582,8 @@ def score_batches(model_bytes: Sequence[int], host_bytes: int) -> list[range]:
 
 
 def _array_bytes(value: Any) -> int:
-    """Bytes of the distinct NumPy allocations reachable from the cohort and fitted models, without drawing a law.
-
-    Model subsets share arrays, and a view can keep its whole parent alive; count each owning allocation once.
-    Draw laws are dataclasses just as fitted models are, so their parameter arrays, not variants x draws made from
-    them, are the resident bytes. Python metadata and the store's mapped columns are outside this array count.
-    """
+    """Bytes of the distinct NumPy allocations reachable from ``value``, counting each owning allocation once: model subsets share
+    arrays, and a view keeps its whole parent alive. A draw law counts by its parameters, not its draws."""
     seen: set[int] = set()
 
     def size(item: Any) -> int:
@@ -3870,13 +3606,9 @@ def _array_bytes(value: Any) -> int:
 
 
 def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[Any], columns: Mapping[str, Any], structural: Any) -> ComputeBudget:
-    """The scorer's workspace after the loaded arrays and its caller's unmetered temporaries are accounted for.
-
-    The saved-file batching limit alone leaves the scorer entitled to the full host again. Its plan can hold a
-    concatenation, a unique-work copy, the union and per-model positions; the prediction holds the covariates and the
-    linear predictors beside the scorer's result. The remaining host is shared by the scorer's ledger and the store
-    reader's ledger, which are separate outside a memory scope.
-    """
+    """What the host has left for scoring beside the loaded arrays, the scorer's plan (a concatenation, a unique copy, the union
+    and the models' positions) and the prediction's covariates and linear predictors: half of it, since the scorer and the
+    store's reader each keep a ledger of their own."""
     scorings = [scoring for model in models for scoring in model.scoring]
     plan_bytes = 4 * sum(scoring.store_rows.nbytes for scoring in scorings)
     wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (len(scorings) + cohort.covariates.shape[1])
@@ -3887,12 +3619,10 @@ def _prediction_budget(budget: ComputeBudget, cohort: _Cohort, models: Sequence[
 
 
 def _fit_verdicts(run: _Run, cohort: _Cohort, unscorable: bool, arms: Sequence[str] = ARMS) -> dict[str, list[str]]:
-    """From the acceptance each fit record holds (written when the fit ended): with ``unscorable``, the traits that
-    cannot be scored (``model_acceptance.unscorable_codes``: a fit that failed and returned its
-    covariates alone), else the traits with an uncertified fit; each with its arms and their models' fatal codes. A trait
-    is compared across the arms, so an unscorable model in either arm takes the trait out of every table. An uncertified
-    trait is scored and reported like any other: held-out accuracy measures a fit whatever its convergence. ``arms``
-    reads those arms' records alone."""
+    """From the fit records of ``arms``: with ``unscorable`` the traits that cannot be scored
+    (``model_acceptance.unscorable_codes``), else those with an uncertified fit, each with its arms and their models' fatal
+    codes. An unscorable model in either arm takes its trait out of every table. An uncertified trait is scored and reported,
+    since held-out accuracy measures a fit whatever its convergence."""
     found: dict[str, list[str]] = {}
     for arm in arms:
         for trait_name in cohort.trait_names:
@@ -3960,18 +3690,11 @@ def _opened_store(run: _Run, needed: str) -> DosageStore:
 
 
 def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm: str) -> tuple[dict[str, F64Array], tuple[F64Array, F64Array], list[str], int]:
-    """One arm's scores: each of SCORE_COLUMNS [cohort rows, models]; the structural parts (STRUCTURAL_PART) of its
-    models, by trait [cohort rows, traits] and by model [cohort rows, models] (NaN outside ``with_sv``, ``_score_step``);
-    the traits whose predictions were not finite; and its prediction batches.
-
-    The arm's scored traits (``_scored_traits``) are read in as few reads of the store as the host's memory allows the
-    saved models to be held together (``score_batches``). Each batch of models is durable in the keyed partial, its exact
-    ordered membership and output columns in its key: a restart fills a batch's columns from it before loading any fitted
-    model. A failed fused read is retried a trait at a time, so one overflow cannot hide the other traits' valid
-    predictions. Once every batch is made, the arm's record (``arm_scores``) lists them, so a run that holds them reads
-    the same values with no store (``_opened_store``). Each arm is batched on its own, in the same order in every run, so
-    a run scoring both arms and two runs scoring one each make the same batches, with the same memory, and the same
-    float64 values."""
+    """One arm's scores: each of SCORE_COLUMNS [cohort rows, models]; of ``with_sv`` the structural parts (STRUCTURAL_PART) by
+    trait and by model, NaN elsewhere; the traits whose predictions were not finite; and its number of batches. As many traits
+    share a read of the store as the host's memory holds models (``score_batches``); a batch with a score that is not finite is
+    made again a trait at a time. Whole batches are kept and the arm's record lists them, so a later run joins them without the
+    store. Each arm is batched alone, so two runs of one arm each give the same values as one run of both."""
     from sv_pgs.phase_timer import timing
 
     begun = time.perf_counter()
@@ -4089,20 +3812,11 @@ def _arm_scores(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm:
 
 
 def _score_step(run: _Run, directory: Path) -> dict[str, Any]:
-    """Every model of both arms scored for the whole cohort (``predict_models``), an arm at a time (``_arm_scores``). An
-    unscorable trait (``_fit_verdicts``) is not read: its scores stay NaN, and the step's summary names it with its codes
-    under ``quarantined``; the summary names each uncertified trait, scored like the rest, under ``uncertified``. A
-    disease model whose reserved families give no finite calibration (no case or no control among them, or a score that
-    separates the two) keeps its scores and has no probabilities: its calibrated logits stay NaN, and the summary names
-    it with its arms under ``uncalibrated``.
-
-    A run that fitted some arms (``fit_arms``), whose fit stopped after its part, scores those arms here while their
-    store is on its disk, and stops after that part (StepPart): their records and batches are what a run holding every
-    arm (the other arm's run, or a finishing run of either, ``run_pipeline``'s ``finish``) joins with no store, minutes
-    after the slower arm's fit rather than after a restore of the store and a second scoring.
-
-    Final calibration and held-out assembly run again from the batches' float64 values; neither the prediction call
-    nor its arithmetic changes."""
+    """Every model of both arms scored for the whole cohort (``_arm_scores``), each person's own-fold values, and the diseases'
+    calibrated logits. The summary names the traits without scores (``quarantined``: ``_fit_verdicts``' unscorable ones and
+    those with predictions that are not finite), the ``uncertified`` ones, scored like the rest, and the ``uncalibrated``
+    disease models, whose reserved families give no finite calibration and whose logits stay NaN. A run whose fit stopped after
+    its own arms scores those and stops too (StepPart), so the run that joins the arms needs no store."""
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
     cohort = _fit_cohort(run)
     if "fit" in run.parts:
@@ -4215,17 +3929,15 @@ LENGTH_DECADE = 10
 500-4,999 bp, ...): a display grouping, never an input to any fit."""
 SHORT_RECORDS = "<50"
 """The length bin of every record shorter than a structural variant."""
+UNKNOWN_LENGTH = "unknown"
+"""The length bin of a record whose length the call set does not state."""
 
 
 @dataclass(frozen=True, slots=True)
 class VariantEffects:
-    """One fitted model's effects per fitted store record, in the record's own units (one ALT allele, or one copy for a
-    copy number), on the fitted likelihood's scale: trait/status units for Gaussian fits, log odds only for binary-likelihood fits.
-
-    The effect per unit is beta / sigma x codes_per_unit (``fast_scoring``: beta multiplies the standardized signed
-    code, whose SD is sigma). Every moment is under the law the model's draws come from (``fast_scoring``: the
-    posterior on the full-data route, the fitted product approximation on the mean-field route).
-    """
+    """One fitted model's effects per fitted store record, in the record's own units (one ALT allele, or one copy), on the fitted
+    likelihood's scale: beta / sigma x codes_per_unit, for beta the effect of the standardized signed code and sigma its SD. The
+    moments are those of the law the model's draws come from."""
 
     store_rows: I64Array
     mean: F64Array
@@ -4247,7 +3959,7 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -
     step = tile_rows(law, working_bytes)
     for start in range(0, rows.shape[0], step):
         stop = min(start + step, rows.shape[0])
-        if hasattr(law, "marginal_summary"):
+        if isinstance(law, ProductMixtureDraws):
             variance[start:stop], positive[start:stop], negative[start:stop] = law.marginal_summary(
                 start, stop, coefficients[start:stop], include_negative=True)
         else:
@@ -4266,100 +3978,23 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -
 
 
 def length_bins(lengths: F64Array) -> NDArray:
-    """Each record's length bin: SHORT_RECORDS below COMMUNITY_SV_MINIMUM_LENGTH, else its decade from it."""
-    ratio = np.maximum(lengths, COMMUNITY_SV_MINIMUM_LENGTH) / COMMUNITY_SV_MINIMUM_LENGTH
-    decades, decade_of_record = np.unique(np.floor(np.log(ratio) / np.log(LENGTH_DECADE)).astype(np.int64), return_inverse=True)
-    lower = [COMMUNITY_SV_MINIMUM_LENGTH * LENGTH_DECADE**decade for decade in decades.tolist()]
-    labels = np.array([f"{low}-{low * LENGTH_DECADE - 1}" for low in lower], dtype=object)[decade_of_record]
-    return np.where(lengths < COMMUNITY_SV_MINIMUM_LENGTH, SHORT_RECORDS, labels)
+    """Each record's length bin: SHORT_RECORDS below COMMUNITY_SV_MINIMUM_LENGTH, else its decade from it, and UNKNOWN_LENGTH
+    where NaN, which sorts after every edge."""
+    edges = [COMMUNITY_SV_MINIMUM_LENGTH]
+    while edges[-1] <= np.nanmax(lengths, initial=0):
+        edges.append(edges[-1] * LENGTH_DECADE)
+    labels = [SHORT_RECORDS, *(f"{low}-{high - 1}" for low, high in zip(edges, edges[1:])), UNKNOWN_LENGTH]
+    return np.array(labels, dtype=object)[np.searchsorted(edges, lengths, side="right")]
 
 
-EFFECT_SUMMARY_COLUMNS = (
-    "trait", "arm", "variant_class", "length_bin", "variants", "positive_mean", "negative_mean", "expected_positive",
-    "expected_negative", "mean_absolute_effect", "median_absolute_effect", "root_mean_square_effect",
-)
-"""The effects summary: per (trait, arm, class, length bin) the fitted records, how many have a positive and a negative
-posterior mean, the posterior-expected counts of positive and negative effects (sum of P(beta > 0) and of P(beta < 0)),
-and the mean, median and root-mean-square posterior effect per unit. Records, not participants, are counted. A bin's
-share of the genetic variance is not a sum over its records under LD; GENETIC_VARIANCE_COLUMNS gives the structural
-records' share from the scores themselves."""
-GENETIC_VARIANCE_COLUMNS = ("trait", "n", "quantity", "value")
-"""Per trait, the variance of its all-rows ``with_sv`` model's genetic score over the trait's observed cohort rows (n of
-them), split between the score's structural part and the rest (``genetic_variance_decomposition``), one quantity a
-row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows, of the cohort or of one fold, shows
-neither its count nor a value (``genetic_variance_lines``)."""
-LENGTH_CORRELATION_COLUMNS = ("trait", "arm", "variant_class", "variants", "quantity", "spearman_rho", "interpretation")
-"""Per (trait, arm, structural class, and every structural record together), Spearman's rho between log length and
-the absolute fitted mean and uncertainty separately. Descriptive only: LD and prior features invalidate an independent-record significance claim."""
 PRIOR_REFERENCE_CLASS = VariantClass.SNV.value
 """The class every prior and posterior enrichment is relative to: SNVs, the class every arm fits."""
-PRIOR_BY_LENGTH_COLUMNS = (
-    "trait", "arm", "variant_class", "length_bin", "variants", "prior_variance", "prior_variance_geometric", "prior_expected_absolute_effect",
-    "prior_enrichment", "posterior_second_moment", "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low",
-    "posterior_enrichment_ci_high",
-)
-"""``prior_by_length.tsv``: the learned prior by (trait, arm, class, length bin), read from the fitted model
-(``prior_moments``), as means over the bin's fitted records: the prior variance of a record's effect on its standardized
-genotype (its expected share of the trait's variance before the data, LD aside), its geometric mean, the prior's
-expected |effect| per unit (one allele, or one copy), the prior variance relative to the SNVs' mean
-(PRIOR_REFERENCE_CLASS), and the posterior second moment E[beta^2 | data] of the standardized effect and its enrichment
-on the same reference, with that enrichment's delete-one-block jackknife standard error and normal interval
-(``jackknife_ratio``, as in ``prior_enrichment.tsv``). Each mean is over the bin's records with every other annotation
-(frequency, gene context) as the genome has it, so a bin is the prior an SV of that class and length gets in this fit,
-not a length effect alone. The prior columns have no interval, as in ``prior_enrichment.tsv``."""
-PRIOR_ENRICHMENT_COLUMNS = (
-    "trait", "arm", "variant_class", "variants", "prior_variance", "prior_enrichment", "prior_share", "posterior_second_moment",
-    "posterior_enrichment", "posterior_enrichment_standard_error", "posterior_enrichment_ci_low", "posterior_enrichment_ci_high",
-    "posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment",
-    "heritability_enrichment_ci_low", "heritability_enrichment_ci_high",
-)
-"""``prior_enrichment.tsv``: per (trait, arm, class, and every structural record together), the mean prior variance of
-the standardized effect and its enrichment over SNVs, the class's share of the summed prior variance, the same three of
-the posterior second moment, and the posterior enrichment's delete-one-block jackknife standard error and normal
-interval (``jackknife_ratio``); then the class's share of the posterior genetic variance (its records' summed
-E[beta^2 | data] on standardized genotypes over every fitted record's, each record's own variance with LD between
-records aside) with its jackknife interval, its share of the fitted records, and their ratio, the heritability
-enrichment of LD score regression's partitioning (Finucane et al. 2015, Nat Genet 47:1228) read from the posterior,
-with its jackknife interval. A structural class's row is its structural records (COMMUNITY_SV_MINIMUM_LENGTH and
-longer), as every structural record together is; its shorter records are in the length table's SHORT_RECORDS bin.
-
-The prior columns have no interval. The empirical Bayes keeps one point estimate of the hyperparameters (x, rho), and
-the saved model holds nothing about their uncertainty. A Laplace interval would need the total curvature B + S at the
-fit's final state (``scale_mixture_ep``) and every record's annotation design, and the fit saves neither. The
-jackknife over records does not apply: it would measure how the class mean moves with the records in it, not how the
-fitted hyperparameters move with the data."""
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
 """The minor allele frequency bins of ``effect_by_frequency.tsv``: (low, high], the first from 0 inclusive. A display
 grouping, never an input to any fit; a run's fit floor (``fit_minimum_minor_allele_frequency``) leaves the lower ones
 empty, and an empty bin has no row."""
 FREQUENCY_EXCLUDED_CLASSES = (VariantClass.COPY_NUMBER.value,)
 """Classes the frequency tables leave out: a copy number's unit is one copy, so its mean is no allele frequency."""
-EFFECT_BY_FREQUENCY_COLUMNS = (
-    "trait", "arm", "variant_class", "frequency_bin", "variants", "heterozygosity", "prior_variance_per_allele",
-    "posterior_second_moment_per_allele",
-)
-"""``effect_by_frequency.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, minor allele frequency bin,
-FREQUENCY_EDGES) the fitted records, their mean 2p(1 - p) (p the counted allele's frequency, so the mean
-true-genotype variance under Hardy-Weinberg), the learned prior's mean variance of one allele's effect, and the mean
-posterior second moment E[beta^2 | data] of one allele's effect, on the fitted likelihood's scale. Frequency-dependent
-architecture reads off it: per-allele effect variance proportional to (2p(1 - p))^alpha, alpha = 0 one variance per
-allele and alpha = -1 one per standardized genotype (Speed et al. 2012, AJHG 91:1011; Schoech et al. 2019, Nat
-Commun 10:790, alpha about -0.38 across UK Biobank traits, negative selection making rarer alleles' effects larger)."""
-FREQUENCY_ALPHA_COLUMNS = (
-    "trait", "arm", "variant_class", "variants", "frequency_bins", "prior_alpha", "posterior_alpha",
-    "posterior_alpha_standard_error", "posterior_alpha_ci_low", "posterior_alpha_ci_high", "alpha_minus_snv",
-    "alpha_minus_snv_standard_error", "alpha_minus_snv_ci_low", "alpha_minus_snv_ci_high", "interpretation",
-)
-"""``frequency_alpha.tsv``: per (trait, arm, class row as in ``prior_enrichment.tsv``, and every structural record
-together) alpha, the slope of log mean per-allele effect variance on log mean 2p(1 - p) across the row's shown
-frequency bins (``effect_by_frequency.tsv``), each bin weighted by its records: from the learned prior's variances
-(``prior_alpha``, no interval, as the prior columns elsewhere) and from the posterior second moments, with the latter's
-delete-one-block jackknife standard error and normal interval (JACKKNIFE_BLOCKS contiguous runs of the records, as
-``jackknife_ratio``), and the row's posterior alpha less the SNVs' on the same deletions. The prior's own frequency
-term (``annotation_design.frequency_annotation``) is one smooth shared by every class, so a class's prior alpha differs
-from the SNVs' only through its other annotations' covariation with frequency (an SV's length), and a posterior
-difference is the data's. Descriptive: the posterior moments are shrunk toward that prior and spread over records in
-LD, as ``interpretation`` says."""
 JACKKNIFE_BLOCKS = 200
 """The posterior enrichment's jackknife blocks: contiguous runs of the fitted records in store (genome) order, as LD
 score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291), each long against LD."""
@@ -4375,14 +4010,10 @@ class PriorMoments:
 
 
 def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
-    """The prior at each of ``scoring``'s records (a ``fast_scoring.ScoringModel``; ``unit`` each record's units per
-    standardized genotype, codes_per_unit / sigma), from the fitted hyperparameters its draw law carries: the mean-field
-    law holds each member's log u_j = o_j + d_j' theta (its unit offset and every annotation smooth at the fitted
-    coefficients) and its class's lattice masses log pi_ck on the nodes t_k (``draw_laws.ProductMixtureDraws``), so the
-    prior beta_j ~ sum_k pi_ck N(0, u_j e^t_k) has variance u_j sum_k pi_ck e^t_k and expected |beta_j|
-    sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit's default (mean-field)
-    inference saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws,
-    which hold no prior: the full-data fit's EP inference."""
+    """The prior at each of ``scoring``'s records from its mean-field draw law, ``unit`` its units per standardized genotype. The
+    law holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
+    has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
+    given per unit. None for dense draws, which hold no prior."""
     law = scoring.posterior_draws
     if not hasattr(law, "log_density"):
         return None
@@ -4421,27 +4052,20 @@ def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, b
     return float(estimate), float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
 
-def _hidden_records(count: int) -> str:
-    """A hidden summary's record count, as a hidden cell's (``_hidden_counts``)."""
-    return _hidden_counts(count, False)[0]
-
-
 def summary_class_rows(classes: NDArray, lengths: F64Array) -> list[tuple[str, BoolArray, bool]]:
     """The class rows of ``prior_enrichment.tsv`` and ``frequency_alpha.tsv``, each (name, members, hidden): a class's
     structural records (COMMUNITY_SV_MINIMUM_LENGTH and longer) for a class that has any, its whole (shorter) part for
     any other, by name, then every structural record together where any record is structural. A class row is hidden as
-    ``effect_summaries`` hides it, and every structural record together where it, or every shorter record together, is
-    1 to 20 records (its count and the fitted records' would give the other back)."""
-    structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
+    ``effect_summaries`` hides it, and every structural record together where it is 1 to 20 records."""
+    structural = structural_lengths(lengths)
     structural_counts = Counter(classes[structural].tolist())
     short_counts = Counter(classes[~structural].tolist())
     hidden = suppressed_levels({name: (members,) for name, members in structural_counts.items()}) | {
         name for name in suppressed_levels({name: (members,) for name, members in short_counts.items()}) if name not in structural_counts
     }
-    totals_shown = all(not 0 < int(total) < MINIMUM_REPORTED_PARTICIPANTS for total in (structural.sum(), (~structural).sum()))
     rows = [(name, (classes == name) & (structural if name in structural_counts else ~structural), name in hidden) for name in sorted(set(classes.tolist()))]
     if structural.any():
-        rows.append(("all_structural", structural, not totals_shown or int(structural.sum()) < MINIMUM_REPORTED_PARTICIPANTS))
+        rows.append(("all_structural", structural, int(structural.sum()) < MINIMUM_REPORTED_PARTICIPANTS))
     return rows
 
 
@@ -4449,24 +4073,13 @@ def effect_summaries(
     trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, unit: F64Array, prior: PriorMoments | None,
     frequency: F64Array,
 ) -> dict[str, list[tuple[Any, ...]]]:
-    """One model's summary lines by table name (EFFECT_SUMMARY_COLUMNS, LENGTH_CORRELATION_COLUMNS,
-    PRIOR_BY_LENGTH_COLUMNS, PRIOR_ENRICHMENT_COLUMNS, and ``frequency_dependence``'s EFFECT_BY_FREQUENCY_COLUMNS and
-    FREQUENCY_ALPHA_COLUMNS), from its fitted records' ``classes``, length ``bins`` and ``lengths``, their ``effects``
-    and ``unit``s, the learned ``prior`` at them (no prior lines where it is None, and blank prior columns in the
-    frequency tables) and their counted allele ``frequency``.
+    """One model's rows of EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file name,
+    from its records in store order; without a learned ``prior``, no prior rows and blank prior columns.
 
-    Record counts are held to the participant rule, and every count a table shows is a sum of the parts of one tree, so
-    no difference of shown counts isolates 1 to 20 records: every fitted record is in one part, a class's structural
-    records (COMMUNITY_SV_MINIMUM_LENGTH and longer, the structural classes') or a class's shorter ones; every structural
-    record together is the structural parts, and a structural part is its length bins. In each partition (the structural
-    parts, the shorter parts, a structural part's bins) the parts of 1 to 20 records are hidden with the smallest others
-    until the hidden ones hold 0 or more than 20 (``suppressed_levels``); a hidden structural part hides its bins. So no
-    mean over 1 to 20 records follows from the shown means and counts. Where every structural record together, or every
-    shorter one, is 1 to 20 records, nothing relative to every fitted record is shown (the heritability enrichment and the
-    variant share would give back their count, and the other side's share of a variance theirs). Where the SNVs' part is
-    hidden nothing is shown relative to them. A bin's positive and negative counts are parts of its records with the zero
-    means beside them, suppressed the same way."""
-    structural = lengths >= COMMUNITY_SV_MINIMUM_LENGTH
+    The records form one tree, so no difference of shown counts gives 1 to 20 records: all of them are the structural parts
+    (``structural_lengths``) and the shorter parts of the classes, and a structural part is its length
+    bins. Each partition is hidden as one (``suppressed_levels``), and a hidden part hides its bins."""
+    structural = structural_lengths(lengths)
     structural_classes = sorted(set(classes[structural].tolist()))
     short_counts = Counter(classes[~structural].tolist())
     structural_counts = Counter(classes[structural].tolist())
@@ -4477,40 +4090,26 @@ def effect_summaries(
     for name in structural_classes:
         sizes = {level: (members,) for (owner, level), members in cells.items() if owner == name and level != SHORT_RECORDS}
         hidden_bins |= {(name, level) for level in (sizes if name in hidden_structural else suppressed_levels(sizes))}
-    # The class rows: a structural class's structural part, any other class's whole (shorter) part.
-    hidden_classes = hidden_structural | {name for name in hidden_short if name not in structural_counts}
+    # Where either total is 1 to 20 records, a value relative to every fitted record would give that count back.
     totals_shown = all(not 0 < int(total) < MINIMUM_REPORTED_PARTICIPANTS for total in (structural.sum(), (~structural).sum()))
-    lines: dict[str, list[tuple[Any, ...]]] = {"effects_by_class.tsv": [], "effect_length_correlation.tsv": [], "prior_by_length.tsv": [], "prior_enrichment.tsv": []}
+    lines: dict[str, list[tuple[Any, ...]]] = {table.name: [] for table in (EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT)}
     root_mean_square = np.sqrt(effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation)
     pairs = sorted(set(zip(classes.tolist(), bins.tolist())))
-    summary_blanks = ("",) * (len(EFFECT_SUMMARY_COLUMNS) - EFFECT_SUMMARY_COLUMNS.index("positive_mean"))
     for name, level in pairs:
         member = (classes == name) & (bins == level)
         members = int(member.sum())
         if (name, level) in hidden_bins:
-            lines["effects_by_class.tsv"].append((trait, arm, name, level, _hidden_records(members), *summary_blanks))
+            lines[EFFECTS_BY_CLASS.name].append(EFFECTS_BY_CLASS.row(trait, arm, name, level, hidden_records(members)))
             continue
         mean = effects.mean[member]
         positive, negative = int(np.sum(mean > 0.0)), int(np.sum(mean < 0.0))
         signs = suppressed_levels({"positive": (positive,), "negative": (negative,), "zero": (members - positive - negative,)})
         absolute = np.abs(mean)
-        lines["effects_by_class.tsv"].append((
+        lines[EFFECTS_BY_CLASS.name].append(EFFECTS_BY_CLASS.row(
             trait, arm, name, level, members, "suppressed" if "positive" in signs else positive, "suppressed" if "negative" in signs else negative,
-            f"{effects.probability_positive[member].sum():.6g}", f"{effects.probability_negative[member].sum():.6g}", f"{absolute.mean():.6g}",
-            f"{np.median(absolute):.6g}", f"{np.sqrt(np.mean(root_mean_square[member] ** 2)):.6g}",
+            effects.probability_positive[member].sum(), effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute),
+            np.sqrt(np.mean(root_mean_square[member] ** 2)),
         ))
-    for name in [*structural_classes, "all_structural"]:
-        member = structural & ((classes == name) | (name == "all_structural"))
-        if np.unique(lengths[member]).shape[0] < 2:
-            continue
-        hidden = name in hidden_classes if name != "all_structural" else int(member.sum()) < MINIMUM_REPORTED_PARTICIPANTS
-        for quantity, values in (("absolute_mean", np.abs(effects.mean)), ("posterior_sd", effects.standard_deviation)):
-            if hidden:
-                lines["effect_length_correlation.tsv"].append((trait, arm, name, _hidden_records(int(member.sum())), quantity, "", "descriptive_prior_and_LD_dependent"))
-                continue
-            selected = values[member]
-            rho = stats.spearmanr(np.log(lengths[member]), selected).statistic if np.ptp(selected) > 0 else float("nan")
-            lines["effect_length_correlation.tsv"].append((trait, arm, name, int(member.sum()), quantity, f"{rho:.6g}", "descriptive_prior_and_LD_dependent"))
     lines.update(frequency_dependence(
         trait, arm, classes, lengths, frequency, effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation,
         None if prior is None else prior.variance * unit * unit,
@@ -4526,36 +4125,33 @@ def effect_summaries(
     quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
     every = np.ones(classes.shape[0], dtype=bool)
 
-    def interval(estimate: float, standard_error: float) -> tuple[str, str]:
-        return _number(estimate - quantile * standard_error), _number(estimate + quantile * standard_error)
+    def interval(estimate: float, standard_error: float) -> tuple[float, float]:
+        return estimate - quantile * standard_error, estimate + quantile * standard_error
 
-    length_blanks = ("",) * (len(PRIOR_BY_LENGTH_COLUMNS) - PRIOR_BY_LENGTH_COLUMNS.index("prior_variance"))
     for name, level in pairs:
         member = (classes == name) & (bins == level)
         if (name, level) in hidden_bins:
-            lines["prior_by_length.tsv"].append((trait, arm, name, level, _hidden_records(int(member.sum())), *length_blanks))
+            lines[PRIOR_BY_LENGTH.name].append(PRIOR_BY_LENGTH.row(trait, arm, name, level, hidden_records(int(member.sum()))))
             continue
         variance = prior.variance[member]
         enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
-        lines["prior_by_length.tsv"].append((
-            trait, arm, name, level, int(member.sum()), _number(variance.mean()), _number(np.exp(np.mean(np.log(variance)))),
-            _number(prior.absolute_effect[member].mean()), _number(variance.mean() / prior_reference), _number(second[member].mean()),
-            _number(enrichment), _number(standard_error), *interval(enrichment, standard_error),
+        lines[PRIOR_BY_LENGTH.name].append(PRIOR_BY_LENGTH.row(
+            trait, arm, name, level, int(member.sum()), variance.mean(), np.exp(np.mean(np.log(variance))), prior.absolute_effect[member].mean(),
+            variance.mean() / prior_reference, second[member].mean(), enrichment, standard_error, *interval(enrichment, standard_error),
         ))
-    class_blanks = ("",) * (len(PRIOR_ENRICHMENT_COLUMNS) - PRIOR_ENRICHMENT_COLUMNS.index("prior_variance"))
     for name, member, hidden in summary_class_rows(classes, lengths):
         members = int(member.sum())
         if hidden:
-            lines["prior_enrichment.tsv"].append((trait, arm, name, _hidden_records(members), *class_blanks))
+            lines[PRIOR_ENRICHMENT.name].append(PRIOR_ENRICHMENT.row(trait, arm, name, hidden_records(members)))
             continue
         enrichment, standard_error = jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS) if reference_shown else (np.nan, np.nan)
         share, share_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS, means=False) if totals_shown else (np.nan, np.nan)
         heritability, heritability_error = jackknife_ratio(second, member, every, JACKKNIFE_BLOCKS) if totals_shown else (np.nan, np.nan)
-        lines["prior_enrichment.tsv"].append((
-            trait, arm, name, members, _number(prior.variance[member].mean()), _number(prior.variance[member].mean() / prior_reference),
-            _number(prior.variance[member].sum() / prior.variance.sum()) if totals_shown else "", _number(second[member].mean()), _number(enrichment),
-            _number(standard_error), *interval(enrichment, standard_error), _number(share), *interval(share, share_error),
-            _number(members / classes.shape[0]) if totals_shown else "", _number(heritability), *interval(heritability, heritability_error),
+        lines[PRIOR_ENRICHMENT.name].append(PRIOR_ENRICHMENT.row(
+            trait, arm, name, members, prior.variance[member].mean(), prior.variance[member].mean() / prior_reference,
+            prior.variance[member].sum() / prior.variance.sum() if totals_shown else "", second[member].mean(), enrichment, standard_error, *interval(enrichment, standard_error),
+            share, *interval(share, share_error), members / classes.shape[0] if totals_shown else "", heritability,
+            *interval(heritability, heritability_error),
         ))
     return lines
 
@@ -4595,17 +4191,11 @@ def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Arr
 def frequency_dependence(
     trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array | None,
 ) -> dict[str, list[tuple[Any, ...]]]:
-    """One model's ``effect_by_frequency.tsv`` and ``frequency_alpha.tsv`` lines from its fitted records' ``classes``,
-    ``lengths``, counted allele ``frequency``, posterior second moments of one allele's effect ``second`` and the learned
-    prior's variances of it (``prior``; the prior columns blank where None), in store order (the jackknife's blocks).
-
-    The rows and their hiding are ``prior_enrichment.tsv``'s (``summary_class_rows``), with FREQUENCY_EXCLUDED_CLASSES
-    left out: a hidden class row shows neither its bins nor its alpha. A shown class's bins are a partition of its
-    records, hidden as ``suppressed_levels`` hides levels, so the hidden bins hold 0 or more than 20 records together.
-    Every alpha reads only the records of shown (class, bin) cells, so no value rests on a hidden cell's records; every
-    structural record together has no bins of its own, and its alpha reads its classes' shown cells. Its alpha is also
-    hidden where the copy numbers it leaves out are 1 to 20 records, which its count beside ``prior_enrichment.tsv``'s
-    would give back."""
+    """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
+    allele's, ``second`` and ``prior`` one allele's posterior second moment and prior variance. The rows and their hiding are
+    PRIOR_ENRICHMENT's (``summary_class_rows``) without FREQUENCY_EXCLUDED_CLASSES; a class's bins are hidden as a partition,
+    and every alpha reads only shown cells. The alpha of all structural records is hidden too where 1 to 20 copy numbers are
+    left out, or 1 to 20 records kept."""
     excluded = np.isin(classes, FREQUENCY_EXCLUDED_CLASSES)
     heterozygosity = 2.0 * frequency * (1.0 - frequency)
     bins = frequency_bins(np.minimum(frequency, 1.0 - frequency))
@@ -4613,10 +4203,8 @@ def frequency_dependence(
     block = jackknife_blocks(classes.shape[0], JACKKNIFE_BLOCKS)
     blocks = int(block.max()) + 1 if block.size else 0
     quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
-    lines: dict[str, list[tuple[Any, ...]]] = {"effect_by_frequency.tsv": [], "frequency_alpha.tsv": []}
-    bin_blanks = ("",) * (len(EFFECT_BY_FREQUENCY_COLUMNS) - EFFECT_BY_FREQUENCY_COLUMNS.index("heterozygosity"))
-    alpha_blanks = ("",) * (FREQUENCY_ALPHA_COLUMNS.index("interpretation") - FREQUENCY_ALPHA_COLUMNS.index("frequency_bins"))
-    interpretation = "descriptive_prior_and_LD_dependent"
+    lines: dict[str, list[tuple[Any, ...]]] = {EFFECT_BY_FREQUENCY.name: [], FREQUENCY_ALPHA.name: []}
+    notes = ("descriptive_prior_and_LD_dependent",)
 
     def sums(member: BoolArray, values: F64Array) -> F64Array:
         """[blocks, levels] sums of ``values`` over ``member``'s records."""
@@ -4636,7 +4224,7 @@ def frequency_dependence(
             return float("nan")
         return float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
 
-    rows = [(name, member & ~excluded, hidden or (name == "all_structural" and 0 < int(np.sum(member & excluded)) < MINIMUM_REPORTED_PARTICIPANTS))
+    rows = [(name, member & ~excluded, hidden or any(0 < int(part.sum()) < MINIMUM_REPORTED_PARTICIPANTS for part in (member & excluded, member & ~excluded)))
             for name, member, hidden in summary_class_rows(classes, lengths) if name not in FREQUENCY_EXCLUDED_CLASSES]
     # the records of shown (class, bin) cells, which every alpha reads
     readable = np.zeros(classes.shape[0], dtype=bool)
@@ -4648,19 +4236,18 @@ def frequency_dependence(
         for level, (count,) in sizes.items():
             chosen = member & (bins == level)
             if level in hidden_levels:
-                lines["effect_by_frequency.tsv"].append((trait, arm, name, level, _hidden_records(count), *bin_blanks))
+                lines[EFFECT_BY_FREQUENCY.name].append(EFFECT_BY_FREQUENCY.row(trait, arm, name, level, hidden_records(count)))
                 continue
             readable |= chosen
-            lines["effect_by_frequency.tsv"].append((
-                trait, arm, name, level, count, _number(heterozygosity[chosen].mean()),
-                _number(prior[chosen].mean()) if prior is not None else "", _number(second[chosen].mean()),
+            lines[EFFECT_BY_FREQUENCY.name].append(EFFECT_BY_FREQUENCY.row(
+                trait, arm, name, level, count, heterozygosity[chosen].mean(), prior[chosen].mean() if prior is not None else "", second[chosen].mean(),
             ))
     reference = next((member for name, member, hidden in rows if name == PRIOR_REFERENCE_CLASS and not hidden), None)
     _learned, reference_whole, reference_deleted = alphas(reference & readable) if reference is not None else (np.nan, np.nan, None)
     for name, member, hidden in rows:
         members = int(member.sum())
         if hidden:
-            lines["frequency_alpha.tsv"].append((trait, arm, name, _hidden_records(members), *alpha_blanks, interpretation))
+            lines[FREQUENCY_ALPHA.name].append(FREQUENCY_ALPHA.row(trait, arm, name, hidden_records(members), notes=notes))
             continue
         read = member & readable
         learned, whole, deleted = alphas(read)
@@ -4668,25 +4255,13 @@ def frequency_dependence(
         compared = reference_deleted is not None and name != PRIOR_REFERENCE_CLASS
         difference = whole - reference_whole if compared else np.nan
         difference_error = jackknife(deleted - reference_deleted) if compared else np.nan
-        lines["frequency_alpha.tsv"].append((
-            trait, arm, name, members, len({level for level in bins[read].tolist()}), _number(learned), _number(whole), _number(error),
-            _number(whole - quantile * error), _number(whole + quantile * error), _number(difference), _number(difference_error),
-            _number(difference - quantile * difference_error), _number(difference + quantile * difference_error), interpretation,
+        lines[FREQUENCY_ALPHA.name].append(FREQUENCY_ALPHA.row(
+            trait, arm, name, members, len(set(bins[read].tolist())), learned, whole, error, whole - quantile * error, whole + quantile * error,
+            difference, difference_error, difference - quantile * difference_error, difference + quantile * difference_error, notes=notes,
         ))
     return lines
 
 
-LOCUS_VARIANCE_COLUMNS = (
-    "trait", "arm", "locus", "kind", "chromosome", "start", "end", "variant_class", "variants", "rare_left_out", "genetic_variance", "genome_share",
-    "window_share",
-)
-"""``locus_variance.tsv`` (with the config's ``locus_panel``): per trait, arm, panel window bearing on the trait and
-variant class in it (``locus_classes``: SNVs, short indels and each structural class; then ``all`` of them), the all-rows
-model's genetic variance there, the summed posterior E[beta^2 | data] on standardized genotypes (each record's beta^2
-times its genotype variance, LD between records aside), its share of the model's whole genome's and of the window's. A
-record, structural or not, enters only with at least MINIMUM_REPORTED_PARTICIPANTS expected carriers of its minor allele
-among the model's training rows (``locus_variance``); the others are counted in ``rare_left_out`` and in no value, so no
-value rests on fewer carriers. The counts are of records, never of participants."""
 
 
 def read_locus_panel(path: str | Path) -> list[dict[str, Any]]:
@@ -4712,13 +4287,9 @@ def locus_classes(classes: NDArray, bins: NDArray) -> NDArray:
 
 
 def fewest_carriers(table: VariantTable, rows: I64Array, sample_count: int) -> F64Array:
-    """The smallest share of the store's ``sample_count`` samples that can carry the minor allele of each record of
-    ``rows``, given its code sums: its minor allele frequency, every copy in a homozygote.
-
-    A copy number has no allele frequency: its mean code is its mean copy number over its highest (``copy_number``), so
-    read as one, a duplication that a single person carries stands at 2/3. Its carriers are the samples off its modal
-    copy number, and the fewest are its mean squared distance from that copy number (E[value^2], exact from the code
-    sums) over the largest squared distance its codes hold."""
+    """The smallest share of the samples that can carry the minor allele of each of ``rows``, from its code sums: its minor allele
+    frequency, every copy in a homozygote. A copy number has none: its carriers are the samples off its modal copy number, and the
+    fewest are its mean squared distance from it over the largest its codes hold."""
     sums = np.asarray(table.sum_code)[rows].astype(np.int64)
     frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
     fewest = np.minimum(frequency, 1.0 - frequency)
@@ -4754,24 +4325,17 @@ def locus_variance(
             member = window if name == "all" else window & (classes == name)
             variance = float(second[member & kept].sum())
             shown = bool((member & kept).any())
-            lines.append((
-                *head, name, int((member & kept).sum()), int((member & rare).sum()), _number(variance) if shown else "",
-                _number(variance / total) if shown and total > 0.0 else "", _number(variance / window_total) if shown and window_total > 0.0 else "",
+            lines.append(LOCUS_VARIANCE.row(
+                *head, name, int((member & kept).sum()), int((member & rare).sum()), variance if shown else "",
+                variance / total if shown and total > 0.0 else "", variance / window_total if shown and window_total > 0.0 else "",
             ))
     return lines
 
 
 def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dict[str, float]:
-    """The variance of the genetic score ``total`` over its rows, split between its ``structural`` part and the rest.
-
-    A genetic score is g = X beta over standardized columns, so Var(g) = beta' Sigma beta for Sigma the rows' genotype
-    covariance. Its structural part s = X_S beta_S and its small part r = g - s split it as
-    Var(g) = Var(s) + Var(r) + 2 Cov(s, r), whose cross term (``covariance_term``) is the LD between structural and small
-    records that a sum over records misses. The structural share is Cov(s, g) / Var(g) = (Var(s) + Cov(s, r)) / Var(g),
-    the part of Var(g) the structural records carry: the two parts' shares sum to one, and either leaves [0, 1] when the
-    parts are negatively correlated. Moments are population moments over the rows, as the scores' standardization is
-    (``fast_scoring``); a score without variance has no share (NaN).
-    """
+    """The variance of the genetic score g over its rows, split between its ``structural`` part s and the rest r = g - s: Var(g) =
+    Var(s) + Var(r) + 2 Cov(s, r), the cross term being the LD between them. The structural share is Cov(s, g) / Var(g); the two
+    parts' shares sum to one, and either leaves [0, 1] when the parts are negatively correlated. NaN without variance."""
     small = total - structural
     covariance = np.cov(np.vstack([structural, small]), bias=True)
     total_variance = float(np.var(total))
@@ -4785,12 +4349,11 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
 
 
 def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> list[tuple[Any, ...]]:
-    """One trait's ``genetic_variance.tsv`` lines, from its observed rows' ``folds`` and its ``decomposition``.
-    ``accuracy.tsv`` leaves out a fold it can read no metric on, so where a fold has 1 to 20 of the rows their count here
-    less the one there could be that fold's, and nothing is shown."""
+    """One trait's rows of GENETIC_VARIANCE from its observed rows' ``folds``. Where a fold has 1 to 20 of them nothing is shown:
+    accuracy.tsv leaves out a fold it can read no metric on, so the two counts' difference could be that fold's."""
     count, per_fold = folds.shape[0], np.bincount(folds)
-    shown = _shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
-    text = str(count) if shown else _hidden_counts(count, False)[0]
+    shown = values_shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    text = str(count) if shown else hidden_records(count)
     return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
 
 
@@ -4836,129 +4399,136 @@ def arm_handoff(directory: Path, step_key: str, arm: str) -> Any:
     return BatchCheckpoint(directory, step_key, {"handoff": arm}, (HANDOFF,))
 
 
-def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
-    """Each trait's all-rows model, in both arms: every fitted record's effect (``effects/<trait>.<arm>.tsv.gz``, kept in
-    the workspace: it carries each record's mean dosage, from which a rare record's carrier count follows), two
-    summaries by variant class and length that carry no participant count (``effects_by_class.tsv``,
-    ``effect_length_correlation.tsv``), the learned prior by class and length and its enrichment over SNVs beside the
-    posterior's (``prior_by_length.tsv``, ``prior_enrichment.tsv``: ``prior_moments``, ``effect_summaries``), and the
-    structural records' share of the ``with_sv`` score's variance over each trait's observed rows, from the score step's
-    scores (``genetic_variance.tsv``, GENETIC_VARIANCE_COLUMNS). Only summaries the export check passes are listed as
-    exportable. A trait the score step left out as unscorable (``_fit_verdicts``) has no effects here.
+def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffects, binary: bool) -> pd.DataFrame:
+    """The per-record table of one model: each fitted record's identity in the store, and its effect with the sign's
+    probabilities. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
+    table, rows = records.table, effects.store_rows
+    logistic = scoring.trait_type == TraitType.BINARY
+    analytic = isinstance(scoring.posterior_draws, ProductMixtureDraws)
+    codes_per_unit = records.codes_per_unit[rows]
+    return pd.DataFrame({
+        "chromosome": np.asarray(table.chromosome)[rows].astype(np.int64),
+        "position": np.asarray(table.position)[rows],
+        "id": table.variant_ids(rows),
+        "variant_class": records.classes[rows],
+        "length": records.lengths[rows],
+        "row_source": records.row_sources[rows],
+        "mean_value": (np.asarray(scoring.signed_means) + SIGNED_CODE_OFFSET) / codes_per_unit + np.asarray(table.value_origin)[rows],
+        "effect": effects.mean,
+        "posterior_sd": effects.standard_deviation,
+        "likelihood": "bernoulli" if logistic else "gaussian",
+        "effect_scale": "log_odds" if logistic else "observed_status" if binary else "trait_units",
+        "sign_method": "analytic_represented_mixture" if analytic else "monte_carlo",
+        "sign_draw_count": 0 if analytic else scoring.draw_count,
+        "sign_probability_resolution": 0.0 if analytic else 1.0 / scoring.draw_count,
+        "probability_positive": effects.probability_positive,
+        "probability_negative": effects.probability_negative,
+    })
 
-    A batch is one (arm, trait)'s all-rows model: its compressed per-record table and its already formatted summary
-    rows are committed together. A restart reuses only whole, matching batches, in the original arm/trait order;
-    the small score-derived variance table and final summary tables are assembled again. Per-record tables link to
-    their durable copies on the local disk, so keeping a partial does not hold a second copy of the largest files.
 
-    A run whose score step stopped after its part (``fit_arms``) makes its arms' batches here while its store is on its
-    disk, for the traits its scores hold, writes each arm's handoff (``arm_handoff``) and stops after that part
-    (StepPart); the run that holds every arm then reads every batch and opens no store (``_opened_store``)."""
+def _effects_batch(
+    run: _Run, directory: Path, step_key: str, cohort: _Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[str], _StoreRecords],
+    arm: str, trait: int,
+) -> Path:
+    """The effects step's batch of one arm and trait, made where the partial in ``directory`` does not hold it whole: its
+    per-record table and its already formatted summary rows, committed together."""
     from sv_pgs.postfit_checkpoint import BatchCheckpoint
 
+    trait_name = cohort.trait_names[trait]
+    table_name = f"{trait_name}.{arm}.tsv.gz"
+    checkpoint = BatchCheckpoint(directory, step_key, {"arm": arm, "trait": trait_name}, (table_name, "summary.json"))
+    saved = checkpoint.read()
+    if saved is not None:
+        return saved
+    records = read_records(f"the {arm} effects of {trait_name}")
+    table = records.table
+    with checkpoint.write() as temporary:
+        fitted = _checked_trait_model(run, cohort, arm, trait, _fitted_model_directory(run, arm, trait_name))
+        require_scorable(fitted)
+        scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
+        effects = variant_effects(scoring, records.codes_per_unit, run.budget.host_bytes // 2)
+        rows = effects.store_rows
+        _record_effects(records, scoring, effects, cohort.trait_types[trait] == TraitType.BINARY).to_csv(
+            temporary / table_name, sep="\t", index=False, float_format="%.6g",
+            # gzip's fastest level: a genome's records are tens of millions of rows per table.
+            compression={"method": "gzip", "compresslevel": 1},
+        )
+        classes, bins = records.classes[rows], records.bins[rows]
+        unit = records.codes_per_unit[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
+        prior = prior_moments(scoring, unit)
+        frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, unit, prior, frequency)
+        if loci:
+            trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
+            tables[LOCUS_VARIANCE.name] = locus_variance(
+                trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
+                locus_classes(classes, bins),
+                (effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation) / (unit * unit),
+                trained * fewest_carriers(table, rows, records.sample_count),
+            )
+        _write_json(temporary / "summary.json", {"tables": tables, "prior": prior is not None})
+    return checkpoint.path
+
+
+def _hand_off_effects(run: _Run, directory: Path, step_key: str, cohort: _Cohort, arm: str, batch: Callable[[str, int], Path]) -> None:
+    """Make ``arm``'s effects (``batch``) for the traits its scores hold, and write its handoff (``arm_handoff``)."""
+    handoff = arm_handoff(directory, step_key, arm)
+    if handoff.read() is not None:
+        return
+    score_directory, score_key = run.output("score.partial"), run.keys["score"]
+    traits = _scored_traits(run, cohort, arm)
+    shape = (cohort.store_columns.shape[0], len(cohort.model_names))
+    recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape).read()
+    if recorded is None:
+        raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
+    plan = json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
+    made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
+    scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names])[0].path for names in plan["batches"]]
+    with handoff.write() as temporary:
+        _write_json(temporary / HANDOFF, {
+            "arm": arm, "models": list(cohort.trait_names), "score": [recorded.name, *(path.name for path in scored)],
+            "effects": [path.name for path in made],
+        })
+
+
+def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
+    """Both arms' all-rows model of each reported trait: a table of every record's effect (``_effects_batch``), which stays in the
+    workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run with the
+    parts of some arms makes theirs, hands them off and stops there (StepPart)."""
     step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
     cohort = _fit_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
-    # The store's record columns, read for the first batch this run makes.
-    records: list[_StoreRecords] = []
+    stored: list[_StoreRecords] = []
+
+    def read_records(needed: str) -> _StoreRecords:
+        store = _opened_store(run, needed)
+        if not stored:
+            stored.append(_StoreRecords.read(store))
+        return stored[0]
 
     def batch(arm: str, trait: int) -> Path:
-        """The (arm, trait)'s batch, made where the partial does not hold it whole."""
-        trait_name = cohort.trait_names[trait]
-        table_name = f"{trait_name}.{arm}.tsv.gz"
-        checkpoint = BatchCheckpoint(directory, step_key, {"arm": arm, "trait": trait_name}, (table_name, "summary.json"))
-        saved = checkpoint.read()
-        if saved is not None:
-            return saved
-        store = _opened_store(run, f"the {arm} effects of {trait_name}")
-        if not records:
-            records.append(_StoreRecords.read(store))
-        table, classes, lengths, bins, row_sources, codes_per_unit = (
-            records[0].table, records[0].classes, records[0].lengths, records[0].bins, records[0].row_sources, records[0].codes_per_unit,
-        )
-        working_bytes = run.budget.host_bytes // 2
-        with checkpoint.write() as temporary:
-            fitted = _checked_trait_model(run, cohort, arm, trait, _fitted_model_directory(run, arm, trait_name))
-            require_scorable(fitted)
-            scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
-            effects = variant_effects(scoring, codes_per_unit, working_bytes)
-            rows = effects.store_rows
-            pd.DataFrame(
-                {
-                    "chromosome": np.asarray(table.chromosome)[rows].astype(np.int64),
-                    "position": np.asarray(table.position)[rows],
-                    "id": table.variant_ids(rows),
-                    "variant_class": classes[rows],
-                    "length": lengths[rows],
-                    "row_source": row_sources[rows],
-                    "mean_value": (np.asarray(scoring.signed_means) + SIGNED_CODE_OFFSET) / codes_per_unit[rows] + np.asarray(table.value_origin)[rows],
-                    "effect": effects.mean,
-                    "posterior_sd": effects.standard_deviation,
-                    "likelihood": "bernoulli" if scoring.trait_type == TraitType.BINARY else "gaussian",
-                    "effect_scale": "log_odds" if scoring.trait_type == TraitType.BINARY else ("observed_status" if cohort.trait_types[trait] == TraitType.BINARY else "trait_units"),
-                    "sign_method": "analytic_represented_mixture" if hasattr(scoring.posterior_draws, "marginal_summary") else "monte_carlo",
-                    "sign_draw_count": 0 if hasattr(scoring.posterior_draws, "marginal_summary") else scoring.draw_count,
-                    "sign_probability_resolution": 0.0 if hasattr(scoring.posterior_draws, "marginal_summary") else 1.0 / scoring.draw_count,
-                    "probability_positive": effects.probability_positive,
-                    "probability_negative": effects.probability_negative,
-                }
-            ).to_csv(
-                temporary / table_name, sep="\t", index=False, float_format="%.6g",
-                # gzip's fastest level: a genome's records are tens of millions of rows per table.
-                compression={"method": "gzip", "compresslevel": 1},
-            )
-            unit = codes_per_unit[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-            prior = prior_moments(scoring, unit)
-            frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records[0].sample_count)
-            tables = effect_summaries(trait_name, arm, classes[rows], bins[rows], lengths[rows], effects, unit, prior, frequency)
-            if loci:
-                trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
-                tables["locus_variance.tsv"] = locus_variance(
-                    trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
-                    locus_classes(classes[rows], bins[rows]), (effects.mean * effects.mean + effects.standard_deviation * effects.standard_deviation) / (unit * unit),
-                    trained * fewest_carriers(table, rows, records[0].sample_count),
-                )
-            _write_json(temporary / "summary.json", {"tables": tables, "prior": prior is not None})
-        return checkpoint.path
+        return _effects_batch(run, directory, step_key, cohort, loci, read_records, arm, trait)
 
     if "score" in run.parts:
         arms = tuple(run.fit_arms or ARMS)
-        score_directory, score_key = run.output("score.partial"), run.keys["score"]
-        shape = (cohort.store_columns.shape[0], len(cohort.model_names))
         for arm in arms:
-            handoff = arm_handoff(directory, step_key, arm)
-            if handoff.read() is not None:
-                continue
-            traits = _scored_traits(run, cohort, arm)
-            recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape).read()
-            if recorded is None:
-                raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
-            plan = json.loads((recorded / ARM_SCORES).read_text(encoding="utf-8"))
-            made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
-            scored = [_score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names])[0].path for names in plan["batches"]]
-            with handoff.write() as temporary:
-                _write_json(temporary / HANDOFF, {
-                    "arm": arm, "models": list(cohort.trait_names), "score": [recorded.name, *(path.name for path in scored)],
-                    "effects": [path.name for path in made],
-                })
+            _hand_off_effects(run, directory, step_key, cohort, arm, batch)
         raise StepPart(f"the effects step holds the effects of {list(arms)}; the run that holds every arm joins them.")
     scores = _read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     reported = [(trait, trait_name) for trait, trait_name in enumerate(cohort.trait_names) if trait_name not in quarantined]
-    variance_lines: list[tuple[Any, ...]] = [GENETIC_VARIANCE_COLUMNS]
+    summaries: dict[str, list[tuple[Any, ...]]] = {
+        table.name: [] for table in (
+            EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
+            *(() if run.config.locus_panel is None else (LOCUS_VARIANCE,)), GENETIC_VARIANCE,
+        )
+    }
     for trait, trait_name in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        variance_lines.extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
-    summaries: dict[str, list[tuple[Any, ...]]] = {
-        "effects_by_class.tsv": [EFFECT_SUMMARY_COLUMNS], "effect_length_correlation.tsv": [LENGTH_CORRELATION_COLUMNS],
-        "prior_by_length.tsv": [PRIOR_BY_LENGTH_COLUMNS], "prior_enrichment.tsv": [PRIOR_ENRICHMENT_COLUMNS],
-        "effect_by_frequency.tsv": [EFFECT_BY_FREQUENCY_COLUMNS], "frequency_alpha.tsv": [FREQUENCY_ALPHA_COLUMNS],
-    }
-    if run.config.locus_panel is not None:
-        summaries["locus_variance.tsv"] = [LOCUS_VARIANCE_COLUMNS]
+        summaries[GENETIC_VARIANCE.name].extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
     priors = 0
     for arm in ARMS:
         for trait, trait_name in reported:
@@ -4971,24 +4541,13 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
             output = directory / table_name
             output.unlink(missing_ok=True)
             os.link(saved / table_name, output)
-    summaries["genetic_variance.tsv"] = variance_lines
-    for name, lines in summaries.items():
-        with (directory / name).open("w", newline="", encoding="utf-8") as handle:
-            csv.writer(handle, delimiter="\t").writerows(lines)
-    passed, refused = _checked_exportable([directory / name for name in summaries])
-    exportable = [path.name for path in passed]
-    _write_json(directory / EXPORTABLE_FILE, exportable)
     return {
-        "files": exportable, "not_exportable": refused,
+        **write_tables(directory, summaries),
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
         "prior": f"the learned prior read from {priors} of {len(ARMS) * len(reported)} models' draw laws (the full-data fit's mean-field law holds it; a dense law has none)",
     }
 
 
-ACCURACY_COLUMNS = ("trait", "arm", "cell", "level", "n", "cases", "metric", "value")
-COMPARISON_COLUMNS = ("trait", "cell", "level", "n", "cases", "metric", "estimate", "standard_error", "z", "p_value", "inference")
-PARTICIPANT_COUNT_COLUMNS = ("n", "cases")
-"""The report columns that count participants, which the All of Us rule never lets show 1 to 20."""
 
 
 def _partial_r2(target: F64Array, score: F64Array, covariates: F64Array) -> float:
@@ -5038,34 +4597,6 @@ def _cells(cohort: _Cohort, trait: int, fold_count: int) -> list[tuple[str, str,
     )
 
 
-def suppressed_levels(parts: Mapping[str, Sequence[int]]) -> set[str]:
-    """The levels of a partition that are not shown beside its total, each level given by its counts (rows; a disease's
-    cases and controls beside them): every level with a count of 1 to 20, then the smallest of the others until each
-    count's suppressed total is 0 or at least MINIMUM_REPORTED_PARTICIPANTS. ``all_of_us.reportable_partition``'s rule
-    over several counts at once, so the total less the shown levels gives no count of 1 to 20 in any of them."""
-    suppressed = {level for level, counts in parts.items() if any(0 < count < MINIMUM_REPORTED_PARTICIPANTS for count in counts)}
-    others = sorted((counts[0], level) for level, counts in parts.items() if level not in suppressed and counts[0])
-    width = len(next(iter(parts.values()), ()))
-
-    def leaking() -> bool:
-        return any(0 < sum(parts[level][index] for level in suppressed) < MINIMUM_REPORTED_PARTICIPANTS for index in range(width))
-
-    while others and leaking():
-        suppressed.add(others.pop(0)[1])
-    return suppressed
-
-
-def _hidden_counts(count: int, binary: bool, hidden: str = "rows") -> tuple[str, str]:
-    """The counts a hidden cell (``_partition_hidden``) shows: its rows where only its cases are hidden (``hidden``
-    "cases"), or where they are 1 to 20 and reportable_count writes them as suppressed itself; none of its own else."""
-    return (reportable_count(count) if hidden == "cases" or count < MINIMUM_REPORTED_PARTICIPANTS else "suppressed", "suppressed" if binary else "")
-
-
-def _number(value: float) -> str:
-    """A table's number as the report writes it, or nothing where it is not finite."""
-    return f"{value:.6g}" if np.isfinite(value) else ""
-
-
 def _fold_weighted(values: Sequence[tuple[int, float]]) -> float:
     """The n-weighted mean of per-fold values: each fold's own model on its own fold, never one pooled correlation of
     the K folds' differently scaled predictors (``held_out_comparison``)."""
@@ -5074,11 +4605,8 @@ def _fold_weighted(values: Sequence[tuple[int, float]]) -> float:
 
 
 def _fold_combined(comparisons: Sequence[tuple[int, PairedComparison]]) -> PairedComparison:
-    """Per-fold paired estimates combined with weights n_f / n and conditional variance in quadrature.
-
-    Disjoint held-out sets do not make the fitted predictors independent. The cross-fold pair term needs each arm's
-    design and posterior covariance, which a biobank-scale fit never forms, and is left out: the folds' shared training rows make
-    that term the part of the variance this standard error does not hold."""
+    """Per-fold paired estimates combined with weights n_f / n and their variances in quadrature. The folds' models share training
+    rows, and the covariance that gives is left out: a biobank-scale fit never forms what it needs."""
     counts = np.array([count for count, _comparison in comparisons], dtype=np.float64)
     weights = counts / counts.sum()
     estimate = float(np.dot(weights, [comparison.estimate for _count, comparison in comparisons]))
@@ -5086,45 +4614,10 @@ def _fold_combined(comparisons: Sequence[tuple[int, PairedComparison]]) -> Paire
     return held_out_comparison.comparison_from_estimate(estimate, standard_error)
 
 
-def _shown(count: int, cases: int | None) -> bool:
-    """Whether a cell's values may be shown: at least MINIMUM_REPORTED_PARTICIPANTS rows, and for a disease as many
-    cases and as many controls, so no count of 1 to 20 is shown or follows from the shown ones."""
-    if count < MINIMUM_REPORTED_PARTICIPANTS:
-        return False
-    return cases is None or min(cases, count - cases) >= MINIMUM_REPORTED_PARTICIPANTS
-
-
-def _shown_counts(count: int, cases: int | None, hidden: str | None) -> tuple[tuple[str, str], bool]:
-    """A cell's rows and a disease's cases as the report writes them, and whether its values may stand beside them.
-    ``hidden`` is what ``_partition_hidden`` hides of the cell so that no count of 1 to 20 follows from the total less
-    the other cells' counts, None where it hides nothing."""
-    if hidden is not None:
-        return _hidden_counts(count, cases is not None, hidden), False
-    return (reportable_count(count), _cases_text(count, cases)), _shown(count, cases)
-
-
-def _cases_text(count: int, cases: int | None) -> str:
-    """A disease cell's case count as the report writes it: shown only where neither it nor the controls it implies
-    (the shown total less it) is 1 to 20; empty for a quantitative trait."""
-    if cases is None:
-        return ""
-    controls = count - cases
-    if all(part == 0 or part >= MINIMUM_REPORTED_PARTICIPANTS for part in (cases, controls)):
-        return str(cases)
-    return "suppressed"
-
-
 def _partition_hidden(cells: Sequence[tuple[str, str, _HeldOutCell]], targets: F64Array, binary: bool) -> dict[tuple[str, str], str]:
-    """The cells of one trait (``_cells``) whose counts complementary suppression hides, each with "rows" where its row
-    count is hidden or "cases" where only a disease's case count is (its controls follow from its rows less its cases).
-
-    Each family of cells (the folds, the ancestry groups, the halves) partitions the trait's held-out rows, the cell
-    "all", so one level's count of 1 to 20 hidden alone follows from the total less the other levels' shown counts: a
-    disease's few cases leave several ancestry groups with fewer than MINIMUM_REPORTED_PARTICIPANTS. Rows, cases and
-    controls are each hidden as ``all_of_us.reportable_partition`` hides the parts of a written total: every part of 1
-    to 20, then the smallest others until the hidden parts hold MINIMUM_REPORTED_PARTICIPANTS, and every part of a total
-    not written. A disease's total controls are written where its rows and cases are (the one follows from the other
-    two), as reportable_count writes a count, so 1 to 20 of them hide every level's controls."""
+    """The cells of one trait whose counts are hidden, those of 1 to 20 and those that would give them back, each with "rows"
+    or, of a disease, "cases" where only that count is: the folds, the ancestry groups and the halves each partition the cell
+    "all", so a single hidden count would follow from the total (``all_of_us.reportable_partition``)."""
     whole = next(held for cell, _level, held in cells if cell == "all")
 
     def cases_of(held: _HeldOutCell) -> int:
@@ -5132,7 +4625,7 @@ def _partition_hidden(cells: Sequence[tuple[str, str, _HeldOutCell]], targets: F
 
     totals = {"rows": reportable_count(whole.count)}
     if binary:
-        totals["cases"] = _cases_text(whole.count, cases_of(whole))
+        totals["cases"] = cases_text(whole.count, cases_of(whole))
         written = totals["rows"].isdigit() and totals["cases"].isdigit()
         totals["controls"] = reportable_count(whole.count - cases_of(whole)) if written else "suppressed"
     hidden: dict[tuple[str, str], str] = {}
@@ -5167,10 +4660,9 @@ def _evaluated_counts(selected: Sequence[I64Array], targets: F64Array, binary: b
 
 
 def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targets: F64Array, binary: bool) -> Sequence[I64Array]:
-    """The folds a cell's frozen-probability metrics are read on: every nonempty fold where the folds that leaves beside
-    ``scored`` (its subset, the other metrics') differ from ``scored`` by no count of 1 to 20 in rows, cases or
-    controls; ``scored`` otherwise. Each row of a cell shows its metric's own counts, so two rows' counts differ by the
-    folds between them, and that difference is a count the report shows by subtraction."""
+    """The folds a cell's frozen-probability metrics are read on: every nonempty one, or ``scored``, the other metrics' folds,
+    where the two sets differ by 1 to 20 rows, cases or controls. Each row of a cell shows its own metric's counts, so a reader
+    could subtract them."""
     wide_rows, wide_cases = _evaluated_counts(nonempty, targets, binary)
     narrow_rows, narrow_cases = _evaluated_counts(scored, targets, binary)
     left_out = [wide_rows - narrow_rows]
@@ -5250,11 +4742,8 @@ Tibshirani's 1,000 to 2,000 for a percentile interval (An Introduction to the Bo
 CONFIDENCE_LEVEL = 0.95
 """The two-sided level of every interval the partial r^2 tables and the prior summaries give."""
 BASELINE_DIRECTORY = "baselines"
-"""``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on
-this run's cohort (``write_baseline_scores``; benchmarks/bench_real/aou_ldpred2.py writes LDpred2-auto's as
-``ldpred2_auto.npz``), which the report compares with both arms on the same held-out people and the same covariates
-(``partial_r2_tables``). One score per held-out person, so it stays in the workspace as the score step's predictions do,
-and no table lists it for export."""
+"""``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
+run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""
 STACKING_SPLITS = 5
 """The parts a held-out fold's families are dealt into for a stacked score (``stacked_scores``): each part's weights are
 fitted on the other four, so every weight trains on 80% of the fold's held-out people and never on the person it
@@ -5262,40 +4751,6 @@ scores, as five-fold cross-validation is usually run."""
 STACKED_PARTS = ("with_sv", "structural")
 """What a stacked score adds to a baseline: the ``with_sv`` arm's whole held-out score, or only its structural part
 (``_Scores.held_out_structural``). A stacked method is named ``<baseline>+<part>``."""
-PARTIAL_R2_COLUMNS = ("trait", "method", "cell", "level", "n", "cases", "partial_r2", "standard_error", "ci_low", "ci_high", "resamples", "inference")
-"""``partial_r2.tsv``: per trait, method (each arm, then each baseline, then each stacked score: ``stacked_scores``) and
-cell (all held-out rows, each ancestry group), the held-out partial r^2 of the method's genetic score (``_partial_r2``:
-the squared correlation with the outcome after both are residualized on the trait's covariates, PC1-16, age, age^2,
-age x female and sex among them; a disease's 0/1 outcome is read the same way), with its family-clustered bootstrap
-standard error and percentile interval and the number of resamples they are read from (``resamples``): those with a
-partial r^2, which in a small cell leaves out a resample that drew too few people for its covariates
-(``held_out_comparison.weighted_partial_r2``), so fewer than BOOTSTRAP_RESAMPLES shows where that happened."""
-PAIRED_DIFFERENCE_COLUMNS = (
-    "trait", "candidate", "baseline", "cell", "level", "n", "cases", "estimate", "standard_error", "ci_low", "ci_high", "z", "p_value",
-    "p_bootstrap", "relative_estimate", "relative_ci_low", "relative_ci_high", "resamples", "inference",
-)
-"""``paired_differences.tsv``: per trait, pair of methods and cell, the candidate's partial r^2 less the baseline's on the
-same held-out people, from the same resamples: its bootstrap standard error and percentile interval, z = estimate / SE
-with its two-sided normal p, the bootstrap's own two-sided p (twice the smaller share of resampled differences on either
-side of 0, each counted with the estimate itself), and the difference relative to the baseline's partial r^2. Its
-``resamples`` are those where both methods have a partial r^2, from which the standard error, interval and bootstrap p
-are read."""
-META_ANALYSIS_COLUMNS = (
-    "candidate", "baseline", "cell", "level", "model", "traits", "estimate", "standard_error", "ci_low", "ci_high", "z", "p_value",
-    "heterogeneity_q", "heterogeneity_p", "i_squared", "tau_squared", "positive_traits", "covariance",
-)
-"""``meta_analysis.tsv``: per pair of methods and cell (all held-out rows, each ancestry group), the traits' held-out
-partial r^2 differences combined (``held_out_comparison.meta_analysis``), fixed and random effects, over the traits
-whose single test fold gives each a p-value there, with the traits' covariance from the joint resamples (``covariance``
-says which), and how many of the traits' differences are positive (descriptive)."""
-TRAIT_COVARIANCE_COLUMNS = ("candidate", "baseline", "cell", "level", "trait", "other_trait", "covariance")
-"""``trait_covariance.tsv``: the joint-resample covariance of every two traits' paired differences behind each
-meta-analysis, so meta-analyses across runs (docs/poster/ashg2026/aou_results.py) keep each run's own correlations."""
-HETEROGENEITY_COLUMNS = ("trait", "candidate", "baseline", "cell", "levels", "estimates", "q", "degrees", "p_value")
-"""``heterogeneity.tsv``: per trait, and for the traits combined (trait ``combined``: each level's fixed effect over the
-traits), whether a pair's paired difference differs between a grouping's levels (each ancestry group): Cochran's Q of
-the levels' differences about their common value under their joint-resample covariance, on levels - 1 degrees of
-freedom. The levels are those whose difference is shown with a p-value; ``estimates`` lists their differences."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -5330,13 +4785,10 @@ def stacked_scores(
     targets: F64Array, covariates: F64Array, scores: Mapping[str, F64Array], structural: F64Array, families: I64Array, folds: I64Array,
     evaluated: Sequence[int], seed: int,
 ) -> dict[str, F64Array]:
-    """For every baseline method among ``scores`` (one not in ARMS), each STACKED_PARTS score added to it: per evaluated
-    fold, the least-squares weights of the baseline and the part given the covariates, cross-fitted over the fold's
-    held-out families (``held_out_comparison.cross_fitted_stack``, STACKING_SPLITS parts), so a person's stacked score
-    comes from weights fitted on other families of their fold and never on them; NaN off the held-out rows
-    (``targets`` is NaN there). Every stack of a fold deals its families the same way (seeded by ``seed`` and the fold), so
-    two stacked scores differ by what they add alone. ``structural`` is the with_sv arm's held-out structural part. A stack is what the best SNV score gains from the SV-PGS score on the same people:
-    the gain of ``<baseline>+structural`` over the baseline is the structural records' alone."""
+    """For every baseline method among ``scores``, each of STACKED_PARTS added to it: per evaluated fold, least-squares weights of
+    the baseline and the part given the covariates, cross-fitted over the fold's held-out families (STACKING_SPLITS), so nobody's
+    score comes from weights fitted on their family; NaN off the held-out rows. A fold deals its families alike for every stack,
+    so two stacks differ only by what they add."""
     parts = {"with_sv": scores["with_sv"], "structural": structural}
     stacked: dict[str, F64Array] = {}
     for baseline, values in scores.items():
@@ -5354,192 +4806,201 @@ def stacked_scores(
     return stacked
 
 
+PARTIAL_R2_INFERENCE = {True: "conditional_on_fitted_models", False: "descriptive_cross_fit"}
+"""What an interval holds, by whether its cell is read on a single fold."""
+
+
+@dataclass(frozen=True, slots=True)
+class _ReadCell:
+    """One cell of a trait's partial r^2: its counts as shown, and each fold's rows its value is read on, none where it
+    is not shown."""
+
+    cell: str
+    level: str
+    counts: tuple[str, str]
+    folds: Sequence[I64Array]
+
+
+@dataclass(frozen=True, slots=True)
+class _Resampled:
+    """A named estimate and its value on each resample, NaN on one that has none."""
+
+    name: str
+    estimate: float
+    values: F64Array
+
+
+def _read_cells(trait: HeldOutTrait, folds: I64Array, ancestry: Sequence[str]) -> list[_ReadCell]:
+    """The cells of ``trait``'s partial r^2, the report's (``held_out_cells``: all held-out rows, each ancestry group), hidden as
+    the accuracy table hides them. A cell's counts are those of the folds its partial r^2 is read on, as in accuracy.tsv. Where
+    these are too few to show a value no count is shown: the whole cell's less accuracy.tsv's could be 1 to 20 dropped people."""
+    cells = [entry for entry in held_out_cells(np.isfinite(trait.targets), folds, trait.folds, {"ancestry": ancestry}) if entry[0] != "fold"]
+    hidden = _partition_hidden(cells, trait.targets, trait.binary)
+    read = []
+    for cell, level, held in cells:
+        counts, shown = shown_counts(*_evaluated_counts(held.folds, trait.targets, trait.binary), hidden.get((cell, level)))
+        selected = _scored_folds(held, trait.targets, trait.binary) if shown else []
+        if shown:
+            counts, shown = shown_counts(*_evaluated_counts(selected, trait.targets, trait.binary), None)
+            if not shown:
+                counts, selected = hidden_counts(held.count, trait.binary), []
+        read.append(_ReadCell(cell, level, counts, selected))
+    return read
+
+
+def _resampled_partial_r2(
+    trait: HeldOutTrait, methods: Sequence[str], cells: Sequence[_ReadCell], clusters: I64Array, cluster_folds: I64Array, seed: int,
+    resamples: int, chunk: int,
+) -> list[tuple[F64Array, F64Array]]:
+    """Each cell's partial r^2 of every method [methods] and its value on every resample [resamples, methods]: each
+    fold's, read with that fold's covariates, weighted by the fold's rows. The resamples are those of
+    ``cluster_bootstrap_counts``, ``chunk`` at a time."""
+    scores = np.vstack([np.asarray(trait.scores[method], dtype=np.float64) for method in methods])
+
+    def weighted(weights: Callable[[I64Array], F64Array], selected: Sequence[I64Array]) -> F64Array:
+        total, mass = 0.0, 0.0
+        for rows in selected:
+            fold_weights = weights(rows)
+            total = total + fold_weights.sum(axis=1)[:, None] * held_out_comparison.weighted_partial_r2(
+                fold_weights, trait.covariates[rows], trait.targets[rows], scores[:, rows]
+            )
+            mass = mass + fold_weights.sum(axis=1)[:, None]
+        # A resample that draws none of a small cell's families has no partial r^2 there (NaN).
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return np.asarray(total / mass)
+
+    points = [weighted(lambda rows: np.ones((1, rows.shape[0])), cell.folds)[0] for cell in cells]
+    resampled = [np.empty((resamples, len(methods))) for _cell in cells]
+    generator = np.random.default_rng(seed)
+    for start in range(0, resamples, chunk):
+        counts = held_out_comparison.cluster_bootstrap_counts(cluster_folds, min(chunk, resamples - start), generator)
+        for cell, values in zip(cells, resampled):
+            values[start : start + counts.shape[0]] = weighted(lambda rows: counts[:, clusters[rows]], cell.folds)
+    return list(zip(points, resampled))
+
+
+def _spread(values: F64Array) -> tuple[F64Array, float, float, float]:
+    """The finite ones of an estimate's resampled ``values``, their standard deviation and the ends of their
+    CONFIDENCE_LEVEL interval, NaN where too few are finite."""
+    finite = values[np.isfinite(values)]
+    deviation = float(np.std(finite, ddof=1)) if finite.shape[0] > 1 else float("nan")
+    low, high = np.quantile(finite, [(1.0 - CONFIDENCE_LEVEL) / 2.0, (1.0 + CONFIDENCE_LEVEL) / 2.0]) if finite.shape[0] else (np.nan, np.nan)
+    return finite, deviation, low, high
+
+
+def _difference_row(
+    keys: Sequence[str], counts: tuple[str, str], difference: _Resampled, baseline: float, baseline_resampled: F64Array, single_fold: bool
+) -> tuple[tuple[Any, ...], bool]:
+    """PAIRED_DIFFERENCES' row of ``difference`` from a ``baseline``'s partial r^2, and whether it holds a test, which only
+    a ``single_fold``'s does."""
+    finite, standard_error, low, high = _spread(difference.values)
+    count = finite.shape[0]
+    z_score = held_out_comparison.comparison_from_estimate(difference.estimate, standard_error).z_score
+    bootstrap_p = min(1.0, 2.0 * min(np.sum(finite <= 0.0) + 1, np.sum(finite >= 0.0) + 1) / (count + 1)) if count else np.nan
+    with np.errstate(divide="ignore", invalid="ignore"):
+        relative = (np.divide(difference.estimate, baseline), *_spread(difference.values / baseline_resampled)[2:])
+    test = (z_score, 2.0 * stats.norm.sf(abs(z_score)), bootstrap_p) if single_fold else ("", "", "")
+    row = PAIRED_DIFFERENCES.row(*keys, *counts, difference.estimate, standard_error, low, high, *test, *relative, count, PARTIAL_R2_INFERENCE[single_fold])
+    return row, single_fold and bool(np.isfinite(z_score)) and standard_error > 0.0
+
+
+def _combined(entries: Sequence[_Resampled]) -> tuple[held_out_comparison.MetaAnalysis, F64Array] | None:
+    """The meta-analysis of ``entries`` and their covariance over the resamples every one of them has, or None with fewer
+    than two entries or resamples."""
+    resampled = np.vstack([entry.values for entry in entries])
+    complete = resampled[:, np.all(np.isfinite(resampled), axis=0)]
+    if len(entries) < 2 or complete.shape[1] < 2:
+        return None
+    covariance = np.atleast_2d(np.cov(complete))
+    return held_out_comparison.meta_analysis(np.array([entry.estimate for entry in entries]), covariance), covariance
+
+
 def partial_r2_tables(
     traits: Sequence[HeldOutTrait], families: I64Array, folds: I64Array, ancestry: Sequence[str], seed: int, resamples: int, working_bytes: int,
 ) -> tuple[dict[str, list[tuple[Any, ...]]], list[str]]:
-    """The lines of ``partial_r2.tsv``, ``paired_differences.tsv``, ``meta_analysis.tsv``, ``trait_covariance.tsv`` and
-    ``heterogeneity.tsv`` by file name for ``traits`` on one cohort's rows (``families``, ``folds`` and ``ancestry`` per
-    row), and the baselines left out of a trait because they did not score every held-out row its cells read ("trait:
-    method"; an arm's missing score is an error).
-
-    Each trait's cells are the report's (``held_out_cells``: all held-out rows, each ancestry group), shown as the
-    accuracy table shows them (``_partition_hidden``, ``_shown``), each method's partial r^2 read on each evaluated fold's
-    rows with that fold's covariates and weighted by the fold's rows, as accuracy.tsv's pgs_partial_r2. Its uncertainty is
-    a cluster bootstrap of the held-out people (``held_out_comparison.cluster_bootstrap_counts``: each fold's families
-    drawn with replacement within it), every method scored on the same resample, so a paired difference is resampled whole
-    and holds the methods' correlation; the fitted models are fixed, so, as comparison.tsv's, the inference is
-    conditional on them and across several folds descriptive (no z or p). Every trait is resampled from the same
-    ``seed``, so resample r weights the same families in every trait, and the meta-analysis reads the traits'
-    covariance from them (traits observed on overlapping people, or genetically correlated, are not independent), as the
-    test of a difference between ancestry groups reads the groups'. A cell's counts are those of the folds its partial
-    r^2 is read on, as accuracy.tsv's pgs_partial_r2 row shows them, and none where those folds are too few people to show
-    a value: the whole cell's count less accuracy.tsv's would be the dropped folds', which can be 1 to 20."""
+    """The rows of PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE and HETEROGENEITY by file name, and each
+    "trait: method" left out because the baseline has no score for a held-out row its cells read. Every method and trait is read
+    on the same bootstrap resamples of each fold's families, so differences keep the methods' correlation and the meta-analysis
+    the traits'. The fitted models are fixed: across several folds an interval is descriptive, with no z or p."""
     # The resampled clusters: a fold's members of one family (the kinship folds keep a family in one fold, so these are
     # the families), each in its fold's stratum.
     span = int(families.max(initial=0)) + 1
     keys, clusters = np.unique(np.asarray(folds, dtype=np.int64) * span + families, return_inverse=True)
     cluster_folds = keys // span
-    lower, upper = (1.0 - CONFIDENCE_LEVEL) / 2.0, (1.0 + CONFIDENCE_LEVEL) / 2.0
     chunk = max(1, min(resamples, working_bytes // (np.dtype(np.float64).itemsize * (cluster_folds.shape[0] + 2 * families.shape[0]))))
-    partial_lines: list[tuple[Any, ...]] = [PARTIAL_R2_COLUMNS]
-    paired_lines: list[tuple[Any, ...]] = [PAIRED_DIFFERENCE_COLUMNS]
-    # An unshown cell's values, every column after its counts.
-    partial_blanks = ("",) * (len(PARTIAL_R2_COLUMNS) - PARTIAL_R2_COLUMNS.index("partial_r2"))
-    paired_blanks = ("",) * (len(PAIRED_DIFFERENCE_COLUMNS) - PAIRED_DIFFERENCE_COLUMNS.index("estimate"))
-    # Each tested difference's resamples, by (candidate, baseline, cell, level) across traits and by (trait, candidate,
-    # baseline, cell) across a grouping's levels.
-    joint: dict[tuple[str, str, str, str], list[tuple[str, float, F64Array]]] = {}
-    across_levels: dict[tuple[str, str, str, str], list[tuple[str, float, F64Array]]] = {}
+    tables: dict[str, list[tuple[Any, ...]]] = {table.name: [] for table in (PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY)}
     incomplete: list[str] = []
+    # The tested differences: across traits by (candidate, baseline, cell, level), and across a grouping's levels by
+    # (trait, candidate, baseline, cell).
+    across_traits: dict[tuple[str, str, str, str], list[_Resampled]] = {}
+    across_levels: dict[tuple[str, str, str, str], list[_Resampled]] = {}
     for trait in traits:
-        observed = np.isfinite(trait.targets)
-        cells = [entry for entry in held_out_cells(observed, folds, trait.folds, {"ancestry": ancestry}) if entry[0] != "fold"]
-        hidden = _partition_hidden(cells, trait.targets, trait.binary)
-        # Per cell: its counts as shown, and the folds its partial r^2 is read on (none where it is not shown).
-        read: list[tuple[str, str, tuple[str, str], Sequence[I64Array]]] = []
-        for cell, level, held in cells:
-            cases = int(sum(int(trait.targets[rows].sum()) for rows in held.folds)) if trait.binary else None
-            if (cell, level) in hidden:
-                read.append((cell, level, _hidden_counts(held.count, trait.binary, hidden[(cell, level)]), []))
-                continue
-            if not _shown(held.count, cases):
-                read.append((cell, level, (reportable_count(held.count), _cases_text(held.count, cases)), []))
-                continue
-            selected = _scored_folds(held, trait.targets, trait.binary)
-            used, used_cases = _evaluated_counts(selected, trait.targets, trait.binary)
-            if _shown(used, used_cases):
-                read.append((cell, level, (str(used), _cases_text(used, used_cases)), selected))
-            else:
-                read.append((cell, level, _hidden_counts(held.count, trait.binary), []))
-        methods = []
-        for method, values in trait.scores.items():
-            if all(np.all(np.isfinite(values[rows])) for _cell, _level, _counts, selected in read for rows in selected):
-                methods.append(method)
-            elif method in ARMS:
+        cells = _read_cells(trait, folds, ancestry)
+        methods = [
+            method for method, values in trait.scores.items() if all(np.all(np.isfinite(values[rows])) for cell in cells for rows in cell.folds)
+        ]
+        for method in trait.scores:
+            if method not in methods and method in ARMS:
                 raise ValueError(f"{trait.name}: the {method} genetic score is missing on held-out rows the report reads.")
-            else:
-                incomplete.append(f"{trait.name}: {method}")
+        incomplete.extend(f"{trait.name}: {method}" for method in trait.scores if method not in methods)
         pairs = method_pairs(methods)
-        stacked = np.vstack([np.asarray(trait.scores[method], dtype=np.float64) for method in methods])
-
-        def fold_weighted(weights: Callable[[I64Array], F64Array], selected: Sequence[I64Array]) -> F64Array:
-            # [resamples, methods]: each fold's partial r^2 under the resamples' weights, weighted by the fold's
-            # resampled rows.
-            total, mass = 0.0, 0.0
-            for rows in selected:
-                fold_weights = weights(rows)
-                total = total + fold_weights.sum(axis=1)[:, None] * held_out_comparison.weighted_partial_r2(
-                    fold_weights, trait.covariates[rows], trait.targets[rows], stacked[:, rows]
-                )
-                mass = mass + fold_weights.sum(axis=1)[:, None]
-            # A resample that draws none of a small cell's families has no partial r^2 there (NaN).
-            with np.errstate(divide="ignore", invalid="ignore"):
-                return np.asarray(total / mass)
-
-        points = {(cell, level): fold_weighted(lambda rows: np.ones((1, rows.shape[0])), selected)[0] for cell, level, _counts, selected in read if selected}
-        replicates = {key: np.empty((resamples, len(methods))) for key in points}
-        generator = np.random.default_rng(seed)
-        for start in range(0, resamples, chunk):
-            counts = held_out_comparison.cluster_bootstrap_counts(cluster_folds, min(chunk, resamples - start), generator)
-            for cell, level, _counts, selected in read:
-                if selected:
-                    replicates[cell, level][start : start + counts.shape[0]] = fold_weighted(lambda rows: counts[:, clusters[rows]], selected)
-        for cell, level, shown_counts, selected in read:
-            single = len(selected) == 1
-            inference = "conditional_on_fitted_models" if single else "descriptive_cross_fit"
-            if not selected:
-                partial_lines.extend((trait.name, method, cell, level, *shown_counts, *partial_blanks) for method in methods)
-                paired_lines.extend((trait.name, candidate, baseline, cell, level, *shown_counts, *paired_blanks) for candidate, baseline in pairs)
+        read = iter(_resampled_partial_r2(trait, methods, [cell for cell in cells if cell.folds], clusters, cluster_folds, seed, resamples, chunk))
+        for cell in cells:
+            if not cell.folds:
+                tables[PARTIAL_R2.name].extend(PARTIAL_R2.row(trait.name, method, cell.cell, cell.level, *cell.counts) for method in methods)
+                tables[PAIRED_DIFFERENCES.name].extend(PAIRED_DIFFERENCES.row(trait.name, *pair, cell.cell, cell.level, *cell.counts) for pair in pairs)
                 continue
-            point, resampled = points[cell, level], replicates[cell, level]
+            single = len(cell.folds) == 1
+            point, resampled = next(read)
             for index, method in enumerate(methods):
-                finite = resampled[np.isfinite(resampled[:, index]), index]
-                low, high = np.quantile(finite, [lower, upper]) if finite.shape[0] else (np.nan, np.nan)
-                partial_lines.append((
-                    trait.name, method, cell, level, *shown_counts, _number(point[index]),
-                    _number(float(np.std(finite, ddof=1)) if finite.shape[0] > 1 else float("nan")), _number(low), _number(high), finite.shape[0], inference,
+                finite, deviation, low, high = _spread(resampled[:, index])
+                tables[PARTIAL_R2.name].append(PARTIAL_R2.row(
+                    trait.name, method, cell.cell, cell.level, *cell.counts, point[index], deviation, low, high, finite.shape[0], PARTIAL_R2_INFERENCE[single],
                 ))
             for candidate, baseline in pairs:
                 first, second = methods.index(candidate), methods.index(baseline)
-                estimate = float(point[first] - point[second])
-                differences = resampled[:, first] - resampled[:, second]
-                finite = differences[np.isfinite(differences)]
-                standard_error = float(np.std(finite, ddof=1)) if finite.shape[0] > 1 else float("nan")
-                comparison = held_out_comparison.comparison_from_estimate(estimate, standard_error)
-                low, high = np.quantile(finite, [lower, upper]) if finite.shape[0] else (np.nan, np.nan)
-                bootstrap_p = min(1.0, 2.0 * min(np.sum(finite <= 0.0) + 1, np.sum(finite >= 0.0) + 1) / (finite.shape[0] + 1)) if finite.shape[0] else np.nan
-                with np.errstate(divide="ignore", invalid="ignore"):
-                    relative = differences / resampled[:, second]
-                relative = relative[np.isfinite(relative)]
-                relative_low, relative_high = np.quantile(relative, [lower, upper]) if relative.shape[0] else (np.nan, np.nan)
-                tested = single and np.isfinite(comparison.z_score)
-                paired_lines.append((
-                    trait.name, candidate, baseline, cell, level, *shown_counts, _number(estimate), _number(standard_error), _number(low), _number(high),
-                    _number(comparison.z_score) if tested else "", _number(2.0 * stats.norm.sf(abs(comparison.z_score))) if tested else "",
-                    _number(bootstrap_p) if single else "", _number(estimate / point[second]) if np.isfinite(point[second]) and point[second] else "", _number(relative_low),
-                    _number(relative_high), finite.shape[0], inference,
-                ))
-                if tested and standard_error > 0.0:
-                    joint.setdefault((candidate, baseline, cell, level), []).append((trait.name, estimate, differences))
-                    if cell != "all":
-                        across_levels.setdefault((trait.name, candidate, baseline, cell), []).append((level, estimate, differences))
-    meta_lines: list[tuple[Any, ...]] = [META_ANALYSIS_COLUMNS]
-    covariance_lines: list[tuple[Any, ...]] = [TRAIT_COVARIANCE_COLUMNS]
-    heterogeneity_lines: list[tuple[Any, ...]] = [HETEROGENEITY_COLUMNS]
-    quantile = stats.norm.ppf(upper)
-
-    def jointly(entries: list[tuple[str, float, F64Array]]) -> tuple[F64Array, F64Array] | None:
-        # The entries' estimates and covariance over the resamples every one of them has, or None with fewer than two.
-        resampled = np.vstack([differences for _name, _estimate, differences in entries])
-        complete = resampled[:, np.all(np.isfinite(resampled), axis=0)]
-        if complete.shape[1] < 2:
-            return None
-        return np.array([estimate for _name, estimate, _differences in entries]), np.atleast_2d(np.cov(complete))
-
-    def heterogeneity(trait_name: str, candidate: str, baseline: str, cell: str, entries: list[tuple[str, float, F64Array]]) -> None:
-        found = jointly(entries) if len(entries) > 1 else None
-        if found is None:
-            return
-        result = held_out_comparison.meta_analysis(*found)
-        heterogeneity_lines.append((
-            trait_name, candidate, baseline, cell, ";".join(name for name, _estimate, _differences in entries), ";".join(_number(value) for value in found[0]),
-            _number(result.heterogeneity_q), len(entries) - 1, _number(result.heterogeneity_p),
-        ))
-
-    # Each level's fixed effect over the traits, resampled with the same weights, by (candidate, baseline, cell).
-    combined_levels: dict[tuple[str, str, str], list[tuple[str, float, F64Array]]] = {}
-    for (candidate, baseline, cell, level), entries in joint.items():
-        found = jointly(entries) if len(entries) > 1 else None
+                difference = _Resampled(trait.name, float(point[first] - point[second]), resampled[:, first] - resampled[:, second])
+                row, tested = _difference_row(
+                    (trait.name, candidate, baseline, cell.cell, cell.level), cell.counts, difference, point[second], resampled[:, second], single
+                )
+                tables[PAIRED_DIFFERENCES.name].append(row)
+                if tested:
+                    across_traits.setdefault((candidate, baseline, cell.cell, cell.level), []).append(difference)
+                    if cell.cell != "all":
+                        across_levels.setdefault((trait.name, candidate, baseline, cell.cell), []).append(dataclasses.replace(difference, name=cell.level))
+    # Each level's fixed effect over the traits is one more trait, "combined", whose levels are compared.
+    combined_levels: dict[tuple[str, str, str, str], list[_Resampled]] = {}
+    quantile = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0)
+    for key, entries in across_traits.items():
+        found = _combined(entries)
         if found is None:
             continue
-        estimates, covariance = found
-        result = held_out_comparison.meta_analysis(estimates, covariance)
-        names = [name for name, _estimate, _differences in entries]
-        for model, combined in (("fixed", result.fixed), ("random", result.random)):
-            meta_lines.append((
-                candidate, baseline, cell, level, model, ";".join(names), _number(combined.estimate), _number(combined.standard_error),
-                _number(combined.estimate - quantile * combined.standard_error), _number(combined.estimate + quantile * combined.standard_error),
-                _number(combined.z_score), _number(2.0 * stats.norm.sf(abs(combined.z_score))), _number(result.heterogeneity_q),
-                _number(result.heterogeneity_p), _number(result.i_squared), _number(result.tau_squared) if model == "random" else "",
-                result.positive, "joint_bootstrap",
+        result, covariance = found
+        candidate, baseline, cell_name, level = key
+        names = [entry.name for entry in entries]
+        for model, effect, tau_squared in (("fixed", result.fixed, ""), ("random", result.random, result.tau_squared)):
+            tables[META_ANALYSIS.name].append(META_ANALYSIS.row(
+                *key, model, ";".join(names), effect.estimate, effect.standard_error, effect.estimate - quantile * effect.standard_error,
+                effect.estimate + quantile * effect.standard_error, effect.z_score, 2.0 * stats.norm.sf(abs(effect.z_score)),
+                result.heterogeneity_q, result.heterogeneity_p, result.i_squared, tau_squared, result.positive, "joint_bootstrap",
             ))
-        covariance_lines.extend(
-            (candidate, baseline, cell, level, names[first], names[second], _number(covariance[first, second]))
+        tables[TRAIT_COVARIANCE.name].extend(
+            TRAIT_COVARIANCE.row(*key, names[first], names[second], covariance[first, second])
             for first in range(len(names)) for second in range(first, len(names))
         )
-        if cell != "all" and np.isfinite(result.fixed.estimate):
+        if cell_name != "all" and np.isfinite(result.fixed.estimate):
             precision = np.linalg.pinv(covariance, hermitian=True)
             weights = precision.sum(axis=1) / precision.sum()
-            resampled = np.vstack([differences for _name, _estimate, differences in entries])
-            combined_levels.setdefault((candidate, baseline, cell), []).append((level, result.fixed.estimate, weights @ resampled))
-    for (trait_name, candidate, baseline, cell), entries in across_levels.items():
-        heterogeneity(trait_name, candidate, baseline, cell, entries)
-    for (candidate, baseline, cell), entries in combined_levels.items():
-        heterogeneity("combined", candidate, baseline, cell, entries)
-    tables = {
-        "partial_r2.tsv": partial_lines, "paired_differences.tsv": paired_lines, "meta_analysis.tsv": meta_lines,
-        "trait_covariance.tsv": covariance_lines, "heterogeneity.tsv": heterogeneity_lines,
-    }
+            combined_levels.setdefault(("combined", candidate, baseline, cell_name), []).append(
+                _Resampled(level, result.fixed.estimate, weights @ np.vstack([entry.values for entry in entries]))
+            )
+    for key, entries in (across_levels | combined_levels).items():
+        found = _combined(entries)
+        if found is not None:
+            tables[HETEROGENEITY.name].append(HETEROGENEITY.row(
+                *key, ";".join(entry.name for entry in entries), ";".join(number_text(entry.estimate) for entry in entries),
+                found[0].heterogeneity_q, len(entries) - 1, found[0].heterogeneity_p,
+            ))
     return tables, incomplete
 
 
@@ -5581,11 +5042,10 @@ def write_baseline_scores(path: Path, cohort: _Cohort, scores: Mapping[str, F64A
 
 
 def _baseline_scores(run: _Run, cohort: _Cohort) -> tuple[dict[str, F64Array], dict[str, str]]:
-    """Each baseline method's held-out genetic scores (BASELINE_DIRECTORY) [cohort rows, traits], NaN off the rows it
-    scored, and why each other baseline file was left out. A file is read only if, for every trait of this cohort it
-    scored, its models are this cohort's models of that trait that hold someone out, each trained on exactly that model's
-    training rows (by digest), and its scored people are exactly those models' held-out people, each in their own fold: a
-    comparison is on the same people and the same split, or it is not made."""
+    """Each baseline method's held-out genetic scores (BASELINE_DIRECTORY) [cohort rows, traits], NaN off the rows it scored,
+    and why each other file was left out. A file is read only where its models of a trait are this cohort's, trained on the same
+    rows (by digest), and it scored exactly the people each holds out: a comparison is on the same people and split, or it is
+    not made."""
     directory = run.config.baselines()
     found: dict[str, F64Array] = {}
     refused: dict[str, str] = {}
@@ -5626,12 +5086,6 @@ def _report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
     }
 
 
-QUARANTINE_COLUMNS = ("trait", "quarantined_fits")
-"""``quarantined.tsv``: each trait left out of every table as unscorable, with its arms and their models' codes."""
-UNCERTIFIED_COLUMNS = ("trait", "uncertified_fits")
-"""``uncertified.tsv``: each reported trait with a fit that missed certification, with its arms and their fatal codes."""
-PANEL_COLUMNS = ("trait", "n", "cases", "metric", "estimate", "standard_error", "z", "p_one_sided", "p_hommel", "weight")
-"""``panel.tsv``: each trait's pre-registered test on the panel's primary fold, then the panel's weighted z."""
 
 
 def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[str, Any]) -> tuple[list[tuple[Any, ...]], dict[str, Any]]:
@@ -5665,7 +5119,7 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
         frozen = scores.held_out_calibrated_logits[:, rows, trait]
         covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
         hidden = _partition_hidden(_cells(cohort, trait, run.config.fold_count), targets, binary)
-        counts, shown = _shown_counts(rows.shape[0], cases, hidden.get(("fold", str(panel.primary_fold))))
+        counts, shown = shown_counts(rows.shape[0], cases, hidden.get(("fold", str(panel.primary_fold))))
         row: list[Any] = [name, *counts, metric, "", "", "", "", "", f"{weights[name]:.6g}"]
         if name in quarantined:
             row[3] = "quarantined"
@@ -5696,46 +5150,22 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
             statistic = held_out_comparison.panel_z(z, weight, correlation)
             summary.update(panel_z=statistic, panel_p_one_sided=float(stats.norm.sf(statistic)), traits_in_panel=names)
             table.append(["panel", "", "", "weighted_z", "", "", f"{statistic:.6g}", f"{stats.norm.sf(statistic):.6g}", "", ""])
-    return [PANEL_COLUMNS, *(tuple(row) for row in table)], summary
+    return [tuple(row) for row in table], summary
 
 
 def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
-    """Held-out accuracy of both arms (``accuracy.tsv``) and the paired SNV+SV against SNV/indel comparison
-    (``comparison.tsv``), per trait in cells of all held-out rows, fold, ancestry and half.
-
-    Every value is each fold's own model evaluated on its own fold, then weighted by the fold's rows. A disease's linear
-    predictor is not a probability (FIT_TRAIT_TYPE): each arm's is made one by a frozen logistic calibration, fold k's
-    fitted only on its reserved development families. Neither those labels nor their scores depend on outer test labels. A disease is scored by the AUC of its linear predictor, the AUC
-    of its genetic score alone, the log loss and Brier score of its frozen probabilities, and the calibration intercept
-    and slope of the outcome on its frozen logit over the evaluated rows (descriptive); a quantitative trait by the r^2
-    of its linear predictor and the partial r^2 of its genetic score given the trait's covariates. The comparison is
-    paired on the same people: a disease's DeLong delta AUC of the linear predictors and of the genetic scores (with
-    family-clustered variance) and its family-clustered gain in log likelihood and reduction in Brier score of the
-    frozen probabilities; a quantitative trait's family-clustered delta partial r^2 of the genetic scores. Positive
-    favours ``with_sv``. A frozen-probability metric is read on every fold of a cell, one with a single outcome class
-    included; the others on the folds ``_scored_folds`` keeps. Across multiple folds the estimate and conditional
-    standard error are descriptive: shared-training covariance is not estimated, so no combined z or p-value is emitted.
-
-    Every trait, a disease's included, is also read on the LDpred2 baseline's scale (``partial_r2_tables``): each arm's,
-    each baseline method's (``WorkspaceConfig.baselines``) and each baseline's stacked with the with_sv score or its
-    structural part alone (``stacked_scores``) held-out partial r^2 with a family-clustered bootstrap interval
-    (``partial_r2.tsv``), each pair's paired difference on the same resamples (``paired_differences.tsv``), the traits'
-    differences combined per cell with their covariance (``meta_analysis.tsv``, ``trait_covariance.tsv``), and the test of
-    a difference between ancestry groups (``heterogeneity.tsv``). A grouping's levels whose counts the all cell would give
-    back are hidden with the small ones (``_partition_hidden``), and only tables the export check passes are listed as
-    exportable.
-
-    A trait the score step left out as unscorable (``_fit_verdicts``) is in no table but ``quarantined.tsv``
-    (QUARANTINE_COLUMNS). An uncertified trait is in every table, and ``uncertified.tsv`` (UNCERTIFIED_COLUMNS) names it
-    with its arms and their models' fatal codes.
-    """
+    """The tables of both arms' held-out accuracy, their paired comparison and every method's partial r^2 (``output_tables``),
+    per trait over all held-out rows, each fold, ancestry group and half. Each fold is read with its own model and weighted by
+    its rows. A disease's proper scores and calibration line read a logistic calibration fitted on the fold's reserved
+    development families alone. The covariance from shared training rows is not estimated, so several folds give no z or
+    p-value."""
     cohort = _fit_cohort(run)
     scores = _read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     uncertified = run.summary("score").get("uncertified", {})
     fold_count = run.config.fold_count
-    accuracy: list[tuple[Any, ...]] = [ACCURACY_COLUMNS]
-    comparison: list[tuple[Any, ...]] = [COMPARISON_COLUMNS]
+    accuracy: list[tuple[Any, ...]] = []
+    comparison: list[tuple[Any, ...]] = []
     for trait, name in enumerate(cohort.trait_names):
         if name in quarantined:
             continue
@@ -5760,7 +5190,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         hidden = _partition_hidden(cells, targets, binary)
         for cell, level, held in cells:
             cases = int(sum(int(targets[rows].sum()) for rows in held.folds)) if binary else None
-            counts, shown = _shown_counts(held.count, cases, hidden.get((cell, level)))
+            counts, shown = shown_counts(held.count, cases, hidden.get((cell, level)))
             scored = _scored_folds(held, targets, binary) if shown else []
             proper = _proper_folds([rows for rows in held.folds if rows.shape[0]], scored, targets, binary) if shown else []
 
@@ -5771,7 +5201,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                     return [], counts
                 selected = proper if metric in PROPER_SCORES else scored
                 used, used_cases = _evaluated_counts(selected, targets, binary)
-                return (selected if _shown(used, used_cases) else []), (reportable_count(used), _cases_text(used, used_cases))
+                return (selected if values_shown(used, used_cases) else []), (reportable_count(used), cases_text(used, used_cases))
             for arm_index, arm in enumerate(ARMS):
                 for metric in metric_names:
                     selected, metric_counts = evaluated(metric)
@@ -5779,7 +5209,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                         (rows.shape[0], _held_out_metric(metric, targets[rows], linear[arm_index, rows], genetic[arm_index, rows], frozen[arm_index, rows], covariates[rows]))
                         for rows in selected
                     ]
-                    accuracy.append((name, arm, cell, level, *metric_counts, metric, _number(_fold_weighted(values))))
+                    accuracy.append((name, arm, cell, level, *metric_counts, metric, number_text(_fold_weighted(values))))
             # The paired comparison per cell of all held-out rows and per ancestry group (a fold is one term of
             # every cell's sum, and the halves are a measurement split rather than a population).
             if cell not in ("all", "ancestry"):
@@ -5791,7 +5221,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                     for rows in selected
                 ]
                 if not per_fold:
-                    comparison.append((name, cell, level, *metric_counts, metric, "", "", "", "", ""))
+                    comparison.append(COMPARISON.row(name, cell, level, *metric_counts, metric))
                     continue
                 combined = _fold_combined(per_fold)
                 if len(per_fold) > 1:
@@ -5803,7 +5233,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
                 else:
                     z_text, p_text, inference = "", "", "undefined"
                 comparison.append((
-                    name, cell, level, *metric_counts, metric, _number(combined.estimate), _number(combined.standard_error),
+                    name, cell, level, *metric_counts, metric, number_text(combined.estimate), number_text(combined.standard_error),
                     z_text, p_text, inference,
                 ))
     baselines, refused_baselines = _baseline_scores(run, cohort)
@@ -5823,27 +5253,19 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     held_out_tables, incomplete = partial_r2_tables(
         held_out, cohort.families, cohort.folds, cohort.ancestry, run.config.seed, BOOTSTRAP_RESAMPLES, run.budget.host_bytes // 2
     )
-    tables = [
-        ("accuracy.tsv", accuracy), ("comparison.tsv", comparison),
-        ("quarantined.tsv", [QUARANTINE_COLUMNS, *((name, "; ".join(arms)) for name, arms in quarantined.items())]),
-        ("uncertified.tsv", [UNCERTIFIED_COLUMNS, *((name, "; ".join(arms)) for name, arms in uncertified.items())]),
-        *held_out_tables.items(),
-    ]
+    tables = {
+        ACCURACY.name: accuracy, COMPARISON.name: comparison,
+        QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
+        UNCERTIFIED.name: [(name, "; ".join(arms)) for name, arms in uncertified.items()],
+        **held_out_tables,
+    }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
     if run.config.panel is not None and run.config.test_fold is not None:
         panel_summary = "a validation split (test_fold) tests no pre-registered panel: its primary fold is reserved"
     elif run.config.panel is not None:
-        panel_lines, panel_summary = _panel_rows(run, cohort, scores, quarantined)
-        tables.append(("panel.tsv", panel_lines))
-    for file_name, lines in tables:
-        with (directory / file_name).open("w", newline="", encoding="utf-8") as handle:
-            csv.writer(handle, delimiter="\t").writerows(lines)
-    passed, refused = _checked_exportable([directory / file_name for file_name, _lines in tables])
-    exportable = [path.name for path in passed]
-    _write_json(directory / EXPORTABLE_FILE, exportable)
+        tables[PANEL.name], panel_summary = _panel_rows(run, cohort, scores, quarantined)
     return {
-        "files": exportable,
-        "not_exportable": refused,
+        **write_tables(directory, tables),
         "quarantined": sorted(quarantined),
         "uncertified": sorted(uncertified),
         "panel": panel_summary,
@@ -5862,171 +5284,15 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
     }
 
 
-@dataclass(frozen=True, slots=True)
-class ExportRule:
-    """The columns the export check reads in one table (``check_exportable``): ``sizes``, the counts whose suppression
-    hides the row's ``values``; ``partitions``, each a shown count with the counts of its parts, shown or suppressed
-    on their own (a part's suppression hides no value), whose unshown rest must not be a count of 1 to 20; and ``cell``,
-    the report cell and level whose participants every row counts in a table without those columns, the level empty where
-    the table does not name it."""
-
-    sizes: tuple[str, ...] = ()
-    values: tuple[str, ...] = ()
-    partitions: tuple[tuple[str, tuple[str, ...]], ...] = ()
-    cell: tuple[str, str] | None = None
-
-
-def export_rules() -> dict[str, ExportRule]:
-    """Every table a step may list as exportable, by file name, with its rule: participant counts (n, and a disease's
-    cases) in the report's tables; record counts in the effects summaries, held to the same rule though no participant is
-    counted there, so no summary describes 1 to 20 records. A table no rule names is never exportable."""
-    participants = PARTICIPANT_COUNT_COLUMNS
-    return {
-        "accuracy.tsv": ExportRule(participants, ("value",)),
-        "comparison.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_value")),
-        "quarantined.tsv": ExportRule(),
-        "uncertified.tsv": ExportRule(),
-        "panel.tsv": ExportRule(participants, ("estimate", "standard_error", "z", "p_one_sided", "p_hommel"), cell=("fold", "")),
-        "partial_r2.tsv": ExportRule(participants, PARTIAL_R2_COLUMNS[PARTIAL_R2_COLUMNS.index("partial_r2") :]),
-        "paired_differences.tsv": ExportRule(participants, PAIRED_DIFFERENCE_COLUMNS[PAIRED_DIFFERENCE_COLUMNS.index("estimate") :]),
-        "meta_analysis.tsv": ExportRule(),
-        "trait_covariance.tsv": ExportRule(),
-        "heterogeneity.tsv": ExportRule(),
-        "effects_by_class.tsv": ExportRule(
-            ("variants",), EFFECT_SUMMARY_COLUMNS[EFFECT_SUMMARY_COLUMNS.index("expected_positive") :], (("variants", ("positive_mean", "negative_mean")),)
-        ),
-        "effect_length_correlation.tsv": ExportRule(("variants",), ("spearman_rho",)),
-        "genetic_variance.tsv": ExportRule(("n",), ("value",), cell=("all", "all")),
-        "prior_by_length.tsv": ExportRule(("variants",), PRIOR_BY_LENGTH_COLUMNS[PRIOR_BY_LENGTH_COLUMNS.index("prior_variance") :]),
-        "prior_enrichment.tsv": ExportRule(("variants",), PRIOR_ENRICHMENT_COLUMNS[PRIOR_ENRICHMENT_COLUMNS.index("prior_variance") :]),
-        "effect_by_frequency.tsv": ExportRule(("variants",), EFFECT_BY_FREQUENCY_COLUMNS[EFFECT_BY_FREQUENCY_COLUMNS.index("heterozygosity") :]),
-        "frequency_alpha.tsv": ExportRule(
-            ("variants",), FREQUENCY_ALPHA_COLUMNS[FREQUENCY_ALPHA_COLUMNS.index("frequency_bins") : FREQUENCY_ALPHA_COLUMNS.index("interpretation")]
-        ),
-        # Its record counts are not participants', and every record in a value has 21 or more expected carriers.
-        "locus_variance.tsv": ExportRule(),
-        # benchmarks/bench_real/aou_compare.py's comparison of the arms and LDpred2 on the same held-out people.
-        "compare.tsv": ExportRule(participants, ("estimate", "standard_error", "ci_lower", "ci_upper"), cell=("all", "all")),
-    }
-
-
-def _shown_participants(row: Mapping[str, str]) -> tuple[int | None, int | None, int | None]:
-    """A row's (rows, cases, controls) as it shows them; None where it does not."""
-    count = int(row["n"]) if (row.get("n") or "").isdigit() else None
-    cases = int(row["cases"]) if (row.get("cases") or "").isdigit() else None
-    return count, cases, None if count is None or cases is None else count - cases
-
-
-def _shown_by_cell(paths: Sequence[Path]) -> dict[tuple[str, int], dict[tuple[str, str], set[int]]]:
-    """Every participant count the tables of ``paths`` show, by trait and kind (``_shown_participants``' place) and then by
-    report cell and level. A table that counts no participants has none."""
-    shown: dict[tuple[str, int], dict[tuple[str, str], set[int]]] = {}
-    for path in paths:
-        rule = export_rules()[Path(path).name]
-        if "n" not in rule.sizes:
-            continue
-        for row in _read_table(path):
-            cell = rule.cell or (row.get("cell") or "", row.get("level") or "")
-            for kind, count in enumerate(_shown_participants(row)):
-                if count is not None:
-                    shown.setdefault((row["trait"], kind), {}).setdefault(cell, set()).add(count)
-    return shown
-
-
-def check_exportable(path: Path, beside: Sequence[Path] = ()) -> None:
-    """Refuse a table no export rule names (``export_rules``), or one whose rule's counts show a count of 1 to 20, a
-    value beside a suppressed count or beside a count of 0, a partition whose shown parts leave a rest of 1 to 20, or,
-    in a table of cells, an all cell whose count (rows, a disease's cases or its controls) less one grouping's shown
-    levels' is 1 to 20. Rows are compared within the rows that agree on every column but the cell, the counts and the
-    values (one trait's one arm and metric, say), as a reader would set them side by side.
-
-    A table that counts participants is read together with the tables ``beside`` it, which this check has passed. Two
-    counts of one cell can be those of different folds, so the table is refused where two counts shown for one cell differ
-    by 1 to 20, or where a trait's all cell less one grouping's levels, each at the largest count any of the tables
-    shows, is 1 to 20."""
-    rule = export_rules().get(Path(path).name)
-    if rule is None:
-        raise ValueError(f"{path}: no export rule names this table, so nothing says which of its columns count.")
-    rows = _read_table(path)
-    parts = [part for _total, members in rule.partitions for part in members]
-
-    def leaves(rest: int) -> bool:
-        return 0 < rest < MINIMUM_REPORTED_PARTICIPANTS
-
-    for row in rows:
-        for column in (*rule.sizes, *parts):
-            text = row.get(column) or ""
-            if text.isdigit() and leaves(int(text)):
-                raise ValueError(f"{path}: a count below {MINIMUM_REPORTED_PARTICIPANTS} is shown.")
-        shown_value = any(row.get(column) for column in rule.values)
-        for column in rule.sizes:
-            text = row.get(column) or ""
-            if shown_value and text and (not text.isdigit() or int(text) == 0):
-                raise ValueError(f"{path}: a suppressed cell shows a value.")
-        # A disease's controls are its rows less its cases, shown wherever both are.
-        counts = (row.get("n") or "", row.get("cases") or "")
-        if {"n", "cases"} <= set(rule.sizes) and all(text.isdigit() for text in counts) and (int(counts[1]) > int(counts[0]) or leaves(int(counts[0]) - int(counts[1]))):
-            raise ValueError(f"{path}: a row's cases leave a control count below {MINIMUM_REPORTED_PARTICIPANTS}, or exceed its rows.")
-        for total, members in rule.partitions:
-            if (row.get(total) or "").isdigit():
-                shown = sum(int(row[member]) for member in members if (row.get(member) or "").isdigit())
-                if leaves(int(row[total]) - shown):
-                    raise ValueError(f"{path}: the parts of {total} it shows leave a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
-    for cells in _shown_by_cell((path, *beside)).values() if "n" in rule.sizes else ():
-        pairs = [pair for counts in cells.values() for pair in itertools.combinations(counts, 2)]
-        levels: dict[str, int] = {}
-        for grouping in {cell for cell, _level in cells} - {"all"}:
-            named = [max(counts) for (cell, level), counts in cells.items() if cell == grouping and level]
-            # A table that names no level counts one of the levels shown, or one the others hide.
-            unnamed = [count for count in cells.get((grouping, ""), ()) if count not in named]
-            pairs += itertools.product(unnamed, named)
-            levels[grouping] = sum(named) + sum(unnamed)
-        if any(leaves(abs(one - other)) for one, other in pairs):
-            raise ValueError(f"{path}: two counts shown for one cell differ by a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
-        for grouping, shown in levels.items():
-            if any(leaves(total - shown) for total in cells.get(("all", "all"), ())):
-                raise ValueError(f"{path}: the all cell less the {grouping} levels shown here or beside it leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
-    if not rows or not {"cell", "level", "n"} <= set(rows[0]):
-        return
-    key_columns = [column for column in rows[0] if column not in {"cell", "level", *rule.sizes, *parts, *rule.values}]
-    groups: dict[tuple[str, ...], list[dict[str, str]]] = {}
-    for row in rows:
-        groups.setdefault(tuple(row[column] for column in key_columns), []).append(row)
-
-    for members in groups.values():
-        for whole in (row for row in members if row["cell"] == "all"):
-            for grouping in {row["cell"] for row in members} - {"all"}:
-                levels = [_shown_participants(row) for row in members if row["cell"] == grouping]
-                for index, total in enumerate(_shown_participants(whole)):
-                    if total is not None and leaves(total - sum(level[index] or 0 for level in levels)):
-                        raise ValueError(f"{path}: the all cell less the {grouping} levels it shows leaves a count below {MINIMUM_REPORTED_PARTICIPANTS}.")
-
-
-def _checked_exportable(paths: Sequence[Path]) -> tuple[list[Path], dict[str, str]]:
-    """The tables of ``paths`` that the export check passes (``check_exportable``), each beside those passed before it,
-    and by name why it refuses each of the others: a refused table stays in its step's directory and is never staged."""
-    passed: list[Path] = []
-    refused: dict[str, str] = {}
-    for path in paths:
-        try:
-            check_exportable(path, passed)
-        except ValueError as error:
-            LOGGER.warning("workspace pipeline: %s is not exportable: %s", path.name, error)
-            refused[path.name] = str(error)
-        else:
-            passed.append(path)
-    return passed, refused
-
-
 EXPORT_SOURCES = ("report", "effects")
 """The steps whose files the export step may stage, each listing its own in its EXPORTABLE_FILE."""
 
 
 def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
-    """The config's tables, copied out of the steps that list them. Every listed table is checked beside those before it,
-    in EXPORT_SOURCES' order, whether or not this config stages them: they may leave the workspace at different times and
-    are read together all the same."""
-    passed, refused = _checked_exportable([
+    """The report and effects summaries the config names, staged in ``<run>/export``, and nothing else. Every table the
+    two steps list is checked beside those before it, in EXPORT_SOURCES' order, whether or not this config stages it: they
+    may leave the workspace at different times and are read together all the same."""
+    passed, refused = exportable_tables([
         run.output(step) / name for step in EXPORT_SOURCES for name in json.loads((run.output(step) / EXPORTABLE_FILE).read_text(encoding="utf-8"))
     ])
     exportable = {path.name: path for path in passed}
@@ -6048,10 +5314,7 @@ _STEPS = (
     _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, _store_step, if_finished=(
-        "A store takes days to convert. To convert it again, move it away. To keep it, if the source that finished it writes the same store as version 1, "
-        "add that source's digest to FIRST_VERSIONS: its own sv_pgs/step_code.py gives it."
-    )),
+    _Step("store", (), _store_inputs, _store_step, if_finished="A store takes days to convert. To convert it again, move it away."),
     _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
@@ -6064,7 +5327,6 @@ _STEPS = (
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
-        config.length_by_class,
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
@@ -6168,11 +5430,9 @@ def run_pipeline(
 
 
 def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) -> dict[str, dict[str, Any]]:
-    """One region's fit and the steps after it (``WorkspaceConfig.region_runs``), on the shared run's steps before the
-    fit. Each of those is linked into the region's run directory, where the later steps read it as their own
-    (``_final_store`` names the store by its path in the run directory), and keeps the shared run's key, so no region
-    makes it again. A region's fit stopped after its part (``fit_arms``) leaves that region's later steps at their own
-    parts (ARM_PARTS); the other regions go on."""
+    """One region's fit and the steps after it (``WorkspaceConfig.region_runs``) in its own run directory. The shared run's
+    steps before the fit are linked there under their own keys, so no region makes them again. Where the fit stopped after its
+    part (``fit_arms``), the region's later steps stop at theirs (ARM_PARTS)."""
     config.run_directory.mkdir(parents=True, exist_ok=True)
     later = [step for step in _STEPS if STEP_NAMES.index(step.name) >= STEP_NAMES.index("fit")]
     for name in STEP_NAMES[:STEP_NAMES.index("fit")]:
@@ -6181,7 +5441,7 @@ def _region_steps(shared: _Run, config: WorkspaceConfig, through: str | None) ->
             raise RuntimeError(f"{link} is not the shared run's {name}; move it away first.")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(shared.output(name), config.run_directory), target_is_directory=True)
-    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, dict(shared.recorded), finish=shared.finish, repeats=shared.repeats)
+    run = _Run(config, shared.bindings, shared.budget, dict(shared.keys), None, shared.fit_arms, finish=shared.finish, repeats=shared.repeats)
     return _steps(run, later, through, f"region {config.run_directory.name}: ")
 
 

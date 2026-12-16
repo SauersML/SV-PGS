@@ -169,34 +169,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert prediction.predictive_mean.shape == (samples, 1)
 
 
-@pytest.mark.parametrize("length_by_class", [False, True])
-def test_the_length_curves_per_class_reach_the_prior_design(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, length_by_class: bool) -> None:
-    # ``length_by_class`` names the length smooth for class deviations, with the classes labelled by their store class.
-    from sv_pgs import stage2_wiring
-
-    class _Designed(Exception):
-        pass
-
-    designs = []
-
-    def recorded(annotations, legends, **keywords):
-        designs.append(keywords)
-        raise _Designed
-
-    monkeypatch.setattr(stage2_wiring, "annotation_design", recorded)
-    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
-    with pytest.raises(_Designed):
-        stage2_wiring.fit_models(
-            store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
-            covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
-            trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-            length_by_class=length_by_class,
-        )
-    (keywords,) = designs
-    assert tuple(keywords["by_class"]) == (("sv_length",) if length_by_class else ())
-    assert keywords["class_labels"] == ["snv"]
-
-
 def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     # The learned length smooth's shift of the log prior variance reaches the fit log, per class and decade of length:
     # here the store's one class, its records given lengths over five decades.
@@ -208,7 +180,6 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
         store=store, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), covariate]),
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((store.n_samples, 1), dtype=bool),
         trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=1, draw_count=4,
-        length_by_class=True,
     )
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
 
@@ -486,10 +457,9 @@ def _founder_segments(root: Path):
     return DosageStore.open(root), covariates, targets
 
 
-@pytest.mark.slow
 def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An earlier line search went round between two states here in some runs and ended in others; it did so with all of a
-    machine's threads. Fits that end needed up to 9 plans a model, that one was at 42 when it was stopped."""
+    """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
+    Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
 
@@ -500,7 +470,7 @@ def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: 
         engine_log(message)
         if found := re.match(r"eb outer: model \d+ plan (\d+):", message):
             plans.append(int(found.group(1)))
-            assert plans[-1] <= 20, "the outer loop does not end"
+            assert plans[-1] <= 9 + 2 * scale_mixture_ep.EB_STALL_TRIALS, "the outer loop does not end"
 
     monkeypatch.setattr(scale_mixture_ep, "log", counted)
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))

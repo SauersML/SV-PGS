@@ -27,9 +27,10 @@ from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.output_tables import cases_text, values_shown
 from sv_pgs.workspace_pipeline import (
-    COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, _cases_text, _final_measurement_model, _final_store, _fold_weighted, _partial_r2, _fit_cohort,
-    _Run, _shown, arm_log_reliability, fit_filtered, workspace_bindings, write_baseline_scores,
+    COMPLETE_FILE, STEP_NAMES, WorkspaceConfig, _final_measurement_model, _final_store, _fold_weighted, _partial_r2, _fit_cohort,
+    _Run, arm_log_reliability, fit_filtered, workspace_bindings, write_baseline_scores,
 )
 
 CHROMOSOME_SPACING_CM = 1e4
@@ -155,7 +156,7 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
     """LDpred2-auto on each evaluated model's own training and held-out rows: the trait's aggregate line, and its held-out
     cohort rows with their scores, each person's by the model that left them out. As in the report, the folds' partial
     r^2 are averaged by their row counts; pooling scores of different scales would answer another question. Empty and
-    suppressed cells start no fit, and ``_cases_text`` decides whether a disease's cases are shown."""
+    suppressed cells start no fit, and ``cases_text`` decides whether a disease's cases are shown."""
     models = cohort.trait_models(trait) if hasattr(cohort, "trait_models") else (cohort.all_rows_model(trait),)
     evaluated = [(model, np.flatnonzero(cohort.held_out[:, model] & np.isfinite(cohort.targets[:, trait]))) for model in models]
     evaluated = [(model, rows) for model, rows in evaluated if rows.size]
@@ -165,13 +166,13 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
         return sum(rows.size for _, rows in evaluated), int(sum(cohort.targets[rows, trait].sum() for _, rows in evaluated)) if binary else None
 
     count, cases = counts()
-    if _shown(count, cases):
+    if values_shown(count, cases):
         evaluated = [(model, rows) for model, rows in evaluated if
                      (min(int(cohort.targets[rows, trait].sum()), rows.size - int(cohort.targets[rows, trait].sum())) >= 2
                       if binary else np.ptp(cohort.targets[rows, trait]) > 0.0)]
         count, cases = counts()
     values, held_rows, held_scores = [], [np.zeros(0, dtype=np.int64)], [np.zeros(0)]
-    if _shown(count, cases):
+    if values_shown(count, cases):
         for model, rows in evaluated:
             held = np.zeros(cohort.targets.shape[0], dtype=bool)
             held[rows] = True
@@ -187,7 +188,7 @@ def ldpred2_trait(store: DosageStore, records: np.ndarray, cohort, trait: int, u
         "pgs_partial_r2": value if np.isfinite(value) else None,
     }
     if binary:
-        line["cases"] = _cases_text(count, cases)
+        line["cases"] = cases_text(count, cases)
     return line, np.concatenate(held_rows), np.concatenate(held_scores)
 
 
