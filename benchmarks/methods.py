@@ -1,11 +1,9 @@
-"""SV-PGS and other methods' polygenic scores on one simulated cohort: accuracy, calibration, time and memory.
+"""Other methods' polygenic scores and SV-PGS's on one cohort (``benchmarks/simulate.py``), for ``benchmarks/contest.py``.
 
-    uv run --with msprime python -m benchmarks.methods --size medium --trait both
+Every method sees the same people, covariates and dosages, and is scored on the same held-out people. The methods run as
+their authors run them:
 
-Every method sees the same people, covariates and dosages (``benchmarks/simulate.py``), and is scored on the same
-held-out people. The methods run as their authors run them:
-
-- ``svpgs``: ``sv-pgs fit`` of this checkout on every record.
+- ``svpgs``: ``sv-pgs fit`` of a commit on every record.
 - ``ldpred2``: LDpred2-auto of bigsnpr with its tutorial's settings: 3 cM windows, 30 chains, the chain filter, on the
   records with a minor allele frequency of 1% or more.
 - ``sbayesrc``: SBayesRC of its own R package at its defaults with the same annotations SV-PGS reads, on the same records
@@ -23,8 +21,6 @@ included. Memory is the peak of all the method's processes together.
 """
 from __future__ import annotations
 
-import argparse
-import json
 import os
 import pathlib
 import subprocess
@@ -34,7 +30,6 @@ import tempfile
 import numpy as np
 
 from benchmarks import compare_commits
-from benchmarks.simulate import SIZES, simulate
 
 WINDOW_CM = 3.0  # LDpred2's tutorial
 BLOCK_CM = 4.0  # SBayesRC's default blocks
@@ -222,31 +217,33 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     """One method's held-out scores: its genetic score, and its prediction of the outcome where it makes one."""
     records, people = dict(np.load(cohort / "records.npz")), np.load(cohort / "people.npz")
     (kind, outcome, _), training = compare_commits.trait_of(cohort, trait), people["training"]
-    codes = np.load(cohort / "codes.npy", mmap_mode="r")
     fitted = int(training.sum())  # the training people come first
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
-    varies = np.concatenate([np.ptp(codes[start : start + CHUNK, :fitted], axis=1) > 0 for start in range(0, codes.shape[0], CHUNK)])
-    rows = np.flatnonzero(varies)  # a record that is the same in all training people has no effect to estimate
-    outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR), **rivals()}
-    outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR)
-    if method in outside:
-        fit, floor = outside[method]
-        frequency = np.concatenate([codes[start : start + CHUNK, :fitted].mean(axis=1) for start in range(0, codes.shape[0], CHUNK)]) / 254
-        rows = np.flatnonzero(varies & (np.minimum(frequency, 1 - frequency) >= floor))
-        kept = {name: values if name in ("class_names", "annotation_names") else values[rows] for name, values in records.items()}
+    outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR, False), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR, False), **rivals()}
+    outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR, False)
+    fit, floor, hard_calls = outside.get(method, (None, 0.0, False))
+    stored, seen = np.load(cohort / "codes.npy", mmap_mode="r"), np.arange(256, dtype=np.uint8)
+    if hard_calls:  # what such a method is fitted on is also what its effects are applied to
+        seen = np.rint(seen / 127).astype(np.uint8) * np.uint8(127)
+    frequency, varies = np.empty(stored.shape[0]), np.empty(stored.shape[0], dtype=bool)
+    for start in range(0, stored.shape[0], CHUNK):
+        block = seen[stored[start : start + CHUNK, :fitted]]
+        frequency[start : start + CHUNK], varies[start : start + CHUNK] = block.mean(axis=1) / 254, np.ptp(block, axis=1) > 0
+    rows = np.flatnonzero(varies & (np.minimum(frequency, 1 - frequency) >= floor))  # a record without variance has no effect to estimate
     intercept = None
-    if method in outside:
-        means, effects = fit(lambda part: codes[rows[part], :fitted], kept, covariates, outcome[:fitted], cores)
+    if fit is not None:
+        kept = {name: values if name in ("class_names", "annotation_names") else values[rows] for name, values in records.items()}
+        means, effects = fit(lambda part: seen[stored[rows[part], :fitted]], kept, covariates, outcome[:fitted], cores)
     elif method == "lasso":
-        rows = np.arange(codes.shape[0])  # bigstatsr leaves the constant ones out itself
-        effects, intercept = lasso(codes[:, :fitted], covariates, outcome[:fitted], kind == "binary", cores)
+        rows = np.arange(stored.shape[0])  # bigstatsr leaves the constant ones out itself
+        effects, intercept = lasso(stored[:, :fitted], covariates, outcome[:fitted], kind == "binary", cores)
         means = np.zeros(rows.size)
     else:
-        means, effects = ridge(codes[rows, :fitted], covariates, outcome[:fitted])
+        means, effects = ridge(stored[rows, :fitted], covariates, outcome[:fitted])
     score = np.zeros(test_covariates.shape[0])
     for start in range(0, rows.size, CHUNK):
         part = slice(start, start + CHUNK)
-        score += effects[part] @ (codes[rows[part], fitted:] / 127.0 - means[part, None])
+        score += effects[part] @ (seen[stored[rows[part], fitted:]] / 127.0 - means[part, None])
     result = {"genetic_mean": score}
     if intercept is not None:
         linear = intercept[0] + test_covariates @ intercept[1:] + score
@@ -254,58 +251,23 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     return result
 
 
-def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int) -> tuple[dict, dict[str, np.ndarray]]:
-    """One method's seconds and peak GB, and its scores, from a process of its own."""
-    if method == "svpgs":
-        commit = compare_commits.Commit("HEAD", pathlib.Path(tempfile.mkdtemp(prefix="svpgs.", dir=root)))
-        for people in (root / "tiny", cohort):  # the first fit compiles the kernels and is not counted
-            work = pathlib.Path(tempfile.mkdtemp(prefix="work.", dir=commit.tree))
-            steps = {"store": commit.run("store", people, work), **{step: commit.run(step, people, work, trait) for step in ("fit", "score")}}
-        with np.load(work / "scores.npz") as scores:
-            return ({"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "steps": steps},
-                    {name: values[:, 0] for name, values in scores.items() if values.ndim == 2})
-    out = root / f"{method}.{trait}.npz"
-    command = [sys.executable, "-m", "benchmarks.methods", "--worker", method, trait, str(cohort), str(out), str(cores)]
-    measured, text = compare_commits.measured(command, root / f"{method}.{trait}.log", compare_commits.REPOSITORY, dict(os.environ))
-    print("\n".join(line for line in text.splitlines() if line.startswith(f"{method}:")), flush=True)
-    return measured, dict(np.load(out))
+def svpgs(commit: compare_commits.Commit, trait: str, cohort: pathlib.Path, root: pathlib.Path, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
+    """The seconds and peak GB of a commit of SV-PGS from the dosages to the scores, and its scores."""
+    work = pathlib.Path(tempfile.mkdtemp(prefix="work.", dir=root))
+    steps = {"store": commit.run("store", cohort, work, limit=limit), **{step: commit.run(step, cohort, work, trait, limit=limit) for step in ("fit", "score")}}
+    with np.load(work / "scores.npz") as scores:
+        return ({"seconds": sum(step["seconds"] for step in steps.values()), "peak_gb": max(step["peak_gb"] for step in steps.values()), "steps": steps},
+                {name: values[:, 0] for name, values in scores.items() if values.ndim == 2})
 
 
-def main() -> None:
-    if sys.argv[1:2] == ["--worker"]:
-        method, trait, cohort, out, cores = sys.argv[2:]
-        np.savez(out, **fit_and_score(method, trait, pathlib.Path(cohort), int(cores)))
-        return
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("methods", nargs="*", default=list(METHODS), help="a selection of " + ", ".join([*METHODS, *rivals()]))
-    parser.add_argument("--size", choices=tuple(SIZES), default="small")
-    parser.add_argument("--trait", choices=("quantitative", "binary", "both"), default="both")
-    parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--out", type=pathlib.Path, help="also write every number to this JSON file")
-    arguments = parser.parse_args()
-    if unknown := set(arguments.methods) - {*METHODS, *rivals()}:
-        parser.error(f"unknown methods {sorted(unknown)}")
-    traits, cores = ("quantitative", "binary") if arguments.trait == "both" else (arguments.trait,), len(os.sched_getaffinity(0))
-    with tempfile.TemporaryDirectory(prefix="svpgs-bench.", ignore_cleanup_errors=True) as scratch:
-        root, results = pathlib.Path(scratch), {}
-        cohort = root / "cohort"
-        summary = simulate(SIZES[arguments.size], arguments.seed, cohort)
-        simulate(SIZES["tiny"], arguments.seed, root / "tiny")
-        print(json.dumps(summary), flush=True)
-        for trait in traits:
-            rows, reference = [], None
-            for method in arguments.methods:
-                measured, scores = run_method(method, trait, cohort, root, cores)
-                reference = scores if reference is None else reference
-                row = {"method": method, **{name: value for name, value in measured.items() if isinstance(value, float)}, **compare_commits.evaluate(cohort, trait, scores)}
-                errors = {} if scores is reference else compare_commits.difference(cohort, trait, scores, reference)["standard_errors"]
-                rows.append({**row, "standard_errors_of_difference_from_first": errors, "steps": measured.get("steps")})
-                shown = {name: value for name, value in row.items() if isinstance(value, float)}
-                print(f"{trait} {method}: " + ", ".join(f"{name} {value:.4f}" + (f" (difference's se {errors[name]:.4f})" if name in errors else "") for name, value in shown.items()), flush=True)
-            results[trait] = rows
-        if arguments.out:
-            arguments.out.write_text(json.dumps({"cohort": summary, "results": results}, indent=1))
+def run_method(method: str, trait: str, cohort: pathlib.Path, root: pathlib.Path, cores: int, limit: float | None) -> tuple[dict, dict[str, np.ndarray]]:
+    """Another method's seconds and peak GB, and its scores, from a process of its own."""
+    out = root / "scores.npz"
+    command = [sys.executable, "-m", "benchmarks.methods", method, trait, str(cohort), str(out), str(cores)]
+    measured, text = compare_commits.measured(command, root / "log", compare_commits.REPOSITORY, dict(os.environ), limit)
+    return {**measured, "printed": [line for line in text.splitlines() if line.startswith(f"{method}:")]}, dict(np.load(out))
 
 
 if __name__ == "__main__":
-    main()
+    method, trait, cohort, out, cores = sys.argv[1:]
+    np.savez(out, **fit_and_score(method, trait, pathlib.Path(cohort), int(cores)))

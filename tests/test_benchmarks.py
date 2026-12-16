@@ -1,9 +1,12 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
+import json
+import os
+
 import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, methods, simulate
+from benchmarks import compare_commits, contest, methods, rivals, simulate
 
 
 def _cohort(redundant: bool):
@@ -108,3 +111,43 @@ def test_the_simulated_traits_have_their_heritability_and_prevalence(tmp_path):
     assert summary["classes"]["snv"] > 400 and np.all(np.diff(records["position"][records["chromosome"] == 1]) > 0)
     assert traits["binary"].mean() == pytest.approx(simulate.PREVALENCE, abs=0.01)
     assert traits["genetic"].var() == pytest.approx(summary["heritability"], rel=1e-6)
+
+
+def test_a_constant_score_explains_nothing():
+    rng = np.random.default_rng(3)
+    covariates, genetic = rng.normal(size=(50, 2)), rng.normal(size=50)
+    for score in (np.zeros(50), np.full(50, 0.3)):
+        found = compare_commits.accuracy("quantitative", genetic + rng.normal(size=50), genetic, covariates, score, None)
+        assert found["r2"] == found["genetic_r2"] == 0.0
+
+
+def test_gmrm_groups_take_the_flags_as_numbers():
+    codes = np.random.default_rng(4).choice(np.array([0, 127, 254], dtype=np.uint8), size=(6, 200))
+    records = {
+        "class_names": np.array(["snv", "str_vntr_repeat", "sv_deletion"]), "kind": np.array([0, 0, 0, 1, 2, 0]), "in_exon": np.array([1.0, 0, 0, 0, 0, 0]),
+        "in_gene": np.array([1.0, 1, 0, 0, 1, 0]), "chromosome": np.ones(6, dtype=int), "position": np.arange(6) * 10,
+    }
+    groups = rivals.groups_of(lambda rows: codes[rows], records, np.arange(6))
+    assert len(set(groups[:5])) == 5  # exon, gene, neither, repeat and structural variant are kept apart
+
+
+def test_the_pooled_interval_is_the_t_interval_for_one_scenario():
+    values = np.array([0.1, 0.3, 0.2, 0.4, 0.5])
+    low, high = stats.t.interval(0.95, 4, values.mean(), stats.sem(values))
+    assert contest.interval([values]) == f"{values.mean():+.4f} ({low:+.4f} to {high:+.4f})"
+    assert contest.interval([]) == "-"
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
+def test_svpgs_gets_a_score_in_the_contest(tmp_path):
+    pytest.importorskip("msprime")
+    cohort, name = tmp_path / "cohort", "sparse_h0.5_s0"
+    simulate.simulate(simulate.SIZES["tiny"], 1, cohort)
+    with np.load(cohort / "traits.npz") as traits:
+        np.savez(cohort / "renamed.npz", **{name: traits["quantitative"], f"genetic_{name}": traits["genetic"]})
+    (cohort / "renamed.npz").replace(cohort / "traits.npz")
+    contest.fit(cohort, ["svpgs", "ridge"], ["sparse*"], 1, None, "HEAD", tmp_path / "out")
+    for method in ("svpgs", "ridge"):
+        found = json.loads((tmp_path / "out/cohort" / name / f"{method}.json").read_text())
+        assert found["genetic_r2"] > 0.05, found
+    assert "| 1 of 1 |" in contest.table(cohort, tmp_path / "out", ["svpgs", "ridge"], ["*"])

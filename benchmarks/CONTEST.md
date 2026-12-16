@@ -8,29 +8,37 @@ In people no method has seen, how much of the reachable accuracy does each metho
 
 ## Methods
 
-| Name | Method | Reads |
-|---|---|---|
-| `svpgs` | SV-PGS, one commit for all its fits | individuals |
-| `gmrm` | GMRM, grouped BayesR | individuals, hard calls |
-| `bayesr` | the same sampler with one group | individuals, hard calls |
-| `gvamp` | gVAMP | individuals, hard calls |
-| `elastic` | LDAK's elastic net | individuals, hard calls |
-| `lasso` | bigstatsr's penalized regression | individuals |
-| `ridge` | GBLUP | individuals |
-| `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics |
-| `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics |
-| `ldpred2` | LDpred2-auto | summary statistics |
-| `prscs` | PRS-CS-auto | summary statistics |
+| Name | Method | Reads | Lowest allele frequency |
+|---|---|---|---|
+| `svpgs` | SV-PGS, one commit for all its fits, defaults | individuals | 1% |
+| `gmrm` | GMRM, grouped BayesR | individuals, hard calls | 0.02% |
+| `bayesr` | the same sampler with one group | individuals, hard calls | 0.02% |
+| `gvamp` | gVAMP | individuals, hard calls | 0.02% |
+| `elastic` | LDAK's elastic net | individuals, hard calls | its own |
+| `lasso` | bigstatsr's penalized regression | individuals | none |
+| `ridge` | GBLUP, the plain ridge regression | individuals | none |
+| `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
+| `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
+| `ldpred2` | LDpred2-auto | summary statistics | 1% |
+| `prscs` | PRS-CS-auto | summary statistics | 1% |
 
-Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium.
+Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. The traits have causal records below every floor in the table.
+
+Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCTB.
 
 ## Data
 
-- People are mosaics of the public 1000 Genomes high-coverage haplotypes on chromosome 22 (`prior_study/cohort.py`), with five ancestry groups.
+- People are mosaics of the public 1000 Genomes high-coverage haplotypes on chromosome 22 (`prior_study/cohort.py`), with five ancestry groups. All seeds share these people. An interval over seeds therefore says what other traits would give in these people, and nothing about other people.
 - Genotypes are true, so methods that read hard calls lose nothing. A second table has repeats and structural variants measured with error, where they do lose something.
-- Traits are the ten scenarios of `prior_study/traits.py` that have a genetic value, with seeds 0 to 4. Every scenario stays in the table, whoever wins it.
+- Traits are the ten scenarios of `prior_study/traits.py` that have a genetic value. Every scenario stays in the table, whoever wins it. In all of them the effects come from a mixture of Gaussians of different sizes, which is the family of SV-PGS's own prior and of BayesR's.
 - `all` has every record. `small` has no structural variant and no tandem repeat, while the trait still depends on them.
 - Methods that take annotations get the class, length, gene and exon membership, distance to the nearest gene start and four columns of noise. None gets the prior the effects came from.
+
+## Seeds
+
+- **5 and 6** settle open options of the other methods, each in the way that helps that method most. No result from them is reported as a comparison.
+- **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
+- **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed. If SV-PGS changes after that, the next final table takes the next five seeds.
 
 ## Sizes
 
@@ -39,9 +47,15 @@ Settings are the authors' recommendations and are listed at the top of `methods.
 
 ## Measures
 
-- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates.
+- **Main:** `genetic_r2`, the squared correlation of the score with the true genetic value in the test people, both beyond the covariates. A score that is the same for everyone has 0.
+- **Main comparison:** for each other method, records `all`: its paired difference in `genetic_r2` from SV-PGS, averaged over the five seeds and then over the ten scenarios, with a 95% t interval. A method is called better or worse only when that interval excludes zero.
+- **By scenario:** the same difference within one scenario. There are hundreds of these intervals, and one in twenty misses its true value, so a single one is a lead and not a verdict.
 - **Also reported:** the outcome's R2 or AUC beyond the covariates, the calibration slope, wall time from genotypes to scores, and peak memory of all processes, on the same number of cores.
-- **Comparison:** the paired difference in `genetic_r2` from SV-PGS over the five seeds, with a 95% t interval. A method is called better or worse in a scenario only when that interval excludes zero.
 - **The gain from structural variants** is a method's `all` less its `small`. **The gain from the model** is SV-PGS less another method on the same records.
 
-A method that fails or is not run is reported as such and never as beaten.
+A method that fails, reaches the time limit or is not run is reported as such and never as beaten.
+
+## What the times do and do not say
+
+- SV-PGS compiles its kernels in its first fit. That fit is made on a tiny cohort, its seconds are printed, and they are not in the table.
+- gVAMP is built as its authors build it, with the C++ library's debug checks, and without the AVX-512 code that the machines here lack. Its time says nothing about how fast it can be.

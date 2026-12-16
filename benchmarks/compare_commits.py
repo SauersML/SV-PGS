@@ -150,6 +150,12 @@ def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
     return values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
 
 
+def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
+    """``score`` beyond the covariates; zero where what is left is only rounding, as for a constant score."""
+    left = beyond(covariates, score)
+    return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
+
+
 def logistic(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
     """The maximum likelihood intercept and slope of a binary outcome on ``predictor``."""
     design, coefficients = np.column_stack([np.ones(outcome.size), predictor]), np.zeros(2)
@@ -182,14 +188,15 @@ def per_person(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray | No
 
 def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
     result = {}
-    residual, predicted = beyond(covariates, outcome), beyond(covariates, score)
+    residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
+    constant = not predicted.any()
     if trait == "binary":
         cases = outcome == 1
         ranks = rankdata(score)
         result["auc"] = float((ranks[cases].mean() - (cases.sum() + 1) / 2) / (~cases).sum())
     else:
-        result["r2"] = float((residual @ predicted) ** 2 / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
-    result["genetic_r2"] = float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
+        result["r2"] = 0.0 if constant else float((residual @ predicted) ** 2 / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
+    result["genetic_r2"] = 0.0 if constant else float(np.corrcoef(beyond(covariates, genetic), predicted)[0, 1] ** 2)
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result
@@ -205,8 +212,9 @@ def evaluate(cohort: Path, trait: str, scores: dict) -> dict[str, float]:
         result["calibration_intercept"], result["calibration_slope"] = logistic(outcome, np.log(mean) - np.log1p(-mean))
         result["predicted_less_observed_rate"] = float(mean.mean() - outcome.mean())
     elif kind == "quantitative":
-        predicted = beyond(covariates, score)
-        result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
+        predicted = score_beyond(covariates, score)
+        if predicted.any():
+            result["calibration_slope"] = float(beyond(covariates, outcome) @ predicted / (predicted @ predicted))
         if "predictive_variance" in scores:
             half = norm.ppf(0.5 + INTERVAL / 2) * np.sqrt(scores["predictive_variance"])
             result[f"coverage_of_{INTERVAL:.0%}_interval"] = float((np.abs(outcome - scores["predictive_mean"]) <= half).mean())
@@ -274,7 +282,7 @@ def table(result: dict) -> str:
              ("score peak GB", [max(steps["score"]["peak_gb"] for steps in result["runs"][name]) for name in names], "")]
     errors = result.get("difference", {}).get("standard_errors", {})
     for measure in result["accuracy"][names[0]] if names else ():
-        rows.append((measure, [result["accuracy"][name][measure] for name in names], f"(se {errors[measure]:.5f})" if measure in errors else ""))
+        rows.append((measure, [result["accuracy"][name].get(measure, float("nan")) for name in names], f"(se {errors[measure]:.5f})" if measure in errors else ""))
     lines = [f"{result['trait']:36s}" + "".join(f"{name:>14s}" for name in names) + ("       change" if len(names) == 2 else "")]
     for label, values, note in rows:
         change = ""

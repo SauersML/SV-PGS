@@ -7,7 +7,7 @@
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
 ``COHORT.small`` the same without structural variants and repeats. ``fit`` keeps each method's scores, seconds and
 memory, and skips what it finds in RESULTS; a method that fails is recorded as such. ``table`` gives
-each scenario's mean over seeds, and each method's paired difference from the first with its 95% interval.
+each method's paired difference from the first over all scenarios with its 95% interval, and then every scenario.
 
 The main measure, fixed before any comparison, is ``genetic_r2``: the squared correlation of the score with the true
 genetic value in people no method saw, both beyond the covariates. It is the share a method reaches of what the true
@@ -29,6 +29,7 @@ import numpy as np
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods
+from benchmarks.simulate import SIZES, simulate
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
 ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
@@ -70,24 +71,25 @@ def prepare(source: Path, measurement: str, training: int, seed: int, out: Path)
         print(f"{folder}: {rows.size} records, {training} training and {held_out.size} test people, {len(traits) // 2} traits", flush=True)
 
 
-def fit_one(cohort: Path, name: str, trait: str, out: Path) -> None:
+def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
     target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
     if target.exists():
         return
     target.parent.mkdir(parents=True, exist_ok=True)
+    result = {"commit": commit.sha if commit else compare_commits.git("rev-parse", "HEAD"), "cores": cores}
     with tempfile.TemporaryDirectory(prefix="contest.", ignore_cleanup_errors=True) as scratch:
         try:
-            measured, scores = methods.run_method(name, trait, cohort, Path(scratch), cores)
+            measured, scores = methods.svpgs(commit, trait, cohort, Path(scratch), limit) if commit else methods.run_method(name, trait, cohort, Path(scratch), cores, limit)
         except RuntimeError as error:
-            result = {"failed": str(error)}
+            result["failed"] = str(error)
         else:
             np.savez(target.with_suffix(".npz"), **scores)
-            result = {**measured, **compare_commits.evaluate(cohort, trait, scores)}
-    target.write_text(json.dumps({**result, "commit": compare_commits.git("rev-parse", "HEAD"), "cores": cores}, indent=1))
+            result |= {**measured, **compare_commits.evaluate(cohort, trait, scores)}
+    target.write_text(json.dumps(result, indent=1))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
 
 
-def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, out: Path) -> None:
+def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path) -> None:
     """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores."""
     with np.load(cohort / "traits.npz") as traits:
         chosen = [name for name in traits.files if not name.startswith("genetic") and any(fnmatch(name, pattern) for pattern in patterns)]
@@ -96,39 +98,59 @@ def fit(cohort: Path, names: list[str], patterns: list[str], workers: int, out: 
     places: SimpleQueue[set[int]] = SimpleQueue()
     for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
         places.put(set(part.tolist()))
-    with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
-        list(pool.map(lambda task: fit_one(cohort, task[1], task[0], out), product(chosen, names)))
+    with tempfile.TemporaryDirectory(prefix="svpgs.", ignore_cleanup_errors=True) as scratch:
+        ours = None
+        if "svpgs" in names:  # its first fits compile the kernels; their time is printed and not counted
+            ours = compare_commits.Commit(commit, Path(scratch))
+            simulate(SIZES["tiny"], 0, Path(scratch) / "tiny")
+            for trait in ("quantitative", "binary"):
+                seconds = methods.svpgs(ours, trait, Path(scratch) / "tiny", Path(scratch), limit)[0]["seconds"]
+                print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
+        with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
+            list(pool.map(lambda task: fit_one(cohort, task[1], task[0], limit, ours if task[1] == "svpgs" else None, out), product(chosen, names)))
 
 
-def interval(values: np.ndarray) -> str:
-    """The mean with its 95% interval over seeds."""
-    if values.size < 2:
-        return f"{values.mean():.4f} (one seed)"
-    half = student.ppf(0.975, values.size - 1) * values.std(ddof=1) / np.sqrt(values.size)
-    return f"{values.mean():+.4f} ({values.mean() - half:+.4f} to {values.mean() + half:+.4f})"
+def interval(differences: list[np.ndarray]) -> str:
+    """The mean over scenarios of the mean over seeds, with its 95% interval (Welch and Satterthwaite's degrees of freedom)."""
+    if not differences:
+        return "-"
+    means, sizes = np.array([values.mean() for values in differences]), np.array([values.size for values in differences])
+    if sizes.min() < 2:
+        return f"{means.mean():+.4f} (too few seeds)"
+    errors = np.array([values.var(ddof=1) for values in differences]) / sizes
+    half = student.ppf(0.975, errors.sum() ** 2 / np.sum(errors**2 / (sizes - 1))) * np.sqrt(errors.sum()) / means.size if errors.any() else 0.0
+    return f"{means.mean():+.4f} ({means.mean() - half:+.4f} to {means.mean() + half:+.4f})"
 
 
-def table(cohort: Path, out: Path, names: list[str]) -> str:
-    """Every method on every scenario, with and without structural records. A difference uses the seeds both have."""
-    lines = ["| Scenario | Records | Method | Seeds | " + " | ".join(MEASURES) + f" | genetic_r2 less {names[0]}'s |", "|" + "---|" * (len(MEASURES) + 5)]
-    for folder in (cohort, cohort.with_name(f"{cohort.name}.small")):
-        found: dict[str, dict[str, dict[str, dict]]] = {}
-        for path in sorted((out / folder.name).glob("*/*.json")):
-            scenario, seed = path.parent.name.rsplit("_s", 1)
-            found.setdefault(scenario, {}).setdefault(path.stem, {})[seed] = json.loads(path.read_text())
-        for scenario, by_method in found.items():
-            for name in names:
-                runs = by_method.get(name, {})
-                good = {seed: run for seed, run in runs.items() if "failed" not in run}
-                label = f"| {scenario} | {'all' if folder == cohort else 'without SVs and repeats'} | {name} | {len(good)}" + (f" ({len(runs) - len(good)} failed)" if len(good) < len(runs) else "")
-                if not good:
-                    lines.append(label + " | " + " | ".join(["not run"] * (len(MEASURES) + 1)) + " |")
-                    continue
-                means = [np.mean([run[key] for run in good.values()]) if all(key in run for run in good.values()) else None for key in MEASURES]
-                first = by_method.get(names[0], {})
-                shared = [seed for seed in good if "genetic_r2" in first.get(seed, {})]
-                difference = interval(np.array([good[seed]["genetic_r2"] - first[seed]["genetic_r2"] for seed in shared])) if shared and name != names[0] else "-"
-                lines.append(label + " | " + " | ".join("-" if mean is None else f"{mean:.4f}" for mean in means) + f" | {difference} |")
+def table(cohort: Path, out: Path, names: list[str], patterns: list[str]) -> str:
+    """First each method's difference from the first over all scenarios, then every scenario. A difference uses the seeds
+    both methods have, and a mean the seeds that have the measure."""
+    runs: dict[tuple[str, str, str], dict[str, dict]] = {}
+    records = {cohort.name: "all", f"{cohort.name}.small": "without SVs and repeats"}
+    for path in sorted(path for folder in records for path in (out / folder).glob("*/*.json") if any(fnmatch(path.parent.name, pattern) for pattern in patterns)):
+        scenario, seed = path.parent.name.rsplit("_s", 1)
+        runs.setdefault((records[path.parents[1].name], scenario, path.stem), {})[seed] = json.loads(path.read_text())
+    scenarios, first = sorted({scenario for _, scenario, _ in runs}), names[0]
+
+    def difference(kind: str, scenario: str, name: str) -> np.ndarray:
+        own, reference = runs.get((kind, scenario, name), {}), runs.get((kind, scenario, first), {})
+        return np.array([own[seed]["genetic_r2"] - reference[seed]["genetic_r2"] for seed in own if "genetic_r2" in own[seed] and "genetic_r2" in reference.get(seed, {})])
+
+    lines = [f"| Records | Method | Scenarios | genetic_r2 less {first}'s, over all scenarios |", "|---|---|---|---|"]
+    for kind, name in product(records.values(), names[1:]):
+        differences = [values for scenario in scenarios if (values := difference(kind, scenario, name)).size]
+        lines.append(f"| {kind} | {name} | {len(differences)} of {len(scenarios)} | {interval(differences)} |")
+    lines += ["", "| Scenario | Records | Method | Seeds | " + " | ".join(MEASURES) + f" | genetic_r2 less {first}'s |", "|" + "---|" * (len(MEASURES) + 5)]
+    for scenario, kind, name in product(scenarios, records.values(), names):
+        found = runs.get((kind, scenario, name), {})
+        good = [run for run in found.values() if "failed" not in run]
+        cells = []
+        for measure in MEASURES:
+            values = [run[measure] for run in good if measure in run]
+            cells.append("-" if not values else f"{np.mean(values):.4f}" + (f" ({len(values)} seeds)" if len(values) < len(good) else ""))
+        failed = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
+        values = difference(kind, scenario, name)
+        lines.append(f"| {scenario} | {kind} | {name} | {len(good)}{failed} | " + " | ".join(cells if good else ["not run" if not found else "failed"] * len(MEASURES)) + f" | {interval([values]) if values.size and name != first else '-'} |")
     return "\n".join(lines)
 
 
@@ -146,16 +168,18 @@ def main() -> None:
         step.add_argument("--cohort", type=Path, required=True)
         step.add_argument("--out", type=Path, required=True)
         step.add_argument("--methods", nargs="+", default=[*methods.METHODS, *methods.rivals()])
+        step.add_argument("--traits", nargs="+", default=["*"], help="names or patterns, such as '*_h0.05_s*'")
         if name == "fit":
-            step.add_argument("--traits", nargs="+", default=["*"], help="names or patterns, such as '*_h0.05_s*'")
+            step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
+            step.add_argument("--limit", type=float, help="seconds after which a fit is stopped and recorded as failed")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
-        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.out)
+        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out)
     else:
-        print(table(arguments.cohort, arguments.out, arguments.methods))
+        print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits))
 
 
 if __name__ == "__main__":
