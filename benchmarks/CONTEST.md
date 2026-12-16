@@ -54,7 +54,7 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
   - `megaprs`, whether it estimates an inflation of the statistics: **yes, its default, 0.495**; no (`--no-scale`), 0.491.
   - `megaprs_annotated`, the same: yes, 0.462; **no, 0.492**.
   - `sbayesrc`, the starting shares of its mixture, which are meant for millions of records: its default, 0.249, with 13 of the 20 scores the same for everyone; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.417**, with 5. The change repairs failures more than it improves scores.
-  - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares.
+  - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares. Two of the `sbayesrc` fits with it failed, one with each set of shares, and are counted as 0.
   - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
 
   `contest_tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
