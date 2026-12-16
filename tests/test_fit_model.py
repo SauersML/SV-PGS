@@ -51,7 +51,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
     for field in dataclasses.fields(FitCertificate):
         kind = str(field.type)
         if kind == "tuple[str, ...]":
-            values[field.name] = ("model 1: no damped EP pass keeps the full-data precision positive definite",)
+            values[field.name] = ("model 1: the test refuses it",)
         elif kind.startswith("tuple["):
             values[field.name] = tuple(generator.normal(size=model + 1) for model in range(model_count))
         elif kind == "int":
