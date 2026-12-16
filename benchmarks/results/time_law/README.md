@@ -1,6 +1,7 @@
 # What drives the time and memory of a fit, and can small fits predict a large one?
 
-*Written before any fit of this folder. The two large fits in `predicted_runs.tsv` were running; the column `seen` says how far.*
+*Written before any fit of this folder. The two large fits in `predicted_runs.tsv` were running, and `seen` says what was known of them.
+The rounds of `a` had ended a few minutes before, which was seen only afterwards; its search for other solutions was still running.*
 
 **Question.** A fit reads the genotypes, then goes round between the means of the effects, the curvature of the evidence and the prior,
 and at the end searches for other solutions. How do the seconds of each part grow with the people, the records, the width of the LD, the
@@ -30,12 +31,15 @@ the parts "without people" grow with them all the same. (2) The factor of one an
   Smaller sizes are its first people and its first records, so nothing but the size changes.
 - **From one middle size, one knob at a time:** 10,000 people, 10,000 records, LD blocks at most 2,048 wide, 1% causal, one quantitative trait,
   two cores. People 2,500 to 40,000, records 2,500 to 40,000, width 512 to 8,192, causal share 0.1% to 10%, traits 1 to 8, cores 1 to 16.
-  The heritability is 0.05 for each 100,000 records, so a causal record is as strong at every size.
+  The heritability is 0.25 for each 100,000 records, so a causal record explains as much at every size: people x explained variance of one is
+  2.5 at the middle size, and in the large fits 1.5 and 5.
+- **Four random orders** in the search for other solutions instead of 64. What one costs is the question here.
 - **Each fit gives three answers:** its accuracy in the people held out, its seconds by part with the counts, and whether it was accepted.
-- **All of one knob on one machine**, one after the other and in both orders, with every processor used by one fit alone. Three traits each.
+- **All of one knob on one machine**, one fit after the other, upwards for one trait and downwards for the next. Three traits each.
 
 ## The rule, fixed before the first fit
 
-The law of a part is a product of powers of the knobs, by least squares on the logarithms. It holds if a fit with twice the largest value of two
-knobs at once, which had no part in it, is within 25% of it. For the large fits, a part outside `low` to `high` is a miss: its page entry names
-the cause or says that it is unknown. Wrong predictions stay in the table.
+The law of a part is a product of powers of the knobs, by least squares on the logarithms, from the fits with at most 20,000 people and
+20,000 records and one knob moved. It holds if it is within 25% of three sizes that had no part in it: 40,000 people, 40,000 records, and both at
+once. For the large fits, a part outside `low` to `high` is a miss: the page then names the cause or says that it is unknown. Wrong predictions
+stay in the table.
