@@ -1303,7 +1303,8 @@ condition_summaries AS (
   -- condition dates of any kind: all of them, and, for the covariate, those on
   -- or before the landmark without a diagnosis code, a control-exclusion code
   -- or a case procedure: no control has such a day, so counting it would raise
-  -- the covariate of cases alone.
+  -- the covariate of cases alone. Where such a code is repeated at visits held
+  -- for other reasons, leaving the day out makes the case look shallower.
   -- Case-medication and lab days stay: a drug only supports a diagnosis, has
   -- other indications and recurs on unrelated visits through medication lists,
   -- and a lab is drawn at visits held whatever its value, so leaving them out
