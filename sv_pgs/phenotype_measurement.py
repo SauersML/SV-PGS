@@ -1015,8 +1015,9 @@ class _Model:
         step does not rise, it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near
         the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
         d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
-        and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, with the lattice's
-        quadrature bound met, or when an increment is not positive. It also says whether the maximum is certified:
+        and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
+        positive. Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the
+        way, a density that has not reached the readings asks for a far finer one. It also says whether the maximum is certified:
         at a finite weight, where the Laplace evidence needs a strict maximum, only a Newton decrement below
         FIT_TOLERANCE certifies it; at the infinite one, where the evidence is the log-likelihood, convergence does.
         """
@@ -1025,9 +1026,6 @@ class _Model:
         expectation = self.expectation(state, True, self.grid)
         previous = np.inf
         while True:
-            refined = self._refined(state, expectation)
-            if refined.prior.grid_size != state.prior.grid_size:
-                state, expectation, previous = refined, self.expectation(refined, True, expectation.grid), np.inf
             base = self.penalized(state, expectation)
             candidate = candidate_expectation = None
             newton = self.newton_direction(state, expectation, log_smoothing)
@@ -1042,18 +1040,16 @@ class _Model:
             increment = self.penalized(candidate, candidate_expectation) - base
             state, expectation = candidate, candidate_expectation
             self.grid = expectation.grid
-            edge = not np.all(np.isfinite(log_smoothing))
-            newton_certified = newton is not None and decrement < FIT_TOLERANCE
-            if increment <= 0.0:
-                # Every step rises in exact arithmetic, so the quadrature no longer resolves the gain.
-                return state, expectation, edge or newton_certified
-            if previous < np.inf:
-                rate = increment / previous
-                remaining = increment * rate / (1.0 - rate) if 0.0 <= rate < 1.0 else np.inf
-                # The density's own remaining gain is its Newton decrement where the curvature allows one.
-                if increment < FIT_TOLERANCE and remaining < FIT_TOLERANCE and (newton is None or decrement < FIT_TOLERANCE):
-                    return state, expectation, edge or newton_certified
+            rate = increment / previous
+            remaining = increment * rate / (1.0 - rate) if previous < np.inf and 0.0 <= rate < 1.0 else np.inf
             previous = increment
+            # Every step rises in exact arithmetic, so at an increment of 0 or less the quadrature no longer resolves the
+            # gain. Else the density's own remaining gain is its Newton decrement, where the curvature allows one.
+            if increment <= 0.0 or (max(increment, remaining) < FIT_TOLERANCE and (newton is None or decrement < FIT_TOLERANCE)):
+                refined = self._refined(state, expectation)
+                if refined.prior.grid_size == state.prior.grid_size:
+                    return state, expectation, log_smoothing[0] == np.inf or (newton is not None and decrement < FIT_TOLERANCE)
+                state, expectation, previous = refined, self.expectation(refined, True, expectation.grid), np.inf
 
     def _refined(self, state: _State, expectation: LevelPosterior) -> _State:
         """Halve the lattice's spacing until its trapezoid in t meets the engine's spacing bound for these
