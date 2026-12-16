@@ -199,7 +199,7 @@ def test_the_table_pools_one_heritability_at_a_time_and_counts_the_pairs(tmp_pat
     _results(tmp_path, {**values, ("c", "sparse_h0.05_s2", "ridge"): None})
     lines = contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines()
     assert "| 0.007 | ridge, all | svpgs, all | 1 of 1 | 3 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
-    assert "| 0.05 | ridge, all | svpgs, all | 1 of 1 | 2 of 3 | +0.2000 (+0.2000 to +0.2000) |" in lines
+    assert "| 0.05 | ridge, all | svpgs, all | 1 of 1 | 2 of 3 | Only on the fits that ridge finished. +0.2000 (+0.2000 to +0.2000) |" in lines
     assert not any("ridge" in line and "+" in line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*_s7"]).splitlines())
 
 
@@ -207,7 +207,8 @@ def test_the_table_pairs_each_cohort_with_itself(tmp_path):
     values = {("a", "expression_s0", "svpgs"): 0.1, ("a", "expression_s0", "ridge"): 0.2, ("b", "expression_s0", "svpgs"): 0.5, ("b", "expression_s0", "ridge"): 0.8,
               ("a", "expression_s1", "svpgs"): 0.3, ("b", "expression_s1", "ridge"): 0.9}
     _results(tmp_path, values)
-    assert "| - | ridge, all | svpgs, all | 1 of 1 | 2 of 4 | +0.2000 (too few seeds) |" in contest.table([tmp_path / "a", tmp_path / "b"], tmp_path, ["svpgs", "ridge"], ["*"])
+    line, = (line for line in contest.table([tmp_path / "a", tmp_path / "b"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines() if line.startswith("| - | ridge, all | svpgs"))
+    assert "| 1 of 1 | 2 of 4 | " in line and line.endswith(" +0.2000 (too few seeds) |")
 
 
 def test_the_table_shows_what_structural_variants_add_to_a_method(tmp_path):
@@ -225,7 +226,19 @@ def test_the_table_makes_no_claim_over_all_when_svpgs_left_a_scenario_unfinished
     values = {("c", f"{scenario}_h0.05_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for scenario in ("dense", "sparse") for seed in range(3) for method in ("svpgs", "ridge")}
     _results(tmp_path, {key: None if key[1].startswith("sparse") and key[2] == "svpgs" else value for key, value in values.items() if left == "failed" or not (key[1] == "sparse_h0.05_s1" and key[2] == "svpgs")})
     line, = (line for line in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"]).splitlines() if line.startswith("| 0.05 | ridge, all | svpgs"))
-    assert "| 1 of 2 | 3 of 6 | svpgs unfinished in 1 of 2 scenarios, counted as lost: no claim over all. Where both finished: +0.2000" in line
+    assert "| 1 of 2 | 3 of 6 | svpgs unfinished in 1 of 2 scenarios, counted as lost: no claim over all. +0.2000" in line
+
+
+def test_the_table_says_when_another_method_left_fits_unfinished(tmp_path):
+    values = {("c", f"sparse_h0.05_s{seed}", method): 0.1 * seed + 0.2 * (method == "ridge") for seed in range(3) for method in ("svpgs", "ridge")}
+    _results(tmp_path, {**values, ("c", "sparse_h0.05_s1", "ridge"): None})
+    assert "| 2 of 3 | Only on the fits that ridge finished. +0.2000" in contest.table([tmp_path / "c"], tmp_path, ["svpgs", "ridge"], ["*"])
+
+
+def test_the_traits_of_the_final_comparison_are_not_fitted_by_accident(tmp_path):
+    np.savez(tmp_path / "traits.npz", **{"sparse_h0.05_s1": np.zeros(3), "sparse_h0.05_s12": np.zeros(3)})
+    with pytest.raises(SystemExit, match="1 of these traits belong to the final comparison"):
+        contest.fit([tmp_path], ["ridge"], ["*_s1*"], 1, 60.0, "HEAD", tmp_path / "out")
 
 
 def test_the_table_refuses_two_time_limits(tmp_path):

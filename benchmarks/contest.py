@@ -38,6 +38,7 @@ ANNOTATIONS = ("in_exon", "in_gene", "log_tss_distance", "noise_smooth", "noise_
 STRUCTURAL = 2  # the study's classes from here on are repeats and structural variants
 NOTHING_TO_FIND = "null_"  # the study's traits without a genetic value, on which accuracy has no meaning
 MEASURES = ("genetic_r2", "r2", "auc", "calibration_slope", "seconds", "peak_gb")
+FINAL_SEEDS = {"10", "11", "12", "13", "14"}  # CONTEST.md
 
 
 def records_of(variants: Mapping[str, np.ndarray], table: Mapping[str, np.ndarray], chromosome: int, quality: np.ndarray,
@@ -103,8 +104,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {result[key]:.4f}" for key in MEASURES if key in result)), flush=True)
 
 
-def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path) -> None:
-    """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores."""
+def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int, limit: float | None, commit: str, out: Path, final: bool = False) -> None:
+    """Every method on every trait that matches a pattern, ``workers`` fits at a time, each on its own cores. The traits
+    of the final comparison are fitted only when ``final`` says so."""
     chosen, kinds = [], set()
     for cohort in cohorts:
         with np.load(cohort / "traits.npz") as traits:
@@ -114,6 +116,8 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
                     kinds.add("binary" if np.isin(traits[name], (0, 1)).all() else "quantitative")
     if not chosen:
         raise SystemExit(f"no trait matches {' '.join(patterns)}")
+    if not final and (kept := {name for _, name in chosen if name.rpartition("_s")[2] in FINAL_SEEDS}):
+        raise SystemExit(f"{len(kept)} of these traits belong to the final comparison (CONTEST.md) and need --final")
     places: SimpleQueue[set[int]] = SimpleQueue()
     for part in np.array_split(sorted(os.sched_getaffinity(0)), workers):
         places.put(set(part.tolist()))
@@ -175,10 +179,10 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
                 pairs.setdefault(seed, []).append(run[measure] - other[seed, cohort][measure])
         return pairs
 
-    def unfinished(scenario: str, kind: str) -> bool:
-        """Whether the first method lacks a result where another one was tried."""
-        own = runs.get((kind, scenario, reference), {})
-        return any(measure not in own.get(place, {}) for place in fits.get((kind, scenario), ()))
+    def unfinished(scenario: str, one: tuple[str, str]) -> bool:
+        """Whether a method (records, name) lacks a result where any method was tried."""
+        own = runs.get((one[0], scenario, one[1]), {})
+        return any(measure not in own.get(place, {}) for place in fits.get((one[0], scenario), ()))
 
     def by_seed(pairs: dict[str, list[float]]) -> np.ndarray:
         return np.array([np.mean(values) for values in pairs.values()])
@@ -193,8 +197,10 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         found = [pairs for scenario in members if (pairs := differences(scenario, one, another))]
         expected = sum(len(fits.get((one[0], scenario), set()) | fits.get((another[0], scenario), set())) for scenario in members)
         paired = sum(len(values) for pairs in found for values in pairs.values())
-        lost = sum(any(unfinished(scenario, kind) for kind in (one[0], another[0])) for scenario in members) if reference in (one[1], another[1]) else 0
-        verdict = f"{reference} unfinished in {lost} of {len(members)} scenarios, counted as lost: no claim over all. Where both finished: " if lost else ""
+        lost = sum(any(unfinished(scenario, side) for side in (one, another) if side[1] == reference) for scenario in members)
+        verdict = f"{reference} unfinished in {lost} of {len(members)} scenarios, counted as lost: no claim over all. " if lost else ""
+        if one[1] != reference and any(unfinished(scenario, one) for scenario in members):
+            verdict += f"Only on the fits that {one[1]} finished. "
         lines.append(f"| {level} | {one[1]}, {one[0]} | {another[1]}, {another[0]} | {len(found)} of {len(members)} | {paired} of {expected} | {verdict}{interval([by_seed(pairs) for pairs in found])} |")
     lines += ["", "| Scenario | Records | Method | Fits | " + " | ".join(MEASURES) + f" | {measure} less {reference}'s |", "|" + "---|" * (len(MEASURES) + 5)]
     for scenario, kind, name in product(scenarios, records.values(), names):
@@ -230,12 +236,13 @@ def main() -> None:
         if name == "fit":
             step.add_argument("--commit", default="HEAD", help="the commit of SV-PGS to fit with")
             step.add_argument("--limit", type=float, required=True, help="seconds after which a fit is stopped and recorded as failed")
+            step.add_argument("--final", action="store_true", help="fit the traits of the final comparison, once, after SV-PGS's commit is fixed")
             step.add_argument("--workers", type=int, default=1, help="fits at a time; they share the cores out evenly")
     arguments = parser.parse_args()
     if arguments.step == "prepare":
         prepare(arguments.source, arguments.measurement, arguments.training, arguments.seed, arguments.out)
     elif arguments.step == "fit":
-        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out)
+        fit(arguments.cohort, arguments.methods, arguments.traits, arguments.workers, arguments.limit, arguments.commit, arguments.out, arguments.final)
     else:
         print(table(arguments.cohort, arguments.out, arguments.methods, arguments.traits))
 
