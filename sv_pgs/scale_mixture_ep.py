@@ -4745,6 +4745,21 @@ FixedPoints = Callable[[Sequence[MixtureHyperparameters]], Sequence["FixedPoint 
 where the points offer ``restore``); None for a model where none exists (EP reaches no proper cavities there)."""
 
 
+@dataclass
+class Course:
+    """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
+    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
+    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
+    a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
+    (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
+    weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
+
+    open: list[str] = field(default_factory=list)
+    tried: set[str] = field(default_factory=set)
+    refused: set[str] = field(default_factory=set)
+    fell: float = 0.0
+
+
 @dataclass(frozen=True)
 class OuterFit:
     """One model's certified empirical Bayes.
@@ -4785,6 +4800,10 @@ class OuterFit:
     # Why an uncertified fit ended where its own record does not say (the no-progress budget, ``EB_STALL_TRIALS``):
     # a line for its certificate's refusals; empty otherwise.
     refusal: str = ""
+    # How far, in nats, the loop's last certified state lies below an earlier one, both on this prior: that one's V less its
+    # error, less this one's V and its error. 0 where the errors cover the difference, or no V can be compared (none at the
+    # end, or fixed points without ``FixedPoint.evidence_offset``).
+    fell: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -5095,7 +5114,8 @@ class _OuterTrial:
 
 @_step_scoped
 def fit_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
+    courses: Sequence[Course] = (),
 ) -> list[OuterFit]:
     """Every model's empirical Bayes at its EP fixed point, run until its remaining gain on the computed V is within
     ``tolerance`` nats (Newton-B, never plain EP-EM), as the ascent of one function: V(rho), the
@@ -5145,9 +5165,13 @@ def fit_hyperparameters(
     evaluated step, is returned uncertified with its measured remaining gain.
 
     On return the oracle's state is each model's returned fixed point (it is solved there once more where the last
-    trial was elsewhere).
+    trial was elsewhere). ``courses`` (one per model) take what the plans tried and what was taken back.
     """
     count = len(starts)
+    courses = courses or [Course() for _model in range(count)]
+    names = [block.name for block in prior.smoothing_blocks]
+    # The highest V each model has certified, less its error, in units that compare fixed points.
+    heights = [-np.inf] * count
     hyperparameters = list(starts)
     points = list(fixed_points(hyperparameters))
     if any(point is None for point in points):
@@ -5297,9 +5321,9 @@ def fit_hyperparameters(
             states[model] = replace(polished_state, polished=True)
             progressed(model)
             return
-        refused_releases[model].add(frozenset(
-            int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing))
-        ))
+        blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(hyperparameters[model].log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing)))
+        refused_releases[model].add(blocks)
+        courses[model].refused.update(names[position] for position in blocks)
         hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
         displaced[model], radii[model] = True, None
         inner_gains[model] = anchor_gains[model]
@@ -5441,6 +5465,7 @@ def fit_hyperparameters(
             histories[model].append(np.inf)
             return inner(model, step, np.inf, False)
         last_steps[model] = step
+        courses[model].tried.update(name for position, name in enumerate(names) if position not in held)
         if state is None:
             histories[model].append(np.inf)
             return _OuterTrial(step.hyperparameters, step, np.inf, False, enters=True)
@@ -5602,6 +5627,10 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
+    def fell(model: int) -> float:
+        state = states[model]
+        return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
+
     def warm_from_states() -> None:
         """The oracle back at the states' points (``FixedPoint.restore``), so the next solve is warm from them."""
         for point in points:
@@ -5609,6 +5638,9 @@ def fit_hyperparameters(
                 point.restore()
 
     while True:
+        for model, state in enumerate(states):
+            if state is not None and np.isfinite(state.offset):
+                heights[model] = max(heights[model], state.value + state.offset - state.error)
         for model in range(count):
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 stall(model)
@@ -5621,7 +5653,7 @@ def fit_hyperparameters(
             if any(displaced):
                 warm_from_states()
                 points = list(fixed_points(hyperparameters))
-            return [fit for fit in fits if fit is not None]
+            return [replace(fit, fell=fell(model)) for model, fit in enumerate(fits) if fit is not None]
         trials = [hyperparameters[model] if entry is None else entry.hyperparameters for model, entry in enumerate(pending)]
         warm_from_states()
         trial_points = list(fixed_points(trials))
@@ -5656,9 +5688,9 @@ def fit_hyperparameters(
                 trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_point is None:
                     anchor_hyperparameters, anchor_point, anchor_correction, anchor_state, _predicted = anchors[model]
-                    refused_releases[model].add(frozenset(
-                        int(position) for position in np.flatnonzero(np.isfinite(trial.log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing))
-                    ))
+                    blocks = frozenset(int(position) for position in np.flatnonzero(np.isfinite(trial.log_smoothing) & ~np.isfinite(anchor_hyperparameters.log_smoothing)))
+                    refused_releases[model].add(blocks)
+                    courses[model].refused.update(names[position] for position in blocks)
                     hyperparameters[model], points[model], corrections[model], states[model] = anchor_hyperparameters, anchor_point, anchor_correction, anchor_state
                     anchors[model], radii[model], pending[model] = None, None, None
                     inner_gains[model] = anchor_gains[model]
@@ -5898,7 +5930,7 @@ def fit_hyperparameters(
                         settle_release(model)
                         pending[model] = None
                         continue
-                    hyperparameters[model], points[model] = trial, trial_point
+                    hyperparameters[model], points[model], states[model] = trial, trial_point, None
                     displaced[model] = False
                     iterations[model] += 1
                     last_step = last_steps[model]
