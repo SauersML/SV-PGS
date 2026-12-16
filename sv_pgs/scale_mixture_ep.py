@@ -5301,6 +5301,19 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
+    def evidence_change(model: int, trial: MixtureHyperparameters, point: FixedPoint) -> float:
+        """What E - P gains from the model's state to ``trial``, with the same weights in P at both ends: V's part that needs
+        no certified value; NaN where the oracle gives E none. They are the trial's, but the state's own where the trial's is
+        infinite: x has no roughness left there, so the trial gains what the state pays for its own."""
+        own, start = hyperparameters[model], points[model]
+        weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, np.where(own.log_smoothing < np.inf, own.log_smoothing, -np.inf))
+
+        def penalized(coefficients: F64Array, at: FixedPoint) -> float:
+            value = _data_value(prior, coefficients, at.cavity, working_bytes) + float(at.evidence_offset)
+            return value - _penalty_value(prior, weights, coefficients)[0]
+
+        return penalized(trial.coefficients, point) - penalized(own.coefficients, start)
+
     def fell(model: int) -> float:
         state = states[model]
         return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
@@ -5344,9 +5357,16 @@ def fit_hyperparameters(
             displaced[model] = True
             stalled[model] += 1
             if entry.newton is None and entry.enters:
-                # The joint trial from a state outside every basin: accepted where the trial's state is certified.
+                # The joint trial from a state outside every basin: accepted where the trial's state is certified, unless
+                # E - P falls on the way. The step maximizes that at the state's cavities, so where it falls the fixed
+                # point has moved too far for the step's model, and x takes inner steps first.
                 assert entry.step is not None
-                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                trial_state = None
+                change = 0.0 if trial_point is None else evidence_change(model, trial, trial_point)
+                if change < -tolerance:
+                    log(f"eb outer: model {model} step into a first basin refused: it loses {-change:.4g} nats of penalized evidence")
+                else:
+                    trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_state is not None:
                     # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
                     hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
