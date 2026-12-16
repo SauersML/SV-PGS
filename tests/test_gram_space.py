@@ -4,6 +4,9 @@ band agrees with the fit on the samples where the band is the whole Gram."""
 
 from __future__ import annotations
 
+import gc
+import weakref
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -14,9 +17,10 @@ from sv_pgs.full_data_fit import block_grams, covariate_residual_variance, fit_f
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
 from sv_pgs.gram_space import GramBand, pass_costs
 from sv_pgs.mean_field import sweep as sample_sweep
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store
+from tests.test_full_data_fit import _BLOCK_CAP, _DRAWS, _SAMPLES, _TRAINING, _WORKSPACE_BYTES, _budget, _store, _two_trait_oracle
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -119,6 +123,47 @@ def test_store_block_reads_are_the_mapped_blocks(tmp_path: Path) -> None:
     np.testing.assert_array_equal(band.squares, np.concatenate([np.diagonal(ld.block(b).projected_gram).astype(np.float64) for b in range(ld.block_count)]))
 
 
+def test_a_band_that_a_failed_fit_never_released_goes_with_its_ledger(tmp_path: Path) -> None:
+    """Each Gram block is charged while it lives, and the band's cache of them is the ledger's to evict."""
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    training = np.arange(_TRAINING)
+    statistics = compute_genotype_statistics(
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+    )
+    with memory_scope(_budget()) as broker:
+        band = GramBand(statistics, 1 << 20)
+        band.within(0)
+        assert any(lease.cache for lease in broker.leases)
+        gone = weakref.ref(band)
+        del band
+    del broker
+    gc.collect()
+    assert gone() is None
+
+
+def test_a_ledger_with_room_for_the_band_reads_it_once(tmp_path: Path) -> None:
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    training = np.arange(_TRAINING)
+    statistics = compute_genotype_statistics(
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        targets[training, None], _budget(), _BLOCK_CAP, tmp_path / "ld",
+    )
+    band = GramBand(statistics, 1 << 20)
+    values = np.ones((band.group_count, 1))
+    expected = band.product(values)
+    stored = band.read_bytes
+    assert band.block_count > 2
+    with memory_scope(replace(_budget(), host_bytes=stored)) as broker:
+        band = GramBand(statistics, 1 << 20)
+        for _pass in range(2):
+            np.testing.assert_array_equal(band.product(values), expected)
+            assert band.read_bytes == stored
+        assert broker.held(HOST) == broker.reclaimable(HOST) == stored
+        band.release()
+        assert broker.held(HOST) == 0
+
+
 def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     store, covariate, targets, genetic = _store(tmp_path / "store", seed)
     training = np.arange(_TRAINING)
@@ -158,6 +203,32 @@ def _fits(tmp_path: Path, block_cap: int, seed: int = 7):
     return fits, statistics, store, genetic
 
 
+def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None:
+    """Against the standardized training codes X and least squares, on both routes: ||Xp d||^2 from the residuals a solve
+    starts and ends with (the samples' r, the band route's fields Xp'r), and the covariates' coefficients of y - X m from
+    Stage 0's X'C."""
+    from sv_pgs.dosage_store import DosageStore
+    from sv_pgs.full_data_fit import _GramMeanField
+
+    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
+    samples = oracle_of([0, 1])
+    band = _GramMeanField(oracle_of([0, 1]).gaussian, statistics, prior, _DRAWS, 1 << 22, 13, samples.noise.copy(), band=GramBand(statistics, 1 << 22))
+    store = DosageStore.open(tmp_path / "store")
+    signed = store.read_codes(0, store.n_variants)[statistics.active_rows, :_TRAINING].astype(np.float64) - 127.0
+    codes = ((signed - statistics.means[:, None]) / statistics.scales[:, None]).T
+    covariates, targets = (np.asarray(values)[:_TRAINING] for values in (samples.gaussian.covariates, samples.gaussian.targets))
+    design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
+    for oracle in (samples, band):
+        began = [values.copy() for values in oracle.residual]
+        assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
+        for model in range(2):
+            dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
+            assert dense > 1.0
+            np.testing.assert_allclose(oracle._move_square(oracle.mean[:, model], oracle.residual[model] - began[model], model), dense, rtol=1e-6)
+            alpha = np.linalg.lstsq(covariates, targets[:, model] - codes @ oracle.mean[:, model], rcond=None)[0]
+            np.testing.assert_allclose(oracle.covariate_coefficients(model), alpha, rtol=1e-8, atol=1e-10)
+
+
 def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
     signed = store.read_codes(0, store.n_variants).astype(np.float64) - 127.0
     standardized = (signed[statistics.active_rows] - statistics.means[:, None]) / statistics.scales[:, None]
@@ -165,11 +236,11 @@ def _held_out_predictions(fits, statistics, store) -> list[np.ndarray]:
 
 
 def _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store) -> None:
-    """The exact route's fit is the sample-space fit's model: no far field left out, its fixed points solved to the
+    """The exact route's fit is the sample-space fit's model: its fixed points solved to the
     fit's resolution, and its predictions those of the sample-space fit. The two reach their fixed points by different
     paths (the band's sweeps against the far field held for a round, against the samples' Gauss-Seidel), so where the
     mean field has several modes they may settle in different ones, and their outer loops end at different gains."""
-    assert exact_fit.certificate.far_field[0] == 0.0 and exact_fit.certificate.budget_unresolved[0] == 0
+    assert exact_fit.certificate.budget_unresolved[0] == 0
     assert exact_fit.certificate.mean_move[0] <= exact_fit.certificate.draw_tolerance[0]
     sample, exact = _held_out_predictions([sample_fit, exact_fit], statistics, store)
     print("exact route: remaining gains", sample_fit.certificate.remaining_gain[0], exact_fit.certificate.remaining_gain[0], "prediction correlation", np.corrcoef(sample, exact)[0, 1])
@@ -183,7 +254,7 @@ def test_band_fit_is_the_sample_fit_with_one_block_per_chromosome(tmp_path: Path
     (sample_fit, exact_fit), statistics, store, _genetic = _fits(tmp_path, 256)
     assert statistics.ld.block_count == 2
     _exact_is_the_sample_fit(sample_fit, exact_fit, statistics, store)
-    assert sample_fit.certificate.budget_unresolved[0] == 0 and sample_fit.certificate.far_field[0] == 0.0
+    assert sample_fit.certificate.budget_unresolved[0] == 0
 
 
 @pytest.mark.slow  # two mean-field fits of the synthetic store: about a minute on one cluster node
@@ -245,7 +316,7 @@ def test_the_band_route_predicts_as_the_sample_route_on_one_chromosome(tmp_path:
             log_variance_offset=None, budget=_budget(), work_dir=tmp_path / route, seed=3,
         ))
     assert models["samples"].certificate["remaining_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
-    assert all(acceptance(models[route])["accepted"] for route in models)
+    assert all(acceptance(models[route].certificate, models[route].refusals)["accepted"] for route in models)
     assert not any("band route" in reason for reason in models["band"].refusals) and max(proximal_weights) > 0.0
     coefficients = [np.asarray(models[route].scoring[0].coefficients) for route in ("samples", "band")]
     standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)

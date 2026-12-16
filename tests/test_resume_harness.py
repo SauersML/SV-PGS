@@ -32,7 +32,7 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs.units import RECORD
 from tests.directory_remote import DirectoryRemote
-from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, _single_model_batches, make_workspace
+from tests.test_workspace_pipeline import BUDGET, _Recorder, _bindings, make_workspace
 
 BOOKKEEPING = ("batches",)
 """The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
@@ -86,11 +86,11 @@ def _assert_same(actual: dict[str, object], expected: dict[str, object]) -> None
 # (step, where it stops: a function its module calls or a binding, the calls that finish before it stops, whether
 # the step keeps them: the restart makes again only the calls it does not keep)
 STOPS = [
-    ("samples", "_calibration_pairs", 0, False),
+    ("samples", "kinship_folds", 0, False),
     ("store", "_convert_chromosome", 1, True),
     ("phenotypes", "prepare_all_of_us_measurement_sample_table", 0, False),
     ("cohort", "development_calibration", 0, False),
-    ("measurement", "assemble_half", 1, False),
+    ("measurement", "bindings.group_measurement_model", 1, False),
     ("direct_sv", "_direct_chromosome", 1, True),
     ("fit", "bindings.fit", 1, True),
     ("score", "bindings.predict", 1, True),
@@ -127,7 +127,7 @@ def whole(tmp_path_factory: pytest.TempPathFactory):
     with pytest.MonkeyPatch.context() as patch:
         synthetic, client = make_workspace(directory, patch)
         # Several score batches, as the whole-genome workload's memory makes, so the score step has batches to keep.
-        patch.setattr(score_step, "score_batches", _single_model_batches)
+        patch.setattr(score_step, "score_batches", lambda model_bytes, host_bytes: [range(model, model + 1) for model in range(len(model_bytes))])
         bindings = _bindings(_Recorder(), client)
         bindings = dataclasses.replace(bindings, load_model=calls.counted("bindings.load_model", bindings.load_model))
         for step, where, _finished, _kept in STOPS:

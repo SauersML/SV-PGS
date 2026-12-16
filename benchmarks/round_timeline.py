@@ -68,16 +68,16 @@ GROUP_PHASES = ("stage0", "far_field", "summary_band")
 """The phases each fitted group runs once: its Stage 0, its far field and its summary band (``stage2_wiring``)."""
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
-CURVATURE_PHASES = ("curvature_form", "dual_iterate", "response_solve", "response_products")
-"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
-iterate, the response's posterior solves and its genotype products."""
+CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
+"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
+response's posterior solves, the factor's among them, and its genotype products."""
 ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
 KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "bytes_digest", "genotype_file_fingerprint")
-"""A step's key (``timing: <step>_key``, ``all_of_us.pipeline._run_step``) and its inputs' identities (``_each``): every
+"""A step's key (``timing: <step>_key``, ``all_of_us.pipeline._run_step``) and its inputs' identities (``all_of_us.run.each``): every
 step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read

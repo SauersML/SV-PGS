@@ -1,4 +1,4 @@
-"""Sample-independent, ordered feature identity. Ambiguous legacy stores cannot transfer scores.
+"""Sample-independent, ordered feature identity. A store that records none can score only the models fitted on it.
 
 Alleles are compared exactly in their supplied representation. This deliberately rejects
 alternative representations rather than guessing normalization or strand remapping.
@@ -40,8 +40,7 @@ def layout_digest(root, manifest) -> str:
     root = Path(root)
     identity = root / IDENTITY_FILE
     layout = {"format": FORMAT, "chromosomes": manifest["chromosomes"], "counts": manifest["record_counts"],
-              "recalibrated": manifest.get("attributes", {}).get("recalibrated", False),
-              "feature_identity": file_digest(identity) if identity.exists() else "legacy_unverified", "columns": {}}
+              "feature_identity": file_digest(identity) if identity.exists() else None, "columns": {}}
     # Bind the actual stored decoder and row ordering as well as the source alleles.
     for chrom in manifest["chromosomes"]:
         for name in ("pos", "ref_len", "alt_len", "variant_class", "codes_per_unit", "value_origin", "group_first", "id_bytes", "id_offsets"):

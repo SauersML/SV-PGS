@@ -95,6 +95,13 @@ def measures(cohort: Path, result: Path) -> dict[str, float]:
     return found
 
 
+def put(path: Path, write: Callable[[Path], object]) -> None:
+    """The file appears whole or not at all, also when two jobs fit the same trait at once."""
+    with tempfile.TemporaryDirectory(prefix="partial.", dir=path.parent) as own:
+        write(Path(own) / path.name)
+        os.replace(Path(own) / path.name, path)
+
+
 def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: compare_commits.Commit | None, out: Path) -> None:
     target, cores = out / cohort.name / trait / f"{name}.json", len(os.sched_getaffinity(0))
     if target.exists():
@@ -107,9 +114,9 @@ def fit_one(cohort: Path, name: str, trait: str, limit: float | None, commit: co
         except (RuntimeError, ValueError) as error:
             result["failed"] = str(error)
         else:
-            np.savez(target.with_suffix(".npz"), **scores)
+            put(target.with_suffix(".npz"), lambda path: np.savez(path, **scores))
             result, found = result | measured, measures(cohort, target)
-    target.write_text(json.dumps(result, indent=1))
+    put(target, lambda path: path.write_text(json.dumps(result, indent=1)))
     print(f"{cohort.name} {trait} {name}: " + (result["failed"][-600:] if "failed" in result else ", ".join(f"{key} {value:.4f}" for key in MEASURES if (value := {**result, **found}.get(key)) is not None)), flush=True)
 
 
@@ -225,6 +232,10 @@ def table(cohorts: list[Path], out: Path, names: list[str], patterns: list[str])
         notes = f" ({len(found) - len(good)} failed)" if len(good) < len(found) else ""
         if constant := sum(run[measure] == 0 for run in good if measure in run):
             notes += f" ({constant} without a score)"
+        if name == "svpgs":
+            for answer, words in ((False, "did not converge"), (None, "without a record of convergence")):
+                if number := sum(run.get("converged") is answer for run in good):
+                    notes += f" ({number} {words})"
         pairs = differences(scenario, (kind, name), (kind, reference)) if name != reference else {}
         known = [run[measure] for run in good if measure in run]
         cells.append(f"{np.median(known):.4f}" if known else "-")

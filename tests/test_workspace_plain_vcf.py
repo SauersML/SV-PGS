@@ -174,7 +174,7 @@ def test_a_beagle_style_plain_run_builds_every_step(workspace) -> None:
         np.load(run / "store" / "reported" / "chr22.npy"), [round(_reported_info(record), 2) for record in range(len(RECORDS))], rtol=np.finfo(np.float32).eps
     )
     # One fit request per arm, holding the run's one disease's and one trait's models.
-    assert summaries["measurement"]["recalibrated"] and len(recorder.fit_calls) == len(ARMS)
+    assert len(recorder.fit_calls) == len(ARMS)
     assert all(len({name.split("/")[0] for name in request.model_names}) == 2 for request in recorder.fit_calls)
 
 
@@ -205,7 +205,7 @@ def test_a_glimpse2_style_plain_store_reads_gp_cm_and_sv_fields(workspace) -> No
     """GT:DS:GP with INFO and INFO/CM on every record, some IDs set, SV records carrying SVTYPE/SVLEN/END: G4 runs, the
     genetic positions are INFO/CM, a symbolic deletion is typed and spanned from its INFO, and IDs name their records."""
     synthetic, client = workspace
-    plain = _plain(synthetic, {"A": GLIMPSE2, "B": GLIMPSE2}, truth_calls=None, imputation_reference_ids=None, genetic_map=None)
+    plain = _plain(synthetic, {"A": GLIMPSE2, "B": GLIMPSE2}, truth_calls=None, genetic_map=None)
     # Two decode processes: the plain site list reaches each through its initializer.
     two_threads = dataclasses.replace(BUDGET, cpu_threads=2)
     summaries = run_pipeline(WorkspaceConfig.from_mapping(plain.raw), _bindings(_Recorder(), client), two_threads, through="store")
@@ -242,7 +242,7 @@ SPLIT_GLIMPSE2 = dataclasses.replace(
 
 def split_glimpse2(synthetic: _Synthetic) -> _Synthetic:
     """``synthetic`` as plain batches with the records of UNTRIMMED_AND_UNSTATED, and no long-read calls."""
-    return _plain(synthetic, {"A": SPLIT_GLIMPSE2, "B": SPLIT_GLIMPSE2}, truth_calls=None, imputation_reference_ids=None, genetic_map=None)
+    return _plain(synthetic, {"A": SPLIT_GLIMPSE2, "B": SPLIT_GLIMPSE2}, truth_calls=None, genetic_map=None)
 
 
 def test_a_plain_store_types_untrimmed_snvs_and_svs_without_a_stated_length(workspace) -> None:
@@ -386,7 +386,7 @@ def test_plain_batches_all_cut_at_the_same_record_stop_the_run(workspace, lost: 
     """The site list is the first batch's own records, so what every batch has lost is missing from it too: only the absent
     end-of-file block tells. A whole file without the block (``lost`` 0) looks the same; one with it is read whole."""
     synthetic, client = workspace
-    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None, imputation_reference_ids=None)
+    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None)
     for label, batches in HALVES:
         for batch, _width in batches:
             path = plain.root / label / f"chr21.{batch}.vcf"
@@ -423,6 +423,14 @@ def test_what_a_stopped_run_left_behind_is_not_kept_in_the_finished_step(workspa
     assert list((config.run_directory / f"{step}.partial" / left / "chr21").iterdir())
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through=step)
     assert not list((config.run_directory / step).glob(f"{left}/*"))
+
+
+def test_a_chromosome_that_misses_one_of_its_files_is_not_recorded(tmp_path: Path) -> None:
+    for name in ("store/variants/chr21", "store/loci/chr21", "chromosomes"):
+        (tmp_path / name).mkdir(parents=True)
+    with pytest.raises(FileNotFoundError, match="fill/chr21.npy"):
+        store.record_chromosome(tmp_path, "chr21", 0, {}, ["fill/chr21.npy"])
+    assert not (tmp_path / "chromosomes" / "chr21.json").exists()
 
 
 def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(workspace, monkeypatch) -> None:
@@ -463,7 +471,7 @@ def test_a_record_is_written_after_the_files_it_calls_done_are_on_the_disk(works
 def test_a_text_batch_cut_inside_its_last_value_stops_the_run(workspace) -> None:
     """The digits left are a dosage too, of the same record and person."""
     synthetic, client = workspace
-    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None, imputation_reference_ids=None)
+    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, truth_calls=None)
     path = plain.root / HALVES[0][0] / f"chr21.{HALVES[0][1][0][0]}.vcf"
     text = path.read_text()
     assert text[-4] == "." and text[-1] == "\n"

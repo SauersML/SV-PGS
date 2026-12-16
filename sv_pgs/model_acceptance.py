@@ -1,8 +1,8 @@
-"""A fitted model's certification verdict, and what scoring it needs.
+"""Whether a fit is certified, and whether its model can be scored.
 
-``acceptance`` certifies a returned state: its outer criterion met, no unresolved returned state, no open quadrature
-check. A model that misses certification is still scored and reported, since held-out accuracy measures it whatever its
-convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
+A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
+diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
+its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed and
 returned its covariates alone; no ``ScoringModel`` holds a value that cannot be scored.
 """
 from __future__ import annotations
@@ -11,7 +11,11 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
+from sv_pgs._typing import NDArray
 from sv_pgs.data import InputError
+
+FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
+"""The certificate's measured terms, one number a model: one that is not finite was not measured."""
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
@@ -44,47 +48,35 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
     ) if said]
 
 
-def acceptance(model) -> dict:
+def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> dict:
+    """The verdict on the models a certificate's per-model terms and ``refusals`` are of (``fit_model.certificate_parts``):
+    ``accepted``, and ``issues``, each a code, a severity and a detail. A fatal issue is what costs acceptance."""
     issues = []
-    terms = model.certificate
-    count = len(model.model_names)
 
-    def issue(code, severity, detail):
+    def issue(code: str, severity: str, detail: str) -> None:
         issues.append({"code": code, "severity": severity, "detail": detail})
 
-    for key, required in (("outer_criterion_met", True),
-                          ("budget_unresolved", False), ("restored_best", False), ("far_field_scale", False)):
-        if key not in terms:
-            issue("missing_" + key, "fatal", "Returned-state diagnostic is absent")
-            continue
-        values = np.asarray(terms[key])
-        if values.shape != (count,) or not np.all(np.isfinite(values)) or np.any(values != int(required)):
-            issue(key, "fatal", "At least one returned model failed this check")
-    # This is a historical count of refused trials without a fixed point, not the
-    # convergence status of the returned state (OuterFit.unresolved). Legitimate
-    # failed line-search trials must not quarantine a later accepted model.
-    if "unresolved" in terms:
-        values = np.asarray(terms["unresolved"])
-        if values.shape != (count,) or not np.all(np.isfinite(values)) or np.any(values < 0):
-            issue("invalid_trial_count", "fatal", "Invalid unresolved-trial history")
-        elif np.any(values):
-            issue("unresolved_trials", "info", "Some refused trial states had no fixed point")
-    for key in ("remaining_gain", "mean_error", "mean_move", "noise_gain", "prediction_move", "far_field"):
-        if key in terms and not np.all(np.isfinite(terms[key])):
-            issue(key, "fatal", "Non-finite returned-state diagnostic")
-    for index in range(count):
-        for note in ending_notes(terms, index):
+    for code, failed in (("outer_criterion_met", ~np.asarray(certificate["outer_criterion_met"], dtype=bool)),
+                         ("budget_unresolved", certificate["budget_unresolved"]), ("restored_best", certificate["restored_best"])):
+        if np.any(failed):
+            issue(code, "fatal", "At least one returned model failed this check")
+    # Refused trials of the line search without a fixed point, not the state of the returned model.
+    if np.any(certificate["unresolved"]):
+        issue("unresolved_trials", "info", "Some refused trial states had no fixed point")
+    for code in FINITE_TERMS:
+        if not np.all(np.isfinite(certificate[code])):
+            issue(code, "fatal", "Non-finite returned-state diagnostic")
+    for index in range(len(certificate["outer_criterion_met"])):
+        for note in ending_notes(certificate, index):
             issue("fit_ending", "info", f"model {index}: {note}")
-    for reason in model.refusals:
+    for reason in refusals:
         if ": the fit failed: " in reason:
             issue("fit_failed", "fatal", reason)
         elif "lattice check unresolved" in reason:
             issue("quadrature_unresolved", "fatal", reason)
         else:
             issue("fit_note", "info", reason)
-    issue("approximate_inference", "info", "Local numerical acceptance does not establish posterior coverage or an exact evidence bound")
-    return {"schema": "svpgs-acceptance-v1", "accepted": not any(i["severity"] == "fatal" for i in issues),
-            "deployment_validated": False, "issues": issues}
+    return {"accepted": not any(entry["severity"] == "fatal" for entry in issues), "issues": issues}
 
 
 def unscorable_codes(decision: dict) -> list[str]:
@@ -94,6 +86,6 @@ def unscorable_codes(decision: dict) -> list[str]:
 
 
 def require_scorable(model) -> None:
-    codes = unscorable_codes(acceptance(model))
+    codes = unscorable_codes(acceptance(model.certificate, model.refusals))
     if codes:
         raise InputError(f"Model cannot be scored: {', '.join(codes)}")

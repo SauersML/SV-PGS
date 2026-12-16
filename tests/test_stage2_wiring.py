@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import fit_model
+from sv_pgs import fit_model, stage2_wiring
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
@@ -108,8 +108,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
             assert start.polished or start.at_resolution or remaining <= 0.5 / fit_model.DRAW_COUNT or predicted > start.error * (1.0 - 1e-3), event
             start = None
     assert trials
-    assert model.certificate["far_field"][0] == 0.0
-    assert model.certificate["far_field_scale"][0] == 0.0
     assert model.certificate["budget_unresolved"][0] == 0
     save_model(tmp_path / "model", model)
     loaded = load_model(tmp_path / "model")
@@ -235,6 +233,18 @@ def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pyte
             seed=1,
             draw_count=8,
         )
+
+
+def test_the_covariates_covariance_covers_every_direction_of_their_coefficients() -> None:
+    """Two covariates equal but for 1e-9 of their size: the data still give both a coefficient, whose variance is then large and not zero."""
+    rng = np.random.default_rng(12)
+    first = rng.standard_normal(400)
+    covariates = np.column_stack([np.ones(400), first, first + 1e-9 * rng.standard_normal(400)])
+    fit = stage2_wiring._covariate_least_squares(covariates, rng.standard_normal(400))
+    inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
+    assert fit.degrees == 397
+    # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
+    np.testing.assert_allclose(fit.gram_pseudo_inverse[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
 
 
 def _made(path: Path) -> Path:
@@ -529,6 +539,7 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
         alone = _fitted_group(store, covariate, model_targets[:, [model]], training[:, [model]], tmp_path / f"alone{model}", 5)
         joint, single = together.scoring[model], alone.scoring[0]
         np.testing.assert_array_equal(joint.store_rows, single.store_rows)
+        assert joint.posterior_draws.key == single.posterior_draws.key
         assert np.corrcoef(joint.coefficients, single.coefficients)[0, 1] > 0.99, f"model {model}"
         rows = held_out[model % 2]
         scores = [
@@ -594,6 +605,34 @@ def test_a_band_route_start_with_no_fixed_point_costs_no_model(tmp_path: Path, m
         assert fitted.scoring[model].store_rows.shape[0] > 0
 
 
+@pytest.mark.parametrize("route", ["samples", "gram"])
+def test_a_model_with_no_fit_on_any_route_costs_the_group_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, one_fixed_point) -> None:
+    """A stub refuses the joint fit's start and every start of the second model alone: the first model of the group is
+    fitted, and only the second is its covariates alone, quarantined with both failures among its refusals."""
+    from sv_pgs import stage2_wiring
+
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (np.inf, 0.0) if route == "gram" else (0.0, np.inf))
+    engine = stage2_wiring.fit_empirical_bayes
+    joint: list[np.ndarray] = []
+
+    def refusing(**arguments):
+        targets = np.asarray(arguments["gaussian"].targets)
+        if targets.shape[1] > 1:
+            joint.append(targets.copy())
+        if targets.shape[1] > 1 or np.array_equal(targets[:, 0], joint[0][:, 1]):
+            raise FloatingPointError("a starting point has no certified fixed point (stub)")
+        return engine(**arguments)
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", refusing)
+    fitted = _fitted_group(store, covariate, model_targets[:, [0, 2]], training[:, [0, 2]], tmp_path / "work", 5)
+    assert [scoring.store_rows.shape[0] > 0 for scoring in fitted.scoring] == [True, False]
+    assert not fitted.certificate.outer_criterion_met[1]
+    reasons = [reason for reason in fitted.certificate.refusals if reason.startswith("model 1: ")]
+    assert any("joint fit of models 0, 1 had no certified start" in reason for reason in reasons)
+    assert any("alone on the sample route it had no certified start" in reason for reason in reasons)
+
+
 def test_a_quarantined_band_fit_whose_sample_refit_has_no_start_stands_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
     """A band-route fit the gate would quarantine whose sample-route refit has no certified start either stands, its
     fatal terms quarantining that model alone and its refusals saying why, and the group's other models keep their fits:
@@ -657,7 +696,7 @@ def test_a_band_route_fit_the_gate_would_quarantine_is_fitted_again_on_the_sampl
     (reason,) = [reason for reason in fitted.certificate.refusals if "quarantined" in reason]
     assert reason.startswith("model 0: the band route's fit would be quarantined (outer_criterion_met") and reason.endswith("fitted again alone on the sample route")
     parts = certificate_parts(fitted.certificate, 1)
-    decision = acceptance(SimpleNamespace(certificate=parts.terms, refusals=parts.refusals, model_names=("model 4",), scoring=tuple(fitted.scoring)))
+    decision = acceptance(parts.terms, parts.refusals)
     assert decision["accepted"], decision["issues"]
 
 
@@ -750,11 +789,11 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
 
 
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (False, "certified")])
+@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (True, "memory"), (False, "certified")])
 def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
     """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic does the same; certified refits still advance until their lattice check passes. The modes are
-    searched once, at the fit that is kept."""
+    A failed quadratic, or a refit with no room, does the same; certified refits still advance until their lattice check
+    passes. The modes are searched once, at the fit that is kept."""
     from sv_pgs import scale_mixture_ep, stage2_wiring
 
     store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
@@ -764,11 +803,13 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     engine = stage2_wiring.fit_empirical_bayes
     fits, nodes, searched = [], [], []
 
+    failures = {"quadratic": np.linalg.LinAlgError, "memory": MemoryError}
+
     def fitting(**arguments):
         nodes.append(arguments["prior"].grid_size)
         assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
-        if len(nodes) > 1 and refit == "quadratic":
-            raise np.linalg.LinAlgError("the lattice refit's quadratic failed")
+        if len(nodes) > 1 and refit in failures:
+            raise failures[refit]("the lattice refit failed")
         fit = engine(**arguments)
         certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
 
@@ -783,7 +824,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     def check(*arguments):
         # Two successful refits are allowed; an uncertified one must never reach the next check.
         refine = refit != "certified" or len(nodes) < 3
-        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.0, 0.5)
+        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
@@ -804,8 +845,8 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     else:
         assert not fitted.certificate.outer_criterion_met[0]
         assert any("lattice check unresolved" in reason for reason in refusals)
-        if refit == "quadratic":
-            assert any("the lattice refit's quadratic failed" in reason for reason in refusals)
+        if refit in failures:
+            assert any("the lattice refit failed" in reason for reason in refusals)
         elif not first_certified:
             assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
 
@@ -837,7 +878,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
@@ -862,7 +903,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
     monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)
     monkeypatch.setattr(stage2_wiring.warm_seeds, "warm_start", lambda seed, prior, *arguments: SimpleNamespace(
         hyperparameters=scale_mixture_ep.initial_hyperparameters(prior), noise=1.0, mean=np.zeros(prior.variant_count),
-        components=None, component_noises=None, note="the test's seed",
+        components=np.zeros((1, prior.variant_count)), component_noises=np.ones(1), settled=False, note="the test's seed",
     ))
 
     engine = stage2_wiring.fit_empirical_bayes
@@ -878,7 +919,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
         return engine(**arguments)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(0.0, 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5, seeds=[object()])
     assert len(calls) == 2
     assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
