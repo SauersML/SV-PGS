@@ -153,6 +153,13 @@ def test_incremental_r2_of_an_exact_prediction() -> None:
     assert abs(slope - 1.0) <= tolerance
 
 
+def test_a_constant_prediction_adds_nothing() -> None:
+    rng = np.random.default_rng(9)
+    outcome, covariates, constant = rng.standard_normal(5_000), rng.standard_normal((5_000, 3)), np.full(5_000, 0.3)
+    assert harness.incremental_r2(outcome, constant, covariates) == (0.0, 0.0)
+    assert harness.genetic_accuracy(outcome, constant, covariates)[0] == 0.0
+
+
 def test_beagle_alleles_are_unique_per_record() -> None:
     assert measurement.beagle_allele("<INS>", 7) == "<INS:v7>"
     assert measurement.beagle_allele("ACGT", 7) == "ACGT"

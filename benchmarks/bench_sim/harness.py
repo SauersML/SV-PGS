@@ -213,10 +213,10 @@ def views(
 
 def incremental_r2(outcome: np.ndarray, prediction: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
     """The R2 that the prediction adds to a linear regression on the covariates, and its slope there; 0 for a constant."""
+    if np.ptp(prediction) == 0.0:
+        return 0.0, 0.0
     base = np.column_stack([np.ones(outcome.size), covariates])
     residual, predicted = residualized(outcome, base), residualized(prediction, base)
-    if not np.any(predicted):
-        return 0.0, 0.0
     slope = float(residual @ predicted / (predicted @ predicted))
     centred = outcome - outcome.mean()
     return slope * float(residual @ predicted) / float(centred @ centred), slope
@@ -259,10 +259,10 @@ def score(cohort: Path, scenario: Path, prediction_path: Path, arm: str) -> dict
 def genetic_accuracy(genetic_value: np.ndarray, prediction: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
     """The squared partial correlation of the prediction with the true genetic value, and the value's slope on it (1 when
     calibrated). It leaves out the test people's noise, which on a weak trait is in every method's phenotype r2 alike."""
+    if np.ptp(prediction) == 0.0:
+        return 0.0, float("nan")
     base = np.column_stack([np.ones(genetic_value.size), covariates])
     genetic, predicted = residualized(genetic_value, base), residualized(prediction, base)
-    if not np.any(predicted):
-        return 0.0, float("nan")
     shared = float(genetic @ predicted)
     return shared**2 / float((genetic @ genetic) * (predicted @ predicted)), shared / float(predicted @ predicted)
 
