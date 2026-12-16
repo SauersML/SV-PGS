@@ -82,6 +82,7 @@ Fixed on 16 December 2026, before any trait of its seeds was drawn.
 - **When:** once, after SV-PGS's commit is fixed. Nobody who works on SV-PGS sees a trait or a result of these seeds before every method has been fitted.
 - **Ahead** of a method in one comparison: SV-PGS finished every fit, the method did too, and the 95% interval of the pooled paired difference lies wholly on SV-PGS's side. If the method did not finish every fit, SV-PGS can only be called ahead on the fits it finished, with their number.
 - **Behind:** the interval lies wholly on the other side, or SV-PGS left a scenario unfinished. **Level:** anything else.
+- The table prints the interval and what is unfinished. These words are applied to it by the rules above.
 - **Most accurate** in a comparison: ahead of every method that ran properly there. It has to hold for all of them at once, so the number of methods needs no correction. If it fails for one, the table names that one and nothing is claimed over all.
 - **Gene expression** is a comparison of its own by the same rules. Its final genes are the next ten of each fifth in the order of their Ensembl ids, because the first fifty are looked at earlier.
 - Single scenarios, the measured genotypes, the gain from structural variants, time and memory are reported and carry no claim.
