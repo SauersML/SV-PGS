@@ -289,6 +289,40 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         )
 
 
+def test_a_residual_that_is_not_finite_beside_finite_means_ends_the_fit(tmp_path: Path) -> None:
+    """A NaN a sweep's last move leaves in the residual reaches no mean: a fault. With the means NaN too it is a refusal."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle = oracle_of([0])
+    oracle._panel_sweeps({0: starts[0]}, HostPanelKernels(2 * PANEL))
+    oracle._fetch_moments()
+    oracle._check_residuals([0])
+    oracle.residual[0][0] = np.nan
+    with pytest.raises(RuntimeError, match="is not that of their means"):
+        oracle._check_residuals([0])
+    oracle.mean[0, 0] = np.nan
+    oracle._check_residuals([0])
+
+
+def test_a_wrong_gram_moves_no_fixed_point(tmp_path: Path) -> None:
+    """A Gram entry a tenth too large in every launch: its error goes with the steps, which are zero at the fixed point,
+    so the sweeps take another path to the same means. The check at a solve's end passes such a fault, and may."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    first, last = [], []
+    for kernels in (HostPanelKernels(2 * PANEL), _Faulty("gram", 0.1, always=True)):
+        oracle, means = oracle_of([0]), []
+        while len(means) < 2 or np.max(np.abs(means[-1] - means[-2])) > 1e-12 * np.max(np.abs(means[-1])):
+            assert len(means) < 500
+            oracle._panel_sweeps({0: starts[0]}, kernels)
+            oracle._fetch_moments()
+            means.append(oracle.mean[:, 0].copy())
+        oracle._check_residuals([0])
+        first.append(means[0])
+        last.append(means[-1])
+    size = np.max(np.abs(last[0]))
+    assert np.max(np.abs(first[1] - first[0])) > 1e-6 * size
+    np.testing.assert_allclose(last[1], last[0], rtol=0.0, atol=1e-9 * size)
+
+
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On the batched route (its numpy reference), the group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,

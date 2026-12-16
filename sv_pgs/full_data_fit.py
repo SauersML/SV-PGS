@@ -2255,13 +2255,18 @@ class _FullDataMeanField:
         """After a device route's solves of ``models``, solved or refused: each residual its sweeps carried is y_P - Xp m at
         the means they left, by one pass of products no sweep kernel has a part in. Sweeps after an error in the carried
         residual solve for targets off by it, and their ELBO still rises, so no later sweep would tell. Rounding is far
-        below half the digits of y_P, the bound here; a residual off by more is a kernel's or the card's fault, which no
-        smaller step mends, so it ends the fit instead of refusing the trial."""
+        below half the digits of y_P, the bound here; a residual off by more, or not finite where the means are, is a
+        kernel's or the card's fault, which no smaller step mends, so it ends the fit instead of refusing the trial.
+        Means that are not finite are the sweeps' own refusal."""
         if self._layout is None:
             return
-        for model, residual in zip(models, self._sample_residuals(models), strict=True):
+        started = time.perf_counter()
+        residuals = self._sample_residuals(models)
+        seconds = time.perf_counter() - started
+        timing("residual_check", seconds, models=len(models), per_model=seconds / len(models))
+        for model, residual in zip(models, residuals, strict=True):
             size, off = float(np.linalg.norm(self.projected_targets[model])), float(np.linalg.norm(self.residual[model] - residual))
-            if off > np.sqrt(_EPSILON) * size:
+            if np.all(np.isfinite(residual)) and not off <= np.sqrt(_EPSILON) * size:
                 raise RuntimeError(f"model {model}: the device sweeps' residual is not that of their means (off by {off / size:.3g} of the targets)")
 
     def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
