@@ -567,7 +567,7 @@ def _times(source: Any, values: F64Array) -> Any:
     """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
 
     def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
-        image += tile.matmat(source.array_module.asarray(values[start:stop]))
+        tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
 
     return source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1]))
 
@@ -1225,17 +1225,26 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
-        weight = xp.asarray(root[:, model])[:, None]
+        weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
+
+        def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
+            def call(values: F64Array) -> F64Array:
+                began = time.perf_counter()
+                result = work(values)
+                spent[entry] += time.perf_counter() - began
+                return result
+
+            return call
 
         def product(values: F64Array) -> F64Array:
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+        form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
-            products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
+            products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
         return right.T @ split.conditional(right) + form
 
