@@ -20,7 +20,7 @@
 # A store job with TASK_COUNT > 1 (THROUGH=store) is a fan-out: task i converts the run config's chromosome i on its
 # own VM (workspace-run --store-shard), and the next job, finding every chromosome in the mirror, writes the store.
 #
-# Each job reserves one slot in the study's immutable $3,000 envelope before submission.
+# Each job reserves one slot of its run's budget plan (budget_guard.py; other runs' slots are not counted) before submission.
 # Batch limits task runtime; separately billed resources use the plan's non-task reserve.
 set -euo pipefail
 job="${1:-}"

@@ -2,19 +2,18 @@
 
 Each annotation becomes one named ``AnnotationGroup`` of the scale-mixture prior (``scale_mixture_ep.scale_mixture_prior``):
 columns of the class-centred design d_j that enter the raw-unit log prior variance a_j = d_j' theta (added to the
-unit offset, ``imputation_reliability.ColumnMeasurement``), and a penalty whose weight the empirical Bayes learns with
+unit offset, ``imputation_reliability``), and a penalty whose weight the empirical Bayes learns with
 the rest of the hyperparameters. Nothing here is chosen by hand:
 
 - A continuous annotation f(x) is a cubic spline on a local-support B-spline basis over its observed range, penalized
   by its roughness as a function, the integral of f''(x)^2 over that range (the O'Sullivan penalty; Wand and Ormerod,
-  "On semiparametric regression with O'Sullivan penalized splines", 2008), the basis and its exact penalty built by
-  gamfit (``gamfit.basis.bspline_basis``, ``smoothness_penalty``). The penalty's null space, the
+  "On semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space, the
   linear functions, is handled explicitly: the constant is the class densities' (class centring removes it) and the
   linear term is its own column, with a zero entry in the group's penalty (the prior gives the group's penalty null
   space a ridge of its own learned weight, ``scale_mixture_prior``); the penalized part is the basis rotated onto the penalty's eigenvectors, so its
   penalty is diagonal there and is the same function-space penalty, transformed with the basis (a change of basis
   that drops the penalty's null directions changes no function's roughness). x is the annotation standardized over
-  its observed values; the knots are its interior quartiles (``_continuous_spline_knots``), where the
+  its observed values; the knots are the quartiles of its distinct values, where the
   spline space refines toward the full smoothing spline as knots are added, and the penalty, not the knot count,
   sets the smoothness.
 - A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per
@@ -80,28 +79,22 @@ from typing import Mapping, Sequence
 
 import numpy as np
 from scipy import sparse
-from gamfit.basis import bspline_basis, smoothness_penalty
+from scipy.interpolate import BSpline
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.scale_mixture_ep import AnnotationGroup, _sum_to_zero_rows
 
 _EPSILON = float(np.finfo(np.float64).eps)
 # A cubic spline: f'' continuous and piecewise linear, the lowest degree whose roughness integral f''^2 is finite and
 # whose penalty null space is exactly the linear functions.
 _SPLINE_DEGREE = 3
-# The roughness is the integral of the squared second derivative: its null space, the linear functions, is the
-# smooth's fixed part (the constant going to the class densities).
-_ROUGHNESS_DERIVATIVE = 2
 
-
-FREQUENCY = "log_genotype_variance"
 LOG_SCALE_ANNOTATIONS = ("sv_length",)
-"""Annotations that enter the prior on their log scale: a record's length (bp, at least 1) is a learned smooth of log
-length, which spans 1 bp to megabases evenly. On raw base pairs the smooth was one
-cubic over [1, the longest SV], effectively linear across every SV a cohort has, so a length effect fitted between 50 bp
-and 5 kb gave a 2 Mb record hundreds of times its log-variance shift."""
-"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j), from the unit contract
-(``imputation_reliability.ColumnMeasurement.standardized_terms``)."""
+"""Annotations that enter the prior on their log scale: a record's length spans 1 bp to megabases, and on raw base
+pairs a smooth is one cubic over [1, the longest SV], effectively linear across every SV a cohort has."""
+FREQUENCY = "log_genotype_variance"
+"""The frequency function's annotation: each member's log true-genotype variance log Var(G_j)
+(``imputation_reliability.standardized_terms``)."""
 BY_CLASS = ":by_class"
 """The suffix of an annotation's class-deviation group (``annotation_design``'s ``by_class``)."""
 BY_CLASS_ANNOTATIONS = ("sv_length",)
@@ -159,10 +152,10 @@ class AnnotationDesign:
 
 @dataclass
 class _Candidate:
-    """One annotation's candidate columns (dense, one row per variant), their names and the group's penalty."""
+    """One annotation's candidate columns [variants, columns], their names and the group's penalty."""
 
     name: str
-    columns: list[F64Array]
+    columns: F64Array
     names: list[str]
     penalty: F64Array
 
@@ -178,39 +171,27 @@ def _factor_candidate(name: str, level_of_row: I64Array, labels: Sequence[str]) 
     With levels l ~ N(0, (I - 11'/L) / lambda) (exchangeable about their mean, which the class densities carry), the
     coordinates c = H' l of the Helmert basis H are N(0, I / lambda) and row j's contribution is H[level_j] c."""
     present, level = np.unique(level_of_row, return_inverse=True)
-    if present.shape[0] < 2:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
-    contrasts = _sum_to_zero_rows(level, present.shape[0])
-    names = [f"{name}:contrast({labels[int(present[position + 1])]})" for position in range(present.shape[0] - 1)]
-    return _Candidate(name, [np.ascontiguousarray(contrasts[:, position]) for position in range(contrasts.shape[1])], names, np.eye(contrasts.shape[1]))
-
-
-def _continuous_spline_knots(standardized_values: NDArray) -> tuple[float, ...]:
-    """Distinct quartile knots strictly inside the data range; the rank screen drops any hinge a
-    nearby knot makes numerically dependent."""
-    candidate_knots = np.quantile(standardized_values, [0.25, 0.5, 0.75])
-    minimum_value = float(np.min(standardized_values))
-    maximum_value = float(np.max(standardized_values))
-    knot_values: list[float] = []
-    for knot_value in candidate_knots:
-        knot_float = float(knot_value)
-        if minimum_value < knot_float < maximum_value and (not knot_values or knot_float != knot_values[-1]):
-            knot_values.append(knot_float)
-    return tuple(knot_values)
+    # One level alone has no contrast: no column.
+    names = [f"{name}:contrast({labels[int(code)]})" for code in present[1:]]
+    return _Candidate(name, _sum_to_zero_rows(level, present.shape[0]), names, np.eye(len(names)))
 
 
 def spline_basis(standardized: F64Array) -> tuple[F64Array, F64Array, F64Array]:
     """(knots, B, S) of a cubic B-spline on ``standardized``'s range with interior knots at the quartiles of its
     distinct values: the basis at those points (n x K, local support: at most 4 nonzero per row) and the exact roughness
-    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K), both from gamfit (``gamfit.basis``). The knots follow the
-    distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
+    penalty S_ik = integral of B_i''(x) B_k''(x) dx (K x K). The knots follow the distinct values, not the rows: a point mass (the millions of SNVs at length 1) put every row quartile at the range's
     minimum and left the spline with no interior knot at all."""
-    low, high = float(np.min(standardized)), float(np.max(standardized))
-    interior = np.asarray(_continuous_spline_knots(np.unique(standardized)), dtype=np.float64)
-    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, low), interior, np.full(_SPLINE_DEGREE + 1, high)])
-    basis = np.asarray(bspline_basis(np.clip(standardized, low, high), knots, degree=_SPLINE_DEGREE), dtype=np.float64)
-    penalty, _null_basis = smoothness_penalty(knots, degree=_SPLINE_DEGREE, order=_ROUGHNESS_DERIVATIVE)
-    return knots, basis, np.asarray(penalty, dtype=np.float64)
+    distinct = np.unique(standardized)
+    interior = np.quantile(distinct, [0.25, 0.5, 0.75])
+    knots = np.concatenate([np.full(_SPLINE_DEGREE + 1, distinct[0]), interior, np.full(_SPLINE_DEGREE + 1, distinct[-1])])
+    basis = BSpline.design_matrix(standardized, knots, _SPLINE_DEGREE).toarray()
+    # B'' is linear between knots, so the two-point Gauss rule on each interval integrates the products exactly.
+    nodes, weights = np.polynomial.legendre.leggauss(2)
+    breaks = np.unique(knots)
+    half = 0.5 * np.diff(breaks)[:, None]
+    points = breaks[:-1, None] + half * (1.0 + nodes)
+    curvature = BSpline(knots, np.eye(basis.shape[1]), _SPLINE_DEGREE).derivative(2)(points.ravel())
+    return knots, basis, curvature.T @ ((half * weights).ravel()[:, None] * curvature)
 
 
 def _continuous_candidate(name: str, values: F64Array) -> _Candidate:
@@ -218,34 +199,25 @@ def _continuous_candidate(name: str, values: F64Array) -> _Candidate:
     space, penalty diagonal there) and, where it has missing values, a missing-state column; every numeric column
     is 0 on a missing row, and the missing state is built whatever the observed values are."""
     observed = np.isfinite(values)
-    columns: list[F64Array] = []
-    names: list[str] = []
-    penalty: list[float] = []
     finite = values[observed]
+    numeric = np.zeros((finite.shape[0], 0))
+    names: list[str] = []
+    penalty = np.zeros(0)
     if np.unique(finite).shape[0] >= 2:
-        mean, scale = float(finite.mean()), float(finite.std())
-        standardized = (finite - mean) / scale
-        linear = np.zeros(values.shape[0])
-        linear[observed] = standardized
-        columns.append(linear)
-        names.append(f"{name}:linear")
-        penalty.append(0.0)
+        standardized = (finite - finite.mean()) / finite.std()
         _knots, basis, roughness = spline_basis(standardized)
         eigenvalues, eigenvectors = np.linalg.eigh(roughness)
         # The penalty's null space is the linear functions (rank K - 2); its range directions carry the roughness.
-        rough = eigenvalues > _EPSILON * eigenvalues.shape[0] * max(float(eigenvalues[-1]), np.finfo(np.float64).tiny)
-        rotated = basis @ eigenvectors[:, rough]
-        for position in range(rotated.shape[1]):
-            column = np.zeros(values.shape[0])
-            column[observed] = rotated[:, position]
-            columns.append(column)
-            names.append(f"{name}:spline{position + 1}")
-        penalty.extend(eigenvalues[rough].tolist())
-    if not observed.all():
-        columns.append((~observed).astype(np.float64))
-        names.append(f"{name}:missing")
-        penalty.append(0.0)
-    return _Candidate(name, columns, names, np.diag(penalty))
+        rough = eigenvalues > _EPSILON * eigenvalues.shape[0] * eigenvalues[-1]
+        numeric = np.column_stack([standardized, basis @ eigenvectors[:, rough]])
+        names = [f"{name}:linear", *(f"{name}:spline{position + 1}" for position in range(numeric.shape[1] - 1))]
+        penalty = np.concatenate([[0.0], eigenvalues[rough]])
+    if observed.all():
+        return _Candidate(name, numeric, names, np.diag(penalty))
+    columns = np.zeros((values.shape[0], numeric.shape[1] + 1))
+    columns[observed, :-1] = numeric
+    columns[~observed, -1] = 1.0
+    return _Candidate(name, columns, [*names, f"{name}:missing"], np.diag(np.append(penalty, 0.0)))
 
 
 def _candidate(name: str, raw: np.ndarray, legend: Sequence[str] | None, variant_count: int) -> _Candidate:
@@ -265,10 +237,11 @@ def _candidate(name: str, raw: np.ndarray, legend: Sequence[str] | None, variant
     return _continuous_candidate(name, values)
 
 
-def _class_sums(columns: F64Array, classes: I64Array, class_count: int) -> F64Array:
-    """Each class's column sums (classes x columns): the sparse class incidence times the columns."""
-    incidence = sparse.csr_matrix((np.ones(classes.shape[0]), (classes, np.arange(classes.shape[0]))), shape=(class_count, classes.shape[0]))
-    return np.asarray(incidence @ columns)
+def _class_centred(columns: F64Array, classes: I64Array) -> F64Array:
+    """``columns`` less each class's column means."""
+    sizes = np.bincount(classes)
+    incidence = sparse.csr_matrix((np.ones(classes.shape[0]), (classes, np.arange(classes.shape[0]))))
+    return columns - (np.asarray(incidence @ columns) / np.maximum(sizes, 1)[:, None])[classes]
 
 
 def _on_its_scale(name: str, values: np.ndarray) -> np.ndarray:
@@ -305,47 +278,34 @@ def annotation_design(
         _candidate(name, _on_its_scale(name, annotations[name]), annotation_legends.get(name), variant_count)
         for name in sorted(annotations) if name not in exclude
     ]
-    flat = [(position, index) for position, candidate in enumerate(candidates) for index in range(len(candidate.columns))]
-    if not flat:
-        return AnnotationDesign(design=np.zeros((variant_count, 0)), groups=(), names=())
-    design = np.column_stack([candidates[position].columns[index] for position, index in flat])
-    counts = np.bincount(classes, minlength=class_count).astype(np.float64)
-    centred = design - (_class_sums(design, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes]
+    design = np.column_stack([np.zeros((variant_count, 0)), *(candidate.columns for candidate in candidates)])
+    centred = _class_centred(design, classes)
     labels = [str(position) for position in range(class_count)] if class_labels is None else [str(label) for label in class_labels]
     if len(labels) != class_count:
         raise ValueError("class_labels needs one label per class index")
     deviations = [
-        deviation for deviation in (
-            _class_deviation_candidate(candidate, classes, class_count, labels) for candidate in candidates if candidate.name in by_class
-        ) if deviation.columns
+        deviation for deviation in (_class_deviation_candidate(candidate, classes, class_count, labels) for candidate in candidates if candidate.name in by_class)
+        if deviation.names
     ]
     # The rank bound of the whole candidate design where class deviations join it (``_restricted_deviations``), else
     # the screen's own.
     bound = None
     if deviations:
-        deviations, bound = _restricted_deviations(deviations, centred, classes, class_count, counts)
-        added = [(len(candidates) + position, index) for position, deviation in enumerate(deviations) for index in range(len(deviation.columns))]
-        candidates = [*candidates, *deviations]
-        if added:
-            block = np.column_stack([candidates[position].columns[index] for position, index in added])
-            design = np.column_stack([design, block])
-            centred = np.column_stack([centred, block - (_class_sums(block, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes]])
-            flat = [*flat, *added]
+        deviations, bound = _restricted_deviations(deviations, centred, classes)
+        candidates += deviations
+        block = np.column_stack([np.zeros((variant_count, 0)), *(deviation.columns for deviation in deviations)])
+        design, centred = np.column_stack([design, block]), np.column_stack([centred, _class_centred(block, classes)])
     kept = _screened(centred, bound)
     groups = []
-    names = []
-    for new_position, column in enumerate(kept):
-        names.append(candidates[flat[column][0]].names[flat[column][1]])
-    for position, candidate in enumerate(candidates):
-        members = [(new_position, flat[column][1]) for new_position, column in enumerate(kept) if flat[column][0] == position]
-        if members:
-            local = np.array([index for _new, index in members], dtype=np.int64)
-            groups.append(AnnotationGroup(
-                columns=np.array([new for new, _index in members], dtype=np.int64),
-                penalty=candidate.penalty[np.ix_(local, local)],
-                name=candidate.name,
-            ))
-    return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names))
+    stop = 0
+    for candidate in candidates:
+        start, stop = stop, stop + len(candidate.names)
+        columns = np.flatnonzero((kept >= start) & (kept < stop))
+        if columns.shape[0]:
+            local = kept[columns] - start
+            groups.append(AnnotationGroup(columns=columns, penalty=candidate.penalty[np.ix_(local, local)], name=candidate.name))
+    names = [name for candidate in candidates for name in candidate.names]
+    return AnnotationDesign(design=design[:, kept], groups=tuple(groups), names=tuple(names[column] for column in kept))
 
 
 def smooth_shift_record(
@@ -386,15 +346,13 @@ def _class_deviation_candidate(candidate: _Candidate, classes: I64Array, class_c
     penalty on every contrast, P kron I_(C-1): with deviations D = E H' (H the basis), sum_c d_c' P d_c = tr(E' P E)
     since H'H = I. Empty where fewer than two classes vary: one class's curve is the shared curve itself."""
     name = f"{candidate.name}{BY_CLASS}"
-    if not candidate.columns:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
-    columns = np.column_stack(candidate.columns)
+    columns = candidate.columns
     varying = [
         position for position in range(class_count)
         if np.any(classes == position) and bool(np.any(np.ptp(columns[classes == position], axis=0) > 0.0))
     ]
     if len(varying) < 2:
-        return _Candidate(name, [], [], np.zeros((0, 0)))
+        return _Candidate(name, np.zeros((columns.shape[0], 0)), [], np.zeros((0, 0)))
     level = np.full(class_count, -1, dtype=np.int64)
     level[varying] = np.arange(len(varying))
     member = level[classes]
@@ -402,14 +360,14 @@ def _class_deviation_candidate(candidate: _Candidate, classes: I64Array, class_c
     suffixes = [column_name[len(candidate.name) + 1 :] for column_name in candidate.names]
     return _Candidate(
         name,
-        [np.ascontiguousarray(columns[:, function] * contrasts[:, contrast]) for function in range(columns.shape[1]) for contrast in range(contrasts.shape[1])],
+        (columns[:, :, None] * contrasts[:, None, :]).reshape(columns.shape[0], -1),
         [f"{name}({labels[varying[contrast + 1]]}):{suffixes[function]}" for function in range(columns.shape[1]) for contrast in range(contrasts.shape[1])],
         np.kron(candidate.penalty, np.eye(contrasts.shape[1])),
     )
 
 
 def _restricted_deviations(
-    deviations: Sequence[_Candidate], centred: F64Array, classes: I64Array, class_count: int, counts: F64Array,
+    deviations: Sequence[_Candidate], centred: F64Array, classes: I64Array,
 ) -> tuple[list[_Candidate], float]:
     """Each deviation group restricted to a complement of its contrast directions that add nothing resolvable to every
     column before it, the annotations' own (as the screen keeps them) and the earlier deviation groups'
@@ -426,16 +384,15 @@ def _restricted_deviations(
     each pass removes at least one direction, so it ends. The design then passes the final screen whole: its main
     columns are screened at the same bound as here, and every subset of the kept deviations passes by interlacing, so
     no column order picks a class."""
-    blocks = [np.column_stack(deviation.columns) for deviation in deviations]
-    centred_blocks = [block - (_class_sums(block, classes, class_count) / np.maximum(counts, 1.0)[:, None])[classes] for block in blocks]
+    centred_blocks = [_class_centred(deviation.columns, classes) for deviation in deviations]
     stacked = np.column_stack(centred_blocks)
     cross = centred.T @ stacked
     gram = np.block([[centred.T @ centred, cross], [cross.T, stacked.T @ stacked]])
     bound = _EPSILON * centred.shape[0] * max(float(np.linalg.eigvalsh(gram)[-1]), 1.0)
     previous = centred[:, _screened(centred, bound)]
     restricted: list[_Candidate] = []
-    for deviation, block, centred_block in zip(deviations, blocks, centred_blocks):
-        directions = np.eye(block.shape[1])
+    for deviation, centred_block in zip(deviations, centred_blocks):
+        directions = np.eye(centred_block.shape[1])
         while directions.shape[1]:
             candidate = centred_block @ directions
             unresolved = _unresolved_directions(previous, candidate, bound)
@@ -444,15 +401,15 @@ def _restricted_deviations(
             if not unresolved.shape[1]:
                 break
             directions = directions @ _smoothest_complement(unresolved, directions.T @ deviation.penalty @ directions)
-        if directions.shape[1] < block.shape[1]:
-            block, centred_block = block @ directions, centred_block @ directions
+        if directions.shape[1] < centred_block.shape[1]:
+            centred_block = centred_block @ directions
             deviation = _Candidate(
                 deviation.name,
-                [np.ascontiguousarray(block[:, position]) for position in range(block.shape[1])],
-                [f"{deviation.name}:direction{position + 1}" for position in range(block.shape[1])],
+                deviation.columns @ directions,
+                [f"{deviation.name}:direction{position + 1}" for position in range(directions.shape[1])],
                 directions.T @ deviation.penalty @ directions,
             )
-        if deviation.columns:
+        if deviation.names:
             restricted.append(deviation)
             previous = np.column_stack([previous, centred_block])
     return restricted, bound

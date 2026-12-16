@@ -55,11 +55,12 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.logistic_ep import assert_no_separation
 from sv_pgs.config import TraitType
 from sv_pgs.data import TieMap
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.full_data_fit import FitCertificate, NoFixedPoint, state_digest
 from sv_pgs.genotype_statistics import _covariate_gram_pseudo_inverse
 from sv_pgs.annotation_design import annotation_design, frequency_annotation
-from sv_pgs.imputation_reliability import ColumnMeasurement
+from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.lasso_path import cross_validated_lasso
 from sv_pgs.scale_mixture_ep import (
     _DEVICE,
@@ -927,8 +928,8 @@ def _loop_point(
     design: _Design, noise: float, data_score: F64Array, site_precision: F64Array, site_shift: F64Array,
     marginal_precision: F64Array, marginal_shift: F64Array, tilted: Tilted, largest_variance: F64Array,
 ) -> _LoopPoint | None:
-    """The double loop's inner objective at these sites (``tests/ep_eb_reference._double_loop_objective``), or None
-    outside EP's domain: A' not positive definite, or a cavity whose tilted law is improper (1 + v_max P <= 0).
+    """The double loop's inner objective at these sites, or None outside EP's domain: A' not positive definite, or a
+    cavity whose tilted law is improper (1 + v_max P <= 0).
 
     Phi = 1/2 s' mu - 1/2 log |Lambda + diag tau| + sum_j log Z_j(P_s - tau, h_s - nu) with s = l + nu, Lambda + diag
     tau = A' / sigma^2 and mu = A'^-1 (Xp'y + sigma^2 nu), up to a constant in the sites."""
@@ -1097,7 +1098,7 @@ def double_loop_sites(
     largest_variance: F64Array, draw_count: int, jvp_bytes: int, profile: dict, trace: list | None = None,
 ) -> tuple[F64Array, F64Array]:
     """EP's sites at fixed hyperparameters and noise by the Opper-Winther double loop, which provably reaches a
-    stationary point of the EP free energy (the fallback; ``tests/ep_eb_reference.double_loop_sites``).
+    stationary point of the EP free energy (the fallback).
 
     The outer loop fixes (P_s, h_s) at q's marginals, which bounds the free energy's concave part linearly; the inner
     problem, the minimum of the convex Phi over the sites, is solved by Newton with sufficient-decrease halving until no
@@ -1232,8 +1233,8 @@ def double_loop_sites(
 
 def _log_evidence(design: _Design, noise: float, data_score: F64Array, site_precision: F64Array, site_shift: F64Array, tilted: Tilted) -> float:
     """log Z_EP at these sites, up to terms shared by every candidate at the same hyperparameters and noise (the
-    fixed-point selection's criterion, ``tests/ep_eb_reference.site_state``'s log_evidence in small_n's
-    units): 1/2 r' A'^-1 r / sigma^2 - 1/2 log |A'| + p/2 log sigma^2 + sum_j log Z~_j - sum_j (m_j^2 / (2 v_j) + log(v_j) / 2),
+    fixed-point selection's criterion):
+    1/2 r' A'^-1 r / sigma^2 - 1/2 log |A'| + p/2 log sigma^2 + sum_j log Z~_j - sum_j (m_j^2 / (2 v_j) + log(v_j) / 2),
     r = Xp'y + sigma^2 nu, with every cavity from the kernel without cancellation."""
     kernel = _Kernel(design, noise * site_precision)
     right = data_score + noise * site_shift
@@ -1714,23 +1715,19 @@ class SmallNFit:
 def small_n_prior(
     statistics: DenseStatistics, variant_class: np.ndarray, log_variance_offset: F64Array, draw_count: int,
     annotations: Mapping[str, np.ndarray] | None = None, codes_per_unit: np.ndarray | None = None,
-    calibration_slope: np.ndarray | None = None,
 ) -> ScaleMixturePrior:
     """The run wiring's prior (``stage2_wiring._fit_group``) over every member (an exact-tie member
     keeps its own class and offset, so an SV tied to SNVs keeps the SV prior): one class per variant class present,
-    each member's unit offset log(kappa^2 Var(D)) from the unit contract of its input column
-    (``imputation_reliability.ColumnMeasurement``: ``log_variance_offset`` is each column's log reliability log r^2,
-    ``codes_per_unit`` its encoding scale, ``calibration_slope`` its kappa, 1 for a calibrated dosage), the members'
-    ``annotations`` (per input column) and the frequency function of log Var(G) as the prior's named annotation groups
+    each member's unit offset log Var(D) (``imputation_reliability``: ``log_variance_offset`` is each input column's log
+    reliability log r^2, ``codes_per_unit`` its encoding scale, the store's by default), the members' ``annotations``
+    (per input column) and the frequency function of log Var(G) as the prior's named annotation groups
     (``annotation_design``), and the start lattice from the single-variant likelihoods at the covariate-only residual
     variance."""
     members = statistics.active_rows
     _classes, class_index = np.unique(np.asarray(variant_class)[members], return_inverse=True)
-    measurement = ColumnMeasurement.build(
-        np.asarray(variant_class).shape[0], log_reliability=log_variance_offset, codes_per_unit=codes_per_unit,
-        calibration_slope=calibration_slope,
-    )
-    offsets, log_genotype_variance = measurement.standardized_terms(members, statistics.scales)
+    units = np.full(np.shape(variant_class), CODES_PER_DOSAGE) if codes_per_unit is None else np.asarray(codes_per_unit)
+    reliability = checked_log_reliability(log_variance_offset, "log_variance_offset")
+    offsets, log_genotype_variance = standardized_terms(statistics.scales, units[members], reliability[members])
     residual = statistics.projected_target
     # A binary model's whitened problem has unit noise, known (``binary_likelihood``).
     start_noise = 1.0 if statistics.sites is not None else float(residual @ residual) / (statistics.sample_count - statistics.covariate_rank)
@@ -1927,7 +1924,6 @@ def fit_small_n(
     annotations: Mapping[str, np.ndarray] | None = None,
     codes_per_unit: np.ndarray | None = None,
     population_prevalence: float | None = None,
-    calibration_slope: np.ndarray | None = None,
 ) -> SmallNFit:
     """Fit one model on the dense training codes (n x records, store codes) with ``covariates`` (n x k, intercept
     first) and ``target`` (n,): Stage 0 dense, the prior, the certified empirical Bayes of ``fit_hyperparameters`` at
@@ -1968,8 +1964,8 @@ def fit_small_n(
     # so the annotated fit starts where the base one ended and an annotation group enters only where the evidence rises.
     # Searched from the annotated prior's own start instead, the edge search stalled below the base fit
     # (ENSG00000187605.16 [real, loso/AFR]: ELBO 87.0 and r2 0.17 in 20 minutes, against 99.9 and 0.34 without).
-    base = small_n_prior(working, variant_class, offsets, draw_count, None, codes_per_unit, calibration_slope)
-    prior = base if annotations is None else small_n_prior(working, variant_class, offsets, draw_count, annotations, codes_per_unit, calibration_slope)
+    base = small_n_prior(working, variant_class, offsets, draw_count, None, codes_per_unit)
+    prior = base if annotations is None else small_n_prior(working, variant_class, offsets, draw_count, annotations, codes_per_unit)
     stage0_seconds = time.perf_counter() - started
     start, start_noise, moment = small_n_start(working, base)
     tolerance = 0.5 / draw_count
