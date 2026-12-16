@@ -136,15 +136,17 @@ def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, m
     assert {name: (config.run_directory / name / COMPLETE_FILE).read_bytes() for name in BEFORE_FIT} == second
 
 
-@pytest.mark.skipif(any(workspace_pipeline.STEP_VERSIONS.get(name, 1) > 1 for name in BEFORE_FIT), reason="a raised step's earlier digests are gone")
 def test_steps_finished_under_an_earlier_digest_are_kept_where_it_is_one_of_version_1_s(workspace) -> None:  # noqa: F811
     """A run whose steps before the fit were each finished by an earlier source, every record keyed by that source's
     digests and by its upstream records' keys: all are kept as they are, and a step made after them reads them as any
-    other run's. A record of a digest that is none of version 1's is made again."""
+    other run's. A record of a digest that is none of version 1's is made again. A raised step has no earlier digest and
+    keeps its own."""
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": []})
     current = _finish(config, client)
     steps = [step for step in workspace_pipeline._STEPS if step.name in BEFORE_FIT]
+    raised = {step.name for step in steps if set(workspace_pipeline.step_versions(step, config).values()) != {1}}
+    assert raised < set(BEFORE_FIT)
 
     def rewrite(code_of) -> dict[str, bytes]:
         keys: dict[str, str] = {}
@@ -155,8 +157,8 @@ def test_steps_finished_under_an_earlier_digest_are_kept_where_it_is_one_of_vers
         return {step.name: (config.run_directory / step.name / COMPLETE_FILE).read_bytes() for step in steps}
 
     for position in (1, -1):
-        written = rewrite(lambda step: workspace_pipeline.step_codes(step, config)[position])
-        assert all(json.loads(written[name])["key"] != json.loads(current[name])["key"] for name in BEFORE_FIT)
+        written = rewrite(lambda step: workspace_pipeline.step_codes(step, config)[0 if step.name in raised else position])
+        assert {name for name in BEFORE_FIT if json.loads(written[name])["key"] == json.loads(current[name])["key"]} <= raised
         assert _finish(config, client) == written and not _set_aside(config)
     (config.run_directory / "direct_sv").rename(config.run_directory / "moved")
     assert json.loads(_finish(config, client)["direct_sv"])["key"] == json.loads(current["direct_sv"])["key"]
