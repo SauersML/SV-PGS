@@ -1,4 +1,4 @@
-"""Scattered rows of a dosage store: Stage 0's candidates and an LD block's columns.
+"""Scattered rows of a dosage store: Stage 0's candidates, an LD block's columns, a score's records.
 
 A whole genome's fitted records are about 1 in 127 of the store's, so nearly every one lies alone among records no
 one reads. A zstd store decodes an inner chunk whole, so the wanted rows of one chunk are one read, from the first to
@@ -52,8 +52,9 @@ class StoreRowReader:
 
     def _read(self, rows: I64Array, out: U8Array, shift: int) -> None:
         low, high = int(rows[0]), int(rows[-1]) + 1
-        if not shift and high - low == rows.shape[0]:
+        if high - low == rows.shape[0] and out.flags.c_contiguous:
             self._store.read_codes(low, high, self._columns, out=out)
+            np.subtract(out, np.uint8(shift), out=out)
             return
         if not hasattr(self._buffers, "codes"):
             self._buffers.codes = np.empty(DEFAULT_INNER_CHUNK_ROWS * self._width, dtype=np.uint8)

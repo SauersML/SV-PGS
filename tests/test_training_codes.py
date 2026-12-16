@@ -235,13 +235,13 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
     monkeypatch.setattr(fit_model, "DRAW_COUNT", 16)
     samples = store.n_samples
     held_out = np.arange(samples) >= samples * 4 // 5
-    # Each store read, with the phase of the group's fit it was made in and whether a block's reader made it.
+    # The phase of the group's fit each store read was made in.
     phase = ["stage0"]
-    reads: list[tuple[str, bool]] = []
+    reads: list[str] = []
     read_codes = dosage_store.DosageStore.read_codes
 
     def counted(self, *arguments, **keywords):
-        reads.append((phase[0], threading.current_thread().name.startswith("store-rows")))
+        reads.append(phase[0])
         return read_codes(self, *arguments, **keywords)
 
     monkeypatch.setattr(dosage_store.DosageStore, "read_codes", counted)
@@ -290,10 +290,10 @@ def test_a_fit_from_the_kept_codes_is_the_fit_from_the_store(tmp_path: Path, mon
             log_variance_offset=None, budget=_wiring_budget(), work_dir=work_dir, seed=5,
         ))
         save_model(tmp_path / f"{name}_model", model)
-        return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), {by_reader for when, by_reader in reads if when == "stage2"}
+        return list(trajectory), _checkpoints(work_dir), _saved(tmp_path / f"{name}_model"), "stage2" in reads
 
     plain = fitted("plain", "0")
-    assert plain[3] == {True, False}
+    assert plain[3]
     kept = fitted("kept", None)
     assert not kept[3]
     assert len(kept[0]) == len(plain[0]) >= 2

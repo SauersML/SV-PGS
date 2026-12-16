@@ -176,6 +176,7 @@ from sv_pgs.store_converter import (
     unbreakable_group_first,
     write_store_manifest,
 )
+from sv_pgs.store_rows import StoreRowReader, finish
 from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
@@ -4020,12 +4021,9 @@ class GatheredRows:
     what ``predict_models`` reads for models whose rows are renumbered to match (``gathered_models``).
 
     The scorer reads each run of consecutive store rows its models use as a block of its own (``fast_scoring.ScoringPlan.
-    read_ranges``), and forms each block's weights, draw-law tiles and device products once per block. The All of Us fit
-    keeps 1.06M of the store's 126.7M records [real], few of them adjacent, so the score step read some million blocks of
-    a row or two, each with a draw-law tile per model, a read of its own and its own kernel launches: the merge job's
-    scoring took tens of minutes to over an hour. Renumbered, the used rows are one run, which the scorer reads in its
-    widest blocks. This reader fills each block from the store one inner chunk at a time (``spans``), as many chunks read
-    at once as keep the store's reader threads busy (``DosageStore.iter_codes``), and copies the used rows out of them.
+    read_ranges``), and forms each block's weights, draw-law tiles and device products once per block. A fit's records
+    are rarely adjacent, so from the store itself those blocks would hold a row or two each. Renumbered, the used rows
+    are one run, which the scorer reads in its widest blocks.
 
     The scores are the store rows' scores: the same codes, weights and draws (a draw's number depends on its row, never
     on the tile it is drawn in, ``draw_laws``), summed over other blocks, so they agree to rounding. ``root`` is the
@@ -4036,23 +4034,6 @@ class GatheredRows:
         self.rows = np.asarray(rows, dtype=np.int64)
         self.root = store.root
         self.n_samples = store.n_samples
-        # Each read is the used rows of one inner chunk, so every chunk holding a used row is decoded once and no other
-        # is. Reads of one chunk each keep the store's ring deep: it reads as many at once as fill its reader threads
-        # (``DosageStore._ring_depth``), where one wide read among them would leave it two in flight.
-        self.inner_rows = min(array.layout.inner_rows for arrays in store._arrays for array in arrays)
-
-    def spans(self, rows: I64Array) -> tuple[I64Array, I64Array, I64Array]:
-        """The store reads that cover ``rows`` (ascending store rows): (starts, stops, each read's first position in
-        ``rows``), one read for the rows of each inner chunk (a chromosome's rows from its first in chunks of
-        ``inner_rows``, as its code arrays are written), from the chunk's first used row to its last."""
-        starts = self.store.chromosome_starts
-        chromosome = np.searchsorted(starts, rows, side="right") - 1
-        local = rows - starts[chromosome]
-        new = np.ones(rows.shape[0], dtype=bool)
-        new[1:] = (np.diff(chromosome) != 0) | (np.diff(local // self.inner_rows) != 0)
-        firsts = np.flatnonzero(new)
-        lasts = np.append(firsts[1:], rows.shape[0]) - 1
-        return rows[firsts], rows[lasts] + 1, firsts
 
     def iter_codes(self, row_ranges: Sequence[tuple[int, int]], sample_indices: NDArray | None, budget: ComputeBudget) -> Iterator[tuple[int, int, U8Array]]:
         """Yield (start, stop, codes[stop - start, all samples]) for each range of gathered rows, in order, as
@@ -4065,20 +4046,10 @@ class GatheredRows:
         if not ranges:
             return
         block = np.empty((max(stop - start for start, stop in ranges), self.n_samples), dtype=np.uint8)
+        reader = StoreRowReader(self.store)
         for start, stop in ranges:
-            wanted = self.rows[start:stop]
-            out = block[: stop - start]
-            starts, stops, firsts = self.spans(wanted)
-            # One read-ahead ring per block: its reads are listed a block at a time, not a million at once.
-            codes = self.store.iter_codes(list(zip(starts.tolist(), stops.tolist())), None, budget)
-            try:
-                for (read_start, _read_stop, read), first, last in zip(codes, firsts.tolist(), [*firsts[1:].tolist(), stop - start]):
-                    # The positions lie inside the read by construction, so "clip" never clips; it only lets take write
-                    # straight into the block without buffering.
-                    np.take(read, wanted[first:last] - read_start, axis=0, out=out[first:last], mode="clip")
-            finally:
-                codes.close()
-            yield start, stop, out
+            finish(reader.start(self.rows[start:stop], block[: stop - start]))
+            yield start, stop, block[: stop - start]
 
 
 def gathered_models(models: Sequence[Any], store: DosageStore) -> tuple[list[Any], GatheredRows]:

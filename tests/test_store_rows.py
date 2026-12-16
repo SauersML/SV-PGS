@@ -43,7 +43,7 @@ def test_scattered_rows_are_their_own_codes_and_a_chunk_is_read_once(store_and_c
     store.read_codes = recorded
     expected = codes[rows] if columns is None else codes[rows][:, columns]
     padded = np.full((rows.shape[0], expected.shape[1] + 2), 9, dtype=np.uint8)
-    # A run read straight into ``out`` needs contiguous rows, as Stage 0's tiles have; a block's slot is padded.
+    # Stage 0's tiles are contiguous, so a run is read straight into them; a block's slot is padded.
     out = np.empty(expected.shape, dtype=np.uint8) if shift == 0 else padded[:, :-2]
     finish(StoreRowReader(store, columns).start(rows, out, shift))
     np.testing.assert_array_equal(out, expected - np.uint8(shift))
