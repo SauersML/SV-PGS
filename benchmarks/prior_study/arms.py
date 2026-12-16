@@ -4,7 +4,6 @@ Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genot
 and scoring):
 
 - ``full``: the production prior: a density per variant class, smooths of length, frequency and every annotation.
-- ``full_length_by_class``: ``full`` with a length curve for each variant class instead of one for all.
 - ``one_density``: one learned density for all records; no class, frequency or annotation enters.
 - ``one_gaussian``: one Gaussian for all records, its variance the maximum of the engine's own evidence (the ELBO).
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
@@ -67,7 +66,7 @@ from sv_pgs.scale_mixture_ep import (
 )
 from sv_pgs.store_converter import overlap_group_first
 
-ARMS = ("full", "full_length_by_class", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
 SPARSE_SHARE = 0.01
 """``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
@@ -181,7 +180,7 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
 @contextlib.contextmanager
 def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one."""
-    if arm in ("full", "full_length_by_class"):
+    if arm == "full":
         yield
         return
     if arm == "full_sparse_start":
@@ -405,7 +404,6 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
                 training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
                 budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
-                length_by_class=arm == "full_length_by_class",
             )
         seconds = time.time() - started
     certificate = fitted.certificate
