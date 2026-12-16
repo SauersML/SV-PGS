@@ -1410,7 +1410,8 @@ def write_half_codes(
 ) -> tuple[I64Array, I64Array]:
     """Write one half's codes [records, samples] of one chromosome from row blocks in store order.
 
-    ``code_blocks`` must hold exactly ``record_count`` rows, in blocks of any size. Returns the
+    ``code_blocks`` must hold exactly ``record_count`` rows, in blocks of any size, each a new array: a block is still
+    read after the next one is asked for, so a reused buffer would store wrong codes without an error. Returns the
     exact per-record sums of code and code**2 it wrote, which are also stored as the half's
     statistics.
     """
@@ -1475,7 +1476,8 @@ def write_dosage_store(
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> None:
-    """Write a one-half store from code blocks [rows, n_samples] that arrive in store order.
+    """Write a one-half store from code blocks [rows, n_samples] that arrive in store order, each a new array
+    (``write_half_codes``).
 
     The sidecar code sums are computed from the blocks and must equal the table's
     ``sum_code``/``sum_code2``.
