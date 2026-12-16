@@ -28,7 +28,7 @@ from scipy import stats
 from benchmarks.bench_sim import harness, truth
 from benchmarks.bench_sim.records import measured_records
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
-from sv_pgs.held_out_comparison import paired_delta_auc
+from sv_pgs.held_out_comparison import auc_components, paired_delta_auc
 from benchmarks.power.uncertainty import rejection_summary
 
 HERITABILITY = 0.1
@@ -45,8 +45,7 @@ DELETION_FOLD = 3.0
 """A deletion's effect SD over an insertion's, where a point says so."""
 TRAIN_COUNTS = (5_000, 10_000, 20_000, 40_000)
 MEASUREMENT_ARM = "beagle"
-"""bench-sim's Beagle arm: the one imputed arm covering all 50,000 samples (the GLIMPSE2 arm covers only the 2,500-sample
-calibration subset). Simple sites are read-model calls and TR and SV records are imputed from the separate panel."""
+"""SNVs and indels called from simulated reads, TR and SV records imputed from a separate panel."""
 LDPRED2 = Path(__file__).resolve().parents[1] / "bench_sim" / "submissions" / "ldpred2_auto.py"
 LDPRED2_ALLVAR = LDPRED2.with_name("ldpred2_auto_allvar.py")
 SMALL_ARM_DROPPED = ("SV",)
@@ -325,8 +324,8 @@ def compare(cohort: Path, out: Path, point: str, train_count: int, replicate: in
         against_ldpred2 = paired_delta_auc(labels, scores["ldpred2_auto"], scores["with_sv"])
         result = {
             "point": point, "train_count": train_count, "replicate": replicate,
-            "snv_indel_auc": harness.auc(labels, scores["snv_indel"]), "with_sv_auc": harness.auc(labels, scores["with_sv"]),
-            "ldpred2_auc": harness.auc(labels, scores["ldpred2_auto"]),
+            "snv_indel_auc": auc_components(labels, scores["snv_indel"]).auc, "with_sv_auc": auc_components(labels, scores["with_sv"]).auc,
+            "ldpred2_auc": auc_components(labels, scores["ldpred2_auto"]).auc,
             "delta_auc": comparison.estimate, "z": comparison.z_score,
             "delta_auc_vs_ldpred2": against_ldpred2.estimate, "z_vs_ldpred2": against_ldpred2.z_score,
             "prediction": "genetic_only",
@@ -339,7 +338,7 @@ def compare(cohort: Path, out: Path, point: str, train_count: int, replicate: in
         if allvar:
             against_allvar = paired_delta_auc(labels, scores["ldpred2_allvar"], scores["with_sv"])
             result |= {
-                "ldpred2_allvar_auc": harness.auc(labels, scores["ldpred2_allvar"]),
+                "ldpred2_allvar_auc": auc_components(labels, scores["ldpred2_allvar"]).auc,
                 "delta_auc_vs_ldpred2_allvar": against_allvar.estimate, "z_vs_ldpred2_allvar": against_allvar.z_score,
             }
         temporary = task / "result.partial.json"
