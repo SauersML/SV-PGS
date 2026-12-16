@@ -66,6 +66,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
+from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
 from sv_pgs.binary_likelihood import BernoulliSites, calibrated_shift, covariate_evidence
@@ -1652,6 +1653,8 @@ class _FullDataMeanField:
     # The fit's monitor (``eb_monitor``), shown each call that returns fixed points (``__call__``); a sibling oracle has
     # none. Nothing of the oracle reads it.
     monitor: Any = None
+    # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
+    solver_band: GramBand | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -2127,6 +2130,40 @@ class _FullDataMeanField:
         """The residual at the model's current means: y_P - Xp m."""
         return self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
 
+    def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
+        """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
+        their groups' sums, and the groups' form over the samples."""
+        started = time.perf_counter()
+        grouped = np.zeros((self.ties.group_count, right.shape[1]))
+        np.add.at(grouped, self.ties.group, split.weight[:, None] * right)
+        group_omega = np.zeros(self.ties.group_count)
+        group_omega[self.ties.group] = omega
+        precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
+        diagonal = split.group_precision + group_omega
+        factor = BandFactor(self.solver_band, diagonal, group_omega)
+        factored = time.perf_counter()
+        models, root = metric
+        xp, weight = self.gaussian.array_module, root[:, model][:, None]
+
+        def product(values: F64Array) -> F64Array:
+            image = np.zeros((self.sample_count, values.shape[1]))
+            for start, stop, tile in self.gaussian.source.blocks():
+                image += np.asarray(_host(tile.matmat(xp.asarray(values[start:stop]))), dtype=np.float64)
+            projected = weight * np.asarray(_host(models.complement(xp.asarray(image * weight), xp.full(values.shape[1], model, dtype=xp.int64))), dtype=np.float64)
+            result = precision[:, None] * values
+            for start, stop, tile in self.gaussian.source.blocks():
+                result[start:stop] += np.asarray(_host(tile.rmatmat(xp.asarray(projected))), dtype=np.float64) / noise
+            widths.append(values.shape[1])
+            return result
+
+        widths: list[int] = []
+        form, products = inverse_form(product, factor.solve, diagonal, grouped, tolerance)
+        timing(
+            "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=widths[0] if widths else 0,
+            products=products, coupling=factor.coupling,
+        )
+        return right.T @ split.conditional(right) + form
+
     def _gram_product(self, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp'Xp c over the members (members x r), each group's column once, signed."""
         return self._back(self._image(columns, model, metric), model, metric)
@@ -2599,7 +2636,8 @@ class _FullDataMeanField:
         if entry is None:
             return [None] * self.model_count
         try:
-            self._iterate(self.site_precision, self.site_shift, self.noise)
+            if self.solver_band is None:
+                self._iterate(self.site_precision, self.site_shift, self.noise)
         except (np.linalg.LinAlgError, MemoryError) as error:
             # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
             # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
@@ -2796,6 +2834,16 @@ class _FullDataMeanField:
             return float(np.sum(np.square(values[live]) / variance[live]))
 
         posterior = GaussianPosterior(cavity_response=cavity_response, exact=False, reached=dual.reached)
+        if self.solver_band is not None:
+            split = MemberSplit(self.ties, tau, algebraic=True)
+
+            def curvature(mean_by_x: F64Array, variance_by_x: F64Array, relative_tolerance: float) -> F64Array:
+                return mean_field_curvature(
+                    mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
+                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                )
+
+            posterior = GaussianPosterior(curvature=curvature)
         cavity = Cavity(precision=omega, shift=shift)
         offset = float(self.elbo[model]) - _data_value(self.prior, hyperparameters.coefficients, cavity, self.working_bytes)
 
@@ -3145,6 +3193,7 @@ def fit_full_data(
     start_noise: F64Array | None = None,
     start_mean: F64Array | None = None,
     band: GramBand | None = None,
+    solver_band: GramBand | None = None,
     null_scale: float = 1.0,
     monitor: Any = None,
     warm_start: WarmStart | None = None,
@@ -3263,6 +3312,7 @@ def fit_full_data(
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
+        oracle.solver_band = solver_band
         for model, entry in enumerate(resumed):
             if entry is not None:
                 # A solver version is this process's: the saved one names nothing here. The residual is made again from

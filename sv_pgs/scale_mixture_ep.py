@@ -1976,6 +1976,9 @@ class GaussianPosterior:
     # block-local part (read-free), the preconditioner of the Krylov route (``krylov_recycle``).
     local_response: Callable[[F64Array, F64Array, F64Array, F64Array], Callable[[F64Array], F64Array]] | None = None
     cavity_response: Callable[[F64Array, F64Array, float], tuple[F64Array, F64Array]] | None = None
+    # ``curvature(m_x E, v_x E, e)``: E'(B - A)E whole, from the directions' fixed-cavity moment changes, to relative error e
+    # (``band_solve.mean_field_curvature``).
+    curvature: Callable[[F64Array, F64Array, float], F64Array] | None = None
     # Whether the responses are exact to rounding whatever tolerance they are asked for (a dense factor, or
     # independent effects): B's response is then charged its rounding, not the request.
     exact: bool = False
@@ -1986,7 +1989,7 @@ class GaussianPosterior:
     reached: Callable[[], float] | None = None
 
     def __post_init__(self) -> None:
-        if self.cavity_response is None and (self.solve is None or self.variance_jvp is None):
+        if self.cavity_response is None and self.curvature is None and (self.solve is None or self.variance_jvp is None):
             raise ValueError("a GaussianPosterior answers by solve and variance_jvp, or by cavity_response.")
 
 
@@ -2022,6 +2025,7 @@ class CurvatureCorrection:
         *,
         mapping: F64Array | None = None,
         columns: Callable[[F64Array], F64Array] | None = None,
+        form: Callable[[F64Array], F64Array] | None = None,
         fixed_curvature: F64Array | None = None,
         resolutions: list[float] | None = None,
     ) -> None:
@@ -2031,6 +2035,8 @@ class CurvatureCorrection:
         self.matrix = matrix
         self._mapping = mapping
         self._columns = columns
+        # E -> E'B_z E whole, asked again on the larger span when a view releases an edge.
+        self._form = form
         self._fixed = fixed_curvature
         # An orthonormal basis Q (x coordinates) of the directions solved so far, and B_z M Q.
         self._basis: F64Array | None = None
@@ -2043,7 +2049,7 @@ class CurvatureCorrection:
 
     def on(self, coefficient_map: F64Array) -> F64Array:
         size = int(coefficient_map.shape[1])
-        if self._columns is not None:
+        if self._columns is not None or self._form is not None:
             return self._lazy(coefficient_map)
         if self.matrix is None or self.coefficient_map is None:
             return np.zeros((size, size))
@@ -2052,7 +2058,7 @@ class CurvatureCorrection:
 
     def _lazy(self, coefficient_map: F64Array) -> F64Array:
         mapping, columns, fixed = self._mapping, self._columns, self._fixed
-        assert mapping is not None and columns is not None and fixed is not None
+        assert mapping is not None and (columns is not None or self._form is not None) and fixed is not None
         view = np.linalg.lstsq(mapping, coefficient_map, rcond=None)[0]
         if view.shape[1] == 0:
             return np.zeros((0, 0))
@@ -2068,11 +2074,16 @@ class CurvatureCorrection:
             if self._basis is not None:
                 added -= self._basis @ (self._basis.T @ added)
             added = np.linalg.qr(added)[0]
-            total = columns(mapping @ added)
             self._basis = added if self._basis is None else np.column_stack([self._basis, added])
-            self._total = total if self._total is None else np.column_stack([self._total, total])
+            if self._form is not None:
+                self._total = self._form(mapping @ self._basis)
+            else:
+                assert columns is not None
+                total = columns(mapping @ added)
+                self._total = total if self._total is None else np.column_stack([self._total, total])
         assert self._basis is not None and self._total is not None
-        total = coefficient_map.T @ (self._total @ (self._basis.T @ view))
+        weights = self._basis.T @ view
+        total = (weights.T if self._form is not None else coefficient_map.T) @ (self._total @ weights)
         return 0.5 * (total + total.T) - coefficient_map.T @ fixed @ coefficient_map
 
 
@@ -2165,6 +2176,25 @@ def curvature_correction(
         )
         return total
 
+    def form(directions: F64Array) -> F64Array:
+        assert posterior.curvature is not None
+        started = time.perf_counter()
+        if "derivatives" not in formed:
+            formed["derivatives"] = _variant_derivatives(prior, coefficients, cavity, working_bytes)
+        derivatives = formed["derivatives"]
+        mean_by_x = _through_z(prior, derivatives.density_blocks("mean_by_density", prior), derivatives.mean_by_log_scale, directions)
+        second_by_x = _through_z(prior, derivatives.density_blocks("second_by_density", prior), derivatives.second_by_log_scale, directions)
+        formed_at = time.perf_counter()
+        total = directions.T @ fixed @ directions + posterior.curvature(mean_by_x, second_by_x - 2.0 * derivatives.mean[:, None] * mean_by_x, relative_tolerance)
+        achieved.append(relative_tolerance)
+        log(
+            f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
+            f"{prior.grid_size} nodes; derivatives {formed_at - started:.1f} s, form {time.perf_counter() - formed_at:.1f} s"
+        )
+        return 0.5 * (total + total.T)
+
+    if posterior.curvature is not None:
+        return CurvatureCorrection(mapping=prior.coefficient_map, form=form, fixed_curvature=0.5 * (fixed + fixed.T), resolutions=achieved)
     return CurvatureCorrection(mapping=prior.coefficient_map, columns=columns, fixed_curvature=0.5 * (fixed + fixed.T), resolutions=achieved)
 
 

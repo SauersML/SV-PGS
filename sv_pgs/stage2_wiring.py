@@ -25,6 +25,7 @@ from __future__ import annotations
 import dataclasses
 import gc
 import json
+import os
 import shutil
 import time
 import uuid
@@ -829,9 +830,9 @@ def _fit_group(
     _fill_resident(source)
     # Timing may select a band accelerator, never a different likelihood. Every route
     # retains DualGaussian and recomputes the omitted fields from the full sample operator.
-    band = None
+    band = solver_band = None
     kappa = 1.0
-    if not binary:
+    if inference == "mean_field" or not binary:
         started = time.perf_counter()
         # kappa first, on Stage 0's blocks (pairs beyond a block's neighbours): the extent test reads each block's LD
         # against kappa / n, and the band's far field is scaled by it.
@@ -856,7 +857,7 @@ def _fit_group(
             log("stage2 wiring: far field: reused its restart unit")
         kappa, kappa_error, pairs = json.loads((far_unit[0] / "scale.json").read_text(encoding="utf-8"))
         log(f"stage2 wiring: far field: mean r^2 n' = {kappa:.4g} +- {kappa_error:.2g} over {pairs:,} pairs beyond Stage 0's neighbouring blocks (chance alone: 1)")
-    if not binary and inference == "mean_field":
+    if inference == "mean_field":
         # The summary band is the mean-field route's; EP runs over the samples, its windows cut at the LD extent read
         # against the same kappa (``null_scale``). The band route's band is read from its restart unit where an earlier
         # run made one; otherwise it is laid out from Stage 0's lag profiles in the group's scratch with only what
@@ -873,15 +874,18 @@ def _fit_group(
             f"({band.group_count:,} columns, {band.block_count:,} parts, band {band.band_width:,}; built in {time.perf_counter() - started:.0f} s): "
             f"{'band-accelerated full-data' if gram_seconds < sample_seconds else 'full-data'} route"
         )
-        if not gram_seconds < sample_seconds:
-            band.release()
-            band = None
+        if binary or not gram_seconds < sample_seconds:
+            solver_band, band = band, None
         elif laid_out:
             band.release()
             band_store = _band(ld, statistics.sample_count, certificate_level(draw_count), kappa, restart, group, stage0_unit[1]["id"], make=True)
             shutil.rmtree(work_dir / "band")
-            band = GramBand(statistics, share, store=band_store)
+            band = solver_band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
+        else:
+            solver_band = band
+        if os.environ.get("SVPGS_DUAL_RESPONSE"):
+            solver_band = None
     # The columns of Stage 0 (positions in ``genetic``) whose fits ran on the band route, and the notes each column's
     # fit was given.
     banded: set[int] = set()
@@ -989,7 +993,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, **continuation) -> FullDataFit:
             fit = fit_full_data(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, monitor=watched, mode_orders=mode_orders,
+                inference=inference, sites=fit_sites, null_scale=kappa, band=fit_band, solver_band=solver_band, monitor=watched, mode_orders=mode_orders,
                 **{"warm_start": WarmStart(restart, group, request_key), **continuation},
             )
             if fit_band is not None and np.any(fit.certificate.outer_criterion_met):
@@ -1002,7 +1006,7 @@ def _fit_group(
                 fit_band.release()
                 fit = fit_full_data(
                     gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
-                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, starts=fit.hyperparameters,
+                    inference=inference, sites=fit_sites, null_scale=kappa, band=None, solver_band=solver_band, starts=fit.hyperparameters,
                     start_noise=np.asarray(fit.noise_variance, dtype=np.float64), start_mean=fit.member_mean, monitor=watched,
                     warm_start=WarmStart(restart, group, request_key), mixture_start=fit.mixture_start(), mode_orders=mode_orders,
                 )
