@@ -755,19 +755,6 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
         np.testing.assert_allclose(corrections[index], reference, atol=1e-6)
 
 
-def test_every_direction_is_integrated_however_coarse_the_accuracy_asked_for():
-    # V is one function of the place: the accuracy sets how well each integral is resolved, never which are taken.
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
-    hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
-    evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
-    assert evidence is not None
-    coarse, fine = (
-        _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance)[0] for tolerance in (1.0, 0.0)
-    )
-    assert coarse.shape == fine.shape and np.all(coarse[fine != 0.0] != 0.0)
-    np.testing.assert_allclose(coarse, fine, rtol=0.0, atol=0.5 / fine.shape[0])
-
-
 def test_v_is_charged_the_error_its_integrals_reached_not_the_one_asked_for():
     # A certificate at a tolerance keeps that tolerance for what is left to gain: V's own error stays far below it.
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
@@ -1009,6 +996,21 @@ def _ascended(prior, cavity):
     lower, upper = np.array([bound[0] for bound in bounds]), np.array([bound[1] for bound in bounds])
     weights, evidence = _ascend_evidence(prior, np.zeros(2), start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE, flat)
     return weights, evidence, (weights > lower) & (weights < upper)
+
+
+def test_a_place_has_one_value_whatever_accuracy_is_asked_for():
+    """The outer loop compares places valued at different accuracies. Here one direction's line integral corrects V by
+    -.341, though the leading terms of its expansion nearly cancel: judged by those, a coarse V would leave it out."""
+    from types import SimpleNamespace
+
+    prior, cavity = _annotated_problem(41)
+    weights = np.full(len(prior.smoothing_blocks), -4.0)
+    top = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-6)
+    place = MixtureHyperparameters(coefficients=top.coefficients, log_smoothing=weights)
+    point = SimpleNamespace(cavity=cavity, evidence_offset=0.0)
+    coarse, fine = (engine._outer_state(prior, place, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, accuracy) for accuracy in (1.0 / 32.0, 1.0 / 2048.0))
+    assert coarse.error + fine.error < 0.1  # small enough to see the direction
+    assert abs(coarse.value - fine.value) <= coarse.error + fine.error
 
 
 # Seeds 101 and 303 certify since the lambda = infinity start with releases at the range's centre (lead, 2026-09-21).
