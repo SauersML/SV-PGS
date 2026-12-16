@@ -233,6 +233,9 @@ def test_the_gain_from_svs_is_paired_by_seed_and_names_what_is_missing(tmp_path)
     assert (scenario, seeds, missing, failed, unconverged) == ("sv_10_h0.05", 2, 1, 0, 1)
     assert gain == pytest.approx(0.06) and gain_error == pytest.approx(0.01)
     assert (whole, beyond, strength, per_share, per_share_error) == pytest.approx((0.2, 0.1, 5.0, 0.3, 0.05))
+    first, _second, third = sv_gain.seed_rows(fits, {("sv_10_h0.05", seed): (seed, 0.2) for seed in range(3)})
+    assert first[:4] == ["sv_10_h0.05", 0, 0, 0.2] and first[7] == pytest.approx(0.05) and first[8:] == ["converged"] * 3
+    assert np.isnan(third[7]) and third[8:] == ["converged", "missing", "missing"]
 
 
 @pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
