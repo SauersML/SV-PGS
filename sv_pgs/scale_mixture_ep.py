@@ -604,7 +604,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
     return MixtureHyperparameters(coefficients=coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), np.inf))
 
 
-def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Array:
+def _log_sum_exp(values: F64Array, axis: int) -> F64Array:
     """log sum exp over ``axis``, shifted by the largest term (-inf where every term is -inf). scipy's logsumexp
     computes the same, but its array-API dispatch costs ~0.2 ms a call, which the line integrals' ~10^5 evaluations
     of the data value per hyper step turned into most of its time [sim-only: 131 of 192 s]."""
@@ -613,15 +613,13 @@ def _log_sum_exp(values: F64Array, axis: int, keepdims: bool = False) -> F64Arra
     shifted = values - shift
     np.exp(shifted, out=shifted)
     with np.errstate(divide="ignore"):
-        total = np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift
-    return total if keepdims else np.squeeze(total, axis=axis)
+        return np.squeeze(np.log(np.sum(shifted, axis=axis, keepdims=True)) + shift, axis=axis)
 
 
 def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
-    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: the log sum is as large as the
-    weights, and rounded at that size it leaves a density that sums to one only to eps times it. The Hessian's
-    diag(pi) - pi pi' reads the difference as curvature: at coefficients near 1e7 it was 1e-11 of either sign where the
-    exact curvature is below 1e-15, and the trust region followed it in short steps, more than 20,000 in one climb."""
+    """``log_weights`` less their log sum over ``axis``. The largest is taken out first: a log sum as large as
+    the weights is rounded at that size, the density then misses one by as much, and the Hessian's diag(pi) - pi pi'
+    reads that as curvature of either sign."""
     log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
     return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
 
@@ -3455,7 +3453,10 @@ def _evidence_once(
     complement = _null_complement(null_basis)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
-    # from such a point runs outwards without end: it is left there.
+    # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
+    # saves steps: 25 fits of 300 people and 200 or 400 variants [sim-only] gave the same results bit for bit without
+    # it, but their ascents took 160,425 steps instead of 49,567. The counts hold for one processor: on another, the
+    # rounding of a long ascent differs, and one of these fits took 9,346 steps instead of 7,686.
     refused = np.inf if prior.anchor is None else _data_ceiling(cavity) + tolerance
     # V's determinant terms move with x at first order: an inexact x-hat with decrement d moves V by up to
     # sqrt(c'(-H)^-1 c) sqrt(2 d) / 2, c their x-gradient. The inner tolerance tightens until that is below ``tolerance``.
@@ -4426,21 +4427,6 @@ class Course:
     fell: float = 0.0
 
 
-@dataclass
-class Course:
-    """What one model's fit has been through, over every stage and every fit it was continued from: ``open``, which stages
-    ended without meeting their criterion, and why; by their names, the penalty weights a plan was free to move
-    (``tried``) and those whose planned release was taken back (``refused``), which the outer loop writes as it goes, so
-    a loop that raises leaves them; and ``fell``, the most a stage ended below an earlier place of its own
-    (``OuterFit.fell``). A plan tries a weight at infinity at the middle of its range only (``_maximize_evidence``), so a
-    weight tried in vain can still have an optimum. On another lattice a weight is another weight, not tried yet."""
-
-    open: list[str] = field(default_factory=list)
-    tried: set[str] = field(default_factory=set)
-    refused: set[str] = field(default_factory=set)
-    fell: float = 0.0
-
-
 @dataclass(frozen=True)
 class OuterFit:
     """One model's empirical Bayes: the learned hyperparameters, and what its last check found (``fit_hyperparameters``).
@@ -4661,15 +4647,6 @@ def _outer_state(
 def _gain(start: _State, end: _State) -> tuple[float, float]:
     """V's realized gain from ``start`` to ``end``, and its resolution: both values' errors."""
     return end.level - start.level, start.error + end.error
-
-
-def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
-    """The gain that may be left at ``state``: ``predicted``, from V there to the end of the weights' search, the model's
-    measured error on such a prediction, and what more work can lower. Infinite where that end lies below the state for
-    certain: the search began at the state, so it did not end at the maximum of V's model, and a fall bounds no gain."""
-    if predicted + state.error + step.evidence_error < -tolerance:
-        return np.inf
-    return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
 
 
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
@@ -4923,7 +4900,12 @@ class _Search:
         return state.tail + state.error + step.evidence_error + step.stationarity_gain
 
     def _remaining(self, step: HyperStep, predicted: float) -> float:
-        return _remaining_gain(predicted, self.remainder, self._state(), step, self.tolerance)
+        """The gain that may be left at the place: ``predicted``, from V there to the end of the weights' search, the model's
+        measured error on such a prediction, and what more work can lower. Infinite where that end lies below the place for
+        certain: the search began at the place, so it did not end at the maximum of V's model, and a fall bounds no gain."""
+        if predicted + self._state().error + step.evidence_error < -self.tolerance:
+            return np.inf
+        return predicted + self.remainder + self._resolvable(step)
 
     def _read_again(self, accuracy: float) -> _State:
         """V at the place once more, its integrals to ``accuracy``: x and its polish stand."""
@@ -4945,8 +4927,8 @@ class _Search:
         state = self._state()
         margin = step.evidence - state.value - self.tolerance
         if state.polished and 0.0 < margin < state.error + step.evidence_error:
-            # The step gains more than the tolerance, and its trial could not show it past the errors of V at both ends (0.0085
-            # gained, errors of 0.0044 and 0.0075): both are certified to half of what it clears the tolerance by.
+            # The step gains more than the tolerance, and its trial could not show it past the errors of V at both ends: both are
+            # certified to half of what it clears the tolerance by.
             state = self._read_again(0.5 * margin)
             step = (step.resolve(0.5 * margin) if step.resolve is not None else None) or step
         predicted = step.evidence - state.value
@@ -5107,13 +5089,8 @@ class _Search:
             half = 0.5 * fraction
             if not (same_edges and half * float(np.linalg.norm(segment)) > resolution):
                 break
-            if np.isfinite(gain):
-                reach = _segment_reach(slope(), fraction, gain)
-            else:
-                reach = np.inf if state.polished else _halved_reach(slope(), plan.predicted, fraction)
-            promising = reach - state.error > self.tolerance or bool(np.isfinite(gain) if blended else state.polished and self.whole_uncertifiable)
             rising = np.isneginf(gain) or gain > (max(highest, 0.0) if blended else highest)
-            if not (rising and promising):
+            if not (rising and self._shorter_pays(plan, slope, fraction, gain, blended)):
                 break
             highest = max(gain, highest) if blended == was_blended else -np.inf
             fraction, weights = half, np.array(target.log_smoothing, copy=True)
@@ -5126,6 +5103,17 @@ class _Search:
             yield from self._polish(plan.remaining)
         elif not (self._polishes_further() and (yield from self._polish(plan.remaining))):
             raise self._ends(plan.remaining, state.decrement, "polished state's joint trial refused")
+
+    def _shorter_pays(self, plan: _Plan, slope: Callable[[], float], fraction: float, gain: float, blended: bool) -> bool:
+        """Whether a step shorter than the refused one at ``fraction`` is worth its trial. From a polished place it is while
+        this trial or the whole step had no certified value: nothing has shown how far V's model holds. It is after a blended
+        trial with a value, whose weights moved with x. Otherwise the quadratic through the place's slope and the gain
+        measured, or without one the plan's prediction, has to reach past the tolerance and the place's own error."""
+        state, measured = self._state(), bool(np.isfinite(gain))
+        if (measured if blended else state.polished and self.whole_uncertifiable) or (state.polished and not measured):
+            return True
+        reach = _segment_reach(slope(), fraction, gain) if measured else _halved_reach(slope(), plan.predicted, fraction)
+        return reach - state.error > self.tolerance
 
     def _judge_joint(
         self, plan: _Plan, trial: MixtureHyperparameters, point: FixedPoint | None, fraction: float, blended: bool, slope: Callable[[], float]
@@ -5146,12 +5134,15 @@ class _Search:
             gain, resolution = _gain(state, end)
             margin = gain + end.decrement - self.tolerance
             if state.polished and 0.0 < margin <= resolution:
-                # As in ``_certificate``: only the values' errors hide a gain past the tolerance.
+                # As in ``_certificate``: only the values' errors hide a gain past the tolerance. The place's own may be the larger.
                 assert reached is not None and point is not None
-                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin)
+                if state.error > 0.5 * margin:
+                    state = self._read_again(0.5 * margin)
+                    margin = _gain(state, end)[0] + end.decrement - self.tolerance
+                finer = _outer_state(self.prior, trial, point, reached.correction, self.working_bytes, 0.5 * margin) if margin > 0.0 else None
                 if finer is not None:
                     reached, end = replace(reached, state=finer), finer
-                    gain, resolution = _gain(state, end)
+                gain, resolution = _gain(state, end)
             if whole:
                 self.remainder = abs(gain - plan.predicted)
             accepted = _rises(gain, resolution, end, self.tolerance)
@@ -5191,25 +5182,33 @@ class _Search:
         log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
         # V was read here before the place was at its fixed point.
         self._remember(None)
-        self.place, self.moved, self.displaced, self.planned_at, self.radius, self.gains = again, move, False, None, None, []
+        self._stand_at(again, displaced=False)
+        self.moved, self.planned_at = move, None
         return True
 
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
         was at its maximum already. ``remaining`` is the gain the plan before it left."""
-        tried, nearest, growing = False, np.inf, False
+        tried, growing = False, False
+        nearest: tuple[float, _Place] | None = None
         while True:
             newton, state = self._quadratic(), self.place.state
             tail = _geometric_tail(self.gains)
             if to_maximum and state is not None and newton.definite and max(newton.decrement, tail) <= self.polish_tolerance:
                 # x's objective has nothing left to gain. The steps go on while V's determinants still move with x and each
-                # step brings them closer; past that the fixed points resolve x no further. A step the radius cut short
-                # says nothing about that while the radius grows: it at least doubles, so Newton's whole step comes soon.
-                settled = state.unsettled <= self.polish_tolerance
-                if settled or not (growing or state.unsettled < nearest):
-                    self._at_maximum(replace(state, tail=tail, at_resolution=state.at_resolution or not settled))
+                # step brings them closer; past that the fixed points resolve x no further, and the place where V moved
+                # least is x's maximum as far as they do. A step the radius cut short says nothing about that while the
+                # radius grows: it at least doubles, so Newton's whole step comes soon.
+                state = replace(state, tail=tail)
+                if state.unsettled <= self.polish_tolerance:
+                    self._at_maximum(state)
                     return tried
-                nearest = min(nearest, state.unsettled)
+                if nearest is None or state.unsettled < nearest[0]:
+                    nearest = state.unsettled, replace(self.place, state=replace(state, at_resolution=True))
+                elif not growing:
+                    self._stand_at(nearest[1], displaced=True)
+                    self._at_maximum(self._state())
+                    return tried
             if self.radius is None:
                 self.radius = _cauchy_radius(newton)
             if not self.radius > 0.0:
@@ -5387,7 +5386,7 @@ class _Search:
         self.refused_releases.add(blocks)
         self.course.refused.update(self.names[block] for block in blocks)
         self._leave_open(blocks, unjudged)
-        self.place, self.gains, self.radius, self.displaced = left, gains, None, True
+        self._stand_at(left, displaced=True, gains=gains)
 
     def _leave_open(self, blocks: frozenset[int], predicted: float) -> None:
         if predicted > 0.0:
@@ -5411,9 +5410,14 @@ class _Search:
         certified = state is not None and np.isfinite(state.value) and np.isfinite(state.error)
         return _Place(trial, point, correction, state if certified else None)
 
+    def _stand_at(self, place: _Place, displaced: bool, gains: Sequence[float] = ()) -> None:
+        """``place`` is the search's place. The trust radius and V's gains belong to one place's polish: it starts afresh, or
+        goes on from ``gains``. ``displaced`` says whether the oracle's last solve was elsewhere."""
+        self.place, self.displaced, self.radius, self.gains = place, displaced, None, list(gains)
+
     def _arrive(self, reached: _Place) -> None:
-        """An accepted trial is the search's place, where a polish starts afresh."""
-        self.place, self.displaced, self.radius, self.gains = reached, False, None, []
+        """An accepted trial is the search's place."""
+        self._stand_at(reached, displaced=False)
         self.accepted += 1
 
     def _takes(self, reached: _Place | None) -> bool:
@@ -5475,6 +5479,7 @@ class _Search:
         if remaining != self.history[-1]:
             self.history.append(float(remaining))
         if trial is not None:
+            # The search ends there with V as the place it leaves had it: the trial lies within ``remaining`` of that.
             self.place, self.displaced = replace(self.place, hyperparameters=trial, point=point), False
         remaining += sum(self.unjudged.values())
         refusal = "" if remaining <= self.tolerance else (
@@ -5505,12 +5510,12 @@ class _Search:
         polished place where that is higher for certain. ``decrement`` None means that place's own."""
         left = self.departure if self.anchor is None else self.anchor[0]
         if left is not None:
-            self.place, self.displaced, self.radius, self.gains = left, True, None, []
+            self._stand_at(left, displaced=True)
             self.anchor = self.departure = None
         if self.best is not None and self._below_best():
             # Without its state: the place was left for a V that rose for certain, so nothing more is planned from it.
-            decrement, self.displaced = self.best.decrement, True
-            self.place = replace(self.place, hyperparameters=self.best.hyperparameters, state=None)
+            decrement = self.best.decrement
+            self._stand_at(replace(self.place, hyperparameters=self.best.hyperparameters, state=None), displaced=True)
         if self.last_step is None:
             self.last_step = HyperStep(
                 hyperparameters=self.place.hyperparameters, evidence=np.nan, smoothing_gradient=np.inf, stationarity_steps=np.zeros(0),

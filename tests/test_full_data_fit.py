@@ -681,7 +681,7 @@ def test_a_state_without_a_factor_is_not_the_best_one(tmp_path: Path, monkeypatc
     (point,) = oracle([MixtureHyperparameters(coefficients=starts[0].coefficients * 0.9, log_smoothing=starts[0].log_smoothing.copy())])
     assert oracle.best_state[0] is oracle._at[0] is not first
 
-    def singular(*_arguments):
+    def singular(*_arguments, **_options):
         raise np.linalg.LinAlgError("singular (the test's)")
 
     monkeypatch.setattr(oracle, solver, singular)
@@ -1005,9 +1005,9 @@ def test_the_mode_mixture_reads_no_dual_solver_factor_of_its_orders(tmp_path: Pa
     factored: list[object] = []
     mains: list[object] = []
 
-    def counted(self, *arguments):
+    def counted(self, *arguments, **options):
         factored.append(self)
-        return iterate(self, *arguments)
+        return iterate(self, *arguments, **options)
 
     def mixture():
         main = oracle_of([0, 1])

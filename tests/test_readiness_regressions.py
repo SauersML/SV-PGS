@@ -11,6 +11,7 @@ from sv_pgs.content_identity import file_digest
 from tests.oracles import normal_law
 
 
+
 def test_middle_edit_invalidates_fingerprint_even_when_size_and_mtime_are_restored(tmp_path):
     path = tmp_path / 'genotypes.bcf'
     path.write_bytes(b'a' * 200_000)

@@ -77,7 +77,7 @@ route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
 """The fit step's own set-up: opening its inputs (``timing: fit_open``) and each arm's request with its starts (``fit_request``)."""
 KEY_PHASES = (*(name + "_key" for name in STEP_NAMES), "bytes_digest", "genotype_file_fingerprint")
-"""A step's key (``timing: <step>_key``, ``all_of_us.pipeline._run_step``) and its inputs' identities (``_each``): every
+"""A step's key (``timing: <step>_key``, ``all_of_us.pipeline._run_step``) and its inputs' identities (``all_of_us.run.each``): every
 step pays them, a reused one too, so they are its key's work, not the step's."""
 SCORE_PHASES = ("score_batch", "score_arm")
 """A scoring batch (its models loaded, read with the store and committed) and an arm's whole (its batches made or read

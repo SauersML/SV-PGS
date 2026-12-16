@@ -1367,6 +1367,17 @@ def test_a_step_the_radius_cut_short_does_not_end_a_polish(monkeypatch):
     assert len(solved) >= 5 and fit.certified, fit.refusal
 
 
+def test_a_polish_that_gets_no_closer_ends_where_it_resolved_v_best(monkeypatch):
+    """x has next to nothing left to gain at any place, and V still moves on the rest of its way: by .5, then .1, then .3 again. The
+    third place resolves x no better than the second, so the polish goes back there, and V's height decides nothing: the plan that
+    follows is made at the second place and tried there."""
+    unsettled = {1: 0.5, 2: 0.1, 3: 0.3}
+    climb = lambda solves: (1e-6, 1.0, unsettled.get(solves, 0.0))
+    _start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), climb=climb)
+    assert not np.array_equal(solved[2].coefficients, solved[1].coefficients)
+    np.testing.assert_array_equal(solved[3].coefficients, solved[1].coefficients)
+
+
 def test_a_polished_place_knows_v_within_the_tolerance():
     """Two classes with annotations, independent effects. .007 nats before x's maximum V's determinants still stand 1.0 nats
     off, a hundred times the tolerance: every weight tried from there would be measured against a V that is too high."""
@@ -2196,7 +2207,7 @@ def test_the_moving_rows_kernel_is_the_log_sum_exp_of_the_kernel_terms():
     steps = np.array([-40.0, -2.0, -0.3, 0.0, 0.7, 3.0, 40.0])
     log_density = generator.normal(size=(steps.shape[0], grid.shape[0]))
     log_density[:, :3] = -np.inf
-    log_density -= engine._log_sum_exp(log_density, axis=1, keepdims=True)
+    log_density = engine._log_normalized(log_density, axis=1)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
     slopes = generator.normal(scale=3.0, size=rows)
@@ -2281,7 +2292,7 @@ def test_the_objective_rows_linear_sum_is_the_log_form():
     grid = np.linspace(-9.0, 4.0, 23)
     log_density = generator.normal(size=grid.shape[0])
     log_density[:3] = -np.inf
-    log_density -= float(engine._log_sum_exp(log_density, axis=0))
+    log_density = engine._log_normalized(log_density, axis=0)
     density = np.exp(log_density)
     rows = 40
     log_scales = generator.normal(scale=2.0, size=rows)
