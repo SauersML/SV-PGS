@@ -759,30 +759,24 @@ def laplace_evidence(
     profiled null space. At an infinite weight x lies in the null space, every direction of which is profiled, so V
     is the log-likelihood there.
 
-    The inner problem (the penalized marginal likelihood in x) is not concave in general: the observed
-    information of a scale mixture can be indefinite. So a strict maximum is required, and the Laplace V is not
-    corrected toward the exact integral here (the engine's Tierney-Kadane certification is not applied). The
-    engine's rounding test (Demmel's componentwise bound, computed on its profiled factor in the [N, C] basis) is
-    not applied either, since that factor is private to the engine, and the same bound on the full -H here is too
-    conservative to use.
+    The two determinants' ratio is that of the penalized block's Schur complement, which alone has to be positive
+    definite: V integrates over the penalized coefficients, at the best null-space ones for each. The null space's own
+    curvature may vanish: under Gaussian noise the likelihood rises to the end as the log-normal density narrows to a
+    point, and the curvature there is rounding of either sign, as is all that couples it to the rest. The observed
+    information of a scale mixture can be indefinite, so elsewhere there may be no maximum, and V is -inf. V is not
+    corrected toward the exact integral (the engine's Tierney-Kadane certification is not applied).
     """
     if not np.all(np.isfinite(log_smoothing)):
         return log_likelihood
-    mapping = prior.coefficient_map[: prior.grid_size]
+    mapping, free = prior.coefficient_map[: prior.grid_size], prior.null_basis.shape[1]
     penalty = _penalty_matrix(prior, log_smoothing)
     negative_hessian = mapping.T @ observed_information @ mapping + penalty
-    null = prior.null_basis
-    full, profiled = _log_determinant(negative_hessian), _log_determinant(null.T @ negative_hessian @ null)
-    if full is None or profiled is None:
-        # Not a strict maximum: the Laplace evidence is undefined, and the search counts it as the lowest value.
+    cross = negative_hessian[:free, free:]
+    log_determinant = _log_determinant(negative_hessian[free:, free:] - cross.T @ scipy.linalg.pinvh(negative_hessian[:free, :free]) @ cross)
+    if log_determinant is None:
         return -np.inf
-    return (
-        log_likelihood
-        - 0.5 * float(coefficients @ penalty @ coefficients)
-        + 0.5 * float(np.sum(np.log(np.diag(penalty)[null.shape[1] :])))
-        - 0.5 * full
-        + 0.5 * profiled
-    )
+    fitted = log_likelihood - 0.5 * float(coefficients @ penalty @ coefficients)
+    return fitted + 0.5 * (float(np.sum(np.log(np.diag(penalty)[free:]))) - log_determinant)
 
 
 # ------------------------------------------------------------------ the EM
@@ -937,12 +931,14 @@ class _Model:
         level_variance = float(np.mean(expectation.level_second_moment)) - offset * offset
         return _State(fixed_effects, level_variance, state.prior, state.hyperparameters)
 
-    def newton_direction(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[F64Array, float] | None:
+    def newton_direction(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> tuple[F64Array, float]:
         """The Newton direction of the density's coefficients on the exact penalized marginal log-likelihood and
-        its decrement (the quadratic model's gain, g' d / 2), or None where its curvature is not negative definite.
+        its decrement (the quadratic model's gain, g' d / 2).
 
         Its gradient is M'(C - N pi) - S x (Fisher's identity, C the expected counts) and its negative curvature
-        M' I M + S, with I Louis' observed information (``expectation`` carries both).
+        M' I M + S, with I Louis' observed information (``expectation`` carries both). Both are taken in units of the
+        complete data's curvature. A direction in which the likelihood is convex is climbed by its curvature's size, and
+        one whose curvature is rounding is left alone.
         """
         prior = state.prior
         allowed = _allowed(prior, log_smoothing)
@@ -953,11 +949,12 @@ class _Model:
         total = float(expectation.counts.sum())
         gradient = mapping.T @ (expectation.counts - total * masses) - penalty @ reduced
         curvature = mapping.T @ self.observed_information(state, expectation) @ mapping + penalty
-        try:
-            reduced_direction = scipy.linalg.cho_solve(scipy.linalg.cho_factor(0.5 * (curvature + curvature.T)), gradient)
-        except np.linalg.LinAlgError:
-            return None
-        return allowed @ reduced_direction, 0.5 * float(gradient @ reduced_direction)
+        complete = np.diag(curvature + mapping.T @ expectation.missing_information @ mapping)
+        scale = 1.0 / np.sqrt(np.maximum(complete, np.finfo(np.float64).tiny))
+        values, vectors = np.linalg.eigh(scale[:, None] * curvature * scale)
+        sizes = np.where(np.abs(values) > values.size * _EPSILON, np.abs(values), np.inf)
+        direction = scale * (vectors @ (vectors.T @ (scale * gradient) / sizes))
+        return allowed @ direction, 0.5 * float(gradient @ direction)
 
     def em_map(self, state: _State, expectation: LevelPosterior, log_smoothing: F64Array) -> _State:
         """EM's own update from one E-step: gamma and tau^2 (``level_step``) and the density maximizing the expected
@@ -1014,16 +1011,15 @@ class _Model:
         E-step with Louis' information.
 
         Each iteration takes gamma and tau^2 by their EM step (``level_step``) together with the density's Newton
-        step on the exact marginal likelihood (``newton_direction``), from one E-step. Where that curvature is not
-        negative definite (far from the maximum, or with components whose mass vanishes) or the
-        step does not rise, it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near
+        step on the exact marginal likelihood (``newton_direction``), from one E-step. Where that step does not rise,
+        it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near
         the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
         d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
-        and (where there is one) the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
+        and the density's Newton decrement are below FIT_TOLERANCE, or when an increment is not
         positive. Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the
-        way, a density that has not reached the readings asks for a far finer one. It also says whether the maximum is certified:
-        at a finite weight, where the Laplace evidence needs a strict maximum, only a Newton decrement below
-        FIT_TOLERANCE certifies it; at the infinite one, where the evidence is the log-likelihood, convergence does.
+        way, a density that has not reached the readings asks for a far finer one. It also says whether the end is certified:
+        at a finite weight only a Newton decrement below FIT_TOLERANCE certifies it; at the infinite one, where the evidence
+        is the log-likelihood, convergence does.
         """
         allowed = _allowed(state.prior, log_smoothing)
         state = self._with_density(state, allowed @ (allowed.T @ state.hyperparameters.coefficients), log_smoothing)
@@ -1031,15 +1027,10 @@ class _Model:
         previous = np.inf
         while True:
             base = self.penalized(state, expectation)
-            candidate = candidate_expectation = None
-            newton = self.newton_direction(state, expectation, log_smoothing)
-            decrement = np.inf if newton is None else newton[1]
-            if newton is not None:
-                trial = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + newton[0], log_smoothing)
-                trial_expectation = self.trial(trial, expectation.grid)
-                if trial_expectation is not None and self.penalized(trial, trial_expectation) > base:
-                    candidate, candidate_expectation = trial, trial_expectation
-            if candidate is None:
+            direction, decrement = self.newton_direction(state, expectation, log_smoothing)
+            candidate = self._with_density(self.level_step(state, expectation), state.hyperparameters.coefficients + direction, log_smoothing)
+            candidate_expectation = self.trial(candidate, expectation.grid)
+            if candidate_expectation is None or self.penalized(candidate, candidate_expectation) <= base:
                 candidate, candidate_expectation = self.squarem_step(state, expectation, log_smoothing)
             increment = self.penalized(candidate, candidate_expectation) - base
             state, expectation = candidate, candidate_expectation
@@ -1048,11 +1039,11 @@ class _Model:
             remaining = increment * rate / (1.0 - rate) if previous < np.inf and 0.0 <= rate < 1.0 else np.inf
             previous = increment
             # Every step rises in exact arithmetic, so at an increment of 0 or less the quadrature no longer resolves the
-            # gain. Else the density's own remaining gain is its Newton decrement, where the curvature allows one.
-            if increment <= 0.0 or (max(increment, remaining) < FIT_TOLERANCE and (newton is None or decrement < FIT_TOLERANCE)):
+            # gain. Else the density's own remaining gain is its Newton decrement.
+            if increment <= 0.0 or max(increment, remaining, decrement) < FIT_TOLERANCE:
                 refined = self._refined(state, expectation)
                 if refined.prior.grid_size == state.prior.grid_size:
-                    return state, expectation, log_smoothing[0] == np.inf or (newton is not None and decrement < FIT_TOLERANCE)
+                    return state, expectation, log_smoothing[0] == np.inf or decrement < FIT_TOLERANCE
                 state, expectation, previous = refined, self.expectation(refined, True, expectation.grid), np.inf
 
     def _refined(self, state: _State, expectation: LevelPosterior) -> _State:

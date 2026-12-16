@@ -29,8 +29,10 @@ from sv_pgs.phenotype_measurement import (
     _interpolate,
     _log_moduli,
     _noise_tables,
+    _separated,
     box_cox,
     bracketed_maximum,
+    laplace_evidence,
     level_posterior,
     person_tolerance,
 )
@@ -450,6 +452,33 @@ def test_a_certified_rule_past_the_memory_budget_raises_before_allocating():
     variances = np.exp(prior.log_variance_grid)
     with pytest.raises(PastMemoryBudget):
         _posterior(np.array([[0.0]]), 1e10, log_masses, variances, 1e-6, None, False, working_bytes=1 << 24)
+
+
+@pytest.mark.parametrize("vanishing", [1e-12, -1e-12])
+def test_the_evidence_takes_no_sign_from_a_null_direction_without_curvature(vanishing):
+    """The null space is profiled out, so a curvature there that is rounding of either sign leaves the evidence at the
+    penalized block's own Laplace term. It was -inf at the negative one."""
+    prior = _lattice(1e-2, 1e4, 20, 1)
+    prior, _density_there = _separated(prior, _density(prior, {4: 1.0}))
+    mapping, free, penalty = prior.coefficient_map[: prior.grid_size], prior.null_basis.shape[1], np.exp(1.5)
+    data = np.diag(np.concatenate([[vanishing], np.ones(free - 1), np.linspace(1.0, 9.0, prior.coefficient_size - free)]))
+    inverse = np.linalg.pinv(mapping)
+    strengths = penalty * np.diag(prior.smoothing_blocks[0].matrix)
+    expected = -7.0 + 0.5 * float(np.sum(np.log(strengths) - np.log(strengths + np.diag(data)[free:])))
+    evidence = laplace_evidence(prior, np.array([1.5]), np.zeros(prior.coefficient_size), -7.0, inverse.T @ data @ inverse)
+    np.testing.assert_allclose(evidence, expected, rtol=1e-9)
+
+
+def test_gaussian_noise_is_certified_at_every_penalty_weight():
+    """Its variances' density is a point, the end of the log-normal null space, where the data's curvature vanishes. Every
+    weight reaches that density, so all have the evidence of the same likelihood; each was refused as uncertified."""
+    generator = np.random.default_rng(3)
+    person_index = np.repeat(np.arange(58), generator.integers(2, 5, 58))
+    values = np.round(1.0 + 0.2 * generator.normal(size=person_index.size), 1)
+    model = _Model(_as_recorded(person_index, values, np.ones((values.size, 1))), 1.0, WORKING_BYTES)
+    ends = [model.converge(model.start(), np.array([log_weight])) for log_weight in (0.0, 3.0, 9.0)]
+    assert all(certified for _state, _expectation, certified in ends)
+    assert np.ptp([model.evidence(state, expectation) for state, expectation, _certified in ends]) < EVIDENCE_TOLERANCE
 
 
 def test_the_fit_needs_repeated_occasions():
