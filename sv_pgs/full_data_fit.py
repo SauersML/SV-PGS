@@ -3208,13 +3208,10 @@ def fit_empirical_bayes(
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
-    def stage(name: str, stage_prior: ScaleMixturePrior, *start: Any) -> tuple[Any, Stage]:
-        """``solve`` from ``start`` and what it hands on, or that as an earlier run kept it, with the oracle at its states."""
-        made: list = []
-
+    def stage(name: str, stage_prior: ScaleMixturePrior, *start: Any) -> Stage:
+        """What ``solve`` from ``start`` hands on, or that as an earlier run kept it."""
         def run() -> Stage:
             oracle, fits = solve(stage_prior, *start, name)
-            made.append(oracle)
             chosen, restored = tuple(fit.hyperparameters for fit in fits), np.zeros(len(fits), dtype=bool)
             if name != "base":
                 chosen, restored = oracle.restore_best(chosen, 0.5 / draw_count)
@@ -3226,21 +3223,30 @@ def fit_empirical_bayes(
             )
 
         left = run() if keep is None else keep(f"stage {name}", (stage_prior, *(tuple(part) if isinstance(part, list) else part for part in start), allowance), run)
-        if not made:
-            allowance[:], allowance_spent[:] = left.allowance, left.allowance_spent
-            _starts, noise, _mean, start_sites = start
-            made.append(oracle_class(gaussian, statistics, stage_prior, draw_count, working_bytes, seed, noise, sites=list(start_sites), **extra_oracle))
-            for model, state in enumerate(left.states):
-                made[0]._restore_state(made[0]._charged(replace(state, version=made[0].version)), model)
-            made[0].mean_error, made[0].refusals = left.mean_error, list(left.refusals)
-            made[0].passes, made[0].refreshes = left.passes, left.refreshes
-        return made[0], left
+        allowance[:], allowance_spent[:] = left.allowance, left.allowance_spent
+        # The stage's oracle and its fixed points hold each other: freed before the next oracle is built.
+        _collect_cycles()
+        return left
+
+    def standing(left: Stage) -> Any:
+        """An oracle of ``prior`` where the stage ended: built from what the stage hands on after a run as after a read, so
+        the fit goes on alike."""
+        oracle = oracle_class(
+            gaussian, statistics, prior, draw_count, working_bytes, seed, np.array([state.noise for state in left.states]),
+            sites=[state.sites for state in left.states], **extra_oracle,
+        )
+        for model, state in enumerate(left.states):
+            oracle._restore_state(state, model)
+        oracle._at = [None] * len(left.states)
+        oracle.mean_error, oracle.refusals = left.mean_error, list(left.refusals)
+        oracle.passes, oracle.refreshes = left.passes, left.refreshes
+        return oracle
 
     # A binary model's noise is known: 1 in its whitened coordinates.
     noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:
         continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
-        fixed_points, last = stage(
+        last = stage(
             "continued", prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(), model_sites,
         )
     elif prior.annotation_groups:
@@ -3248,16 +3254,16 @@ def fit_empirical_bayes(
         # one continued from its fit, every annotation effect zero at its lambda = infinity edge
         # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
         base = without_annotations(prior)
-        first = stage("base", base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)[1]
+        first = stage("base", base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
         embedded = (
             [embed_hyperparameters(base, prior, hyperparameters) for hyperparameters in first.hyperparameters],
             np.array([state.noise for state in first.states]), np.column_stack([state.mean for state in first.states]), [state.sites for state in first.states],
         )
         del first
-        fixed_points, last = stage("annotated", prior, *embedded)
+        last = stage("annotated", prior, *embedded)
     else:
-        fixed_points, last = stage("prior", prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
-    fits, hyperparameters, restored = last.fits, last.hyperparameters, last.restored
+        last = stage("prior", prior, [initial_hyperparameters(prior, moment.mean_variance) for moment in moments], noise, None, model_sites)
+    fixed_points, fits, hyperparameters, restored = standing(last), last.fits, last.hyperparameters, last.restored
     del last
     if inference == "ep":
         # EP starts where mean field ended (its fitted hyperparameters, noise and sites: q's means and precision), so its

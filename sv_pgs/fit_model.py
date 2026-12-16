@@ -283,7 +283,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     source (what ``fit`` reaches: an edit outside it, to the workspace's steps, the mirror or the launcher, keeps every
     completed model), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
-    draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
+    draws and the seed: the whole request, since its groups depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
     (``warm_seeds.content_digest``: a checkpoint holds the fit from its start; a fit without seeds keeps the identity
     it had). The deployment prevalences are applied to the returned models after the checkpoints and are not part of

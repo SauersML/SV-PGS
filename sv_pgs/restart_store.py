@@ -57,8 +57,6 @@ REQUEST = "request"
 KINDS = ("stage0", "farfield", "band", "codes", "eb", "checkpoints")
 """The units' kinds, each a directory of the store (the module docstring); nothing else in it is the store's."""
 STATISTICS = "statistics.npz"
-EB_VERSION = "1"
-"""What an ``eb`` unit holds and how it is computed: raised by a change of either."""
 
 
 # ---------------------------------------------------------------------------
@@ -232,14 +230,14 @@ class RestartStore:
 @dataclass(frozen=True)
 class Kept:
     """The finished parts of one fit: each a function of its start alone, sealed as it ends under the digest of that start
-    and of ``fit`` (what all of them share), and read instead of run where it is there."""
+    and of ``fit`` (what all of them share, the engine's source among it), and read instead of run where it is there."""
 
     store: RestartStore
     group: str
     fit: str
 
     def __call__(self, part: str, start: Any, run: Callable[[], Any]) -> Any:
-        named = facts({"version": EB_VERSION, "fit": self.fit, "part": part, "start": value_digest(start)})
+        named = facts({"fit": self.fit, "part": part, "start": value_digest(start)})
         key = unit_key(named)
         found = self.store.unit("eb", key)
         if found is not None:
