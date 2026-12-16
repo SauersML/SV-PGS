@@ -57,7 +57,6 @@ import gc
 import hashlib
 import weakref
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
@@ -77,9 +76,6 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timed_sweep, timing
 from sv_pgs.progress import log
-from sv_pgs.restart_store import (
-    MODE_INDEX, MODE_SOURCE, WarmStart, load_mode_search, load_warm_start, save_mode_search, save_mode_source, save_warm_start, state_key,
-)
 from sv_pgs.krylov_recycle import local_response
 from sv_pgs.tie_members import TieGroups, group_sites, member_draws, member_moments, member_weights, tied_groups, tied_weights
 from sv_pgs.tie_map import _compact_identity_tie_map
@@ -1810,9 +1806,6 @@ class _FullDataMeanField:
         self.best_elbo = np.full(model_count, -np.inf)
         self.best_state: list[_ModelState | None] = [None] * model_count
         self.best_hyperparameters: list[MixtureHyperparameters | None] = [None] * model_count
-        # Where each best state is kept as it is found (``fit_full_data``'s warm starts; never a mixture component's):
-        # durable before the outer loop asks for its curvature, which can be the longest part of a trial.
-        self.checkpoint: Callable[[int, MixtureHyperparameters, _ModelState], None] | None = None
         # Each model's held fixed point (``_fixed_point``: its hyperparameters, its state and the point), and the held
         # state the model is at now (a fixed point's, or one ``_restore_state`` put back; None once a solve moves it):
         # where the two are one at the same hyperparameters, a call keeps the point (``__call__``). A fixed point's
@@ -2614,8 +2607,6 @@ class _FullDataMeanField:
             if self.elbo[model] > self.best_elbo[model]:
                 state = self._state(model)
                 self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], state, hyperparameters[model]
-                if self.checkpoint is not None:
-                    self.checkpoint(model, hyperparameters[model], state)
         if self.monitor is not None:
             self.monitor.observe(self, hyperparameters, solving)
         return [
@@ -3158,7 +3149,6 @@ def fit_full_data(
     band: GramBand | None = None,
     null_scale: float = 1.0,
     monitor: Any = None,
-    warm_start: WarmStart | None = None,
     mixture_start: MixtureStart | None = None,
     mode_orders: int | None = None,
 ) -> FullDataFit:
@@ -3187,17 +3177,6 @@ def fit_full_data(
     ``monitor`` (``eb_monitor.MonitorView``, the mean-field route's) logs each outer-loop call's posterior mean scored
     on the models' evaluation rows; it is told each stage (a new oracle) and shown each call, and nothing here reads
     anything of it.
-
-    ``warm_start`` (the restart store's ``eb`` units, ``restart_store.WarmStart``): on the mean-field route each solve's
-    oracle keeps every model's best-ELBO state there as it finds it, keyed by the request (its store, offsets, problem
-    and prior form, without the engine's source), the route, the state's layout (Stage 0's rows, ties and blocks, the
-    dual solver's samples, targets, covariates and sites, the draws and seed) and the solve's actual prior (the nested
-    start's base prior, a moved lattice); a solve whose model has one starts there, at its hyperparameters and noise, in
-    place of the moment, nested or continued start, and solves it again (its first call has no cold competitor, and no
-    saved ELBO stands as a best). The outer loop's search history is not kept, so a resumed fit can take another path
-    to another local optimum, and its certificate is the returned state's own; a fit that is not interrupted does the
-    same operations as without it. The mode mixture's search is kept in the fitted prior's unit too (``_mode_mixture``'s
-    ``progress``), so a fit preempted in it goes on from its last order.
 
     ``mixture_start`` (a continuation's: the earlier fit's ``FullDataFit.mixture_start``, or saved fits' modes,
     ``stage2_wiring``) starts the mode mixture's search from those components (``_mode_mixture``) on the mean-field
@@ -3232,31 +3211,6 @@ def fit_full_data(
         raise ValueError("the Gram-space route (``gram_space``) is the mean-field fit of a quantitative model")
     oracle_class = _GramMeanField if gram_route else _FullDataMeanField
     extra_oracle = {} if band is None else {"band": band}
-    keeping = warm_start is not None and inference == "mean_field"
-    # The layout is read before any oracle reweights the dual solver (a binary trial moves its working targets); the
-    # nested priors share it and add their own schemas (``warm_starts``).
-    layout = None if not keeping else state_key(
-        request=warm_start.request, route=oracle_class.__name__, rows=np.asarray(statistics.active_rows),
-        ties=TieGroups.from_tie_map(statistics.tie_map), blocks=np.asarray(statistics.block_of_reduced),
-        training=np.asarray(_host(gaussian.training)), targets=np.asarray(_host(gaussian.targets)),
-        covariates=np.asarray(_host(gaussian.covariates)), offsets=np.asarray(_host(gaussian.offsets)), sites=model_sites,
-        draw_count=draw_count, seed=seed,
-    )
-    residual_length = band.group_count if gram_route else int(np.asarray(_host(gaussian.training)).shape[0])
-    kept: dict[str, tuple[Path, list]] = {}
-
-    def warm_starts(model_prior: ScaleMixturePrior) -> tuple[str | None, list]:
-        """The solve on ``model_prior``'s key and each model's saved (hyperparameters, state), or None per model."""
-        if not keeping:
-            return None, [None] * gaussian.model_count
-        key = state_key(layout=layout, prior=model_prior)
-        if key not in kept:
-            directory = warm_start.store.mutable("eb", key, group=warm_start.group, named={"layout": layout, "prior": state_key(prior=model_prior)})
-            kept[key] = directory, [
-                load_warm_start(directory / f"model{model}.npz", key, model_prior, residual_length, model_sites[model])
-                for model in range(gaussian.model_count)
-            ]
-        return key, kept[key][1]
     # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
     # them.
     allowance = np.full(gaussian.model_count, EB_PASSES, dtype=np.int64)
@@ -3266,28 +3220,9 @@ def fit_full_data(
         model_prior: ScaleMixturePrior, starts: list[MixtureHyperparameters], noise: F64Array, start_mean: F64Array | None,
         start_sites: Sequence[BernoulliSites | None], stage: str,
     ):
-        key, resumed = warm_starts(model_prior)
-        noise = np.array(noise, dtype=np.float64, copy=True)
-        for model, entry in enumerate(resumed):
-            if entry is not None:
-                starts[model], noise[model] = entry[0], entry[1].noise
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
-        for model, entry in enumerate(resumed):
-            if entry is not None:
-                # A solver version is this process's: the saved one names nothing here. The residual is made again from
-                # the saved means by this engine's own read (``_residual_of``): q is the start, the residual a function
-                # of it, and an engine edit the key does not hold may define it otherwise. The first call's solve starts
-                # here, not at the cold start, so the cold start's need it records (``_solved``) is the carried solve's,
-                # a lower bound that the model's first budgeted cold solve, which always runs, measures again. Installed
-                # once; a later solve on this prior (a lattice continuation) starts where it is told.
-                oracle._restore_state(oracle._charged(replace(entry[1], version=oracle.version)), model)
-                oracle.residual[model] = oracle._residual_of(model)
-                resumed[model] = None
-        if key is not None:
-            directory = kept[key][0]
-            oracle.checkpoint = lambda model, hyperparameters, state: save_warm_start(directory / f"model{model}.npz", key, hyperparameters, state)
         oracle.pass_allowance = allowance.copy()
         if monitor is not None:
             monitor.stage(stage)
@@ -3321,19 +3256,8 @@ def fit_full_data(
             allowance[:] = np.maximum(allowance - np.asarray(getattr(oracle, "model_passes", 0), dtype=np.int64), 0)
             allowance_spent[:] |= np.asarray(getattr(oracle, "allowance_spent", False), dtype=bool)
 
-    # A model resumed on the fitted prior starts there (``solve``), as a continued fit does: the nested search is behind it.
-    prior_key, resumed = warm_starts(prior)
-    if starts is None and any(entry is not None for entry in resumed):
-        starts = [
-            entry[0] if entry is not None else initial_hyperparameters(prior, moments[model].mean_variance)
-            for model, entry in enumerate(resumed)
-        ]
-    base = without_annotations(prior) if starts is None and prior.annotation_groups else None
-    _base_key, base_resumed = warm_starts(base) if base is not None else (None, resumed)
     # A binary model's noise is known: 1 in its whitened coordinates.
-    noise = np.where(binary, 1.0, np.array([
-        entry[1].noise if entry is not None else moments[model].noise for model, entry in enumerate(base_resumed)
-    ]))
+    noise = np.where(binary, 1.0, [moment.noise for moment in moments])
     if starts is not None:
         continued_noise = noise if start_noise is None else np.where(binary, 1.0, np.asarray(start_noise, dtype=np.float64))
         fixed_points, fits = solve(prior, list(starts), continued_noise, None if start_mean is None else np.asarray(start_mean, dtype=np.float64).copy(),
@@ -3342,12 +3266,8 @@ def fit_full_data(
         # Nested empirical Bayes: the prior without annotation groups first, then the annotated
         # one continued from its fit, every annotation effect zero at its lambda = infinity edge
         # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
-        assert base is not None
-        base_starts = [
-            entry[0] if entry is not None else initial_hyperparameters(base, moments[model].mean_variance)
-            for model, entry in enumerate(base_resumed)
-        ]
-        base_points, base_fits = solve(base, base_starts, noise, None, model_sites, "base")
+        base = without_annotations(prior)
+        base_points, base_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites, "base")
         starts = [embed_hyperparameters(base, prior, fit.hyperparameters) for fit in base_fits]
         fixed_points, fits = solve(
             prior, starts, np.asarray(base_points.noise, dtype=np.float64).copy(), base_points.mean.copy(), base_points.sites, "annotated",
@@ -3408,7 +3328,7 @@ def fit_full_data(
             )
         mixture = _mode_mixture(
             mean_field, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=mode_orders, progress=None if prior_key is None else (kept[prior_key][0], prior_key),
+            orders=mode_orders,
         )
         member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
         mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
@@ -3552,7 +3472,7 @@ class _Mixture:
 def _mode_mixture(
     main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
     working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int | None = None, progress: tuple[Any, str] | None = None,
+    start: MixtureStart | None = None, orders: int | None = None,
 ) -> _Mixture:
     """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
     columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
@@ -3626,17 +3546,7 @@ def _mode_mixture(
 
     The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
     nothing here reads a factor, neither a component's state nor the repeat and settling tests (sample-space images),
-    nor a binary component (its reads of the store), and the main fixed point's own factor is put back at the end.
-
-    ``progress`` (the ``eb`` unit's directory and key of this fit's prior, ``fit_full_data``) keeps the search in the
-    restart store: each component's source (where its solve started: the main fixed point, a start component, the ridge
-    start or an order's zero, kept as its first solve's means and noise) and, after the start components and the ridge
-    start and after each order, the search's index (``restart_store.MODE_INDEX``). A search restarted on the same problem
-    and search (a preempted job's next attempt, whose empirical Bayes resumed from its own saved state) solves each saved
-    source again at these hyperparameters from its means and noise, as a continuation solves an earlier fit's components,
-    and admits them, then goes on with the next order. Its start components and ridge start are not solved again, and its
-    settled models and the last admitted order's move are the saved ones. Each order costs a solve from zero (7-16 sweeps
-    at whole genome [real]); a source solved again costs that of a solve from a nearby state (2-3 [real])."""
+    nor a binary component (its reads of the store), and the main fixed point's own factor is put back at the end."""
     count = main.model_count
     # Per model, per component: its mean, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative model),
     # mean move, noise gain and noise variance.
@@ -3648,16 +3558,6 @@ def _mode_mixture(
     gains: list[list[float]] = [[] for _model in range(count)]
     noises: list[list[float]] = [[] for _model in range(count)]
     columns = (means, parts, elbos, binaries, moves, gains, noises)
-    # Per model, per component: its source's name in the restart store (``progress``).
-    sources: list[list[str]] = [[] for _model in range(count)]
-    search = None if progress is None else state_key(
-        unit=progress[1], draw_count=draw_count, seed=seed, orders=orders, start=start, moments=list(moments), members=main.mean.shape,
-    )
-    saved = None if progress is None else load_mode_search(progress[0], search, main.mean.shape[0], count)
-    if progress is not None and saved is None:
-        for stale in progress[0].glob(MODE_SOURCE.format(model="*", name="*")):
-            stale.unlink()
-
     def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
         return (
             oracle.mean[:, model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
@@ -3665,18 +3565,12 @@ def _mode_mixture(
             float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
         )
 
-    def held(oracle: "_FullDataMeanField", model: int, name: str) -> None:
+    def held(oracle: "_FullDataMeanField", model: int) -> None:
         for values, piece in zip(columns, pieces(oracle, model)):
             values[model].append(piece)
-        sources[model].append(name)
-        if progress is not None:
-            path = progress[0] / MODE_SOURCE.format(model=model, name=name)
-            # A source is its component's first solve's start, written once; a saved one solved again keeps its file.
-            if name == "main" or not path.exists():
-                save_mode_source(path, search, oracle.mean[:, model], float(oracle.noise[model]))
 
     for model in range(count):
-        held(main, model, "main")
+        held(main, model)
 
     def weighted(model: int) -> tuple[F64Array, F64Array]:
         values = np.array(elbos[model])
@@ -3684,7 +3578,7 @@ def _mode_mixture(
         weights /= weights.sum(axis=0)
         return np.einsum("cm,cjm->jm", weights, np.array(means[model])[:, :, None])[:, 0], weights[:, 0]
 
-    def admit(oracle: "_FullDataMeanField", models: Sequence[int], name: str | dict[int, str]) -> None:
+    def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
         """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
         component's panel Grams are released: its order's panels are no other component's. ``name`` is the solve's
         source (per model where a dict), which a new mode keeps."""
@@ -3697,50 +3591,15 @@ def _mode_mixture(
                             values[model][index] = piece
                     break
             else:
-                held(oracle, model, name[model] if isinstance(name, dict) else name)
+                held(oracle, model)
 
     settled = np.zeros(count, dtype=bool)
     unresolved = np.zeros(count, dtype=np.int64)
     refusals: list[str] = []
     seeded = orders is not None
     last_move = np.full(count, np.inf)
-    first_order = 1
 
-    def save(position: int) -> None:
-        """The search's index after ``position`` orders, then the sources no component keeps removed."""
-        if progress is None:
-            return
-        save_mode_search(progress[0] / MODE_INDEX, search, position, sources, last_move, unresolved, settled)
-        kept_sources = {progress[0] / MODE_SOURCE.format(model=model, name=name) for model in range(count) for name in sources[model]}
-        for stale in progress[0].glob(MODE_SOURCE.format(model="*", name="*")):
-            if stale not in kept_sources:
-                stale.unlink()
-
-    if saved is not None:
-        # A restarted search: each saved source but the main fixed point (this fit's own stands for it) solved again at
-        # these hyperparameters from its means and noise, the k-th of every model's together, and admitted.
-        settled, unresolved = saved["settled"].copy(), saved["unresolved"].copy()
-        last_move, first_order = saved["last_move"].copy(), saved["position"] + 1
-        restarted = [entries[1:] for entries in saved["sources"]]
-        for index in range(max(len(entries) for entries in restarted)):
-            solving = [model for model in range(count) if index < len(restarted[model])]
-            oracle = type(main)(
-                gaussian, statistics, prior, draw_count, working_bytes, seed,
-                np.array([restarted[model][index][2] if model in solving else float(main.noise[model]) for model in range(count)]), **main._siblings,
-                start_mean=np.column_stack([restarted[model][index][1] if model in solving else main.mean[:, model] for model in range(count)]),
-                sites=list(main.sites),
-            )
-            solved = oracle._solved(list(hyperparameters), solving)
-            unresolved += oracle.unresolved
-            if solved is not None:
-                admit(oracle, solving, {model: restarted[model][index][0] for model in solving})
-            del oracle, solved
-        log(
-            f"mode mixture: restarted after {saved['position']} orders: "
-            + "; ".join(f"model {model}: {len(restarted[model])} saved components solved again, {len(means[model])} modes held" for model in range(count))
-        )
-        save(saved["position"])
-    elif start is not None:
+    if start is not None:
         if np.asarray(start.means[0]).shape != main.mean.shape:
             raise ValueError("a mixture start's components must be this fit's members x models")
         # Per model: its earlier search settled (a seeded search solves every model's components) and no solve of its
@@ -3784,7 +3643,7 @@ def _mode_mixture(
                 # Only until the main fixed point has come back: where the other components end is not read.
                 if not main_found[model] and main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) <= resolution:
                     main_found[model] = main._fitted_square(oracle.mean[:, model] - main.mean[:, model], model) <= resolution
-            admit(oracle, solving, f"start{index}")
+            admit(oracle, solving)
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
         for model in range(count):
@@ -3799,7 +3658,7 @@ def _mode_mixture(
             )
     average = [weighted(model)[0] for model in range(count)]
     searching = [model for model in range(count) if not settled[model]]
-    if moments and searching and saved is None:
+    if moments and searching:
         # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
         # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and
         # the evidence weights decide between the basins.
@@ -3813,12 +3672,10 @@ def _mode_mixture(
             sites=list(main.sites),
         )
         if ridge._solved(list(hyperparameters), searching) is not None:
-            admit(ridge, searching, "ridge")
+            admit(ridge, searching)
             average = [weighted(model)[0] for model in range(count)]
         del ridge
-    if saved is None:
-        save(0)
-    for component in range(first_order, (draw_count if orders is None else orders) + 1):
+    for component in range(1, (draw_count if orders is None else orders) + 1):
         if not searching:
             break
         oracle = type(main)(
@@ -3828,13 +3685,12 @@ def _mode_mixture(
         solved = oracle._solved(list(hyperparameters), searching)
         unresolved += oracle.unresolved
         if solved is not None:
-            admit(oracle, searching, f"order{component}")
+            admit(oracle, searching)
             for model in searching:
                 updated = weighted(model)[0]
                 last_move[model] = main._fitted_square(updated - average[model], model) / float(main.noise[model])
                 average[model] = updated
         del oracle, solved
-        save(component)
     if seeded:
         for model in range(count):
             note = (

@@ -202,7 +202,7 @@ genetic score the score step writes beside the model's own for the effects step'
 COMPLETE_FILE = "_COMPLETE.json"
 RESTART_DIRECTORY = "restart"
 """The run's restart units, restart/<arm>/ (``restart_store``), beside its steps and in none of them: an edit that sets
-the fit step aside keeps its Stage 0, band, codes, EB starts and completed models (``_fit_step``)."""
+the fit step aside keeps its Stage 0, band, codes and completed models (``_fit_step``)."""
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
@@ -3782,7 +3782,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
     on disk (the run mirror carries each run's models to it), so the arms can be fitted at once on their own machines.
 
     Each arm's restart units live in the run's restart/<arm> (RESTART_DIRECTORY, ``restart_store``), outside this
-    step's directory: a preempted fit resumes from its Stage 0, band, codes and EB starts there (the run mirror carries
+    step's directory: a preempted fit resumes from its Stage 0, band and codes there (the run mirror carries
     them), and a completed model's checkpoint, keyed by the engine's own source and its inputs (``fit_model.fit_identity``),
     survives an edit that sets this step aside without changing the engine. Once an arm's models are saved, its units
     but the completed checkpoints are released.
@@ -3817,7 +3817,7 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
             if unrecorded:
                 work = directory / "work" / arm
                 # A Spot restart resumes from the arm's restart store (restart/<arm>: the completed models' checkpoints,
-                # each verified against its key, and the interrupted group's Stage 0, band, codes and EB starts); this
+                # each verified against its key, and the interrupted group's Stage 0, band and codes); this
                 # directory is the interrupted group's scratch alone.
                 work.mkdir(parents=True, exist_ok=True)
                 unsaved = [trait for trait in unrecorded if not targets[trait].is_dir()]

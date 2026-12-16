@@ -657,8 +657,8 @@ def _fit_group(
     caller that did not digest the store) keys this call's products to it alone.
 
     A fit stopped while it learns its prior or searches its modes starts both again from these units, so it is the
-    fit it would have been. ``fit_full_data``'s ``warm_start`` keeps the best state but not the outer loop's own (its
-    refused releases, step radii and sweeps spent), from which a fit can end at another optimum."""
+    fit it would have been: continued from its best state alone, without the outer loop's own (its refused releases, step
+    radii and sweeps spent), a fit can end at another optimum."""
     restart = restart if restart is not None else RestartStore(work_dir / "restart")
     store_key = store_key if store_key is not None else uuid.uuid4().hex
     # No variant is filtered by rarity or any threshold. Only a derived bound may leave one out.
@@ -1251,7 +1251,7 @@ def fit_models(
                     # Each model's share of its group's time, so the shares sum to the fit's.
                     save_checkpoint(checkpoint, fit, checkpoint_key, elapsed / group.shape[0])
             log(f"stage2 wiring: completed models {label} in {elapsed:.3f} seconds")
-        # Its models are checkpointed: no restart reads the group's Stage 0, band, codes or EB starts again.
+        # Its models are checkpointed: no restart reads the group's Stage 0, band or codes again.
         restart.release(group_dir.name)
         # The group's Stage 0 LD blocks and band (its projected Grams, O(p x block cap) bytes on disk) are read by no
         # later group and not by scoring, which the fit already ran: each is removed as its group ends, so the work
