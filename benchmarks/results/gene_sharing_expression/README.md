@@ -47,12 +47,18 @@ the mean is given beside it. Intervals draw the genes again, 2,000 times.
    is the answer.
 2. The control: for each variant, the nearest SNV in an intron of the same gene with as many copies among these people. Neighbours share haplotypes, so
    these SNVs show how much two variants of a gene seem to share without breaking anything. Their mean product should be 0.
-3. The same for small variants alone, and for an SV beside a small variant of the same gene.
+3. The same for small variants alone, for SVs that lie wholly in an intron, and for an SV beside a small variant of the same gene.
 4. Deletions and duplications of a whole gene on the plain scale: one copy less should take away half of the gene's mean expression.
+
+5. **A second way that assumes no normal parts,** added before any effect was seen: rho is the mean product of two effects of a gene over the mean square of
+   the same effects, both less what the errors add, with a jackknife over genes. Effects with large errors weigh less. Pairs from different genes give the
+   squared mean effect, which isn't 0 if a lost copy mostly lowers expression. Taken off both, it gives the share without the mean. The two ways should
+   agree within their errors.
 
 ## What was expected
 
-`predicted.tsv`. SVs that break the same gene should act mostly alike, because the cell loses the RNA of that copy either way. Chromosome 22 alone should
+`predicted.tsv`. SVs that break the same gene should act mostly alike, because the cell loses the RNA of that copy either way, and
+SVs in introns much less. Chromosome 22 alone should
 have about three genes with two such SVs, which is why the whole genome is read.
 
 ## What this can't show

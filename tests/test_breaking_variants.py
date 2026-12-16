@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from benchmarks.breaking_variants import Transcript, different, least_squares, mean_product, pairs_of, rho, shared_parts, small_change, sv_change
+from benchmarks.breaking_variants import Transcript, different, least_squares, products, rho, shared_parts, small_change, sv_change
 
 # Two exons in front of the last one, all coding but the first and last 10 bases: ATG, then CAA on and on, whose C -> T makes the stop TAA.
 EXONS = np.array([[100, 210], [300, 420], [500, 640]])
@@ -35,19 +35,19 @@ def test_a_small_variant_breaks_a_gene_by_a_stop_a_shift_or_a_lost_splice_site(t
     assert said(first, letter, letter + "GGG") is None
     assert said(first, sequence[first : first + 5], letter) == "frameshift"
     assert said(first, sequence[first : first + 4], letter) is None
-    assert said(210 if transcript.forward else 499, "G", "C") == ("splice" if transcript.forward else "splice")
+    assert said(210 if transcript.forward else 499, "G", "C") == "splice"
     assert said(212, "G", "C") is None and said(105, "G", "GG") is None
 
 
 def test_a_structural_variant_breaks_or_doubles_a_gene() -> None:
     assert sv_change(FORWARD, "DEL", 50, 700) == "whole deletion"
     assert sv_change(FORWARD, "DEL", 150, 250) == "deletion"
-    assert sv_change(FORWARD, "DEL", 220, 290) is None and sv_change(FORWARD, "DEL", 630, 700) is None
-    assert sv_change(FORWARD, "INS", 150, 150) == "insertion" and sv_change(FORWARD, "INS", 210, 210) is None
+    assert sv_change(FORWARD, "DEL", 220, 290) == "in an intron" and sv_change(FORWARD, "DEL", 630, 700) is None
+    assert sv_change(FORWARD, "INS", 150, 150) == "insertion" and sv_change(FORWARD, "INS", 210, 210) is None and sv_change(FORWARD, "INS", 250, 250) == "in an intron"
     assert sv_change(FORWARD, "DUP", 100, 640) == "whole duplication"
     assert sv_change(FORWARD, "DUP", 50, 250) == "duplication, ends inside: 1" and sv_change(FORWARD, "DUP", 250, 450) == "duplication, ends inside: 2"
     assert sv_change(FORWARD, "INV", 50, 250) == "inversion" and sv_change(FORWARD, "INV", 250, 450) == "inversion"
-    assert sv_change(FORWARD, "INV", 220, 290) is None and sv_change(FORWARD, "INV", 50, 700) is None
+    assert sv_change(FORWARD, "INV", 220, 290) == "in an intron" and sv_change(FORWARD, "INV", 50, 700) is None
 
 
 def test_two_variants_with_the_same_carriers_count_once() -> None:
@@ -68,6 +68,10 @@ def test_the_shared_part_is_found_again_from_effects_with_errors() -> None:
     parts = shared_parts(estimates)
     np.testing.assert_allclose(parts, (mean, gene, own), atol=0.08)
     assert abs(rho(parts)[0] - (mean**2 + gene) / (mean**2 + gene + own)) < 0.06
-    products = [pairs_of(effects, errors, 1.2, [(one, other) for one in range(len(effects)) for other in range(one)]) for effects, errors in estimates]
-    value, error = mean_product(products)
-    assert abs(value - (mean**2 + gene)) < 4 * error and error < 0.1
+    values, errors, _, _ = products(estimates, 1.2)
+    truth = np.array([mean**2 + gene, mean**2, mean**2 + gene + own, (mean**2 + gene) / (mean**2 + gene + own), gene / (gene + own)])
+    assert np.all(np.abs(values - truth) < 4 * errors) and np.all(errors < 0.12)
+    # An SV and a small variant: only pairs of one with the other.
+    sides = [np.arange(len(effects)) == 0 for effects, _ in estimates]
+    value, error = (part[0] for part in products(estimates, 1.2, sides)[:2])
+    assert abs(value - (mean**2 + gene)) < 4 * error

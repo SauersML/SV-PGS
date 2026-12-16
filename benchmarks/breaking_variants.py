@@ -18,7 +18,7 @@ from collections.abc import Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from functools import cached_property, partial
-from itertools import combinations, pairwise
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +33,7 @@ SV_CHANGES = {"whole deletion": -1, "deletion": -1, "insertion": -1, "inversion"
 SMALL_CHANGES = {"stop": -1, "frameshift": -1, "splice": -1}
 WORKING_COPIES = SV_CHANGES | SMALL_CHANGES
 """What one allele adds to the working copies of its gene. Other changes are listed and not used."""
+IN_INTRON = "in an intron"
 STOPS = {"TAA", "TAG", "TGA"}
 NEAR_LAST_JUNCTION = 50
 CONTROL_FROM_EXON = 10
@@ -101,6 +102,8 @@ def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequ
 def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
     """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones before ``first``."""
     exons, coding = transcript.exons, transcript.coding
+    if any(left < first and stop < right for (_, left), (right, _) in pairwise(exons)):
+        return IN_INTRON
     whole = first <= exons[0, 0] and stop >= exons[-1, 1]
     touches = bool(np.any((coding[:, 0] < stop) & (coding[:, 1] > first)))
     if kind == "INS":
@@ -169,28 +172,26 @@ def find_in(genes: Sequence[Transcript], vcf: str, chrom: str, people: list[str]
         return record.genotype.array()[:, :2].sum(axis=1).astype(np.int8)
 
     def variants_of(gene: Transcript) -> Iterator[tuple[dict, np.ndarray]]:
-        seen = set()
-        for start, end in gene.coding:
-            for record in panel(f"{chrom}:{max(start - 2, 0)}-{end + 2}"):
-                key = record.POS, record.REF, tuple(record.ALT), record.INFO.get("END")
-                if key in seen or len(record.ALT) != 1:
-                    continue
-                seen.add(key)
-                ref, alt, kind = record.REF, record.ALT[0], str(record.INFO.get("SVTYPE") or "")
-                symbolic, longer = alt.startswith("<"), len(alt) - len(ref)
-                if symbolic or abs(longer) >= SV_LENGTH:
-                    stop = max(int(record.INFO.get("END") or 0), record.POS + len(ref) - 1)
-                    change = sv_change(gene, kind or ("DEL" if longer < 0 else "INS"), record.POS, stop)
-                    length = abs(int(record.INFO.get("SVLEN") or stop - record.POS)) if symbolic else abs(longer)
-                else:
-                    if sequence[record.POS - 1 : record.POS - 1 + len(ref)] != ref:
-                        raise SystemExit(f"{chrom}:{record.POS} has another reference base in the panel than in {fasta}")
-                    change, length = small_change(gene, record.POS - 1, ref, alt, sequence), abs(longer)
-                if change is None:
-                    continue
-                copies = dosage(record)
-                if np.ptp(copies):
-                    yield {"gene": gene.gene, "chrom": chrom, "position": record.POS, "length": length, "change": change, "carriers": int(np.sum(copies > 0)), "copies": int(copies.sum())}, copies
+        for record in panel(f"{chrom}:{gene.exons[0, 0] + 1}-{gene.exons[-1, 1]}"):
+            if len(record.ALT) != 1:
+                continue
+            ref, alt, kind = record.REF, record.ALT[0], str(record.INFO.get("SVTYPE") or "")
+            symbolic, longer = alt.startswith("<"), len(alt) - len(ref)
+            if symbolic or abs(longer) >= SV_LENGTH:
+                stop = max(int(record.INFO.get("END") or 0), record.POS + len(ref) - 1)
+                change = sv_change(gene, kind or ("DEL" if longer < 0 else "INS"), record.POS, stop)
+                length = abs(int(record.INFO.get("SVLEN") or stop - record.POS)) if symbolic else abs(longer)
+            elif np.any((gene.coding[:, 0] - 2 < record.POS + len(ref)) & (gene.coding[:, 1] + 2 >= record.POS)):
+                if sequence[record.POS - 1 : record.POS - 1 + len(ref)] != ref:
+                    raise SystemExit(f"{chrom}:{record.POS} has another reference base in the panel than in {fasta}")
+                change, length = small_change(gene, record.POS - 1, ref, alt, sequence), abs(longer)
+            else:
+                continue
+            if change is None:
+                continue
+            copies = dosage(record)
+            if np.ptp(copies):
+                yield {"gene": gene.gene, "chrom": chrom, "position": record.POS, "length": length, "change": change, "carriers": int(np.sum(copies > 0)), "copies": int(copies.sum())}, copies
 
     def control_of(gene: Transcript, position: int, copies: int, others: list[np.ndarray]) -> tuple[int, np.ndarray] | None:
         """The nearest SNV of the gene's introns with as many copies, carried by other people than any of ``others``."""
@@ -274,17 +275,33 @@ def one_draw(genes: Estimates, seed: int) -> np.ndarray:
     return shared_parts(genes, np.random.default_rng(seed).multinomial(len(genes), np.full(len(genes), 1 / len(genes))).astype(np.float64))
 
 
-def mean_product(products: list[list[tuple[float, float]]]) -> tuple[float, float]:
-    """The weighted mean over all pairs of variants, (product less the errors' covariance, weight) for each gene, and its jackknife error over genes."""
-    above, below = (np.array([sum(pair[1] * (pair[0] if first else 1.0) for pair in pairs) for pairs in products if pairs]) for first in (True, False))
-    if above.size < 2:
-        return np.nan, np.nan
-    without = (above.sum() - above) / (below.sum() - below)
-    return above.sum() / below.sum(), float(np.sqrt((above.size - 1) * np.var(without)))
+PRODUCTS = ("mean product of two {} of a gene", "mean product of two {} of different genes", "mean square of the effects of the same {}", "rho of {} from products", "rho of {} without the mean, from products")
 
 
-def pairs_of(effects: np.ndarray, errors: np.ndarray, spread: float, wanted: Iterator[tuple[int, int]]) -> list[tuple[float, float]]:
-    return [(effects[one] * effects[other] - errors[one, other], 1 / ((spread + errors[one, one]) * (spread + errors[other, other]))) for one, other in wanted]
+def products(genes: Estimates, spread: float, sides: list[np.ndarray] | None = None) -> tuple[np.ndarray, np.ndarray, int, int]:
+    """The five numbers of ``PRODUCTS``, less what the errors add to them, and their jackknife errors over genes; then the
+    number of genes and of pairs. Only genes with a pair count: two variants, or two on different ``sides`` where those are
+    given. ``spread`` is about the mean square of an effect: a variant with a large error beside it weighs less."""
+    sums, pairs = [], 0
+    for index, (effects, errors) in enumerate(genes):
+        noise = np.diag(errors)
+        weight, pair = 1 / (spread + noise), ~np.eye(effects.size, dtype=bool) if sides is None else sides[index][:, None] != sides[index]
+        if pair.any():
+            both = pair * np.outer(weight, weight)
+            single, total = weight @ effects, weight.sum()
+            sums.append([np.sum(both * (np.outer(effects, effects) - errors)), both.sum(), weight**2 @ (effects**2 - noise), weight @ weight, single, total, single**2, total**2])
+            pairs += int(pair.sum()) // 2
+    if len(sums) < 3:
+        return np.full(5, np.nan), np.full(5, np.nan), len(sums), pairs
+
+    def said(totals: np.ndarray) -> np.ndarray:
+        within, of_pairs, alone, of_alone, single, total, squares, of_squares = totals.T
+        within, alone, between = within / of_pairs, alone / of_alone, (single**2 - squares) / (total**2 - of_squares)
+        return np.array([within, between, alone, within / alone, (within - between) / (alone - between)])
+
+    each = np.array(sums)
+    without = said(each.sum(axis=0) - each)
+    return said(each.sum(axis=0)), np.sqrt((len(each) - 1) * np.var(without, axis=1)), len(each), pairs
 
 
 def measure(found: Path, mage: Path, out: Path, workers: int) -> None:
@@ -300,70 +317,78 @@ def measure(found: Path, mage: Path, out: Path, workers: int) -> None:
     basis = np.linalg.qr(design)[0]
     normal, plain = (expression(mage, name)[people] for name in ("inverse_normal_TMM", "TMM"))
 
-    groups = {"SVs": ("SV", "an SV", set(SV_CHANGES)), "small variants": ("small variant", "a small variant", set(SMALL_CHANGES)), "variants": ("variant", "a variant", set(WORKING_COPIES))}
-    rows, fits = [], []
-    for gene, own in variants[variants["change"].isin(WORKING_COPIES)].groupby("gene", sort=False):
-        kept = own.iloc[different(dosages[own.index])]
-        lost = -kept["change"].map(WORKING_COPIES).to_numpy(np.float64)
-        outcome, amount = normal.loc[gene].to_numpy(np.float64), plain.loc[gene].to_numpy(np.float64)
-        effects, errors = least_squares(lost[:, None] * dosages[kept.index], outcome, basis)
-        shares, share_errors = least_squares(lost[:, None] * dosages[kept.index], amount / amount.mean(), basis)
-        has = np.flatnonzero(kept["control"].to_numpy())
-        control_effects, control_errors = np.full(len(kept), np.nan), np.full((len(kept), len(kept)), np.nan)
+    groups = {"SVs": set(SV_CHANGES), "small variants": set(SMALL_CHANGES), "variants": set(WORKING_COPIES)}
+    estimates: dict[str, Estimates] = {name: [] for name in (*groups, "SVs in introns", "control SNVs", "whole genes lost", "whole genes gained")}
+    rows, sides = [], []
+    for gene, own in variants.groupby("gene", sort=False):
+        breaking, inside = own[own["change"].isin(WORKING_COPIES)], own[own["change"] == IN_INTRON]
+        breaking = breaking.iloc[different(dosages[breaking.index])]
+        inside = inside.iloc[np.flatnonzero([not any(same_carriers(dosages[index], dosages[other]) for other in breaking.index) for index in inside.index])]
+        inside = inside.iloc[different(dosages[inside.index])]
+        kept, count = pd.concat([breaking, inside]), len(breaking)
+        if kept.empty:
+            continue
+        lost = -kept["change"].map(WORKING_COPIES | {IN_INTRON: -1}).to_numpy(np.float64)
+        columns, outcome, amount = lost[:, None] * dosages[kept.index], normal.loc[gene].to_numpy(np.float64), plain.loc[gene].to_numpy(np.float64)
+        effects, errors = least_squares(columns, outcome, basis)
+        shares, share_errors = least_squares(columns, amount / amount.mean(), basis)
+        changes, has = kept["change"].to_numpy(str), np.flatnonzero(kept["control"].to_numpy())
+        control_effects, control_errors = np.full(len(kept), np.nan), np.full(len(kept), np.nan)
         if has.size:
-            left = outcome - effects @ (lost[:, None] * dosages[kept.index])
-            control_effects[has], control_errors[np.ix_(has, has)] = least_squares(lost[has, None] * controls[kept.index[has]], left, basis)
-        fits.append((kept["change"].to_numpy(str), effects, errors, shares, share_errors, control_effects, control_errors))
-        rows.append(kept.assign(effect=effects, error=np.sqrt(np.diag(errors)), share_of_mean=shares, share_error=np.sqrt(np.diag(share_errors)),
-                                control_effect=control_effects, control_error=np.sqrt(np.diag(control_errors))))
+            found_effects, found_errors = least_squares(lost[has, None] * controls[kept.index[has]], outcome - effects @ columns, basis)
+            control_effects[has], control_errors[has] = found_effects, np.sqrt(np.diag(found_errors))
+            estimates["control SNVs"].append((found_effects, found_errors))
+        for name, chosen in (*((name, np.isin(changes, list(wanted))) for name, wanted in groups.items()), ("SVs in introns", changes == IN_INTRON)):
+            if chosen.any():
+                estimates[name].append((effects[chosen], errors[np.ix_(chosen, chosen)]))
+        for name, chosen, sign in (("whole genes lost", changes == "whole deletion", 1), ("whole genes gained", changes == "whole duplication", -1)):
+            if chosen.any():
+                estimates[name].append((sign * shares[chosen], share_errors[np.ix_(chosen, chosen)]))
+        if count:
+            sides.append(np.isin(changes[:count], list(SV_CHANGES)))
+        rows.append(kept.assign(effect=effects, error=np.sqrt(np.diag(errors)), share_of_mean=shares, share_error=np.sqrt(np.diag(share_errors)), control_effect=control_effects, control_error=control_errors))
     out.mkdir(parents=True, exist_ok=True)
     listed = pd.concat(rows)
     listed.to_csv(out / "variants.tsv", sep="\t", index=False, float_format="%.3g")
 
     lines = []
 
-    def say(quantity: str, value: float, low: float = np.nan, high: float = np.nan, error: float = np.nan) -> None:
-        lines.append({"quantity": quantity, "value": value, "low": low, "high": high, "standard_error": error})
+    def say(quantity: str, value: float, error: float = np.nan, draws: np.ndarray | None = None) -> None:
+        low, high = (value - 1.96 * error, value + 1.96 * error) if draws is None else np.nanpercentile(draws, [2.5, 97.5])
+        lines.append({"quantity": quantity, "value": value, "low": low, "high": high, "standard_error": error if draws is None else np.nanstd(draws, ddof=1)})
 
     say("genes looked at", sum(int(array["genes"]) for array in arrays))
-    for name, (label, _, wanted) in groups.items():
+    for name, wanted in {**groups, "SVs in introns": {IN_INTRON}}.items():
         counts = listed[listed["change"].isin(wanted)].groupby(["chrom", "gene"]).size()
-        say(f"genes with a breaking {label}", len(counts))
-        say(f"genes with two different breaking {label}s", int(np.sum(counts > 1)))
+        say(f"genes with {name}", len(counts))
+        say(f"genes with two different {name}", int(np.sum(counts > 1)))
         if name == "SVs":
-            say("genes with two different breaking SVs on chromosome 22", int(np.sum(counts[counts.index.get_level_values("chrom") == "chr22"] > 1)))
+            say("genes with two different SVs on chromosome 22", int(np.sum(counts[counts.index.get_level_values("chrom") == "chr22"] > 1)))
     with ProcessPoolExecutor(workers) as pool:
-        def estimated(genes: Estimates) -> tuple[np.ndarray, np.ndarray]:
-            return shared_parts(genes), np.array(list(pool.map(partial(one_draw, genes), range(DRAWS), chunksize=20)))
-
-        for name, (_, one, wanted) in groups.items():
-            genes = [(effects[own], errors[np.ix_(own, own)]) for changes, effects, errors, *_ in fits if (own := np.flatnonzero(np.isin(changes, list(wanted)))).size]
-            best, draws = estimated(genes)
-            spread = best[0] ** 2 + best[1] + best[2]  # what is left of it after the last group is that of all variants
-            for quantity, value, drawn in ((f"effect of {one} per lost copy in standard deviations", best[0], draws[:, 0]), (f"rho of {name}", rho(best)[0], [rho(draw)[0] for draw in draws]),
-                                           (f"rho of {name} without the mean", rho(best)[1], [rho(draw)[1] for draw in draws]), (f"variance of the genes' parts, {name}", best[1], draws[:, 1]),
-                                           (f"variance of the variants' own parts, {name}", best[2], draws[:, 2])):
-                say(quantity, value, *np.nanpercentile(drawn, [2.5, 97.5]), np.nanstd(drawn, ddof=1))
-        for words, change in (("whole gene lost", "whole deletion"), ("whole gene gained", "whole duplication")):
-            sign = -WORKING_COPIES[change]
-            genes = [(sign * shares[own], share_errors[np.ix_(own, own)]) for changes, _, _, shares, share_errors, *_ in fits if (own := np.flatnonzero(changes == change)).size]
-            if len(genes) > 1:
-                best, draws = estimated(genes)
-                say(f"change of the mean expression per {words}", best[0], *np.percentile(draws[:, 0], [2.5, 97.5]), np.std(draws[:, 0], ddof=1))
-                say(f"genes behind it, {words}", len(genes))
-
-    is_sv = [np.isin(changes, list(SV_CHANGES)) for changes, *_ in fits]
-    for name, wanted in (("two SVs", lambda sv, one, other: sv[one] and sv[other]), ("two small variants", lambda sv, one, other: not sv[one] and not sv[other]),
-                         ("an SV and a small variant", lambda sv, one, other: sv[one] != sv[other]), ("two variants", lambda sv, one, other: True)):
-        real, control = [], []
-        for sv, (_, effects, errors, _, _, control_effects, control_errors) in zip(is_sv, fits):
-            pairs = [pair for pair in combinations(range(len(sv)), 2) if wanted(sv, *pair)]
-            real.append(pairs_of(effects, errors, spread, pairs))
-            control.append(pairs_of(control_effects, control_errors, spread, [pair for pair in pairs if np.isfinite(control_effects[list(pair)]).all()]))
-        for words, products in ((f"mean product of {name} of a gene", real), ("mean product of two control SNVs of a gene" if name == "two variants" else f"mean product of the control SNVs of {name}", control)):
-            value, error = mean_product(products)
-            say(words, value, value - 1.96 * error, value + 1.96 * error, error)
-            say(f"pairs behind it, {words.removeprefix('mean product of ')}", sum(map(len, products)))
+        for name, genes in estimates.items():
+            if len(genes) < 3 or name == "control SNVs":
+                continue
+            best, draws = shared_parts(genes), np.array(list(pool.map(partial(one_draw, genes), range(DRAWS), chunksize=20)))
+            if name.startswith("whole genes"):
+                say(f"change of the mean expression, {name}", best[0], draws=draws[:, 0])
+                say(f"number of {name}", len(genes))
+                continue
+            say(f"mean effect of {name} per lost copy", best[0], draws=draws[:, 0])
+            for place, words in ((1, "genes'"), (2, "variants' own")):
+                say(f"variance of the {words} parts, {name}", best[place], draws=draws[:, place])
+            for place, words in enumerate(("rho of {}", "rho of {} without the mean")):
+                say(words.format(name), rho(best)[place], draws=np.array([rho(draw)[place] for draw in draws]))
+    whole = shared_parts(estimates["variants"])
+    spread = whole[0] ** 2 + whole[1] + whole[2]
+    for name in (*groups, "SVs in introns", "control SNVs"):
+        values, errors, genes, pairs = products(estimates[name], spread)
+        for words, value, error in zip(PRODUCTS if name != "control SNVs" else PRODUCTS[:1], values, errors):
+            say(words.format(name), value, error)
+        say(f"genes behind the products of {name}", genes)
+        say(f"pairs behind the products of {name}", pairs)
+    values, errors, genes, pairs = products(estimates["variants"], spread, sides)
+    say("mean product of an SV and a small variant of a gene", values[0], errors[0])
+    say("pairs behind the products of an SV and a small variant", pairs)
     predicted = pd.read_csv(RESULTS / "predicted.tsv", sep="\t").rename(columns={"expected": "predicted", "low": "predicted_low", "high": "predicted_high"})
     summary = pd.DataFrame(lines).merge(predicted, on="quantity", how="left")
     if missing := set(predicted["quantity"]) - set(summary["quantity"]):
