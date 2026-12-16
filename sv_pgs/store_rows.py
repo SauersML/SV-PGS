@@ -60,7 +60,8 @@ class StoreRowReader:
         low, high = int(rows[0]), int(rows[-1]) + 1
         if high - low == rows.shape[0] and out.flags.c_contiguous:
             self._store.read_codes(low, high, self._columns, out=out)
-            np.subtract(out, np.uint8(shift), out=out)
+            if shift:
+                np.subtract(out, np.uint8(shift), out=out)
             return
         if not hasattr(self._buffers, "codes"):
             self._buffers.codes = np.empty(DEFAULT_INNER_CHUNK_ROWS * self._width, dtype=np.uint8)
