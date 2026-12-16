@@ -1,0 +1,8 @@
+quantity	expected	low	high
+gain in r2, sv_10_often, mean	0.02	0	0.04
+share of the sv_10_often traits whose r2 changes by more than 0.001	0.7	0.4	1
+gain in r2, classes, mean	0.01	0	0.03
+gain in r2, annotated, mean	0.005	0	0.02
+change in r2, infinitesimal, mean	0	-0.002	0.002
+change in r2, sparse, mean	0	-0.002	0.002
+seconds of a fit over those before, mean	1.3	1.1	1.8

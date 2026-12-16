@@ -5301,10 +5301,6 @@ def fit_hyperparameters(
         unresolved[model] += 1
         return None, None, None
 
-    def evidence(at: MixtureHyperparameters, point: FixedPoint) -> float:
-        """E at a fixed point, which needs no certified V; NaN where the oracle gives it no value."""
-        return _data_value(prior, at.coefficients, point.cavity, working_bytes) + float(point.evidence_offset)
-
     def fell(model: int) -> float:
         state = states[model]
         return 0.0 if state is None or not np.isfinite(state.offset) else max(heights[model] - (state.value + state.offset + state.error), 0.0)
@@ -5348,15 +5344,9 @@ def fit_hyperparameters(
             displaced[model] = True
             stalled[model] += 1
             if entry.newton is None and entry.enters:
-                # The joint trial from a state outside every basin: accepted where the trial's state is certified and its
-                # evidence E no lower. V has no value at the state to compare with, E has one at both.
+                # The joint trial from a state outside every basin: accepted where the trial's state is certified.
                 assert entry.step is not None
-                trial_state = None
-                lost = 0.0 if trial_point is None else evidence(hyperparameters[model], points[model]) - evidence(trial, trial_point)
-                if lost > tolerance:
-                    log(f"eb outer: model {model} step into a first basin refused: it loses {lost:.4g} nats of evidence")
-                else:
-                    trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
+                trial_point, trial_correction, trial_state = reached(model, trial, trial_point)
                 if trial_state is not None:
                     # A new state: its polish starts from its own Cauchy radius, not one grown at the state it left.
                     hyperparameters[model], points[model], corrections[model], states[model] = trial, trial_point, trial_correction, trial_state
