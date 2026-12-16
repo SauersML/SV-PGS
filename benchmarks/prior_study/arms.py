@@ -126,12 +126,12 @@ def fixed_points(oracle, hyperparameters: list[MixtureHyperparameters]) -> np.nd
     return np.array(oracle.elbo, dtype=np.float64)
 
 
-def given_prior(prior, starts, oracle, _working_bytes, tolerance) -> list[OuterFit]:
+def given_prior(prior, starts, oracle, _working_bytes, tolerance, _courses) -> list[OuterFit]:
     fixed_points(oracle, list(starts))
     return [settled(start, tolerance) for start in starts]
 
 
-def best_gaussian(prior, starts, oracle, working_bytes, tolerance) -> list[OuterFit]:
+def best_gaussian(prior, starts, oracle, working_bytes, tolerance, _courses) -> list[OuterFit]:
     """Each model's one Gaussian variance at the ELBO's maximum over the lattice, by golden sections, all models at once.
     A start that is a density already (the band fit's, continued on the samples) is kept."""
     if any(np.any(start.coefficients) for start in starts):
