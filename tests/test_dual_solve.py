@@ -741,13 +741,19 @@ def test_a_factor_holds_no_more_than_it_charges(monkeypatch, model_count) -> Non
     # 30 sites far above the others, which are too weak to be worth a column each.
     precision = np.full((variant_count, model_count), 10.0 * sample_count)
     precision[:30] /= np.geomspace(1e7, 1e8, 30)[:, None]
+    shape, source = (sample_count, model_count), DenseDualSource(genotypes, bounds)
+    arrays = dict(source=source, training=np.ones(shape), targets=np.zeros(shape), covariates=np.ones((sample_count, 1)))
+    # The first solve of a process compiles its kernels, and tracemalloc would count the compiler's own objects.
+    compiled = dual_solve.DualGaussian(**arrays)
+    compiled.set_sites(site_precision=precision, noise_variance=np.ones(model_count))
+    compiled.posterior_solve(np.ones((variant_count, 1)), 0, 1e-6)
+    del compiled
     broker = MemoryBroker({HOST: 1 << 40})
     monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
-    shape, source = (sample_count, model_count), DenseDualSource(genotypes, bounds)
     uncharged = sum(dual_solve.solve_bytes(source))
     tracemalloc.start()
     try:
-        gaussian = dual_solve.DualGaussian(source=source, training=np.ones(shape), targets=np.zeros(shape), covariates=np.ones((sample_count, 1)))
+        gaussian = dual_solve.DualGaussian(**arrays)
         for strength in (1.0, 3.0):
             tracemalloc.reset_peak()
             gaussian.set_sites(site_precision=precision / strength, noise_variance=np.ones(model_count))

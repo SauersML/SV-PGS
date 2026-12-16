@@ -26,7 +26,7 @@ COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "left_out", "why", "commits")
 REPEATED = ", repeated"
-OWN_TABLES = {"contest": "benchmarks.contest", "sv_gain": "benchmarks.prior_study.sv_gain"}
+OWN_TABLES = {"expression": "benchmarks.expression_gain", "contest": "benchmarks.contest", "sv_gain": "benchmarks.prior_study.sv_gain"}
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "

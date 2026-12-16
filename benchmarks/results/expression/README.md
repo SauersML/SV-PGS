@@ -11,7 +11,8 @@ MAGE's 66 covariates (`benchmarks/expression.py`). Each gene is fitted twice wit
 Repeats and small indels are in both.
 
 **Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
-out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample.
+out. The 369 stand in an order fixed by a hash of their names, so the first of them are a fair sample of all. The first 192 are fitted: the two
+fits of a gene take about 40 minutes on four processors. This number was set before anyone had looked at a score.
 
 **Answer.** Not known yet.
 
@@ -32,7 +33,8 @@ over that of the covariates alone. The contest's r2 is given beside it.
 
 ## What was expected
 
-`predicted.tsv`. For most genes nothing should change, and more than half of the whole gain should come from fewer than twenty genes.
+`predicted.tsv`. For most genes nothing should change, and more than half of the whole gain of all 369 should come
+from fewer than twenty genes.
 
 ## What so few people can't show
 
@@ -54,3 +56,11 @@ run benchmarks.expression_tagging --svs benchmarks/results/expression/svs.tsv --
 
 The first two fetch the public files and check them against the ones used here. The last writes `svs.tsv`: every SV near one of the 419 genes, with
 its kind, length, frequency and how well the other records predict it.
+
+```
+run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS --first 192) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
+run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped $PED
+```
+
+The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
+(one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).
