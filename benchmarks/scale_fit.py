@@ -12,6 +12,7 @@ two fits' scores and hyperparameters are apart. The progress log on stderr holds
 import argparse
 import json
 import resource
+import shutil
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -67,6 +68,9 @@ def fit(folder: Path, out: Path, count: int, trait: str, start: float, heritabil
         return (0.0, 1.0) if route == "samples" else (1.0, 0.0)
 
     stage2_wiring.pass_costs = forced
+    # A network disk keeps a folder whose files are still mapped, and the fit ends there with its model lost: what cannot be removed stays.
+    remove = shutil.rmtree
+    shutil.rmtree = lambda path: remove(path, ignore_errors=True)
     # A stretch without a line says where it is, once a minute.
     sample_quiet_stacks(60.0)
     started = time.time()
