@@ -39,22 +39,39 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     dense = right.T @ np.linalg.solve(total, right)
     factor = BandFactor(band, diagonal, omega)
     for tolerance in (1e-2, 1e-6):
-        form, _products = inverse_form(lambda values: total @ values, factor.solve, diagonal, right, tolerance)
+        form, _products = inverse_form(lambda values: total @ values, factor.solve, right, tolerance)
         assert np.linalg.norm(form - dense) <= tolerance * np.linalg.norm(dense)
 
 
-@pytest.mark.parametrize("spectrum", [np.linspace(0.1, 3.0, 400), np.logspace(-3, 0, 400)], ids=["even", "wide"])
-@pytest.mark.parametrize("tolerance", [1e-2, 1e-4])
-def test_the_error_is_within_the_tolerance_in_every_direction_without_a_good_preconditioner(spectrum: np.ndarray, tolerance: float) -> None:
-    """The stop reads the space's smallest Ritz value. A step's own energy over its size is larger and stopped too early here."""
+@pytest.mark.parametrize("spectrum", [np.linspace(0.1, 3.0, 200), np.logspace(-3, 0, 200)], ids=["even", "wide"])
+@pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
+@pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
+def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
+    """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
+    residual block it made every later step amplify rounding, and the solve never ended."""
     generator = np.random.default_rng(2)
-    basis = np.linalg.qr(generator.standard_normal((spectrum.size, spectrum.size)))[0]
-    total = (basis * spectrum) @ basis.T
-    right = generator.standard_normal((spectrum.size, 6))
+    count = spectrum.size
+    basis = np.linalg.qr(generator.standard_normal((count, count)))[0]
+    noise = generator.standard_normal((count, count))
+    lower = np.linalg.cholesky(np.eye(count) + 0.3 * noise @ noise.T / count)
+    total = lower @ (basis * spectrum) @ basis.T @ lower.T
+    right = generator.standard_normal((count, 4))
+    if converged:
+        right[:, 0] = basis[:, count // 2]
+    right = lower @ right
     dense = right.T @ np.linalg.solve(total, right)
-    form, _products = inverse_form(lambda values: total @ values, np.copy, np.ones(spectrum.size), right, tolerance)
+    stored = lower.astype(np.float32).astype(np.float64)
+    form, products = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
     whitened = np.linalg.inv(np.linalg.cholesky(dense))
     assert np.max(np.abs(np.linalg.eigvalsh(whitened @ (form - dense) @ whitened.T))) <= tolerance
+    assert products < count
+
+
+def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
+    band = GramBand.from_arrays(within=[np.eye(3, dtype=np.float32)], cross=[], scores=np.zeros(3), target_square=1.0, sample_count=9, residual_dimension=9.0, working_bytes=1 << 20)
+    for bad in (np.nan, -1.0):
+        with pytest.raises(np.linalg.LinAlgError):
+            BandFactor(band, np.array([1.0, bad, 1.0]), np.full(3, 0.5))
 
 
 def _curvature(oracle: _FullDataMeanField, hyperparameters, prior) -> np.ndarray:

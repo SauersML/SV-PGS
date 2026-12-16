@@ -20,12 +20,15 @@ _EPSILON = float(np.finfo(np.float64).eps)
 
 class BandFactor:
     """R_band = L L' in units of R's diagonal D: I + F (C - I) F, C the band's correlations and F = (omega / D)^1/2, block
-    tridiagonal over the band's parts and in float32, as the band is stored.
+    tridiagonal over the band's parts and stored in float32, as the band is. The solves promote it a part at a time: it is then
+    one symmetric matrix to float64's rounding, which conjugate gradients need, where solves in float32 are not.
 
     Leaving out the LD beyond the band can cost positive definiteness, which R has. The off-diagonal part is then halved
     until the factor exists, which it does once the part's most negative eigenvalue is above -1."""
 
     def __init__(self, band: Any, diagonal: F64Array, omega: F64Array) -> None:
+        if not np.all(diagonal > 0.0):
+            raise np.linalg.LinAlgError("the precision's diagonal is not positive: it has no band factor")
         self.band = band
         self.scale = np.sqrt(1.0 / diagonal)
         share = np.sqrt(np.where(band.squares > 0.0, omega / np.where(band.squares > 0.0, band.squares, 1.0), 0.0)) * self.scale
@@ -55,76 +58,73 @@ class BandFactor:
 
     def solve(self, right: F64Array) -> F64Array:
         """R_band^-1 right (groups x r)."""
-        values = (self.scale[:, None] * right).astype(np.float32)
+        values = self.scale[:, None] * right
         spans = [self.band.span(block) for block in range(self.band.block_count)]
         for block, own in enumerate(spans):
             if self._across[block] is not None:
-                values[own] -= self._across[block].T @ values[spans[block - 1]]
-            values[own] = blas.strsm(1.0, self._lower[block], values[own], lower=1)
+                values[own] -= self._across[block].T.astype(np.float64) @ values[spans[block - 1]]
+            values[own] = blas.dtrsm(1.0, self._lower[block].astype(np.float64), values[own], lower=1)
         for block in reversed(range(len(spans))):
             own = spans[block]
             if block + 1 < len(spans) and self._across[block + 1] is not None:
-                values[own] -= self._across[block + 1] @ values[spans[block + 1]]
-            values[own] = blas.strsm(1.0, self._lower[block], values[own], lower=1, trans_a=1)
+                values[own] -= self._across[block + 1].astype(np.float64) @ values[spans[block + 1]]
+            values[own] = blas.dtrsm(1.0, self._lower[block].astype(np.float64), values[own], lower=1, trans_a=1)
         return self.scale[:, None] * values
 
 
-def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], diagonal: F64Array, right: F64Array, tolerance: float) -> tuple[F64Array, int]:
-    """T'R^-1 T for ``right`` = T (groups x k), and the products it took: ``product`` is P -> R P, ``solve`` the
-    preconditioner and ``diagonal`` R's. It stops where the error is estimated at ``tolerance`` relative to the form in every
-    direction.
+def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Array], F64Array], right: F64Array, tolerance: float) -> tuple[F64Array, int]:
+    """T'R^-1 T for ``right`` = T (groups x k), and the products it took: ``product`` is P -> R P and ``solve`` the
+    preconditioner M^-1. It stops where the error is estimated at ``tolerance`` relative to the form in every direction, or where
+    a step adds less than float64 resolves.
 
-    T is first written on the directions it has to float64, orthonormal in the inverse diagonal's metric. The columns then
-    share one block Krylov space, and the form grows with it. What is left is E'RE = r'R^-1 r for the residual r, at most
-    r'M^-1 r over the smallest eigenvalue of M^-1 R. The space's smallest Ritz value stands for that eigenvalue. It is never
-    below it, so this is an estimate and not a bound: a direction the columns hardly touch can hide a smaller one. R offers no
-    bound of its own, since 1/v - omega is negative where a variance passes 1/omega."""
-    weighted = right.T @ (right / diagonal[:, None])
-    values, vectors = np.linalg.eigh(0.5 * (weighted + weighted.T))
-    seen = values > _EPSILON * values.shape[0] * max(float(values[-1]), 0.0)
-    if not np.any(seen):
-        return np.zeros_like(weighted), 0
-    roots = np.sqrt(values[seen])
-    residual = right @ (vectors[:, seen] / roots)
-    form = np.zeros((roots.shape[0], roots.shape[0]))
-    direction = solve(residual)
-    preconditioned = residual.T @ direction
-    # M^-1 R on the preconditioned residuals z_k = d_k + d_(k-1) b_k, which are orthogonal in M: block tridiagonal.
-    ritz = np.zeros((0, 0))
-    carried, step, before = np.zeros_like(form), np.zeros_like(form), None
+    The columns share one block Krylov space. Each residual block is held as Q C with Q'M^-1 Q = I (Dubrulle's block conjugate
+    gradients), so a column that has converged leaves a small row in C and not a nearly dependent block, which would turn
+    rounding into errors of order one. What is left is r'R^-1 r = C'(Q'R^-1 Q)C, at most C'C over the smallest eigenvalue of
+    M^-1 R. The space's smallest Ritz value stands for that eigenvalue. It is never below it, so this is an estimate and not a
+    bound: a direction the columns hardly touch can hide a smaller one. R offers no bound of its own, since 1/v - omega is
+    negative where a variance passes 1/omega."""
+
+    def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64."""
+        solved = solve(columns)
+        square = columns.T @ solved
+        lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
+        seen = lengths > _EPSILON * lengths.shape[0] * max(float(lengths[-1]), 0.0)
+        roots, axes = np.sqrt(lengths[seen]), axes[:, seen]
+        return columns @ (axes / roots), solved @ (axes / roots), roots[:, None] * axes.T
+
+    def largest(part: F64Array) -> float:
+        """The largest share of the form ``part`` is in any direction."""
+        whitened = np.linalg.solve(factor, np.linalg.solve(factor, part).T)
+        return float(np.linalg.eigvalsh(0.5 * (whitened + whitened.T))[-1])
+
+    block, direction, scale = orthonormal(right)
+    rank = scale.shape[0]
+    if not rank:
+        return np.zeros((right.shape[1], right.shape[1])), 0
+    # In units of ``scale``: the form, C, and M^-1 R on the preconditioned blocks, which is block tridiagonal.
+    form, weight = np.zeros((rank, rank)), np.eye(rank)
+    ritz, link, before = np.zeros((0, 0)), np.zeros((rank, 0)), np.zeros((0, 0))
     products = 0
     while True:
         image = product(direction)
         products += 1
         energy = direction.T @ image
-        sizes, basis = np.linalg.eigh(0.5 * (energy + energy.T))
-        kept = sizes > _EPSILON * sizes.shape[0] * float(np.max(np.abs(sizes)))
-        if np.any(sizes < -_EPSILON * sizes.shape[0] * float(np.max(np.abs(sizes)))):
+        energy = 0.5 * (energy + energy.T)
+        sizes, basis = np.linalg.eigh(energy)
+        if not sizes[0] > 0.0:
             raise np.linalg.LinAlgError("the mean-field posterior's precision is not positive definite at this fixed point")
-        whitener = basis[:, kept] / np.sqrt(sizes[kept])
-        gained = whitener.T @ (direction.T @ residual)
-        form += gained.T @ gained
-        lengths, axes = np.linalg.eigh(0.5 * (preconditioned + preconditioned.T))
-        present = lengths > _EPSILON * lengths.shape[0] * float(lengths[-1])
-        unit = axes[:, present] / np.sqrt(lengths[present])
-        across = np.zeros((ritz.shape[0], unit.shape[1]))
-        if before is not None:
-            across[-before.shape[1]:] = before.T @ carried @ step @ unit
-        ritz = np.block([[ritz, across], [across.T, unit.T @ (energy + step.T @ carried @ step) @ unit]])
-        smallest = float(np.linalg.eigvalsh(ritz)[0])
-        carried, before = energy, unit
-        residual = residual - image @ (whitener @ gained)
-        following = solve(residual)
-        left = residual.T @ following
-        whitened = np.linalg.cholesky(form)
-        excess = np.linalg.solve(whitened, np.linalg.solve(whitened, 0.5 * (left + left.T)).T)
-        if float(np.linalg.eigvalsh(excess)[-1]) <= tolerance * smallest:
-            break
-        step = whitener @ (whitener.T @ (image.T @ following))
-        direction = following - direction @ step
-        preconditioned = left
-    back = roots[:, None] * vectors[:, seen].T
-    return back.T @ form @ back, products
+        inverse = (basis / sizes) @ basis.T
+        gained = weight.T @ inverse @ weight
+        form += gained
+        across = np.vstack([np.zeros((ritz.shape[0] - before.shape[0], link.shape[0])), -before @ link.T])
+        ritz = np.block([[ritz, across], [across.T, energy + link @ before @ link.T]])
+        block, ahead, link = orthonormal(block - image @ inverse)
+        weight = link @ weight
+        factor = np.linalg.cholesky(form)
+        if largest(weight.T @ weight) <= tolerance * float(np.linalg.eigvalsh(ritz)[0]) or largest(gained) <= _EPSILON * rank:
+            return scale.T @ form @ scale, products
+        direction, before = ahead + direction @ link.T, energy
 
 
 def mean_field_curvature(

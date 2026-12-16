@@ -2158,7 +2158,7 @@ class _FullDataMeanField:
             return result
 
         widths: list[int] = []
-        form, products = inverse_form(product, factor.solve, diagonal, grouped, tolerance)
+        form, products = inverse_form(product, factor.solve, grouped, tolerance)
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=widths[0] if widths else 0,
             products=products, coupling=factor.coupling,
