@@ -1226,6 +1226,7 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
+        leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
 
         def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
@@ -1238,11 +1239,17 @@ class _FullDataMeanField:
             return call
 
         def product(values: F64Array) -> F64Array:
+            if self._broker is not None:
+                leases.append(self._broker.reserve(HOST, 2 * values.nbytes, "the band solve's blocks"))  # (Q, M^-1 Q) of this step
             image = _times(source, values)
             projected = weight * models.complement(image * weight, xp.full(values.shape[1], model, dtype=xp.int64))
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
-        form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
+        try:
+            form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
+        finally:
+            for lease in leases:
+                lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, read_gb=(self.solver_band.read_bytes - read_before) / 1e9,
             columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),

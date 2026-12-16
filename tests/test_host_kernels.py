@@ -40,6 +40,19 @@ def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch
     assert numba.get_num_threads() == workers
 
 
+@pytest.mark.parametrize("processors, asked, threads", [(16, 16, 15), (4, 4, 3), (3, 3, 3), (1, 1, 1), (16, 2, 2)])
+def test_a_fit_leaves_one_processor_free_from_four_up(monkeypatch, processors, asked, threads):
+    """Never more threads than were asked for, and the caller's number again afterwards, whatever happens inside."""
+    given = []
+    monkeypatch.setattr(host_kernels.os, "sched_getaffinity", lambda _process: set(range(processors)), raising=False)
+    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: asked)
+    monkeypatch.setattr(host_kernels.numba, "set_num_threads", given.append)
+    with pytest.raises(ValueError, match="test failure"), host_kernels.one_processor_free():
+        assert given == [threads]
+        raise ValueError("test failure")
+    assert given == [threads, asked]
+
+
 @pytest.mark.parametrize("rows", [16, 600])
 def test_worker_scheduling_preserves_likelihood_rows_bitwise(rows):
     rng = np.random.default_rng(817)

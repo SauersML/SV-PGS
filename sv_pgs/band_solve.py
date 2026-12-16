@@ -100,16 +100,22 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
     that has converged leaves a small row in the next link and not a nearly dependent block, which would turn rounding into
     errors of order one. What is left is r'R^-1 r with r = Q (link) (H^-1)_last,1 C, at most the square of that over the least
     |eigenvalue| of M^-1 R. H's least stands for it: an estimate and not a bound, since a direction the columns hardly touch
-    can hide a smaller one."""
+    can hide a smaller one.
 
-    def orthonormal(columns: F64Array, last: F64Array, last_solved: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to the block
-        ``last``. Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence
-        takes both for granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
+    The recurrence makes a block orthogonal to the two before it, and to the rest only in exact arithmetic: over six orders of
+    magnitude rounding brought converged directions back, and blocks of four took 250 steps in a space of 200. So the blocks
+    are kept, and each new one is made orthogonal to all."""
+    blocks: list[tuple[F64Array, F64Array]] = []
+
+    def orthonormal(columns: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Q, M^-1 Q and C with ``columns`` = Q C, on the directions the columns have to float64 and orthogonal to ``blocks``.
+        Twice: scaling a direction near that limit to length one scales its rounding too, and the recurrence takes both for
+        granted. Without it H had eigenvalues far below M^-1 R's least, and the solve never ended."""
         solved, scale = solve(columns), np.eye(columns.shape[1])
         for _pass in range(2):
-            along = cross(last_solved, columns)
-            columns, solved = columns - dense_product(last, along), solved - dense_product(last_solved, along)
+            for held, held_solved in blocks:
+                along = cross(held_solved, columns)
+                columns, solved = columns - dense_product(held, along), solved - dense_product(held_solved, along)
             square = cross(columns, solved)
             lengths, axes = np.linalg.eigh(0.5 * (square + square.T))
             seen = lengths > _EPSILON * lengths.shape[0] * max(float(np.max(lengths, initial=0.0)), 0.0)
@@ -118,13 +124,14 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         return columns, solved, scale
 
     before = np.zeros((right.shape[0], 0))
-    block, direction, scale = orthonormal(right, before, before)
+    block, direction, scale = orthonormal(right)
     rank = scale.shape[0]
     if not rank:
         return np.zeros((right.shape[1], right.shape[1])), 0, 0
     ritz, form = np.zeros((0, 0)), np.zeros((rank, rank))
     link, products = np.zeros((rank, 0)), 0
     while True:
+        blocks.append((block, direction))
         image = product(direction)
         products += 1
         own = cross(direction, image)
@@ -132,7 +139,7 @@ def inverse_form(product: Callable[[F64Array], F64Array], solve: Callable[[F64Ar
         ritz = np.block([[ritz, across.T], [across, 0.5 * (own + own.T)]])
         remainder = image - dense_product(block, own) - dense_product(before, link.T)
         before = block
-        block, direction, link = orthonormal(remainder, block, direction)
+        block, direction, link = orthonormal(remainder)
         values, vectors = np.linalg.eigh(ritz)
         sizes = np.abs(values)
         if np.min(sizes) > _EPSILON * sizes.shape[0] * np.max(sizes):
