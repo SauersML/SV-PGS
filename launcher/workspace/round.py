@@ -49,9 +49,10 @@ nothing saved (stuck), a deleted job, more than max_resubmissions times for one 
 have cost spend_cap_usd. Each resubmission is the job's command and environment on a free slot of its run like
 its own (train-3, ...), recorded under the round's staging (follow/chains) before it is submitted. With --watch it looks
 again every so many minutes until the round has ended (every job SUCCEEDED or ended failed, nothing waiting); a
-follow/STOP object or TERM stops it, one follower holds a round (follow/lease.json and a lock on its machine), and every
-action goes to its log (--state's <round>.log, copied to follow/follow.log). launcher/workspace/follow.sh runs it
-detached on the workspace app, and starts it again when the app restarts.
+follow/STOP object or TERM stops it, and every action goes to its log (--state's <round>.log, copied to
+follow/follow.log). A planned job's record is written only over the one that was read, so two followers of a round
+never submit for the same failure. launcher/workspace/follow.sh runs it detached on the workspace app, and starts it
+again when the app restarts.
 
 ROUND.json:
   {"round": "r7", "source_commit": "<sha>", "spend_cap_usd": 100,
@@ -64,10 +65,8 @@ ROUND.json:
   max_run_hours       8: the cap of each job's attempt (submit.sh's MAX_RUN_HOURS)
   max_resubmissions   4: the jobs --follow submits for one planned job after it
   through             report (or export)
-  fit_slot, merge_slot   train-1; train-2: the jobs' names in their runs (submit.sh's BUDGET_SLOT)
   env_from            the run whose env.tar is copied: the first trait's base run
   config              CONFIG_OVERRIDES' keys, for every run
-  merge_cpu_machine_type   a merge job's machine (CPU_MERGE's)
   warm_start          true: each arm from its own earlier model; false: every arm cold
 A trait may carry its own shape, as one whose codes outgrow one A100-40 does, and its "warm_from", the runs whose saved
 models start its arms (its base_run; name both runs of a pair, such as ["aou-wl5", "aou-wl1"], while neither holds both arms).
@@ -81,7 +80,6 @@ from __future__ import annotations
 import argparse
 import array
 import ast
-import contextlib
 import datetime
 import hashlib
 import io
@@ -170,6 +168,8 @@ CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", 
 """A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
 what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
 is a choice, not a measurement."""
+FIT_SLOT, MERGE_SLOT = "train-1", "train-2"
+"""The planned jobs' names in their runs (submit.sh's BUDGET_SLOT); --follow's take the next ones (``Follower.free_slot``)."""
 SHAPE_KEYS = ("machine_type", "gpu_type", "gpu_count", "run_disk_type", "run_disk_gb")
 
 
@@ -183,7 +183,7 @@ class Unavailable(RoundError):
 
 
 class Contended(RoundError):
-    """Another follower holds the round, or took it from this one (Lease)."""
+    """An object that changed since it was read, so it was not written: another follower acted first."""
 
 
 # ---------------------------------------------------------------------------
@@ -212,9 +212,7 @@ def read_spec(raw: dict) -> dict:
     """The spec with its defaults, checked: a RoundError names the first key that is wrong."""
     known = {
         "round", "source_commit", "traits", "arms", "run_prefix", "provisioning_model", "max_retries", "through",
-        "fit_slot", "merge_slot", "env_from", "config",
-        "merge_cpu_machine_type", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd",
-        "max_run_hours", *SHAPE_KEYS,
+        "env_from", "config", "canaries", "warm_start", "max_resubmissions", "spend_cap_usd", "max_run_hours", *SHAPE_KEYS,
     }
     unknown = sorted(set(raw) - known)
     if unknown:
@@ -283,19 +281,11 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("through", "report")
     if spec["through"] not in ("report", "export"):
         raise RoundError("through is report or export: a round ends with every trait's report")
-    spec.setdefault("fit_slot", "train-1")
-    spec.setdefault("merge_slot", "train-2")
-    for key in ("fit_slot", "merge_slot"):
-        _match(r"[a-z][a-z0-9-]{0,20}", spec[key], key)
-    if spec["fit_slot"] == spec["merge_slot"]:
-        raise RoundError("a merge job goes on its own slot: the fit's slot still names each run's fit job")
     spec.setdefault("env_from", traits[0]["base_run"])
     _match(r"[a-z][a-z0-9-]{0,25}", spec["env_from"], "env_from")
     spec.setdefault("config", {})
     if not isinstance(spec["config"], dict) or not set(spec["config"]) <= set(CONFIG_OVERRIDES):
         raise RoundError(f"config sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key")
-    spec.setdefault("merge_cpu_machine_type", CPU_MERGE["machine_type"])
-    _match(r"[a-z0-9-]+", spec["merge_cpu_machine_type"], "merge_cpu_machine_type")
     spec.setdefault("max_resubmissions", 4)
     if isinstance(spec["max_resubmissions"], bool) or not isinstance(spec["max_resubmissions"], int) or not 0 <= spec["max_resubmissions"] <= 8:
         raise RoundError("max_resubmissions is 0 to 8: the jobs --follow submits for one planned job after it")
@@ -491,9 +481,8 @@ class Gcloud:
                     continue
         return found
 
-    def remove(self, path: str, generation=None) -> None:
-        match = [] if generation is None else [f"--if-generation-match={int(generation)}"]
-        self._run(["storage", "rm", self.url(path), *match], change=True)
+    def remove(self, path: str) -> None:
+        self._run(["storage", "rm", self.url(path)], change=True)
 
 
 # ---------------------------------------------------------------------------
@@ -925,7 +914,7 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             config["accept_steps_from"] = accept_from
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
                           "made": made, "config": config, "shape": shape, "start": start})
-        plan.jobs.append(_job(run_id, spec["fit_slot"], "fit", job_environment(spec, run_id, spec["fit_slot"], shape, plan.staging, base, FIT_ARMS=arm)))
+        plan.jobs.append(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)))
     started = [(run, *run["start"]) for run in plan.runs if run["start"]]
     if started:
         # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.
@@ -939,11 +928,10 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.check("cold" not in states, f"warm starts: {states.count('warm')} of {len(states)} arms start from an earlier model"
                    + (f", {states.count('cold')} cold (each named under its run)" if "cold" in states else ""), failure="warn")
     if len(spec["arms"]) > 1:
-        shape = dict(CPU_MERGE, machine_type=spec["merge_cpu_machine_type"])
         for first, second in zip(plan.jobs[::2], plan.jobs[1::2]):
             first["environment"]["PARTNER_RUN"], second["environment"]["PARTNER_RUN"] = second["run_id"], first["run_id"]
-            environment = job_environment(spec, first["run_id"], spec["merge_slot"], shape, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
-            plan.finishes.append(dict(_job(first["run_id"], spec["merge_slot"], "merge", environment), after=[first["name"], second["name"]],
+            environment = job_environment(spec, first["run_id"], MERGE_SLOT, CPU_MERGE, plan.staging, first["environment"].get("BASE_RUN"), gpu=False, PARTNER_RUN=second["run_id"])
+            plan.finishes.append(dict(_job(first["run_id"], MERGE_SLOT, "merge", environment), after=[first["name"], second["name"]],
                                       runs=[first["run_id"], second["run_id"]], trait=spec["traits"][len(plan.finishes)]["name"]))
     if cloud is not None:
         try:
@@ -1062,7 +1050,7 @@ def submit(entry: dict, launcher: Path) -> None:
         raise RoundError(f"the environment lacks the workspace's {missing}")
     environment = {name: value for name, value in os.environ.items() if name not in JOB_ENVIRONMENT}
     try:
-        done = subprocess.run(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), capture_output=True,
+        done = subprocess.run(["bash", str(launcher / "submit.sh"), entry["command"]], env=dict(environment, **entry["environment"]), stdin=subprocess.DEVNULL, capture_output=True,
                               text=True, check=False, timeout=SUBMIT_SECONDS)
     except subprocess.TimeoutExpired:
         raise RoundError(f"{entry['name']}: submit.sh did not finish in {SUBMIT_SECONDS} s") from None
@@ -1094,7 +1082,7 @@ def execute(plan: Plan, cloud: Gcloud, launcher: Path) -> None:
 # ---------------------------------------------------------------------------
 FOLLOW = "follow"
 """Under the round's staging, --follow's own objects: chains/<job>.json (each job it submitted for a planned job, with
-why), lease.json (the follower that holds the round), follow.log (every action), signal/<trait>.json (whether EB fitted
+why), follow.log (every action), signal/<trait>.json (whether EB fitted
 the trait's arms any genetic signal, ``Follower.signal``), and STOP, which a person writes to stop every follower of the
 round."""
 KILLED = ("exit-137", "exit-139")
@@ -1119,8 +1107,6 @@ ACTIVE = ("QUEUED", "SCHEDULED", "SCHEDULED_PENDING_QUEUED", "RUNNING", "SUBMITT
 SUBMITTING_SECONDS = 600
 """A recorded job Batch does not show is taken as still being submitted for this long, then as deleted."""
 MARKER_TIME = re.compile(r"^(\d{8}T\d{6}Z)_(.+)$")
-CONTENDED = 4
-"""round.py's exit where another follower holds the round: follow.sh does not start this one again."""
 COMMAND_SECONDS = 600
 """The longest one gcloud command may take; a read cut there is Unavailable, and the pass is tried again."""
 
@@ -1176,8 +1162,9 @@ class Follower:
         self.root, self.log, self.resubmitting, self.clock = f"{plan.staging}/{FOLLOW}", log, resubmitting, clock
         self.records: dict = {}
         self.chains: dict = {}
+        # The generation each chain's record was read at, 0 where there was none.
+        self.generations: dict = {}
         self.ended: dict = {}
-        self.lease = None
         # The planned jobs this follower's own submission of failed, by name (``send``).
         self.unsent: set = set()
         # Each trait's verdict on its fitted arms (``signal``), None where they left no model to read.
@@ -1218,7 +1205,9 @@ class Follower:
         """The planned job's chain: its jobs in order, each {name, run_id, slot, environment, reason, time}. Without a
         record, the job the plan names where Batch has it (for a CPU merge, either run's on the merge slot)."""
         if entry["name"] not in self.chains:
-            text = self.cloud.read(f"{self.root}/chains/{entry['name']}.json")
+            path = f"{self.root}/chains/{entry['name']}.json"
+            self.generations[entry["name"]] = self.cloud.generation(path) or 0
+            text = self.cloud.read(path)
             if text is not None:
                 jobs = json.loads(text)["jobs"]
             else:
@@ -1269,12 +1258,11 @@ class Follower:
         return total
 
     def free_slot(self, run: str) -> str:
-        """The first of train-1, train-2, ... that is not the round's own fit or merge slot and names no job of ``run``
-        in Batch or in the study's ledger."""
+        """The first of train-3, train-4, ... (after FIT_SLOT and MERGE_SLOT) that names no job of ``run`` in Batch or in
+        the study's ledger."""
         reserved = self.cloud.reserved()
-        return next(slot for slot in (f"train-{number}" for number in itertools.count(1))
-                    if slot not in (self.plan.spec["fit_slot"], self.plan.spec["merge_slot"])
-                    and f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
+        return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
+                    if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
 
     def progressed(self, run: str, record: dict) -> bool:
         """Whether the run's mirror holds restart units or partial steps written after the job's last attempt began."""
@@ -1286,19 +1274,17 @@ class Follower:
         return any(stamp > since for stamp in written)
 
     def send(self, entry: dict, job: dict) -> bool:
-        """``job`` recorded in the entry's chain, then submitted; False where the spend cap stops it."""
+        """``job`` recorded in the entry's chain, over the record this pass read (else Contended), then submitted; False
+        where the spend cap stops it."""
         spent = self.spent()
         if spent >= self.cap:
             self.say("refused", job=job["name"], why=f"the round has spent ${spent:.0f} of its ${self.cap:.0f} cap (spend_cap_usd)")
             self.ended[entry["name"]] = ("FAILED", "spend cap")
             return False
-        if self.lease is not None:
-            # The round is still this follower's (Lease.renew raises Contended where another took it).
-            self.lease.renew()
         before = self.chain(entry)
         jobs = before + [dict(job, time=self.clock())]
         path = f"{self.root}/chains/{entry['name']}.json"
-        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n")
+        self.cloud.write(path, json.dumps({"jobs": jobs}, indent=2) + "\n", generation=self.generations[entry["name"]])
         self.chains[entry["name"]] = jobs
         try:
             submit(dict(entry, name=job["name"], run_id=job["run_id"], environment=job["environment"]), self.launcher)
@@ -1486,102 +1472,15 @@ def follow(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str,
     return waiting
 
 
-def _alive(pid) -> bool:
-    try:
-        os.kill(int(pid), 0)
-    except (TypeError, ValueError, ProcessLookupError):
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-class Lease:
-    """The one follower of a round: a lock file on this machine (and the follower's pid beside it) and, in the bucket,
-    FOLLOW/lease.json naming the holder, taken and written again each pass and before each submission only over the
-    generation this follower last wrote (a generation precondition), so of two followers that read it at once one takes
-    it, and one whose lease another took (it had gone stale) stops before it submits anything (Contended). A follower
-    elsewhere whose lease is fresher than ``stale`` seconds holds the round: this one refuses to start. Released on every
-    exit, only where it is still this follower's."""
-
-    def __init__(self, cloud: Gcloud, plan: Plan, directory: Path, stale: float) -> None:
-        import uuid
-
-        self.cloud, self.path, self.stale = cloud, f"{plan.staging}/{FOLLOW}/lease.json", stale
-        self.directory, self.round = directory, plan.spec["round"]
-        self.me = {"host": os.uname().nodename, "pid": os.getpid(), "token": uuid.uuid4().hex}
-        self.handle = None
-        self.held = None
-
-    def __enter__(self):
-        import fcntl
-
-        self.directory.mkdir(parents=True, exist_ok=True)
-        self.handle = open(self.directory / f"{self.round}.lock", "w")
-        try:
-            fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            self.handle.close()
-            raise Contended(f"a follower of round {self.round} already runs on this machine (pid {self._pid()}): follow.sh stop it first")
-        try:
-            generation = self.cloud.generation(self.path)
-            text = None if generation is None else self.cloud.read(self.path)
-            if text is not None:
-                try:
-                    holder = json.loads(text)
-                except ValueError:
-                    holder = {}
-                age = time.time() - float(holder.get("time", 0))
-                dead = holder.get("host") == self.me["host"] and not _alive(holder.get("pid"))
-                if age < self.stale and not dead:
-                    raise Contended(f"round {self.round} is followed by pid {holder.get('pid')} on {holder.get('host')}, seen {age / 60:.0f} minutes ago: stop it first")
-            self.held = 0 if text is None else generation
-            self.renew()
-        except BaseException:
-            self.handle.close()
-            raise
-        (self.directory / f"{self.round}.pid").write_text(f"{os.getpid()}\n")
-        return self
-
-    def _pid(self) -> str:
-        try:
-            return (self.directory / f"{self.round}.pid").read_text().strip()
-        except OSError:
-            return "?"
-
-    def renew(self) -> None:
-        """The lease written again over the generation this follower holds; Contended where another follower took it."""
-        try:
-            self.cloud.write(self.path, json.dumps(dict(self.me, time=time.time())) + "\n", generation=self.held)
-        except Contended:
-            self.held = None
-            raise Contended(f"round {self.round}: another follower took the lease, so this one submits nothing more") from None
-        generation = self.cloud.generation(self.path)
-        if generation is None or json.loads(self.cloud.read(self.path) or "{}").get("token") != self.me["token"]:
-            self.held = None
-            raise Contended(f"round {self.round}: another follower wrote the lease, so this one submits nothing more")
-        self.held = generation
-
-    def __exit__(self, *raised) -> bool:
-        if self.held:
-            try:
-                self.cloud.remove(self.path, generation=self.held)
-            except RoundError:
-                pass
-        (self.directory / f"{self.round}.pid").unlink(missing_ok=True)
-        self.handle.close()
-        return False
-
-
 def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, minutes: float, directory: Path) -> int:
     """--follow: one pass (resubmissions, then the jobs that wait), and with --watch one every ``minutes`` until the round
     has ended: every chain SUCCEEDED or ended failed, nothing waiting. A STOP object under FOLLOW, or TERM or INT (follow.sh
-    stop), ends it between passes. With --execute it holds the round's Lease, so one follower runs, and logs every action
-    to ``directory``/<round>.log and FOLLOW/follow.log; a round that ended or was STOPped leaves ``directory``/rounds, so
-    follow.sh ensure does not start it again. A pass that fails (a read that failed, a submission refused) is logged and
-    the next one tries again; one whose lease another follower took ends the follower (Contended). Returns 0 where every
-    planned job SUCCEEDED or the follower was stopped, 1 where the round ended with a job failed. HUP is not caught: the
-    follower runs in its own session (follow.sh), and a terminal closing is no reason to stop."""
+    stop), ends it between passes. With --execute it logs every action to ``directory``/<round>.log and
+    FOLLOW/follow.log; a round that ended or was STOPped leaves ``directory``/rounds, so follow.sh ensure does not start
+    it again. A pass that fails (a read that failed, a submission refused, another follower that acted first) is logged
+    and the next one tries again. Returns 0 where every planned job SUCCEEDED or the follower was stopped, 1 where the
+    round ended with a job failed. HUP is not caught: the follower runs in its own session (follow.sh), and a terminal
+    closing is no reason to stop."""
     import signal
 
     stopping: list = []
@@ -1596,55 +1495,46 @@ def watch(plan: Plan, cloud: Gcloud, launcher: Path, project: str, region: str, 
     if log is not None:
         directory.mkdir(parents=True, exist_ok=True)
     follower = Follower(plan, cloud, launcher, project, region, log=log)
-    stale = max(3 * minutes * 60, 1800)
-    lease = Lease(cloud, plan, directory, stale) if cloud.execute else None
-    with lease if lease is not None else contextlib.nullcontext():
-        follower.lease = lease
-        follower.say("follow started", round=plan.spec["round"], pid=os.getpid(), every_minutes=minutes, cap_usd=follower.cap)
-        failures = 0
-        while True:
-            try:
-                if cloud.read(f"{plan.staging}/{FOLLOW}/STOP") is not None:
-                    follower.say("follow stopped", why=f"svpgs/{plan.staging}/{FOLLOW}/STOP exists")
-                    if cloud.execute:
-                        recorded.unlink(missing_ok=True)
-                    return 0
-                follower.forget()
-                follower.resubmit()
-                waiting = follow(plan, cloud, launcher, project, region, follower)
-                for name, states in waiting:
-                    print(f"{name}: " + ", ".join(f"{run} {state}" for run, state in states.items()), flush=True)
-                states = {entry["name"]: follower.state(entry) for entry in follower.entries()}
-                active = sorted(name for name, state in states.items() if state in ACTIVE)
-                if not waiting and not active:
-                    failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
-                              for name, state in states.items() if state != "SUCCEEDED"}
-                    null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
-                    follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
-                                 **({"no_genetic_signal": null} if null else {}))
-                    if cloud.execute:
-                        recorded.unlink(missing_ok=True)
-                    return 1 if failed else 0
-                if lease is not None:
-                    lease.renew()
-                failures = 0
-            except Contended as error:
-                follower.say("follow ended", why=str(error))
-                raise
-            except Exception as error:  # noqa: BLE001 - a failed pass is tried again; only a lost lease ends the follower
-                if minutes <= 0:
-                    raise
-                failures += 1
-                follower.say("pass failed", why=f"{type(error).__name__}: {str(error)[-300:]}", failures_in_a_row=failures)
+    follower.say("follow started", round=plan.spec["round"], pid=os.getpid(), every_minutes=minutes, cap_usd=follower.cap)
+    failures = 0
+    while True:
+        try:
+            if cloud.read(f"{plan.staging}/{FOLLOW}/STOP") is not None:
+                follower.say("follow stopped", why=f"svpgs/{plan.staging}/{FOLLOW}/STOP exists")
+                if cloud.execute:
+                    recorded.unlink(missing_ok=True)
+                return 0
+            follower.forget()
+            follower.resubmit()
+            waiting = follow(plan, cloud, launcher, project, region, follower)
+            for name, states in waiting:
+                print(f"{name}: " + ", ".join(f"{run} {state}" for run, state in states.items()), flush=True)
+            states = {entry["name"]: follower.state(entry) for entry in follower.entries()}
+            active = sorted(name for name, state in states.items() if state in ACTIVE)
+            if not waiting and not active:
+                failed = {name: follower.ended.get(name, ("FAILED", state or "never submitted (round.py --execute submits it)"))[1]
+                          for name, state in states.items() if state != "SUCCEEDED"}
+                null = {name: verdict["why"] for name, verdict in follower.signals.items() if verdict and verdict["null_collapse"]}
+                follower.say("follow ended", succeeded=sum(state == "SUCCEEDED" for state in states.values()), failed=failed,
+                             **({"no_genetic_signal": null} if null else {}))
+                if cloud.execute:
+                    recorded.unlink(missing_ok=True)
+                return 1 if failed else 0
+            failures = 0
+        except Exception as error:  # noqa: BLE001 - a failed pass is tried again
             if minutes <= 0:
-                return 0
-            # Passes that keep failing (the cloud unreachable) are spaced out to at most an hour.
-            deadline = time.time() + min(minutes * 60 * 2 ** min(failures, 6), max(minutes * 60, 3600))
-            while time.time() < deadline and not stopping:
-                time.sleep(min(5.0, max(deadline - time.time(), 0)))
-            if stopping:
-                follower.say("follow stopped", why=f"signal {stopping[0]}")
-                return 0
+                raise
+            failures += 1
+            follower.say("pass failed", why=f"{type(error).__name__}: {str(error)[-300:]}", failures_in_a_row=failures)
+        if minutes <= 0:
+            return 0
+        # Passes that keep failing (the cloud unreachable) are spaced out to at most an hour.
+        deadline = time.time() + min(minutes * 60 * 2 ** min(failures, 6), max(minutes * 60, 3600))
+        while time.time() < deadline and not stopping:
+            time.sleep(min(5.0, max(deadline - time.time(), 0)))
+        if stopping:
+            follower.say("follow stopped", why=f"signal {stopping[0]}")
+            return 0
 
 
 def main(argv=None) -> int:
@@ -1655,7 +1545,7 @@ def main(argv=None) -> int:
     parser.add_argument("--follow", action="store_true", help="Resubmit each failed job that can resume, and submit each CPU merge that is needed.")
     parser.add_argument("--watch", type=float, default=0.0, help="With --follow: look again every this many minutes until the round has ended.")
     parser.add_argument("--state", type=Path, default=Path.home() / ".svpgs-follow",
-                        help="With --follow --execute: the directory of the follower's lock, pid file and log (launcher/workspace/follow.sh's).")
+                        help="With --follow --execute: the directory of the follower's log (launcher/workspace/follow.sh's).")
     parser.add_argument("--repository", type=Path, default=HERE.parents[1], help="The git checkout holding the source commit.")
     args = parser.parse_args(argv)
     if args.offline and (args.execute or args.follow):
@@ -1673,9 +1563,6 @@ def main(argv=None) -> int:
         print(render(plan), flush=True)
         if args.execute:
             execute(plan, cloud, HERE)
-    except Contended as error:
-        print(f"round: {error}", file=sys.stderr)
-        return CONTENDED
     except RoundError as error:
         print(f"round: {error}", file=sys.stderr)
         return 2

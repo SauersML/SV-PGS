@@ -289,7 +289,7 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
         planner.read_spec(_spec("abc1234", warm_start="yes"))
     for changes, message in (
         ({"config": {"seed": 3}}, "moves a reused step's key"), ({"run_disk_gb": 1000}, "multiple of 375"),
-        ({"merge_slot": "train-1"}, "own slot"), ({"wanted": 1}, "unknown keys"), ({"arms": ["with_sv", "with_sv"]}, "arms"),
+        ({"wanted": 1}, "unknown keys"), ({"arms": ["with_sv", "with_sv"]}, "arms"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x"}, {"name": "gout", "code": "a", "base_run": "y"}]}, "code is its own"),
         ({"canaries": ["af:snv_indel"]}, "a canary is TRAIT:ARM"), ({"canaries": ["l:snv_indel", "ldl_cholesterol:snv_indel"]}, "once"),
         ({"through": "fit"}, "report or export"), ({"spend_cap_usd": None}, "spend_cap_usd is needed"),

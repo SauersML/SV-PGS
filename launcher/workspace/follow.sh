@@ -2,12 +2,12 @@
 # A round's follower (round.py ROUND.json --follow --execute --watch MINUTES) run unattended on the workspace app. It
 # runs under a supervisor in its own session (setsid nohup), so closing the terminal that started it does not stop it,
 # and the supervisor starts it again where it exits while its round is recorded (a crash, the cloud unreachable while it
-# planned); one runs per round (round.py's lock on this machine and its lease in the bucket); "install-boot" starts the
-# recorded followers again when the app's Jupyter server starts; "stop" stops one and waits until it has exited. Never
-# launched by an agent on its own: starting a follower is starting the round's submissions, the user's decision.
+# planned); "install-boot" starts the recorded followers again when the app's Jupyter server starts; "stop" stops one and
+# waits until it has exited. Never launched by an agent on its own: starting a follower is starting the round's
+# submissions, the user's decision.
 #
 #   follow.sh start ROUND.json [MINUTES]   start the round's follower, every MINUTES (10 by default), unless one runs
-#   follow.sh stop ROUND                   stop it (TERM: it ends its pass, releases the round, exits) and wait for it
+#   follow.sh stop ROUND                   stop it (TERM: it ends its pass and exits) and wait for it
 #   follow.sh status                       each recorded round: its follower's pid or "not running", its log's last lines
 #   follow.sh ensure                       start each recorded round's follower that is not running
 #   follow.sh install-boot                 run "ensure" whenever the app's Jupyter server starts
@@ -15,15 +15,13 @@
 # "start" keeps the workspace's settings from its environment (round.py's WORKSPACE_ENVIRONMENT, PROJECT_ID,
 # REGION) in STATE/<round>.env and records the round in STATE/rounds/<round>, which "ensure" and the supervisor
 # read. A follower that ends (its round done, a STOP object) takes its round out of STATE/rounds, and so does "stop", so
-# nothing starts it again; one that exits because another follower holds the round (round.py's status 4) is not started
-# again by its supervisor. STATE is SVPGS_FOLLOW_STATE, ~/.svpgs-follow by default: the follower's lock, pid file and
+# nothing starts it again. STATE is SVPGS_FOLLOW_STATE, ~/.svpgs-follow by default: the follower's pid file and
 # log (STATE/<round>.log, also copied to svpgs/_rounds/<round>/follow/follow.log), the supervisor's pid file
 # (STATE/<round>.supervisor), and their output (STATE/<round>.out).
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 STATE="${SVPGS_FOLLOW_STATE:-$HOME/.svpgs-follow}"
 RESTART_SECONDS="${SVPGS_FOLLOW_RESTART_SECONDS:-60}"
-CONTENDED=4
 mkdir -p "$STATE/rounds"
 
 alive() {
@@ -57,17 +55,12 @@ supervise() {
     began=$SECONDS
     python3 "$here/round.py" "$spec" --follow --execute --watch "$minutes" --state "$STATE" < /dev/null &
     child=$!
-    # The pid at once: "stop" finds the follower while it builds its plan, before round.py writes it.
     echo "$child" > "$STATE/$round.pid"
     status=0
     wait "$child" || status=$?
     while kill -0 "$child" 2>/dev/null; do status=0; wait "$child" || status=$?; done
     child=""
     [ -f "$STATE/rounds/$round" ] && [ -z "$stopping" ] || break
-    if [ "$status" -eq "$CONTENDED" ]; then
-      echo "$(date '+%F %T %Z') round $round: another follower holds it; this one is not started again"
-      break
-    fi
     # Exited while its round is recorded: a crash or a failed plan. Started again, at once after a long run, else after
     # a wait that doubles up to 30 minutes.
     if [ $((SECONDS - began)) -gt 3600 ]; then wait="$RESTART_SECONDS"; fi
