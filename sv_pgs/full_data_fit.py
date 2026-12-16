@@ -2131,6 +2131,16 @@ class _FullDataMeanField:
         """The residual at the model's current means: y_P - Xp m."""
         return self.projected_targets[model] - self._image(self.mean[:, model:model + 1], model)[:, 0]
 
+    def factor_band(self, band: GramBand) -> None:
+        """Precondition the curvature's solves by ``band``'s factor, charged for the oracle's life, where host memory holds one."""
+        size = BandFactor.nbytes(band)
+        if self._broker is not None:
+            if size > self._broker.reclaimable(HOST):
+                log(f"mean-field oracle: the band's factor needs {size / 1e9:.1f} GB, over what the host has left: the dual solver answers the curvature")
+                return
+            weakref.finalize(self, self._broker.reserve(HOST, size, "the band's factor").release)
+        self.solver_band = band
+
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
@@ -3313,7 +3323,8 @@ def fit_full_data(
         extra = {} if start_mean is None else {"start_mean": start_mean}
         extra["sites"] = list(start_sites)
         oracle = oracle_class(gaussian, statistics, model_prior, draw_count, working_bytes, seed, noise, **extra, **extra_oracle)
-        oracle.solver_band = solver_band
+        if solver_band is not None:
+            oracle.factor_band(solver_band)
         for model, entry in enumerate(resumed):
             if entry is not None:
                 # A solver version is this process's: the saved one names nothing here. The residual is made again from

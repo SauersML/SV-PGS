@@ -36,6 +36,12 @@ class BandFactor:
         while not self._factored((share * np.sqrt(self.coupling)).astype(np.float32)):
             self.coupling *= 0.5
 
+    @staticmethod
+    def nbytes(band: Any) -> int:
+        """The host bytes of ``band``'s factor."""
+        widths = [band.span(block).stop - band.span(block).start for block in range(band.block_count)]
+        return np.dtype(np.float32).itemsize * (sum(width * width for width in widths) + sum(a * b for a, b in zip(widths, widths[1:])))
+
     def _factored(self, share: np.ndarray) -> bool:
         band = self.band
         self._lower: list[np.ndarray] = []
