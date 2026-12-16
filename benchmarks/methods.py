@@ -9,7 +9,10 @@ their authors run them:
 - ``sbayesrc``: SBayesRC of its own R package at its defaults with the same annotations SV-PGS reads, on the same records
   as LDpred2, with 4 cM blocks. ``sbayesrc_plain`` is the same without annotations.
 - ``lasso``: bigstatsr's penalized regression on the individuals (linear or logistic), on every record.
-- ``ridge``: GBLUP with its heritability by restricted maximum likelihood, on every record.
+- ``ridge``: ridge regression on the individuals with its heritability by restricted maximum likelihood, one prior
+  variance per dosage, on every record (GBLUP with the relationship matrix of VanRaden 2008).
+- ``gblup``: the same with one prior variance per standard deviation, on the records with a minor allele frequency of 1%
+  or more (the relationship matrix of GCTA, Yang et al. 2011).
 
 LDpred2 and SBayesRC take the training people's own summary statistics and linkage disequilibrium, both with the
 covariates projected out, which is the best case for them: no reference panel mismatch. They fit a binary trait as 0 and
@@ -34,7 +37,7 @@ from benchmarks import compare_commits
 WINDOW_CM = 3.0  # LDpred2's tutorial
 BLOCK_CM = 4.0  # SBayesRC's default blocks
 MINOR_ALLELE_FLOOR = 0.01
-METHODS = ("svpgs", "ldpred2", "sbayesrc", "sbayesrc_plain", "lasso", "ridge")
+METHODS = ("svpgs", "ldpred2", "sbayesrc", "sbayesrc_plain", "lasso", "ridge", "gblup")
 WITHOUT_SCALE = ("megaprs", "megaprs_annotated")  # LDAK scales a score to variance one, so its calibration has no meaning
 CHUNK = 4096
 CHROMOSOME_SPACING_CM = 1e4  # keeps every window inside its chromosome
@@ -176,21 +179,31 @@ def lasso(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, binary
         return np.fromfile(folder / "beta.bin", dtype="<f8"), np.fromfile(folder / "intercept.bin", dtype="<f8")
 
 
-def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """The mean dosages and GBLUP's effects of every record, each record's variance shrunk alike."""
+def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray, standardized: bool) -> tuple[np.ndarray, np.ndarray]:
+    """The mean dosages and the effects of every record with one prior variance for all, per dosage or per standard
+    deviation, and the heritability by restricted maximum likelihood."""
     from scipy.optimize import minimize_scalar
 
     count, people = codes.shape
-    marginal, means = Marginal(lambda rows: codes[rows], covariates, outcome), np.empty(count)
+    basis, means, weights = covariate_basis(covariates).astype(np.float32), np.empty(count), np.empty(count)
     kernel = np.zeros((people, people), dtype=np.float32)
-    parts = [np.arange(start, min(start + CHUNK, count)) for start in range(0, count, CHUNK)]
+    parts = [slice(start, start + CHUNK) for start in range(0, count, CHUNK)]
+
+    def projected(part: slice) -> np.ndarray:
+        dosages = np.asarray(codes[part], dtype=np.float32) / np.float32(127)
+        means[part] = dosages.mean(axis=1, dtype=np.float64)
+        return dosages - (dosages @ basis) @ basis.T
+
     for part in parts:
-        means[part], _, _, unit = marginal(part)
-        kernel += unit.T @ unit
-    values, vectors = np.linalg.eigh(kernel.astype(np.float64) * people / count)
-    rank = people - marginal.degrees - 1
-    values, vectors = np.maximum(values[rank:], 0.0), vectors[:, rank:]  # the covariates' directions have no variance
-    rotated = vectors.T @ marginal.outcome
+        dosages = projected(part)
+        squares = np.einsum("ij,ij->i", dosages, dosages, dtype=np.float64)
+        weights[part] = 1 / squares if standardized else 1.0
+        dosages *= np.sqrt(weights[part]).astype(np.float32)[:, None]
+        kernel += dosages.T @ dosages
+    scale = people / float(np.trace(kernel, dtype=np.float64))
+    values, vectors = np.linalg.eigh(kernel.astype(np.float64) * scale - basis @ basis.T)  # the covariates' directions get -1 and come first
+    values, vectors = np.maximum(values[basis.shape[1] :], 0.0), vectors[:, basis.shape[1] :]
+    rotated = vectors.T @ outcome
 
     def likelihood(heritability: float) -> float:
         variance = heritability * values + 1 - heritability
@@ -198,13 +211,8 @@ def ridge(codes: np.ndarray, covariates: np.ndarray, outcome: np.ndarray) -> tup
 
     heritability = minimize_scalar(likelihood, bounds=(0.0, 1.0), method="bounded").x
     print(f"ridge: h2 {heritability:.4f}", flush=True)
-    dual = vectors @ (rotated / (heritability * values + 1 - heritability)) * heritability * people / count
-    effects = np.empty(count)
-    for part in parts:
-        dosages = np.asarray(codes[part], dtype=np.float32) / np.float32(127)
-        projected = dosages - (dosages @ marginal.basis) @ marginal.basis.T
-        effects[part] = projected @ dual / np.einsum("ij,ij->i", projected, projected, dtype=np.float64)
-    return means, effects
+    dual = vectors @ (rotated / (heritability * values + 1 - heritability)) * heritability * scale
+    return means, np.concatenate([projected(part) @ dual for part in parts]) * weights
 
 
 def rivals() -> dict:
@@ -222,6 +230,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
     covariates, test_covariates = people["covariates"][:fitted], people["covariates"][fitted:]
     outside = {"sbayesrc": (sbayesrc, MINOR_ALLELE_FLOOR, False), "sbayesrc_plain": (lambda *data: sbayesrc(*data, annotated=False), MINOR_ALLELE_FLOOR, False), **rivals()}
     outside["ldpred2"] = (lambda codes, records, *rest: ldpred2(codes, records["centimorgans"] + CHROMOSOME_SPACING_CM * records["chromosome"], *rest), MINOR_ALLELE_FLOOR, False)
+    outside["gblup"] = (None, MINOR_ALLELE_FLOOR, False)
     fit, floor, hard_calls = outside.get(method, (None, 0.0, False))
     stored, seen = np.load(cohort / "codes.npy", mmap_mode="r"), np.arange(256, dtype=np.uint8)
     if hard_calls:  # what such a method is fitted on is also what its effects are applied to
@@ -240,7 +249,7 @@ def fit_and_score(method: str, trait: str, cohort: pathlib.Path, cores: int) -> 
         effects, intercept = lasso(stored[:, :fitted], covariates, outcome[:fitted], kind == "binary", cores)
         means = np.zeros(rows.size)
     else:
-        means, effects = ridge(stored[rows, :fitted], covariates, outcome[:fitted])
+        means, effects = ridge(stored[rows, :fitted], covariates, outcome[:fitted], standardized=method == "gblup")
     score = np.zeros(test_covariates.shape[0])
     for start in range(0, rows.size, CHUNK):
         part = slice(start, start + CHUNK)

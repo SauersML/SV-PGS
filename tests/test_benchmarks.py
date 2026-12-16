@@ -56,20 +56,21 @@ def test_ldpred2_reads_the_dense_correlations_inside_its_window(monkeypatch):
     np.testing.assert_array_equal(methods.ldpred2(lambda rows: codes[rows], centimorgans, covariates, outcome, 1)[1], np.arange(23.0))
 
 
-def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys):
+@pytest.mark.parametrize("standardized", [False, True])
+def test_ridge_is_the_dense_mixed_model_at_its_heritability(capsys, standardized):
     rng = np.random.default_rng(3)
     codes = 127 * rng.binomial(2, 0.4, size=(150, 90)).astype(np.uint8)
     covariates = rng.normal(size=(90, 2))
     outcome = 0.02 * codes[:40].sum(axis=0) / 127 * rng.normal() + covariates[:, 0] + codes[0] / 127 + rng.normal(size=90)
-    means, effects = methods.ridge(codes, covariates, outcome)
+    means, effects = methods.ridge(codes, covariates, outcome, standardized)
     heritability = float(capsys.readouterr().out.split()[-1])
     basis = methods.covariate_basis(covariates)
     dosages = codes.T / 127.0
     projected = dosages - basis @ (basis.T @ dosages)
-    scale = np.sqrt((projected**2).mean(axis=0))
-    standardized = projected / scale
+    scale = np.sqrt((projected**2).mean(axis=0 if standardized else None))
+    scaled = projected / scale
     penalty = 150 * (1 - heritability) / heritability
-    direct = np.linalg.solve(standardized.T @ standardized + penalty * np.eye(150), standardized.T @ outcome) / scale
+    direct = np.linalg.solve(scaled.T @ scaled + penalty * np.eye(150), scaled.T @ outcome) / scale
     np.testing.assert_allclose(effects, direct, atol=2e-3 * np.abs(direct).max())
     np.testing.assert_allclose(means, dosages.mean(axis=0), rtol=1e-6)
 

@@ -16,7 +16,8 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `gvamp` | gVAMP | individuals, hard calls | 0.02% |
 | `elastic` | LDAK's elastic net | individuals, hard calls | its own |
 | `lasso` | bigstatsr's penalized regression | individuals | none |
-| `ridge` | GBLUP, the plain ridge regression | individuals | none |
+| `ridge` | ridge regression, one prior variance per allele (VanRaden's GBLUP) | individuals | none |
+| `gblup` | the same, one prior variance per standard deviation (GCTA's GBLUP) | individuals | 1% |
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |
