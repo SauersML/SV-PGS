@@ -39,6 +39,7 @@ from sv_pgs.artifact import (
 from sv_pgs.binary_likelihood import ascertainment_offset, training_prevalence
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
+from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
@@ -174,97 +175,97 @@ class FitRequest:
         try:
             trait_types = tuple(TraitType(value) for value in self.trait_types)
         except (TypeError, ValueError) as error:
-            raise ValueError("trait_types must contain only 'binary' or 'quantitative'.") from error
+            raise InputError("trait_types must contain only 'binary' or 'quantitative'.") from error
         set_field(self, "trait_types", trait_types)
         set_field(self, "research_ids", tuple(str(research_id) for research_id in self.research_ids))
         set_field(self, "work_dir", Path(self.work_dir))
         if self.restart_dir is not None:
             set_field(self, "restart_dir", Path(self.restart_dir))
         if not isinstance(self.annotated_prior, bool):
-            raise ValueError("annotated_prior must be True or False.")
+            raise InputError("annotated_prior must be True or False.")
         if not isinstance(self.length_by_class, bool):
-            raise ValueError("length_by_class must be True or False.")
+            raise InputError("length_by_class must be True or False.")
         if not isinstance(self.ld_score_prior, bool):
-            raise ValueError("ld_score_prior must be True or False.")
+            raise InputError("ld_score_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
-            raise ValueError("seed must be an integer.")
+            raise InputError("seed must be an integer.")
         if self.seed < 0:
-            raise ValueError("seed must be non-negative.")
+            raise InputError("seed must be non-negative.")
         set_field(self, "seed", int(self.seed))
         if len(set(self.covariate_names)) != len(self.covariate_names):
-            raise ValueError("covariate_names must be distinct.")
+            raise InputError("covariate_names must be distinct.")
         model_count = len(self.model_names)
         if model_count == 0 or len(set(self.model_names)) != model_count:
-            raise ValueError("a fit needs at least one model, with distinct model names.")
+            raise InputError("a fit needs at least one model, with distinct model names.")
         columns = np.asarray(self.store_columns)
         if columns.ndim != 1 or columns.dtype.kind not in "iu":
-            raise ValueError("store_columns must be a 1-D integer array of distinct store samples.")
+            raise InputError("store_columns must be a 1-D integer array of distinct store samples.")
         columns = columns.astype(np.int64)
         row_count = columns.shape[0]
         if np.unique(columns).shape[0] != row_count or np.any(columns < 0) or np.any(columns >= self.store.n_samples):
-            raise ValueError("store_columns must name distinct store samples.")
+            raise InputError("store_columns must name distinct store samples.")
         if len(self.research_ids) != row_count or len(set(self.research_ids)) != row_count:
-            raise ValueError("research_ids needs one distinct id per cohort row.")
+            raise InputError("research_ids needs one distinct id per cohort row.")
         covariate_matrix = np.asarray(self.covariates)
         if covariate_matrix.ndim != 2 or covariate_matrix.dtype.kind not in "fiu":
-            raise ValueError("covariates must be finite [cohort rows, named covariates].")
+            raise InputError("covariates must be finite [cohort rows, named covariates].")
         covariate_matrix = covariate_matrix.astype(np.float64)
         if covariate_matrix.shape != (row_count, len(self.covariate_names)) or not np.all(np.isfinite(covariate_matrix)):
-            raise ValueError("covariates must be finite [cohort rows, named covariates].")
+            raise InputError("covariates must be finite [cohort rows, named covariates].")
         adjusted = np.asarray(self.covariate_columns)
         if adjusted.shape != (model_count, len(self.covariate_names)) or adjusted.dtype != np.bool_:
-            raise ValueError("covariate_columns must be bool [models, named covariates].")
+            raise InputError("covariate_columns must be bool [models, named covariates].")
         training_mask = np.asarray(self.training)
         if training_mask.dtype != np.bool_:
-            raise ValueError("training must be a bool mask; a count or a code is not a training flag.")
+            raise InputError("training must be a bool mask; a count or a code is not a training flag.")
         target_matrix = np.asarray(self.targets)
         if target_matrix.ndim != 2 or target_matrix.dtype.kind not in "fiu":
-            raise ValueError("targets and training must be [cohort rows, models].")
+            raise InputError("targets and training must be [cohort rows, models].")
         target_matrix = target_matrix.astype(np.float64)
         if target_matrix.shape != (row_count, model_count) or training_mask.shape != target_matrix.shape:
-            raise ValueError("targets and training must be [cohort rows, models].")
+            raise InputError("targets and training must be [cohort rows, models].")
         if len(self.trait_types) != model_count:
-            raise ValueError("trait_types needs one entry per model.")
+            raise InputError("trait_types needs one entry per model.")
         # Before Stage 0 reads the store: a model with no training row has nothing to fit and nothing to predict.
         untrained = [name for name, count in zip(self.model_names, training_mask.sum(axis=0)) if count == 0]
         if untrained:
-            raise ValueError(f"models {untrained} have no training rows.")
+            raise InputError(f"models {untrained} have no training rows.")
         if not np.all(np.isfinite(target_matrix[training_mask])):
-            raise ValueError("every training target must be finite.")
+            raise InputError("every training target must be finite.")
         if self.log_variance_offset is not None:
             offset = np.asarray(self.log_variance_offset)
             if offset.ndim != 1 or offset.dtype.kind not in "fiu" or offset.shape != (self.store.n_variants,):
-                raise ValueError("log_variance_offset must be one log reliability per store record.")
+                raise InputError("log_variance_offset must be one log reliability per store record.")
             # The values are a reliability, which every source of one meets by the same contract, checked in one place.
             set_field(self, "log_variance_offset", checked_log_reliability(offset, "the request's log_variance_offset"))
         for model, trait_type in enumerate(self.trait_types):
             if trait_type == TraitType.BINARY and not np.all(np.isin(target_matrix[training_mask[:, model], model], (0.0, 1.0))):
-                raise ValueError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
+                raise InputError(f"binary model {self.model_names[model]!r} has training targets other than 0 and 1.")
         if self.population_prevalence is not None:
             prevalences = tuple(None if value is None else float(value) for value in self.population_prevalence)
             if len(prevalences) != model_count:
-                raise ValueError("population_prevalence needs one entry per model.")
+                raise InputError("population_prevalence needs one entry per model.")
             for model, (trait_type, prevalence) in enumerate(zip(self.trait_types, prevalences)):
                 if prevalence is None:
                     continue
                 if trait_type != TraitType.BINARY or not 0.0 < prevalence < 1.0:
-                    raise ValueError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
+                    raise InputError(f"model {self.model_names[model]!r}: a population prevalence belongs to a binary model and lies in (0, 1).")
             set_field(self, "population_prevalence", prevalences)
         if self.evaluation is not None:
             set_field(self, "evaluation", self.evaluation.checked(self.store.n_samples, len(self.covariate_names), model_count))
         if self.seeds is not None:
             seeds = tuple(self.seeds)
             if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
-                raise ValueError("seeds needs one warm_seeds.Seed or None per model.")
+                raise InputError("seeds needs one warm_seeds.Seed or None per model.")
             set_field(self, "seeds", seeds)
         if self.mode_orders is not None and (
             isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
         ):
-            raise ValueError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for the whole-budget search.")
+            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for the whole-budget search.")
         if self.mode_seeds is not None:
             mode_seeds = tuple(tuple(entry) for entry in self.mode_seeds)
             if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
-                raise ValueError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
+                raise InputError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
             set_field(self, "mode_seeds", mode_seeds)
         set_field(self, "store_columns", columns)
         set_field(self, "covariates", covariate_matrix)
@@ -416,10 +417,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
         "model_names",
         "trait_types",
     )
-    with np.load(cohort_path, allow_pickle=False) as cohort:
-        if sorted(cohort.files) != sorted(names):
-            raise ValueError(f"{cohort_path} must hold exactly {sorted(names)}.")
-        arrays = {name: np.array(cohort[name]) for name in names}
+    arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -435,7 +433,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
                 targets=arrays["targets"],
                 training=arrays["training"],
                 model_names=tuple(str(name) for name in arrays["model_names"]),
-                trait_types=tuple(TraitType(str(value)) for value in arrays["trait_types"]),
+                trait_types=tuple(arrays["trait_types"].tolist()),
                 research_ids=research_ids,
                 log_variance_offset=None,
                 budget=budget,

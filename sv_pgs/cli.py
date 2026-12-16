@@ -18,6 +18,7 @@ from sv_pgs.all_of_us import (
 )
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.data import InputError
 from sv_pgs.fit_model import write_model
 from sv_pgs.progress import QUIET_STACK_SECONDS, sample_quiet_stacks
 from sv_pgs.workspace_pipeline import ARMS, STEP_NAMES, WorkspaceConfig, run_pipeline, workspace_bindings
@@ -89,9 +90,9 @@ def build_parser() -> argparse.ArgumentParser:
     score_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
     score_parser.add_argument(
         "people",
-        help="NPZ with sample_indices [n] (store columns) and covariates [n, k] in the model's covariate order, without the intercept.",
+        help="NPZ with sample_indices [n] (store columns), covariates [n, k] without the intercept and their covariate_names [k].",
     )
-    score_parser.add_argument("output", help="Output NPZ of model_names and the prediction arrays [n, models]; never overwritten.")
+    score_parser.add_argument("output", help="Output NPZ of model_names, sample_indices and the prediction arrays [n, models]; never overwritten.")
 
     workspace_parser = subparsers.add_parser(
         "workspace-run",
@@ -190,14 +191,17 @@ def _main_impl(argv: list[str] | None = None) -> int:
         print(f"sv-pgs {pkg_ver} commit {git_sha}")
         return 0
 
-    if args.command == "fit":
-        write_model(args.store, args.cohort, args.model, detect_compute_budget())
-        print("model\t" + str(args.model))
-        return 0
-
-    if args.command == "score":
-        write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
-        print("predictions\t" + str(args.output))
+    if args.command in ("fit", "score"):
+        try:
+            if args.command == "fit":
+                write_model(args.store, args.cohort, args.model, detect_compute_budget())
+                print("model\t" + str(args.model))
+            else:
+                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget())
+                print("predictions\t" + str(args.output))
+        except (InputError, FileExistsError, FileNotFoundError) as error:
+            sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
+            return 1
         return 0
 
     if args.command == "list-all-of-us-diseases":

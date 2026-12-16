@@ -94,7 +94,12 @@ np.savez(
     model_names=np.array(["trait"]),
     trait_types=np.array(["quantitative"]),                  # or "binary"
 )
-np.savez("people.npz", sample_indices=np.flatnonzero(~training), covariates=age[~training, None])
+np.savez(
+    "people.npz",
+    sample_indices=np.flatnonzero(~training),                # store columns, in any order
+    covariates=age[~training, None],                         # [people, covariates], no intercept
+    covariate_names=np.array(["age"]),                       # the model's, in any order
+)
 ```
 
 Points to know:
@@ -107,11 +112,11 @@ Points to know:
 - **Missing genotypes.** The store holds no missing value. Fill a no-call before writing it, for example with the
   record's mean dosage.
 - **Copy numbers.** `sv_pgs.copy_number` encodes integer copy numbers; such a record's effect is per copy.
-- **Output.** `scores.npz` holds `model_names` and, per person and model, `genetic_mean` and `genetic_variance` (the
-  score), `linear_predictor` (with the intercept and covariates), and `predictive_mean` and `predictive_variance`. For
-  a binary trait `predictive_mean` is the probability of being a case. `converged` says, per model, whether its fit
-  reached its own stopping criterion. Where it is false, the scores are the best state the fit reached, not its
-  solution; `fit` and `score` both print a warning with the reason.
+- **Output.** `scores.npz` holds `model_names`, `sample_indices` as you gave them and, per person and model,
+  `genetic_mean` and `genetic_variance` (the score), `linear_predictor` (with the intercept and covariates), and
+  `predictive_mean` and `predictive_variance`. For a binary trait `predictive_mean` is the probability of being a case.
+  `converged` says, per model, whether its fit reached its own stopping criterion. Where it is false, the scores are the
+  best state the fit reached, not its solution; `fit` and `score` both print a warning with the reason.
 - **From Python.** `sv_pgs.artifact.load_model` and `predict` do what `score` does.
 
 ## The biobank pipeline
