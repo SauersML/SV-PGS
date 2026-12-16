@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-import dataclasses
+from dataclasses import dataclass, replace
 import logging
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence, TypeAlias
@@ -157,10 +156,11 @@ def method_pairs(methods: Sequence[str]) -> list[tuple[str, str]]:
     for method in methods:
         if method in ARMS:
             continue
-        if "+" in method:
-            pairs.extend((method, baseline) for baseline in [method.split("+")[0]] if baseline in methods)
-        else:
+        baseline = method.split("+")[0]
+        if baseline == method:
             pairs.extend((arm, method) for arm in reversed(ARMS))
+        elif baseline in methods:
+            pairs.append((method, baseline))
     return pairs
 
 
@@ -398,7 +398,7 @@ def partial_r2_tables(
         tables[PARTIAL_R2.name] += partial
         tables[PAIRED_DIFFERENCES.name] += paired
         tested += differences
-        levels += [((trait.name, *key[:-1]), dataclasses.replace(difference, name=key[-1])) for key, difference in differences]
+        levels += [((trait.name, *key[:-1]), replace(difference, name=key[-1])) for key, difference in differences]
     for key, entries in _by_key(tested).items():
         meta, covariance, fixed = _across_traits(key, entries)
         tables[META_ANALYSIS.name] += meta
