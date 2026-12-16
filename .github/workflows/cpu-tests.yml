@@ -5,10 +5,11 @@ on:
     branches: [main]
   pull_request:
 
-# Cancel superseded runs of the same branch or pull request so they do not delay its current tip.
+# A pull request's newer push cancels its older run. A run on main always finishes: the pushes behind it wait, and only
+# the newest of them runs next.
 concurrency:
   group: cpu-tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   UV_PYTHON: "3.12"
@@ -62,5 +63,5 @@ jobs:
       # alone, and a new process takes the rest.
       - name: Run the tests
         run: >
-          uv run pytest -v -rfEs -m "not slow" -n 4 --dist loadfile --durations=25
+          uv run pytest -v -rfEsx -m "not slow" -n 4 --dist loadfile --durations=25
           -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true

@@ -18,7 +18,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import shutil
-import tempfile
 from pathlib import Path
 from typing import Sequence
 
@@ -44,6 +43,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
+from sv_pgs.progress import log
 from sv_pgs.restart_store import RestartStore, unit_key
 from sv_pgs.stage2_wiring import fit_models
 from sv_pgs.step_code import unit_digests
@@ -402,6 +402,10 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     The cohort NPZ holds research_ids [n], store_columns [n], covariates [n, k] without the intercept,
     covariate_names [k], covariate_columns [m, k], targets [n, m], training [n, m], model_names [m] and
     trait_types [m]; nothing else. Each record's reliability is the store's ``quality`` column.
+
+    The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
+    that leaves it, and the same command goes on from its restart units (``restart_store``: each is keyed by its inputs,
+    so none made from other ones is read). One command at a time fits a model path.
     """
     target = Path(model_path)
     if target.exists():
@@ -421,7 +425,9 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    work_dir = Path(tempfile.mkdtemp(prefix=f".{target.name}.work.", dir=target.parent))
+    work_dir = target.with_name(f".{target.name}.work")
+    work_dir.mkdir(exist_ok=True)
+    log(f"fit: working in {work_dir}; a fit stopped before its model is saved goes on from there")
     try:
         model = fit(
             FitRequest(
@@ -442,5 +448,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
             )
         )
         save_model(target, model)
-    finally:
-        shutil.rmtree(work_dir)
+    except BaseException:
+        log(f"fit: stopped before its model was saved; the same command goes on from {work_dir}")
+        raise
+    shutil.rmtree(work_dir)

@@ -252,8 +252,7 @@ class _CovariateFit:
 
     ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
     ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
-    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span
-    (``small_n._covariate_basis``): the targets then lie in the covariates' span to working precision, so the data
+    own numerical rank tolerance, max(n, k) eps ||y||, the rule Stage 0 uses for the covariate span: the targets then lie in the covariates' span to working precision, so the data
     say nothing about a residual for a genetic model to explain.
     """
 

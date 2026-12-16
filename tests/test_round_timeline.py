@@ -2,8 +2,8 @@
 every phase of its work, a rerun reuses every step and does no work, the fixture repeats its counts exactly, and a log
 with a step or a phase missing, a phase no rule knows or a reused step that did work is flagged.
 
-The lead runs this file after integrating each patch, and ``python -m benchmarks.round_timeline --fixture DIR --baseline
-BASE.json`` for the fixture's phase counts and seconds beside the last integration's."""
+``python -m benchmarks.round_timeline --fixture DIR --baseline BASE.json`` prints the fixture's phase counts and seconds
+beside an earlier run's."""
 from __future__ import annotations
 
 import dataclasses
@@ -33,16 +33,16 @@ def test_the_gate_knows_every_step_and_every_phase_the_package_logs() -> None:
     assert round_timeline.STEP_NAMES == STEP_NAMES
     assert round_timeline.ARM_PARTS == workspace_pipeline.ARM_PARTS
     named = set()
-    for path in PACKAGE.glob("*.py"):
+    for path in PACKAGE.rglob("*.py"):
         text = path.read_text(encoding="utf-8")
         for first, second in re.findall(r'timing\(\s*"(\w+)"(?:\s+if\s+[^,]+?\s+else\s+"(\w+)")?', text):
             named |= {first, second} - {""}
         for phase in re.findall(r'TimedOracle\([^)]*phase\s*=\s*"(\w+)"', text):
             named |= {phase, f"{phase}_iteration"}
+        # workspace_pipeline._each's line for each input identity it times, named after the identity function.
+        named |= {identity.lstrip("_") for identity in re.findall(r"_each\(\s*(\w+)\s*,", text)}
     named |= {"eb", "eb_iteration"}  # TimedOracle's default phase and its rounds
     named |= {f"step_{name}" for name in STEP_NAMES} | {f"{name}_key" for name in STEP_NAMES}  # workspace_pipeline._run_step
-    # workspace_pipeline._each's line for each input identity it times, named after the identity function.
-    named |= {identity.lstrip("_") for identity in re.findall(r"_each\(\s*(\w+)\s*,", (PACKAGE / "workspace_pipeline.py").read_text(encoding="utf-8"))}
     named |= set(re.findall(r"timing: (\w+) ", (LAUNCHER / "run_step.sh.template").read_text(encoding="utf-8")))
     assert {"stage0", "summary_band", "score_batch", "store_restore", "tree_digest", "fit_key", "file_digest", "genotype_file_fingerprint"} <= named
     assert named <= round_timeline.KNOWN_PHASES, sorted(named - round_timeline.KNOWN_PHASES)
@@ -159,6 +159,13 @@ def test_a_step_or_phase_missing_an_unknown_phase_and_a_reused_step_that_worked_
     # The job's restore precedes the driver and belongs to no step.
     restored = round_timeline.read([_line(0, "timing: store_restore 60 s")] + _run_log(reused=True))
     assert round_timeline.problems(restored) == [] and [phase.name for phase in restored.job] == ["store_restore"]
+    # So are the canary's input generation and each of its processes' whole (benchmarks/wg_canary.py), and its timers
+    # around the engine's functions belong inside the fit.
+    canary = round_timeline.read(
+        [_line(0, "timing: canary_generate 5 s")] + _run_log(extra=("timing: moment_starts 0.1 s", "timing: mode_mixture 0.2 s"))
+        + [_line(59, "timing: canary_prepare 60 s gb=1.0")]
+    )
+    assert round_timeline.problems(canary) == [] and [phase.name for phase in canary.job] == ["canary_generate", "canary_prepare"]
 
 
 def test_a_region_s_run_begins_at_its_fit() -> None:

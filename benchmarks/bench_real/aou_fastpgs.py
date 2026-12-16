@@ -6,7 +6,7 @@ with_sv arm fits every kept record and the snv_indel arm the kept records under 
 the snv_indel records are a subset of the with_sv records and the arms share every SNV and indel. The people are the
 run's too: each trait's evaluated model's training rows, and its held-out rows, where SV-PGS is scored. Three methods:
 
-- LDpred2-auto, as aou_ldpred2.py fits it (benchmarks/methods.py's GWAS, band and settings), on every training row.
+- LDpred2-auto, as aou_ldpred2.py fits it (ldpred2_auto_allvar.py's GWAS, band and settings), on every training row.
 - lassosum2 (bigsnpr's snp_lassosum2 at its default grid: in 1.12.21, deltas 0.001, 0.01, 0.1 and 1 by 30 lambdas) on
   the GWAS of the training rows outside the tuning slice, with the band of every training row.
 - Clumping and thresholding (``ct``): greedy clumping by p at r^2 above CLUMP_R2 within the band's 3 cM window, then
@@ -56,8 +56,10 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy import stats
 
-from benchmarks import methods
-from benchmarks.methods import CHUNK, WINDOW_CM, Marginal
+from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
+from benchmarks.bench_sim.submissions.ldpred2_auto import WINDOW_CM
+from benchmarks.bench_sim.submissions.ldpred2_auto_allvar import Adjuster
+from benchmarks.bench_sim.submissions.sbayesrc import gemm_nt
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
@@ -78,6 +80,7 @@ METHODS = ("ldpred2_auto", "lassosum2", "ct")
 THRESHOLDS = (5e-8, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2, 0.05, 0.1, 0.2, 0.5, 1.0)
 CLUMP_R2 = 0.1
 TUNING_FRACTION = 0.2
+CHUNK = ldpred2_auto_allvar.CHUNK
 CHROMOSOME_SPACING_CM = 1e4
 """Each chromosome's genetic positions are offset by its number times this (aou_ldpred2.CHROMOSOME_SPACING_CM), so the
 genome is one band and no window reaches another chromosome."""
@@ -126,7 +129,7 @@ def read_codes(store: DosageStore, records: np.ndarray, columns: np.ndarray, thr
 
 
 class MemoryView:
-    """The training view (``codes``, ``covariates``, ``phenotype``, ``n_samples``) of in-memory codes: row r is
+    """The bench-sim training view (``codes``, ``covariates``, ``phenotype``, ``n_samples``) of in-memory codes: row r is
     row r of ``codes``, over its columns ``columns``."""
 
     def __init__(self, codes: np.ndarray, columns: np.ndarray, covariates: np.ndarray, phenotype: np.ndarray) -> None:
@@ -141,7 +144,7 @@ class MemoryView:
 
 
 def windows(cm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Each record's band rows lo .. hi - 1: the records within WINDOW_CM of it (``methods.ldpred2``)."""
+    """Each record's band rows lo .. hi - 1: the records within WINDOW_CM of it (``ldpred2_auto_allvar.write_band``)."""
     return np.searchsorted(cm, cm - WINDOW_CM, side="left"), np.searchsorted(cm, cm + WINDOW_CM, side="right")
 
 
@@ -149,14 +152,14 @@ def gwas_and_bands(train, part, cm: np.ndarray, short: np.ndarray, folders: Mapp
     """Both GWAS and both arms' bands in one pass over the with_sv records (rising in ``cm``): ``train`` is the view of
     every training row and ``part`` of those outside the tuning slice; ``short`` marks the snv_indel arm's records.
 
-    Each arm's band goes to its folder's ld_values.bin as ``methods.ldpred2`` writes it (column j holds rows lo[j] .. hi[j] - 1,
+    Each arm's band goes to its folder's ld_values.bin as ``write_band`` writes it (column j holds rows lo[j] .. hi[j] - 1,
     float32, diagonal exactly 1). Returns per arm, in its own record order: the training means, the all-training GWAS
     (beta, se), the tuning-free GWAS (beta_part, se_part), lo, hi and the LD scores."""
     total = cm.shape[0]
     short = np.asarray(short, dtype=bool)
     lo, hi = windows(cm)
     short_lo, short_hi = windows(cm[short])
-    marginal, part_marginal = (Marginal(view.codes, view.covariates, view.phenotype) for view in (train, part))
+    adjuster, part_adjuster = Adjuster(train), Adjuster(part)
     means, beta, se, beta_part, se_part, scores = (np.empty(total) for _ in range(6))
     short_scores = np.empty(int(short.sum()))
     rank = np.cumsum(short) - 1
@@ -170,13 +173,13 @@ def gwas_and_bands(train, part, cm: np.ndarray, short: np.ndarray, folders: Mapp
             for index in range(r0 // CHUNK, (r1 - 1) // CHUNK + 1):
                 if index not in cache:
                     rows = np.arange(index * CHUNK, min((index + 1) * CHUNK, total))
-                    means[rows], beta[rows], se[rows], cache[index] = marginal(rows)
+                    means[rows], beta[rows], se[rows], squares, cache[index] = adjuster.block(rows)
                     # a record with no variance among the training rows correlates with nothing (write_inputs zeroes its beta)
-                    cache[index][~np.isfinite(beta[rows])] = 0.0
-                    _, beta_part[rows], se_part[rows], _ = part_marginal(rows)
+                    cache[index][~(squares > 0.0)] = 0.0
+                    _, beta_part[rows], se_part[rows], _, _ = part_adjuster.block(rows)
             columns = cache[c0 // CHUNK]
             # products[k, i - r0] = r(c0 + k, i) for i in [r0, r1)
-            products = np.hstack([columns @ cache[index][max(r0 - index * CHUNK, 0) : r1 - index * CHUNK].T
+            products = np.hstack([gemm_nt(columns, cache[index][max(r0 - index * CHUNK, 0) : r1 - index * CHUNK])
                                   for index in range(r0 // CHUNK, (r1 - 1) // CHUNK + 1)])
             products[np.arange(c1 - c0), np.arange(c0, c1) - r0] = 1.0
             position = np.arange(r0, r1)[None, :]
@@ -304,7 +307,7 @@ def step_keys(run: _Run) -> dict[str, str]:
 
 def code_digest() -> str:
     code = hashlib.sha256()
-    for source in (pathlib.Path(__file__), _SCRIPT, pathlib.Path(methods.__file__)):
+    for source in (pathlib.Path(__file__), _SCRIPT, *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto, sbayesrc))):
         code.update(source.read_bytes())
     return code.hexdigest()
 

@@ -3313,26 +3313,26 @@ def _line_log_integrals(
             points = points_of[column]
             with np.errstate(over="ignore", invalid="ignore"):
                 folded = np.exp(evaluated[column] - value).reshape(points.shape) / np.square(points)
-            if not np.all(np.isfinite(folded)):
-                # The objective along this line rises past the maximum's value by more than double precision holds:
-                # x is not its maximum along it (an anchored model's indefinite C at a freed weight), and every error
-                # estimate below would be nan, which subdivision would take for "unsettled" without end.
-                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
-            kronrod_value = folded @ kronrod
-            gauss_value = folded @ gauss
-            # QUADPACK's error estimate (dqk15i): |K - G| scaled against the integrand's mean absolute deviation.
-            deviation = np.abs(folded - 0.5 * kronrod_value[:, None]) @ kronrod
-            error = np.abs(kronrod_value - gauss_value) * halves
-            scale = deviation * halves
-            with np.errstate(divide="ignore", invalid="ignore"):
+                kronrod_value = folded @ kronrod
+                gauss_value = folded @ gauss
+                # QUADPACK's error estimate (dqk15i): |K - G| scaled against the integrand's mean absolute deviation.
+                deviation = np.abs(folded - 0.5 * kronrod_value[:, None]) @ kronrod
+                error = np.abs(kronrod_value - gauss_value) * halves
+                scale = deviation * halves
                 ratio = np.where(scale > 0.0, np.minimum(1.0, (_QUADPACK_ERROR_SCALE * error / np.where(scale > 0.0, scale, 1.0)) ** _QUADPACK_ERROR_POWER), 1.0)
-            saturated = (scale > 0.0) & (ratio >= 1.0)
-            error = np.where((scale > 0.0) & (error > 0.0), scale * ratio, error)
-            error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * np.abs(folded) @ kronrod * halves)
-            estimates = kronrod_value * halves
-            total = done_value[column] + float(np.sum(estimates))
+                saturated = (scale > 0.0) & (ratio >= 1.0)
+                error = np.where((scale > 0.0) & (error > 0.0), scale * ratio, error)
+                error = np.maximum(error, _QUADPACK_RELATIVE_FLOOR * np.abs(folded) @ kronrod * halves)
+                estimates = kronrod_value * halves
+                total = done_value[column] + float(np.sum(estimates))
+                total_error = done_error[column] + float(np.sum(error))
+            if not np.isfinite(total + total_error):
+                # The objective along this line rises past the maximum's value by more than double precision holds, at
+                # a node or in the nodes' sum: x is not its maximum along it (an anchored model's indefinite C at a
+                # freed weight), and subdivision would take a nan error for "unsettled" without end.
+                raise FloatingPointError("the exact integral along a direction is not finite: the objective rises past its value at x")
             target = tolerance * total
-            if done_error[column] + float(np.sum(error)) <= target:
+            if total_error <= target:
                 logs[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi))
                 continue
             settled = error <= 0.5 * target * (highs - lows)
@@ -4870,7 +4870,7 @@ def _next_radius(newton: _NewtonB, proposal: F64Array, radius: float, length: fl
     where the model's deviation from the realized gain is within the gain's resolution, the cubic term is unseen and
     L / (2 e) at e = resolution / m is no bound (the mode objective's gain is resolved to rounding, so that radius was
     some 1e13 L, and the next Newton step on the weak directions ran thousands of units to where the EP double loop has
-    no fixed point: tests/test_small_n.py's recoding test, which had taken 3 s, never ended), so the radius doubles."""
+    no fixed point and the fit never ended), so the radius doubles."""
     if length < radius * (1.0 - _HALF_PRECISION):
         return radius
     predicted = _predicted_gain(newton, proposal)

@@ -1,5 +1,5 @@
 """The batched mean-field sweep (``device_sweep.sweep_models``) on the host, through its numpy reference kernels
-(``HostPanelKernels``): each model's sweep is the host sweep (``mean_field._sweep``) on its own projected design, to
+(``HostPanelKernels``): each model's sweep is the host sweep (``mean_field.sweep``) on its own projected design, to
 rounding; a model's sweep is the same to the bit whichever models share it; and the oracle's side-by-side solves
 (``full_data_fit._FullDataMeanField._solve_models``) reach, bit for bit, the states its one-model solves reach.
 
@@ -16,7 +16,7 @@ import pytest
 
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS, PANEL, HostPanelKernels, PanelGrams, SweepLayout, sweep_models
-from sv_pgs.mean_field import _sweep as host_sweep
+from sv_pgs.mean_field import sweep as host_sweep
 
 # Three blocks of 70, 45 and 90 columns, every fifth column of each also a second (signed) tie member; pieces of 100
 # members and Grams decoded 64 columns at a time, so pieces end in partial panels and Gram chunks end mid-piece.
@@ -116,7 +116,7 @@ def batched_sweep(xp, kernels, problem, layout, models, state, residuals, grams)
 
 
 def host_reference(problem, model, order, state, residual):
-    """``mean_field._sweep`` on the model's projected design, the members in sweep ``order``; ``state`` and
+    """``mean_field.sweep`` on the model's projected design, the members in sweep ``order``; ``state`` and
     ``residual`` in place (members in sweep order)."""
     log_node_variance = problem["log_scale"][order, model][:, None] + problem["grid"][None, :]
     return host_sweep(
@@ -204,7 +204,7 @@ def _oracle(tmp_path: Path):
 
 def test_the_oracle_s_batched_sweeps_are_its_host_sweeps(tmp_path: Path) -> None:
     """``_FullDataMeanField._panel_sweeps`` on the store's codes against the oracle's host sweeps (``_sweep``: the
-    projected pieces through ``mean_field._sweep``), both models of a group in each batched pass."""
+    projected pieces through ``mean_field.sweep``), both models of a group in each batched pass."""
     oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
     host, batched = oracle_of([0, 1]), oracle_of([0, 1])
     requests = {0: starts[0], 1: starts[1]}

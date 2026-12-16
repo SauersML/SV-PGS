@@ -4,7 +4,9 @@ Everything that decides the comparison is the run's: each trait's model's traini
 (``_Cohort.training`` and ``held_out`` of each evaluated fold model), the trait's own covariates, the store the fit
 reads (the measurement step's recalibrated dosages) and the snv_indel arm's records (``fit_filtered`` at the run
 config's floors, site list and region, structural records left out). The GWAS, the 3 cM band of in-sample LD and
-LDpred2-auto's settings are ``benchmarks/methods.py``'s, as for the simulated cohorts.
+LDpred2-auto's settings are ldpred2_auto_allvar.py's, unchanged (the bench-sim LDpred2 arm): covariate-adjusted marginal
+effects by Frisch-Waugh-Lovell, the projected dosages' correlations streamed column block by column block, h2_init from
+LD score regression floored at 0.001, 30 chains on seq_log(1e-4, 0.2, 30), allow_jump_sign = FALSE, shrink_corr = 0.95.
 
 Genetic positions restart at each chromosome, and the band is a window in them: each chromosome's are offset by
 CHROMOSOME_SPACING_CM, so no window reaches another chromosome and the genome is one band in store order.
@@ -43,7 +45,7 @@ from collections.abc import Mapping, Sequence
 
 import numpy as np
 
-from benchmarks import methods
+from benchmarks.bench_sim.submissions import ldpred2_auto, ldpred2_auto_allvar, sbayesrc
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType
 from sv_pgs.compute_budget import detect_compute_budget
@@ -61,7 +63,7 @@ SMALLEST_SHOWN_COUNT = MINIMUM_REPORTED_PARTICIPANTS
 
 
 class StoreView:
-    """The training view (``codes``, ``variants``, ``covariates``, ``phenotype``, ``n_samples``, ``cores``) of
+    """The bench-sim training view (``codes``, ``variants``, ``covariates``, ``phenotype``, ``n_samples``, ``cores``) of
     a store's ``records`` over the ascending store columns ``columns``: row r of the view is store record ``records[r]``."""
 
     def __init__(self, store: DosageStore, records: np.ndarray, columns: np.ndarray, covariates: np.ndarray, phenotype: np.ndarray) -> None:
@@ -102,8 +104,8 @@ def cohort_view(store: DosageStore, records: np.ndarray, cohort, rows: np.ndarra
 def held_out_score(view: StoreView, means: np.ndarray, effects: np.ndarray) -> np.ndarray:
     """Sum over the view's records of (dosage - training mean) x effect, for each of the view's columns."""
     total = np.zeros(view.n_samples)
-    for start in range(0, view.records.shape[0], methods.CHUNK):
-        rows = np.arange(start, min(start + methods.CHUNK, view.records.shape[0]))
+    for start in range(0, view.records.shape[0], ldpred2_auto_allvar.CHUNK):
+        rows = np.arange(start, min(start + ldpred2_auto_allvar.CHUNK, view.records.shape[0]))
         total += (view.codes(rows).astype(np.float64) / 127.0 - means[rows, None]).T @ effects[rows]
     return total
 
@@ -145,11 +147,12 @@ def _digest(values: np.ndarray) -> str:
 
 def run_identity(run: _Run) -> dict[str, object]:
     """What every fold's fit of this run reads beyond its own rows: the keys of the run's finished steps through the one
-    whose store it reads (direct_sv's), and the code: this module, methods.py and its R script."""
+    whose store it reads (direct_sv's), and the code: this module, the bench-sim LDpred2 arm, its R script and the two
+    arms it borrows from (the band window and covariate basis, the row and GEMM helpers)."""
     steps = STEP_NAMES[: STEP_NAMES.index("direct_sv") + 1]
     keys = {step: json.loads((run.output(step) / COMPLETE_FILE).read_text(encoding="utf-8"))["key"] for step in steps if (run.output(step) / COMPLETE_FILE).is_file()}
     code = hashlib.sha256()
-    for source in (pathlib.Path(__file__), pathlib.Path(methods.__file__), methods.SCRIPT):
+    for source in (pathlib.Path(__file__), *(pathlib.Path(module.__file__) for module in (ldpred2_auto_allvar, ldpred2_auto, sbayesrc)), ldpred2_auto_allvar._SCRIPT):
         code.update(source.read_bytes())
     return {"format": "aou-ldpred2-fold-v1", "steps": keys, "code": code.hexdigest()}
 
@@ -164,7 +167,7 @@ def _fold_fit(store: DosageStore, records: np.ndarray, cohort, trait: int, model
     kept = None if path is None or units is None else units.read(path)
     if kept is not None and kept["score"].shape == (test.n_samples,):
         return test, kept["score"]
-    means, effects = methods.ldpred2(train.codes, train.variants["cm"], train.covariates, train.phenotype, train.cores)
+    means, effects = ldpred2_auto_allvar.posterior_effects(train, np.arange(records.shape[0]))
     score = held_out_score(test, means, effects)
     if path is not None and units is not None:
         units.write(path, {"means": means, "effects": effects, "score": score})

@@ -25,11 +25,6 @@ def _cohort(generator: np.random.Generator, held_out_count: int) -> SimpleNamesp
     )
 
 
-def _stub(fit):
-    """``fit(view, rows)`` in the place of ``methods.ldpred2``, whose codes are a view's."""
-    return lambda codes, centimorgans, *_: fit(codes.__self__, np.arange(centimorgans.size))
-
-
 def test_the_view_reads_its_records_over_its_columns_and_offsets_each_chromosome(tmp_path: Path) -> None:
     store = _store(tmp_path / "store", 3)[0]
     records = np.r_[np.arange(5, 40), np.arange(41, 60, 3), np.arange(175, 200)]
@@ -62,9 +57,10 @@ def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path
     cohort = _cohort(generator, 100)
     records = np.r_[np.arange(0, 50), np.arange(150, 260)]
     effects = generator.normal(size=records.shape[0])
-    monkeypatch.setattr(aou_ldpred2.methods, "CHUNK", 64)
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "CHUNK", 64)
     monkeypatch.setattr(
-        aou_ldpred2.methods, "ldpred2", _stub(lambda train, rows: (train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, effects)),
+        aou_ldpred2.ldpred2_auto_allvar, "posterior_effects",
+        lambda train, rows: (train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, effects),
     )
     result, rows, scores = aou_ldpred2.ldpred2_trait(store, records, cohort, 0)
     dosage = store.read_codes(0, store.n_variants)[records].astype(np.float64).T / 127.0
@@ -81,7 +77,7 @@ def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path
 def test_a_held_out_count_under_the_workspace_threshold_is_not_shown(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = _store(tmp_path / "store", 3)[0]
     cohort = _cohort(np.random.default_rng(5), aou_ldpred2.SMALLEST_SHOWN_COUNT - 1)
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(lambda train, rows: (np.zeros(rows.shape[0]), np.ones(rows.shape[0]))))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda train, rows: (np.zeros(rows.shape[0]), np.ones(rows.shape[0])))
     result, rows, _scores = aou_ldpred2.ldpred2_trait(store, np.arange(30), cohort, 0)
     assert result["held_out_rows"] == f"<{aou_ldpred2.SMALLEST_SHOWN_COUNT}" and result["pgs_partial_r2"] is None and rows.shape == (0,)
 
@@ -97,7 +93,7 @@ def test_empty_or_suppressed_evaluation_does_not_fit_ldpred2(tmp_path: Path, mon
     def unexpected_fit(*args):
         pytest.fail("an empty or suppressed held-out cell must not launch LDpred2")
 
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(unexpected_fit))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", unexpected_fit)
     result, rows, scores = aou_ldpred2.ldpred2_trait(store, np.arange(30), cohort, 0)
     assert result["held_out_rows"] == (0 if count == 0 else "<21") and result["pgs_partial_r2"] is None
     assert rows.shape == scores.shape == (0,)
@@ -111,12 +107,12 @@ def test_the_binary_ldpred2_row_uses_the_workspace_case_suppression(tmp_path: Pa
     cohort.trait_types = (TraitType.BINARY,)
     cohort.targets[:] = 0.0
     cohort.targets[-20:] = 1.0
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(lambda *args: pytest.fail("suppressed cell")))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda *args: pytest.fail("suppressed cell"))
     result, rows, _scores = aou_ldpred2.ldpred2_trait(store, np.arange(30), cohort, 0)
     assert result["held_out_rows"] == 100 and result["cases"] == "suppressed" and result["pgs_partial_r2"] is None and rows.shape == (0,)
     # 40 cases and 60 controls are both shown.
     cohort.targets[-40:] = 1.0
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(lambda train, rows: (np.zeros(rows.shape[0]), np.ones(rows.shape[0]))))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda train, rows: (np.zeros(rows.shape[0]), np.ones(rows.shape[0])))
     result, rows, _scores = aou_ldpred2.ldpred2_trait(store, np.arange(30), cohort, 0)
     assert result["cases"] == "40" and result["pgs_partial_r2"] is not None and sorted(rows.tolist()) == np.flatnonzero(cohort.held_out[:, 0]).tolist()
 
@@ -138,7 +134,7 @@ def test_cross_fit_baseline_uses_each_held_out_models_training_rows_and_fold_wei
         trained.append(train.columns.copy())
         return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, effects
 
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(fit))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", fit)
     result, rows, scores = aou_ldpred2.ldpred2_trait(store, records, cohort, 0)
     by_row = dict(zip(rows.tolist(), scores))
     values = []
@@ -177,16 +173,16 @@ def test_a_fold_fit_kept_as_it_ends_is_not_fitted_again_after_a_restart(tmp_path
         fitted.append(train.columns.copy())
         return train.codes(rows).astype(np.float64).mean(axis=1) / 127.0, np.linspace(-1.0, 1.0, rows.size) * (1 + len(fitted) % 2)
 
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(fit))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", fit)
     expected = aou_ldpred2.ldpred2_trait(store, records, cohort, 0)
     units = aou_ldpred2.FoldUnits(tmp_path / "units", {"format": "test", "steps": {"cohort": "a"}, "code": "b"})
     fitted.clear()
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(lambda train, rows: fit(train, rows, stop=1)))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda train, rows: fit(train, rows, stop=1))
     with pytest.raises(RuntimeError, match="preempted fit"):
         aou_ldpred2.ldpred2_trait(store, records, cohort, 0, units)
     assert len(list((tmp_path / "units").glob("*.npz"))) == 1 and not list((tmp_path / "units").glob(".*"))
     fitted.clear()
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(fit))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", fit)
     # The restart fits the second fold only, as the uninterrupted pass's second fit (the stub's effects say which).
     fitted.append(None)
     resumed = aou_ldpred2.ldpred2_trait(store, records, cohort, 0, units)
@@ -195,7 +191,7 @@ def test_a_fold_fit_kept_as_it_ends_is_not_fitted_again_after_a_restart(tmp_path
     np.testing.assert_array_equal(resumed[1], expected[1])
     np.testing.assert_array_equal(resumed[2], expected[2])
     # Every fold is kept now: nothing is fitted again.
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(lambda *args: pytest.fail("a kept fold was fitted again")))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", lambda *args: pytest.fail("a kept fold was fitted again"))
     again = aou_ldpred2.ldpred2_trait(store, records, cohort, 0, units)
     assert again[0] == expected[0] and np.array_equal(again[2], expected[2])
     # Another step key (or code) is another fit.
@@ -206,7 +202,7 @@ def test_a_fold_fit_kept_as_it_ends_is_not_fitted_again_after_a_restart(tmp_path
     damaged = sorted((tmp_path / "units").glob("*.npz"))[0]
     damaged.write_bytes(damaged.read_bytes()[: damaged.stat().st_size // 2])
     fitted.clear()
-    monkeypatch.setattr(aou_ldpred2.methods, "ldpred2", _stub(fit))
+    monkeypatch.setattr(aou_ldpred2.ldpred2_auto_allvar, "posterior_effects", fit)
     aou_ldpred2.ldpred2_trait(store, records, cohort, 0, units)
     assert len(fitted) == 1
 

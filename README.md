@@ -43,7 +43,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, encode
 
 people, records = 2000, 500
 rng = np.random.default_rng(1)
-# ALT-allele dosages [records, people] from 0 to 2: hard calls here, imputed dosages work the same way.
+# ALT-allele dosages [records, people] from 0 to 2: hard calls here; for imputed dosages see below.
 dosages = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
 codes = encode_dosage_milli(1000 * dosages)
 sum_code, sum_code2 = code_sums(codes)
@@ -102,6 +102,11 @@ np.savez(
 )
 ```
 
+Imputed dosages must be posterior means, such as the DS field of GLIMPSE2 or Beagle. A drawn or best-guess genotype is
+not calibrated, and the fit does not correct it: its effects come out too small. State how well each record is imputed
+in the `quality` column, as the squared correlation r² of its dosage with the true genotype (Beagle's DR2, GLIMPSE2's
+INFO). Without that column every record counts as measured exactly.
+
 Points to know:
 
 - **Held-out people.** A model reads a person's target only where `training` is true. Relatives of test people
@@ -135,17 +140,6 @@ so a rerun resumes where the last one stopped.
 - The steps and their outputs: the docstring of [`sv_pgs/workspace_pipeline.py`](sv_pgs/workspace_pipeline.py)
 - A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
 - The other commands: `uv run sv-pgs --help`
-
-## Changes in results
-
-December 2026:
-
-- **Some annotated fits that were reported as converged are now reported as unresolved.** Such a fit runs in two stages,
-  and solves that the first stage left unfinished were not counted. They now count, so `converged` is false for these
-  fits. The count changes no coefficient. A model saved earlier keeps its old report; fit it again to know. A fit that
-  was interrupted after its first stage and resumed does not count them yet.
-- **`score`** refuses people files it used to misread: fractional or repeated `sample_indices`, a true/false mask, and
-  covariates without names.
 
 ## Tests
 

@@ -108,7 +108,7 @@ READING_ROUNDINGS = 8
 """The rounded float64 operations a recorded value carries before it reaches the model, bounded: a unit conversion and
 a same-day mean's sum and division (all_of_us), each at most half an ulp of the value, with margin. Two values closer
 than this many ulps of the larger are one value written two ways ((0.1 + 0.2) / 2 against 0.15, 66 x 2.54 against
-167.64), never a recording resolution: that gap set the lattice's floor at a variance near 1e-30."""
+167.64), never a recording resolution: that gap would put the lattice's floor at a variance near 1e-30."""
 
 
 def _resolvable_gaps(distinct: F64Array) -> BoolArray:
@@ -1147,9 +1147,8 @@ class _Model:
             raise FloatingPointError("no penalty weight in the resolvable range reaches a certified maximum")
         if best in (lower, upper):
             # The ascent reached an end of the resolvable range: the weight moves to that edge exactly. The
-            # engine (engine-tk) also compares V(infinity) with an interior maximum; that needs the global
-            # null-space fit (a grid over the log-normal's location and width, then a
-            # polish), which this model does not have yet: a local EM there is neither global nor cheap.
+            # engine also compares V(infinity) with an interior maximum; that needs the global null-space fit (a
+            # grid over the log-normal's location and width, then a polish), which this model does not have.
             edge = np.inf if best == upper else -np.inf
             at(edge)
             if edge in fits:

@@ -3,10 +3,19 @@ from types import SimpleNamespace
 import weakref
 
 import numpy as np
+import pytest
 
+from benchmarks.bench_sim.harness import auc
 from sv_pgs import scale_mixture_ep as mixture
 from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts
-from sv_pgs.small_n import dense_statistics, small_n_prior, small_n_start, _DenseFixedPoints
+
+
+def test_auc_ties_are_order_invariant():
+    for labels in ([0, 0, 1, 1], [1, 1, 0, 0], [0, 1, 0, 1]):
+        assert auc(np.array(labels), np.zeros(4)) == 0.5
+    assert auc(np.array([0, 1, 0, 1]), np.array([0, 1, 1, 2])) == 0.875
+    with pytest.raises(ValueError, match="both"):
+        auc(np.ones(4), np.arange(4))
 
 
 def test_residual_variance_ignores_redundant_covariates_and_held_out_nan():
@@ -16,26 +25,6 @@ def test_residual_variance_ignores_redundant_covariates_and_held_out_nan():
     covariates[-1] = np.nan
     actual = covariate_residual_variance(outcome, training, covariates)
     np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
-
-
-def test_dense_rank_and_zero_reliability_preserve_model():
-    rng = np.random.default_rng(22)
-    codes = rng.integers(0, 3, size=(12, 3), dtype=np.uint8) * 127
-    target = rng.normal(size=12)
-    offsets = np.array([0., -np.inf, 0.])
-    redundant = dense_statistics(codes, np.ones((12, 2)), target, offsets)
-    simple = dense_statistics(codes[:, [0, 2]], np.ones((12, 1)), target)
-    assert redundant.covariate_rank == simple.covariate_rank == 1
-    np.testing.assert_array_equal(redundant.active_rows, [0, 2])
-    prior = small_n_prior(redundant, np.zeros(3, dtype=int), offsets, 64)
-    simple_prior = small_n_prior(simple, np.zeros(2, dtype=int), np.zeros(2), 64)
-    start, noise, moment = small_n_start(redundant, prior)
-    _, simple_noise, simple_moment = small_n_start(simple, simple_prior)
-    np.testing.assert_allclose(noise, simple_noise)
-    np.testing.assert_allclose(moment.mean_variance, simple_moment.mean_variance)
-    solver = _DenseFixedPoints(redundant, prior, start, noise, 64, 1 << 20)
-    solver._refresh(start)
-    assert np.all(np.isfinite(solver.mean))
 
 
 def test_kernel_classes_are_streamed_before_allocating_over_budget(monkeypatch):

@@ -27,7 +27,7 @@ superpopulation T, R_T is the residual on [1, C] (the MAGE covariates) fitted ov
            "A score unrelated to the expression" does not on its own give that: related people, heteroskedastic
            residuals, a covariate fit made on the same people, and a score learned on the training people each break
            the rotational symmetry, and the floor is then an approximation. It is the scale to read r2 against, not
-           a p-value.
+           a p-value; the permutation and bootstrap machinery (perm_null.py, robust.py) is what tests a null.
   mismatched_r2  the standing negative control: gene i's expression against the score of the next gene of its chunk on
            another chromosome (review-stats). Under that null its mean sits at null_r2, so a mean above it is
            structure no gene owns (shared covariates, ancestry, relatedness). It is a diagnostic of that structure,
@@ -42,7 +42,10 @@ jackknife, which treats chromosomes as exchangeable blocks of genes. It covers w
 through their own variants and their local trans structure; it does not cover what every gene shares through the same
 people, their relatedness, their ancestry and the one covariate fit, so two chromosomes are not independent, only far
 less dependent than two genes of one chromosome. With one chromosome scored the SE is gene-level and labelled so: it
-describes the genes that were scored and generalizes to no others. The jackknife holds the people fixed.
+describes the genes that were scored and generalizes to no others. The jackknife holds the people fixed; robust.py's
+family x chromosome bootstrap resamples them, but it scores the weighted squared correlation of the saved prediction
+with the saved truth inside each group, with no within-group covariate projection, so its interval belongs to that
+estimand and not to this one.
 
 Headline: both designs hold every person out exactly once, so the five superpopulations are pooled into one test.
 Per gene, r^2 and paired differences are averaged over the groups and covariances are summed over them; the result

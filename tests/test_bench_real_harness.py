@@ -375,11 +375,65 @@ def test_saved_sv_effects_reproduce_the_sv_part_of_the_prediction(tmp_path):
         assert np.allclose(sv_part, (full - without)[test_index], rtol=0, atol=4 * np.finfo(np.float32).eps * max(np.abs(full).max(), 1.0))
 
 
+def test_duplicate_sv_calls_merge_into_one_event():
+    from benchmarks.bench_real import sv_gene_table
+
+    table = pd.DataFrame({"pos": [100, 5000, 105, 9000], "end": [2100, 5000, 2080, 9500], "sv_length": [2000, 300, 1975, 500]})
+    generator = np.random.default_rng(6)
+    base = generator.binomial(2, 0.3, size=40).astype(np.float64)
+    genotypes = np.column_stack([base, generator.binomial(2, 0.3, size=40), generator.binomial(2, 0.3, size=40), base]).astype(np.float64)
+    labels = sv_gene_table.events(np.arange(4), table, genotypes)
+    # 0 and 2 share a span (reciprocal overlap); 0 and 3 share genotypes (r^2 = 1); 1 stands alone.
+    assert labels[0] == labels[2] == labels[3] != labels[1]
+
+
+def dense_least_squares(train):
+    """A linear predictor with an effect on every column (the minimum-norm least-squares fit): the gene-row test
+    needs nonzero SV effects, which the lead-variant baseline does not give."""
+    from benchmarks.bench_real import baselines
+
+    genotypes = np.asarray(train.genotypes, dtype=np.float64)
+    center = genotypes.mean(axis=0)
+    coefficients = np.linalg.lstsq(genotypes - center, train.phenotype - train.phenotype.mean(), rcond=None)[0]
+    return baselines.LinearPredictor(train.phenotype.mean(), coefficients, center=center, scale=np.ones(genotypes.shape[1]))
+
+
+def test_gene_row_decomposes_the_sv_part_of_a_real_harness_run(tmp_path):
+    from benchmarks.bench_real import sv_gene_table
+
+    tiny_dataset(tmp_path)
+    method = f"{__file__}:dense_least_squares"
+    harness.run(tmp_path, method, "dense", "loso", ["chr1"], tmp_path / "results", 1, ("snv_sv",))
+    effects = pd.read_csv(tmp_path / "results/dense/loso/chr1.sv_coefficients.tsv.gz", sep="\t")
+    superdups = tmp_path / "superdups.txt.gz"
+    pd.DataFrame([[0, "chr1", 50, 150]]).to_csv(superdups, sep="\t", header=False, index=False)
+    sv_gene_table.initialize(tmp_path, superdups, effects.groupby("gene_id"))
+    record = sv_gene_table.gene_row("g1")
+    assert record["svs"] == 2 and record["events"] in (1, 2)
+    assert record["effective_events"] >= 1 and 0 <= record["lead_sv_max_r2_with_small_variant"] <= 1
+    assert record["lead_sv_segmental_duplication_fraction"] == 1.0
+
+
 def test_collapsed_and_copy_number_sets_select_their_source():
     variants = synthetic_variants([False, True, True, True, True], ["panel", "panel", "panel_merged", "gatksv", "hgsvc3_merged"])
     assert list(harness.feature_mask(variants, "snv_sv_merged", "g/s")) == [True, False, True, False, False]
     assert list(harness.feature_mask(variants, "snv_sv_cn", "g/s")) == [True, False, False, True, False]
     assert list(harness.feature_mask(variants, "hgsvc3_merged", "g/s")) == [False, False, False, False, True]
+
+
+def test_cross_mappable_partner_inside_the_lead_sv_is_flagged(tmp_path):
+    import gzip
+
+    from benchmarks.bench_real import sv_gene_table
+
+    with gzip.open(tmp_path / "crossmap.txt.gz", "wt") as handle:
+        handle.write("ENSG1.4\tENSG2.1\t12.5\nENSG1.4\tENSG3.2\t3.0\n")
+    with gzip.open(tmp_path / "genes.gtf.gz", "wt") as handle:
+        handle.write('chr1\tX\tgene\t1000\t2000\t.\t+\t.\tgene_id "ENSG2.7";\n')
+        handle.write('chr1\tX\tgene\t90000\t91000\t.\t+\t.\tgene_id "ENSG3.1";\n')
+    table = pd.DataFrame({"gene_id": ["ENSG1.9"], "chrom": ["chr1"], "lead_sv_id": ["sv"], "lead_sv_start": [500], "lead_sv_end": [5000]})
+    flagged = sv_gene_table.add_cross_mappability(table, tmp_path / "crossmap.txt.gz", tmp_path / "genes.gtf.gz")
+    assert flagged["lead_sv_crossmappable_partners"].tolist() == [1] and flagged["lead_sv_max_crossmappability"].tolist() == [12.5]
 
 
 def test_allele_lengths_are_signed_and_never_zeroed_below_the_sv_threshold():

@@ -5,71 +5,37 @@ columns of the class-centred design d_j that enter the raw-unit log prior varian
 unit offset, ``imputation_reliability``), and a penalty whose weight the empirical Bayes learns with
 the rest of the hyperparameters. Nothing here is chosen by hand:
 
-- A continuous annotation f(x) is a cubic spline on a local-support B-spline basis over its observed range, penalized
-  by its roughness as a function, the integral of f''(x)^2 over that range (the O'Sullivan penalty; Wand and Ormerod,
-  "On semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space, the
-  linear functions, is handled explicitly: the constant is the class densities' (class centring removes it) and the
-  linear term is its own column, with a zero entry in the group's penalty (the prior gives the group's penalty null
-  space a ridge of its own learned weight, ``scale_mixture_prior``); the penalized part is the basis rotated onto the penalty's eigenvectors, so its
-  penalty is diagonal there and is the same function-space penalty, transformed with the basis (a change of basis
-  that drops the penalty's null directions changes no function's roughness). x is the annotation standardized over
-  its observed values; the knots are the quartiles of its distinct values, where the
-  spline space refines toward the full smoothing spline as knots are added, and the penalty, not the knot count,
-  sets the smoothness.
-- A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per
-  distinct observed value, with an exchangeable Gaussian prior on the levels about their mean: the level indicators
-  times the closed-form orthonormal sum-to-zero (Helmert) basis, penalty identity, so the prior does not depend on
-  which level comes first and no dense level-by-level change of basis is formed (the rows are gathered from it).
-- A missing value is its own state, built apart from the numeric basis and kept whenever it is identified: the
-  numeric columns are 0 on a missing row, a continuous annotation gets a missing-state column, and a factor gets
-  a missing level. So an annotation constant where observed but missing elsewhere keeps its missing state (its
-  observed level is the missing state's complement after class centring), and a binary annotation's unknown stays
-  apart from its false.
+- A continuous annotation f(x) is a cubic spline over its observed range, with knots at the quartiles of its distinct
+  values, penalized by its roughness, the integral of f''(x)^2 (the O'Sullivan penalty; Wand and Ormerod, "On
+  semiparametric regression with O'Sullivan penalized splines", 2008). The penalty's null space is the linear
+  functions: the constant belongs to the class densities (class centring removes it), and the linear term is its own
+  column, unpenalized here (the prior gives a group's penalty null space a ridge of its own learned weight). The rest
+  is the B-spline basis rotated onto the penalty's eigenvectors, where the penalty is diagonal.
+- A factor (a legend-coded annotation, or a numeric one whose observed values are all 0 or 1) is a level per distinct
+  value, exchangeable about their mean: the level indicators times the orthonormal sum-to-zero (Helmert) basis,
+  penalty identity, so the prior does not depend on which level comes first.
+- A missing value is its own state: a continuous annotation's numeric columns are 0 there and it gets a missing-state
+  column, and a factor gets a missing level.
 
-The design is class-centred (the class densities carry each class's location) and rank-screened once, in the order
-the columns are built, against the class-centred Gram the prior itself tests (``scale_mixture_prior``: its least
-eigenvalue above eps p max(its largest, 1)): a column is dropped where it adds nothing resolvable to the ones before
-it, so an annotation constant within every class, a spline direction that too few distinct values support, or a
-nearly-all-zero column leaves nothing. A dropped column of a penalized group restricts that group's function space,
-and its penalty becomes the restriction of the quadratic form. Reliability columns are the unit contract's, not
-annotations, and the caller names them to leave out.
+The design is class-centred and rank-screened in the order its columns are built, at the bound the prior itself tests
+(``scale_mixture_prior``): a column enters where it adds something resolvable to the ones before it, and a dropped
+column of a penalized group restricts that group's quadratic form.
 
-Hierarchical class smooths (``by_class``, off unless the caller names an annotation there; ``BY_CLASS_ANNOTATIONS``
-for the run's length-by-type prior). Without them an annotation is one function shared by every variant class: a
-deletion's and an insertion's log prior variance bend with log length alike. An annotation named in ``by_class``
-keeps that shared smooth and gains a second group, ``<name>:by_class``: each variant class bends it by a deviation
-function in the same function space (the same linear term, spline directions and missing state), the deviations
-exchangeable about their mean, with their own learned roughness weight and their own ridge on their linear parts
-(the group's penalty null space, ``scale_mixture_prior``). Its columns are the annotation's columns times the
-orthonormal sum-to-zero (Helmert) basis over the classes whose values of them vary (``_sum_to_zero_rows``, as a
-factor's levels are coded), and its penalty is the annotation's on every contrast (P kron I), which is the sum over
-classes of each deviation's roughness, so relabelling the classes moves neither the column space nor the prior. This
-is the global smoother with group-level smoothers of one shared wiggliness (model "GS" of Pedersen, Miller, Simpson
-and Ross, "Hierarchical generalized additive models in ecology: an introduction with mgcv", PeerJ 2019) in its
-sum-to-zero form: with independent deviations about a shared curve, their mean is itself a shared curve, and moving
-it there leaves exchangeable deviations that sum to zero, an exact reparametrization whose shared curve's prior
-variance is the sum of the two parts, which the shared smooth's own learned weight covers. A class whose few members
-resolve little of its deviation is pulled to the shared curve by the deviations' learned penalty, and a class whose
-values are constant (the SNVs, all at length 1) has no deviation: class centring leaves its curve nothing to move.
+Class smooths (``by_class``). By default an annotation is one function shared by every variant class. An annotation
+named in ``by_class`` keeps that smooth and gains a second group, ``<name>:by_class``, in which each class bends it by
+a deviation in the same function space, the deviations exchangeable about their mean with their own learned weights
+(model "GS" of Pedersen, Miller, Simpson and Ross, "Hierarchical generalized additive models in ecology: an
+introduction with mgcv", PeerJ 2019, in sum-to-zero form). Its columns are the annotation's times the Helmert basis
+over the classes in which they vary, and its penalty is the annotation's on every contrast, P kron I, which is the sum
+over classes of each deviation's roughness; relabelling the classes changes neither.
 
-The deviations are identified against everything before them. Each class's column of a function is the shared
-column on that class's rows, so the shared smooth is their sum and only contrasts can be added, and class centring
-removes each class's constant, which its class density carries. A class whose rows support only part of the function
-space (copy numbers span longer lengths than insertions) leaves contrast directions that no row resolves or that only
-re-express a column before them; a screen in column order would fix those by dropping whichever contrast came last, a
-reference class the class order picks. Instead those directions are found as one subspace (``_unresolved_directions``:
-the right singular vectors of the deviations' residual on every column before them, at the prior's rank bound) and
-held at their smoothest given the rest (``_smoothest_complement``: the complement P-orthogonal to them, which for the
-roughness alone is their conditional mean, so the restriction is the exact marginal prior of what the rows resolve, and
-which keeps a slope deviation of a class that spans part of the range a straight line, charged no roughness for rows it
-never reaches), repeated on what that keeps until the screen's own test passes at the same bound
-(``_below_the_bound``), so the final screen keeps the group whole. Both are defined in the contrasts' own coordinates,
-where a class relabelling is a rotation that P commutes with, so the restriction picks no class; the group's penalty is
-the restriction of its quadratic form.
-The deviation groups follow every annotation's own columns, so an interaction enters only for what no main effect
-carries, and at their lambda = infinity edges the prior is the one without them: the nested empirical Bayes
-(``full_data_fit.fit_full_data``, ``scale_mixture_ep.embed_hyperparameters``) starts there and releases a deviation
-group only where its evidence rises.
+A class whose rows support only part of the function space leaves contrast directions that no row resolves. Dropping
+columns in order would make the last class a reference, so those directions are found as one subspace
+(``_unresolved_directions``, ``_below_the_bound``) and held at their smoothest given the rest
+(``_smoothest_complement``), which for the roughness is the exact marginal prior of what the rows resolve.
+
+The deviation groups follow every annotation's own columns, and at their lambda = infinity edges the prior is the one
+without them, where the nested empirical Bayes starts (``scale_mixture_ep.embed_hyperparameters``).
 """
 
 from __future__ import annotations
@@ -104,15 +70,10 @@ insertions and the other structural classes."""
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """{FREQUENCY: log Var(G_j)}: the frequency function h(log Var G_j), a learned smooth of the raw-unit log prior
-    variance, as its own named group. Its linear coefficient c spans the alpha models of frequency-dependent
-    architecture, Var(b_j) proportional to Var(G_j)^c: c = 0 is one prior per raw unit (per allele for a dosage,
-    mr.ash's scale), c = -1 one prior on true-genotype-standardized effects (whose standardized-dosage variance is then
-    r^2 tau^2, the SPEC's r^2-scaled prior), and its curvature departs from both where the data say so; the empirical
-    Bayes learns it from the training data alone. On the bench-real genes where SV-PGS trailed mr.ash most, the
-    per-unit end raised both the training ELBO and the held-out r2 (ENSG00000124613.9 0.21 -> 0.52,
-    ENSG00000237248.5 0.13 -> 0.44, loso/AFR [real]), which is why the unit offset sits there and this term moves away
-    from it. Any constant unit cancels in the class centring."""
+    """{FREQUENCY: log Var(G_j)}: the frequency function, a learned smooth of the raw-unit log prior variance. Its linear
+    coefficient c spans the alpha models of frequency-dependent architecture, Var(b_j) proportional to Var(G_j)^c: c = 0
+    is one prior variance per raw unit (per allele), c = -1 one per standardized true genotype. Any constant unit
+    cancels in the class centring."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}
 
 
@@ -121,22 +82,12 @@ LD_SCORE = "log_ld_score"
 
 
 def ld_score_annotation(ld_scores: np.ndarray) -> dict[str, np.ndarray]:
-    """{LD_SCORE: log l_j}: the level of LD around each member as a learned smooth of its log prior variance, its own
-    named group (``stage2_wiring``'s ``ld_score_prior``). l_j = sum_i R_ij^2 over the member's Stage 0 block, R the
-    training rows' correlations after the covariates (``genotype_statistics.LdGramStore.ld_scores``, which Stage 0
-    computes with every block and nothing read before). A joint regression on tag columns spreads one causal signal
-    over every column in LD with it, so a column in high LD carries less effect variance each, the premise of the LDAK
-    weighting (Speed, Hemani, Johnson and Balding, "Improved heritability estimation from genome-wide SNPs", AJHG 2012),
-    and the level of LD predicts per-SNP heritability beyond frequency across complex traits (the baseline-LD model's
-    LLD annotation, lower LD with more heritability per SNP: Gazal et al., "Linkage disequilibrium-dependent
-    architecture of human complex traits shows action of negative selection", Nat Genet 2017). The smooth's linear
-    coefficient c spans the LDAK-like power family Var(b_j) proportional to l_j^c, c = 0 the prior without it, and its
-    curvature departs from it where the data say so; the nested empirical Bayes enters it only where the evidence
-    rises. The chance part of the sum, about the block's width over the training rows per member (0.4-1.1 at the
-    whole-genome fits' ~1e6 columns in ~55 blocks over 1.7e4-4.4e4 rows [real]), is left in, a near-constant shift
-    within a block where the sums reach tens. Stage 0 keeps one column per exact tie, so the sum counts a tie group
-    once and every member of it takes its column's score. A member whose column the covariates explain (R_jj = 0, no
-    LD at all) has no finite log and takes the smooth's missing state."""
+    """{LD_SCORE: log l_j}: the level of LD around each member as a learned smooth of its log prior variance
+    (``stage2_wiring``'s ``ld_score_prior``). l_j = sum_i R_ij^2 over the member's Stage 0 block, R the training rows'
+    correlations after the covariates (``genotype_statistics.LdGramStore.ld_scores``). A joint regression spreads one
+    causal signal over every column in LD with it, so a column in high LD carries less effect variance (the premise of
+    LDAK: Speed et al., AJHG 2012), and low-LD SNPs carry more heritability at a given frequency (Gazal et al., Nat
+    Genet 2017). A member whose column the covariates explain has no LD and no finite log: the smooth's missing state."""
     with np.errstate(divide="ignore"):
         return {LD_SCORE: np.log(np.asarray(ld_scores, dtype=np.float64))}
 
@@ -313,12 +264,9 @@ def smooth_shift_record(
     class_labels: Sequence[str],
 ) -> str:
     """For a fit's log, the learned shift of each class's log prior variance by an annotation's smooth and its class
-    deviations (the groups ``name`` and ``name:by_class``), d_j' theta over their columns of the prior's class-centred
-    ``scale_design``, averaged over each class's members in each decade [10^k, 10^(k+1)) of ``lengths`` (bp), for the
-    classes whose members reach two decades. Each class's shift has mean zero over its members (its class density
-    carries the level), so the record is the curve's shape within the class; empty where neither group is in the prior.
-    A member with no length (the smooth's missing state) is in no decade. Members are averaged, never counted, and no
-    participant enters it."""
+    deviations (the groups ``name`` and ``name:by_class``), averaged over the class's members in each decade
+    [10^k, 10^(k+1)) of ``lengths`` (bp), for the classes that reach two decades. A class's shift has mean zero over its
+    members, since its density carries the level. Empty where neither group is in the prior."""
     selected = [group.columns for group in groups if group.name in (name, f"{name}{BY_CLASS}")]
     if not selected:
         return ""
@@ -478,14 +426,10 @@ def _smoothest_complement(unresolved: F64Array, penalty: F64Array) -> F64Array:
 
 
 def _screened(centred: F64Array, bound: float | None = None) -> I64Array:
-    """The columns of the class-centred design kept in order: a column enters when the Gram of the kept columns with
-    it passes the prior's exact test (``scale_mixture_prior``: its least eigenvalue above eps p max(largest, 1)),
-    with the largest eigenvalue of the whole candidate Gram in the bound, which is at least that of every subset's, so
-    the kept design passes the prior's test. A column is dropped only for what it adds to the ones before it: a test
-    run once on the whole kept set and failed by removing the latest columns dropped whole later annotations for an
-    earlier one's near-dependence (every log_tss_distance column on ENSG00000187605.16 [real], for the SV length
-    smooths' few rows). A given ``bound`` (the class deviations', ``_restricted_deviations``: the whole candidate
-    design's, at least the kept design's) stands in for its own."""
+    """The columns of the class-centred design kept, in order: a column enters when the Gram of the kept columns with it
+    has its least eigenvalue above the prior's bound, eps p max(largest, 1) (``scale_mixture_prior``), the largest taken
+    over the whole candidate Gram, which is at least every subset's. So a column is dropped only for what it adds to the
+    ones before it. ``bound`` replaces that bound (``_restricted_deviations``)."""
     count, size = centred.shape
     gram = centred.T @ centred
     if bound is None:

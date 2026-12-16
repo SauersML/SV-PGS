@@ -1,7 +1,7 @@
-"""The real engine behind fit_model.fit, on synthetic data.
+"""The real engine behind fit_model.fit and the bench-real adapter, on synthetic data.
 
 Machinery checks only: the fit is certified at the draw count's tolerance, the artifact round-trips, and scoring the
-store reproduces the fitted model's in-sample predictor. Accuracy comes from benchmarks/.
+store reproduces the fitted model's in-sample predictor. Accuracy comes from bench-real and bench-sim.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ import pytest
 from sv_pgs import fit_model
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
+from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.test_full_data_fit import _store
 
@@ -205,6 +205,32 @@ def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: py
         length_by_class=True,
     )
     assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
+
+
+@pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
+def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
+    from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory, write_column
+    from sv_pgs.stage2_wiring import fit_models
+    from tests.test_dosage_store import _write_store
+
+    generator = np.random.default_rng(9)
+    dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
+    causal = [2, 11, 25]
+    covariate = generator.standard_normal(160)
+    standardized = (dosage - dosage.mean(axis=0)) / dosage.std(axis=0)
+    target = standardized[:, causal] @ [0.9, -0.7, 0.6] + 0.4 * covariate + generator.standard_normal(160)
+    _write_store(tmp_path / "store", [{"chr22": 1000 * dosage.T}])
+    classes = np.zeros(50, dtype=np.uint8)
+    classes[causal[1:]] = VARIANT_CLASSES.index(VariantClass.DELETION)
+    write_column(variant_column_directory(tmp_path / "store", "chr22", "variant_class"), classes, {"legend": VARIANT_CLASS_LEGEND})
+    (tmp_path / "work").mkdir()
+    fitted = fit_models(
+        store=DosageStore.open(tmp_path / "store"), store_columns=np.arange(160), covariates=np.column_stack([np.ones(160), covariate]),
+        covariate_columns=np.ones((1, 2), dtype=bool), targets=target[:, None], training=np.ones((160, 1), dtype=bool),
+        trait_types=(TraitType.QUANTITATIVE,), log_variance_offset=None, budget=_budget(), work_dir=tmp_path / "work", seed=0, draw_count=64,
+        annotated_prior=False,
+    )
+    assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
 
 
 def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -410,6 +436,41 @@ def _three_traits(root: Path):
     held_out = [np.arange(samples) >= samples * 4 // 5, np.arange(samples) < samples // 5]
     training = np.column_stack([~held_out[rows] for _trait in range(3) for rows in range(2)])
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
+
+
+@pytest.mark.parametrize("route", ["samples", "gram"])
+def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+    """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
+    other fold trained on, have other genotypes, outcomes and covariates."""
+    from sv_pgs import stage2_wiring
+    from sv_pgs.dosage_store import DosageStore
+    from tests.test_dosage_store import _write_store
+
+    monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf) if route == "samples" else (np.inf, 0.0))
+    store, covariate, targets, _genetic = _store(tmp_path / "store", 7)
+    held_out = np.arange(store.n_samples) >= store.n_samples * 4 // 5
+    training = np.column_stack([np.roll(~held_out, store.n_samples // 5), ~held_out])
+    codes = store.read_codes(0, store.n_variants).copy()
+    codes[:, held_out] = codes[::-1, held_out]
+    milli = np.rint(codes / 127.0 * 1000.0).astype(np.int64)
+    _write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
+    changed = DosageStore.open(tmp_path / "changed")
+    np.testing.assert_array_equal(changed.read_codes(0, store.n_variants), codes)
+    fits = []
+    for name, source, people, outcomes in (
+        ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 5.0 - targets, targets)),
+    ):
+        (tmp_path / name).mkdir()
+        fits.append(stage2_wiring.fit_models(
+            store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
+            covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
+            trait_types=(TraitType.QUANTITATIVE,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
+        ))
+    (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
+    assert not np.array_equal(other.coefficients, other_changed.coefficients)
+    for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance"):
+        np.testing.assert_array_equal(getattr(fold, name), getattr(fold_changed, name), err_msg=name)
+    assert fits[0].noise_variance[1] == fits[1].noise_variance[1]
 
 
 # Keep the band regression in the normal suite: its old convergence estimate admitted a fit with held-out
