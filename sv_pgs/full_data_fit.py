@@ -3116,7 +3116,7 @@ def fit_empirical_bayes(
             if name != "base":
                 chosen, restored = oracle.restore_best(chosen, 0.5 / draw_count)
             # The outer loop is over: nothing goes back to a trial's state, and the states' copies need the room.
-            oracle.best_state, oracle._held, oracle._at = ([None] * len(fits) for _kept in range(3))
+            oracle.best_state, oracle._held, oracle._at = [None] * len(fits), [None] * len(fits), [None] * len(fits)
             return Stage(
                 states=tuple(oracle._state(model) for model in range(len(fits))), hyperparameters=chosen,
                 fits=tuple(replace(fit, step=replace(fit.step, tighten=None, resolve=None)) for fit in fits), restored=restored,
