@@ -122,7 +122,7 @@ def tables(folder: Path) -> dict[str, str]:
             "fits": 1, "converged": row["converged"] == "yes", "found_nothing": nothing, "found_nothing_but_exact_did": nothing and tuple(row[name] for name in (*TRAIT, "people", "records")) in exact,
             "found_nothing_but_last_stage_certified": nothing and row["last_stage_certified"] == "yes", "cut_off": "cut off" in row["note"], "without_a_result": not row["learned_variance"],
         })
-    found = {"summary.tsv": summarize.table_text(SUMMARY, [dict(zip(SUMMARY, kind)) | {name: count[name] for name in COUNTS} for kind, count in kinds.items()])}
+    found = {"summary.tsv": summarize.table_text(SUMMARY, [dict(zip(SUMMARY, kind)) | {name: int(count[name]) for name in COUNTS} for kind, count in kinds.items()])}
     return found | ({"traits.tsv": by_trait(rows)} if folder.name == "weak_signal" else {})
 
 
