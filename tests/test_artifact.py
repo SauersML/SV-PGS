@@ -501,6 +501,8 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         np.testing.assert_array_equal(scores["converged"], [True, False])
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        for name in ("genetic_variance", "predictive_variance"):
+            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
     (warning,) = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
     with pytest.raises(FileExistsError):
