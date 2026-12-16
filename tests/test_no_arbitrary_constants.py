@@ -21,11 +21,11 @@ value no longer occurs does fail, so the citations never outlive the code.
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
 import pytest
 
-PACKAGE = Path(__file__).resolve().parents[1] / "sv_pgs"
+from tests.sources import SOURCES
+
 
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
 EXEMPT_EXPONENTS = frozenset({2, 3, -1, -2, 0.5, -0.5, 1.5, -1.5})
@@ -369,16 +369,14 @@ class _LiteralFinder(ast.NodeVisitor):
             self._record(node)
 
 
-def _scanned_modules() -> list[Path]:
-    return sorted(PACKAGE.rglob("*.py"))
-
-
 def _literals() -> list[tuple[str, int, str, object]]:
     """Each literal under its module's file name: the tables above do not depend on the module's folder."""
     rows = []
-    for path in _scanned_modules():
+    for path in SOURCES:
         finder = _LiteralFinder()
         finder.visit(ast.parse(path.read_text()))
+        shared = finder.found and any(module == path.name for module, *_ in rows)
+        assert not shared, f"two modules named {path.name} hold constants, and the tables tell modules apart by file name only"
         rows.extend((path.name, line, symbol, value) for line, symbol, value in finder.found)
     return rows
 
