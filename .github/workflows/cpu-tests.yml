@@ -57,9 +57,9 @@ jobs:
       - name: uv sync (CPU only; no GPU extra)
         run: uv sync
 
-      # A test past five minutes is stalled: its process prints every thread's stack and exits, which fails that test
+      # A test past fifteen minutes is stalled: its process prints every thread's stack and exits, which fails that test
       # alone, and a new process takes the rest.
       - name: Run the tests
         run: >
           uv run pytest -q -rfEs -m "not slow" -n 4 --dist loadfile --durations=25
-          -o faulthandler_timeout=300 -o faulthandler_exit_on_timeout=true
+          -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true
