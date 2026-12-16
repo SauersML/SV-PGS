@@ -97,6 +97,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('code_products.py', 'CodeBlockTile._codes_times_block'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._digit_products'): ('derived', frozenset({4}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('code_products.py', 'CodeBlockTile._codes_times_operand'): ('derived', frozenset({3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
+    ('code_products.py', 'CodeBlockTile._codes_transposed_times'): ('derived', frozenset({3, 6}), "byte accounting of a sample: three float64 recombination terms, and for the squares its codes, their int16 squares, the shifted copy of these and an int8 digit"),
     ('code_products.py', 'CodeBlockTile._squared_codes_times_operand'): ('derived', frozenset({4, 3}), "byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays"),
     ('cohort.py', 'SECOND_DEGREE_KINSHIP'): ('spec', frozenset({-3.5}), 'KING second-degree kinship bound 2^-3.5 (Manichaikul et al. 2010, Table 1)'),
     ('compute_budget.py', '_CGROUP_V1_UNLIMITED'): ('spec', frozenset({63}), 'Linux PAGE_COUNTER_MAX, (2^63 - 1) rounded down to a page (include/linux/page_counter.h)'),
@@ -126,7 +127,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('dosage_store.py', '_column_metadata'): ('spec', frozenset({3}), 'Zarr format version 3'),
     ('dosage_store.py', 'chromosome_number'): ('spec', frozenset({22}), 'human autosomes chr1-chr22'),
     ('dosage_store.py', 'DEFAULT_INNER_CHUNK_ROWS'): ('derived', frozenset({64}), 'minimax-regret chunk rows over read runs no shorter than the smallest Stage 0 tile, from the measured read-path cost fit'),
-    ('full_data_fit.py', '_FullDataMeanField._dense_columns'): ('derived', frozenset({3}), "byte accounting of a read's dense columns: the predictor variance's columns, weighted copy and projection, or the panel Gram build's members, masked members and the product's copy"),
+    ('full_data_fit.py', '_FullDataMeanField._dense_columns'): ('derived', frozenset({3}), "byte accounting of the panel Gram build's dense columns: the members, the masked members and the product's copy"),
     ('engine_kernels.py', '_tilted_row_bytes'): ('derived', frozenset({3}), "byte accounting of a chunk's device copies: its three float64 inputs (log u, P, h)"),
     ('scale_mixture_ep.py', '_moving_line_sum'): ('derived', frozenset({3}), "byte accounting of a (row, step) pair on the device: its three float64 outputs (log Z, mean, variance) beside its inputs"),
     ('scale_mixture_ep.py', '_lines.values'): ('derived', frozenset({3}), "byte accounting of a piece of rows x steps: its products, their lost mask and their logs"),
@@ -192,7 +193,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('full_data_fit.py', '_norm_bounds'): ('math', frozenset({4.0}), 'the quadratic formula for t^2 +- b t = r x_hat (the 4ac of b^2 + 4ac)'),
     ('scale_mixture_ep.py', '_KernelRows.components'): ('math', frozenset({4.0}), "log Z_j's rounding bound: each node's term x_k = log pi_k - log(1 + vP)/2 + h^2 c/2 is four rounded operations on its pieces (tests/test_engine_verification._objective_rounding, the harness's own bound)"),
     ('gram_space.py', 'far_field_scale'): ('derived', frozenset({4}), "m = 4K columns: kappa's chance standard error 2 / m within the fit's resolution 1 / (2K)"),
-    ('mean_field.py', 'tilted_law'): ('math', frozenset({3.0, 4, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
+    ('mean_field.py', 'law_moments'): ('math', frozenset({3.0, 6.0}), 'central moments of a Gaussian mixture from its components: E[(d + sqrt(c) Z)^3] = d^3 + 3 d c, E[(d + sqrt(c) Z)^4] = d^4 + 6 d^2 c + 3 c^2'),
     ('mean_field.py', 'tilted_laws'): ('definitional', frozenset({5}), "what tilted_law returns: the log normalizer, the mean, the variance, the third and fourth central moments"),
     ('full_data_fit.py', '_FullDataMeanField._fixed_point.cavity_response'): ('math', frozenset({-2.0}), "the same stationarity on the streamed design: d||r||^2 = 2 r'dr with dr = -Xp dm (mean_field's docstring)"),
     ('store_converter.py', 'IMPUTATION_ERROR_RATE'): ('external-config', frozenset({0.001}), 'GLIMPSE2 --err-imp of the aou2_50k imputation run; the removed background is an exact function of it'),
@@ -204,9 +205,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('store_converter.py', '_round_dosages'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', '_probability_gaps'): ('definitional', frozenset({1000.0}), 'milli units of a diploid dosage'),
     ('store_converter.py', 'TWO_DECIMAL_UNIT_MILLI'): ('spec', frozenset({10}), 'one unit of a value written to 2 decimals, in thousandths: Beagle 5 writes DS and GP to 2 decimals'),
-    ('sv_fusion.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
-    ('sv_fusion.py', 'MINIMUM_CALIBRATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
-    ('sv_fusion.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
+    ('sv_pairs.py', 'MAXIMUM_BREAKPOINT_DISTANCE'): ('spec', frozenset({100}), 'GATK-SV re-clustering rule'),
+    ('sv_pairs.py', 'MINIMUM_CORRELATION_SAMPLES'): ('math', frozenset({4}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
+    ('sv_pairs.py', '_fisher_z'): ('math', frozenset({3}), 'Fisher z has standard error 1/sqrt(n - 3), so n > 3'),
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
 }
@@ -243,7 +244,7 @@ PENDING: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('genotype_statistics.py', 'plan_genotype_pass.capacity_rows'): ('speed-floor', frozenset({3}), 'block-cap search step and tile floors from the budget and alignment'),
     ('ld_partition.py', 'PAIR_WEIGHT_SCALE'): ('deslop-constants', frozenset({20}), "largest fixed-point scale the int64 cost range allows for the chromosome's size and block cap"),
     ('annotation_design.py', 'spline_basis'): ('e2e', frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
-    ('sv_fusion.py', 'MINIMUM_PAIRING_Z'): ('novel-measure', frozenset({5.0}), 'fusion acceptance: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
+    ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): ('novel-measure', frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
 }
 
 
