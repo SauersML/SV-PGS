@@ -381,7 +381,7 @@ def test_the_table_refuses_two_commits_of_svpgs(tmp_path):
 
 
 @pytest.mark.skipif(not hasattr(os, "sched_getaffinity"), reason="the contest shares out cores as Linux does")
-def test_svpgs_gets_a_score_in_the_contest(tmp_path):
+def test_svpgs_gets_a_score_in_the_contest(tmp_path, capsys):
     pytest.importorskip("msprime")
     cohort, name = tmp_path / "cohort", "sparse_h0.5_s0"
     simulate.simulate(simulate.SIZES["tiny"], 1, cohort)
@@ -389,6 +389,7 @@ def test_svpgs_gets_a_score_in_the_contest(tmp_path):
         np.savez(cohort / "renamed.npz", **{name: traits["quantitative"], f"genetic_{name}": traits["genetic"]})
     (cohort / "renamed.npz").replace(cohort / "traits.npz")
     contest.fit([cohort], ["svpgs", "ridge"], ["sparse*"], 1, 900.0, "HEAD", tmp_path / "out")
+    assert capsys.readouterr().out.endswith("2 of 2 fits have a score\n")
     for method in ("svpgs", "ridge"):
         result = tmp_path / "out/cohort" / name / f"{method}.json"
         assert "seconds" in (stored := json.loads(result.read_text())) and "genetic_r2" not in stored and (method != "svpgs" or stored["converged"] in (True, False))

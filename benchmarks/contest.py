@@ -203,6 +203,8 @@ def fit(cohorts: list[Path], names: list[str], patterns: list[str], workers: int
                 print(f"svpgs {ours.sha}: a first fit of a tiny {trait} trait, kernels compiled, took {seconds:.0f} s", flush=True)
         with ThreadPoolExecutor(workers, initializer=lambda: os.sched_setaffinity(0, places.get())) as pool:  # Linux sets it for the thread and what it starts
             list(pool.map(lambda task: fit_one(task[0], task[2], task[1], limit, ours if task[2] == "svpgs" else None, out), chosen))
+    failed = [f"{method} on {trait}" for cohort, trait, method in chosen if "failed" in json.loads((out / cohort.name / trait / f"{method}.json").read_text())]
+    print(f"{len(chosen) - len(failed)} of {len(chosen)} fits have a score" + (f"; these failed, and their files say why: {', '.join(failed)}" if failed else ""), flush=True)
 
 
 PROPERLY = 0.8
