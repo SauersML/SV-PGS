@@ -618,7 +618,7 @@ def test_a_solve_s_jumps_save_sweeps_and_a_bad_one_leaves_no_trace(tmp_path: Pat
             jumps.append(jumped)
             swept = sweep(self, model, hyperparameters)
             left.append(self.mean[:, model].copy())
-            return (np.nan, *swept[1:]) if jumped and spoiled else swept
+            return (np.nan, *swept[1:]) if spoiled and jumped and sum(jumps) == 1 else swept
 
         monkeypatch.setattr(full_data_fit, "_RATE_SWEEPS", rate_sweeps)
         monkeypatch.setattr(full_data_fit._FullDataMeanField, "_sweep", watched)
