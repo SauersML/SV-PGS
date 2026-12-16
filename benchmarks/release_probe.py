@@ -230,6 +230,52 @@ def refused_steps(oracle_call, count):
     return call, told, gradient
 
 
+def refused_path(oracle_call, fractions):
+    """The oracle's call and ``_outer_state``, watched for the first refused joint trial: the way to it is solved at ``fractions`` of the step, each point
+    from the state the step left (afresh) and then from the point before it (onward), with the gain promised at the first state's cavities."""
+    solved, stated, left = [], ep._outer_state, []
+
+    def call(oracle, hyperparameters):
+        points = oracle_call(oracle, hyperparameters)
+        if points[0] is not None:
+            solved.append((oracle, hyperparameters[0], points[0], float(oracle.elbo[0])))
+            del solved[:-2]
+        return points
+
+    def judged(prior, hyperparameters, point, correction, bytes_, tolerance):
+        state = stated(prior, hyperparameters, point, correction, bytes_, tolerance)
+        oracle, _at, _point, elbo = solved[-1]
+        if state is not None:
+            left[:] = [(hyperparameters, point, elbo)]
+            return state
+        if not left or np.any(np.isfinite(hyperparameters.log_smoothing)):
+            return state
+        origin, first, base = left[0]
+        move = hyperparameters.coefficients - origin.coefficients
+        say("path", length=np.linalg.norm(move), start=float(first.effective_effects))
+        oracle.pass_allowance = None
+        promise = ep._data_objective(prior, origin.coefficients, first.cavity, bytes_).value
+        for order in ("afresh", "onward"):
+            first.restore()
+            for fraction in fractions:
+                if order == "afresh":
+                    first.restore()
+                passes, began = int(oracle.model_passes[0]), time.time()
+                x = origin.coefficients + fraction * move
+                (there,) = oracle_call(oracle, [ep.MixtureHyperparameters(coefficients=x, log_smoothing=origin.log_smoothing)])
+                if there is None:
+                    say("path", order=order, fraction=fraction, solved=0)
+                    continue
+                say("path", order=order, fraction=fraction, evidence=float(oracle.elbo[0]) - base,
+                    promised=ep._data_objective(prior, x, first.cavity, bytes_).value - promise, effective=float(there.effective_effects),
+                    slope=ep._data_objective(prior, x, there.cavity, bytes_).gradient @ prior.coefficient_map @ move,
+                    sweeps=int(oracle.model_passes[0]) - passes, seconds=time.time() - began, **{name: value[0] for name, value in widths(prior, x).items()})
+        print("PROBE finished", flush=True)
+        os._exit(0)
+
+    return call, judged
+
+
 def verdict(prior, hyperparameters, point, correction, bytes_, tolerance) -> dict:
     """The test of V's formula a state fails, which ``_outer_state`` does not say, with the figures the tests read."""
     x = hyperparameters.coefficients
@@ -266,6 +312,7 @@ def main() -> None:
     parser.add_argument("--calls", type=int, default=12)
     parser.add_argument("--refusals", type=int)
     parser.add_argument("--steps", type=int)
+    parser.add_argument("--path", action="store_true")
     given = parser.parse_args()
     call, bands, solved = full_data_fit._FullDataMeanField.__call__, [], [0]
 
@@ -309,6 +356,8 @@ def main() -> None:
 
     if given.steps:
         full_data_fit._FullDataMeanField.__call__, ep._predicted_gain, ep._penalized_gradient = refused_steps(call, given.steps)
+    elif given.path:
+        full_data_fit._FullDataMeanField.__call__, ep._outer_state = refused_path(call, 2.0 ** np.arange(-11.0, -3.0))
     elif given.refusals:
         ep._outer_state, ep._predicted_gain = judged, told
     else:
