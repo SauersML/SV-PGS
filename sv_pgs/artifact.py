@@ -578,21 +578,23 @@ def predict_models(
     return Prediction(genetic=genetic, linear_predictor=linear_predictor, predictive_mean=predictive_mean, predictive_variance=predictive_variance)
 
 
-PEOPLE_ARRAYS = ("sample_indices", "covariates", "covariate_names")
-
-
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
-    """``sv-pgs score``: score the people of an NPZ file holding PEOPLE_ARRAYS (``sample_indices`` [n], their store
-    columns; ``covariates`` [n, k] without the intercept; and the k ``covariate_names``, the model's in any order) and
-    write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's arrays
-    [n, models], the people in the order given. An existing output is never overwritten."""
+    """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
+    ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's
+    arrays [n, models], the people in the order given. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_unconverged()
-    people = read_arrays(people_path, PEOPLE_ARRAYS)
-    names, values = [str(name) for name in np.atleast_1d(people["covariate_names"])], people["covariates"]
+    people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
+    if model.covariate_names and "covariate_names" not in people:
+        raise InputError(
+            f"{people_path} does not name its covariates: add covariate_names=np.array({list(model.covariate_names)}) to it. "
+            "This is the model's order; if the file's columns are in another order, give the names in the file's order."
+        )
+    names, values = [str(name) for name in np.atleast_1d(people.get("covariate_names", []))], people["covariates"]
     if sorted(names) != sorted(model.covariate_names):
         raise InputError(f"{people_path} has the covariates {names}; the model's are {list(model.covariate_names)}.")
     if values.ndim == 2 and values.shape[1] == len(names):

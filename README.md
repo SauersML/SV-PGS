@@ -109,6 +109,10 @@ Points to know:
 - **One store for everyone.** Put the people you will score in the same store as the training people. A model scores
   another store only when both were built by the pipeline below, name their genome build, and hold the same variants
   and alleles.
+- **Covariates by name.** `people.npz` names its covariates, so that columns in another order are put right. A model
+  without covariates needs no `covariate_names`. `score` refuses an older file without them and prints the line to add,
+  `covariate_names=np.array([...])` with the model's names in the model's order. If the file's columns are in another
+  order, give the names in that order.
 - **Missing genotypes.** The store holds no missing value. Fill a no-call before writing it, for example with the
   record's mean dosage.
 - **Copy numbers.** `sv_pgs.copy_number` encodes integer copy numbers; such a record's effect is per copy.

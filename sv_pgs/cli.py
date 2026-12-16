@@ -90,7 +90,7 @@ def build_parser() -> argparse.ArgumentParser:
     score_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
     score_parser.add_argument(
         "people",
-        help="NPZ with sample_indices [n] (store columns), covariates [n, k] without the intercept and their covariate_names [k].",
+        help="NPZ with sample_indices [n] (store columns), covariates [n, k] without the intercept and, if there are any, their covariate_names [k].",
     )
     score_parser.add_argument("output", help="Output NPZ of model_names, sample_indices and the prediction arrays [n, models]; never overwritten.")
 

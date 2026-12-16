@@ -13,16 +13,18 @@ class InputError(ValueError):
     """Something wrong with what the user gave, which the message alone explains (``cli`` prints it without a traceback)."""
 
 
-def read_arrays(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
-    """The arrays of an NPZ file that must hold exactly ``names``."""
+def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] = ()) -> dict[str, NDArray]:
+    """The arrays of an NPZ file that must hold ``names``, may hold ``optional`` and holds nothing else."""
+    known = {*names, *optional}
     try:
         with np.load(path, allow_pickle=False) as archive:
             held = set(archive.files)
-            if held == set(names):
-                return {name: archive[name] for name in names}
+            if set(names) <= held <= known:
+                return {name: archive[name] for name in held}
     except (ValueError, AttributeError, TypeError) as error:
         raise InputError(f"{path} is not an NPZ file of plain arrays: {error}") from error
-    raise InputError(f"{path} must hold exactly {sorted(names)}; missing {sorted(set(names) - held)}, not expected {sorted(held - set(names))}.")
+    also = f" and may hold {sorted(optional)}" if optional else ""
+    raise InputError(f"{path} must hold {sorted(names)}{also}, nothing else; missing {sorted(set(names) - held)}, not expected {sorted(held - known)}.")
 
 
 @dataclass(slots=True)

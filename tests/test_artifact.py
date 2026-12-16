@@ -351,8 +351,22 @@ def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: 
     assert scored("unnamed", sample_indices=samples, covariates=covariates) == 1
     assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 1
     renamed, unnamed, repeated = capsys.readouterr().err.strip().splitlines()
-    assert "the model's are" in renamed and "missing ['covariate_names']" in unnamed and "never overwritten" in repeated
+    assert "the model's are" in renamed and "add covariate_names=np.array(['age', 't2d:sex=female']) to it" in unnamed and "never overwritten" in repeated
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
+
+
+def test_a_model_without_covariates_needs_no_covariate_names(tmp_path: Path, store_root: Path) -> None:
+    model = _model(np.random.default_rng(14), store_root)
+    save_model(tmp_path / "model", replace(
+        model, covariate_names=(), covariate_columns=np.zeros((2, 0), dtype=bool),
+        scoring=tuple(
+            replace(item, alpha=item.alpha[:1], covariate_draws=item.covariate_draws[:1], covariate_covariance=item.covariate_covariance[:1, :1])
+            for item in model.scoring
+        ),
+    ))
+    for name, named in (("unnamed", {}), ("named", {"covariate_names": np.array([], dtype=str)})):
+        np.savez(tmp_path / f"{name}.npz", sample_indices=np.array([4, 1]), covariates=np.zeros((2, 0)), **named)
+        assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")]) == 0
 
 
 def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog) -> None:
