@@ -364,7 +364,7 @@ def fit(request: FitRequest) -> FittedModel:
             scoring[model] = dataclasses.replace(
                 scoring[model], predictive_intercept_shift=scoring[model].predictive_intercept_shift + ascertainment_offset(sample, prevalence),
             )
-    model = FittedModel(
+    result = FittedModel(
         model_names=request.model_names,
         covariate_names=request.covariate_names,
         covariate_columns=request.covariate_columns,
@@ -385,8 +385,8 @@ def fit(request: FitRequest) -> FittedModel:
             prior_digest=hashlib.sha256("\n".join(fitted.prior_digests).encode()).hexdigest(),
         ),
     )
-    model.warn_unconverged()
-    return model
+    result.warn_unconverged()
+    return result
 
 
 def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
