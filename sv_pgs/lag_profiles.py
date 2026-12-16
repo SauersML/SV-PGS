@@ -1,11 +1,8 @@
 """Each LD block's lag profile: the excess r^2 of its pairs (r^2 less its null expectation 1/n) summed by how far apart
 they are, which sets the block's LD extent (``marginal_variances.extent_from_profile``) for the summary band
-(``gram_space.summary_band``) and the EP windows (``marginal_variances.ld_extent``). Stage 0 sums it as it projects each
+(``gram_space.summary_band``) and the solver's windows (``marginal_variances.ld_extent``). Stage 0 sums it as it projects each
 block (``genotype_statistics._project_block``), and ``marginal_variances.ld_lag_profiles`` sums it from a stored Gram
-by the same steps, to the bit.
-
-Stage 0's restart unit is keyed by what its pass reaches (``step_code.UNIT_ROOTS``): this arithmetic, and not the window
-algebra and certificates beside ``ld_lag_profiles`` in ``marginal_variances``."""
+by the same steps, to the bit."""
 from __future__ import annotations
 
 from typing import Any

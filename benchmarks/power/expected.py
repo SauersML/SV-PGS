@@ -1,23 +1,14 @@
-"""Expected accuracy and power of the study's comparison, SNV/indel PGS against SNV/indel + SV PGS, per disease, from an
-assumed genetic architecture and the study design: no genotypes and no fitting. A planning calculator; the simulation
-grid (``benchmarks/power/grid.py``) checks it on real LD with the real pipeline.
+"""Expected accuracy and power of the study's comparison per disease, from an assumed architecture: a planning calculator.
 
-Model. A disease is a liability threshold trait: liability = genetic value + noise, prevalence K, liability-scale
-heritability h2. Of h2 a share ``sv_share`` is carried by causal SVs (``sv_share_of``: from the fraction of causal
-variants that are SVs and their per-variant effect size relative to small variants). The SNV/indel arm captures the
-small variants' part and the share ``tagged_by_small`` of the SVs' part through LD; the SV arm captures the SVs' part up to
-max(tagged_by_small, sv_imputation_r2), because an imputed SV dosage is itself a function of the small variants around it
-(its gain over them is how well one dosage represents a haplotype that a linear sum of small variants represents poorly,
-not information the small variants lack; direct SV calls from reads are what add information).
+A disease is a liability above a threshold, with prevalence K and liability-scale heritability h2, of which SVs carry the
+share ``sv_share``. The SNV/indel arm captures the small variants' part and the share ``tagged_by_small`` of the SVs'. The
+SV arm captures the larger of that share and ``sv_imputation_r2``: an imputed SV is itself a function of the small
+variants around it. A score from N people reaches the share N h2c / (N h2c + M) of the captured h2c (observed scale), M
+the smaller of the effective segments and the causal variants (Daetwyler et al. 2008, 2010). Power is a Monte Carlo of the
+held-out DeLong test for given fitted models, so how training sets vary is not in it.
 
-Accuracy. Daetwyler et al. 2008: a PGS from N people captures r2 = N h2c / (N h2c + M) of the captured genetic value
-h2c, with M the number of effects to estimate, here min(effective segments, causal variants) (a sparse prior estimates
-only the causal ones well; Daetwyler et al. 2010). A disease is fitted on its 0/1 outcome, so h2c enters on the observed
-scale (Lee et al. 2011, sample prevalence = K) and the result is converted back. AUC from liability R2 is Wray et al.
-2010. Power is a paired Monte Carlo of the held-out comparison the report makes (DeLong delta AUC,
-``held_out_comparison.paired_delta_auc``), conditional on the fitted models: training-set variability is not in it.
-
-Every number here follows from the assumptions; the defaults are literature-scale values to edit, not measurements.
+The defaults are values from the literature, to be edited, not measurements. ``benchmarks/power/grid.py`` checks the
+calculation on real LD with the real pipeline.
 """
 from __future__ import annotations
 
@@ -135,13 +126,9 @@ def expectation(
 ) -> Expectation:
     """Analytic accuracies of both arms, and the power of the paired held-out DeLong test of their AUCs by a Monte Carlo
     of ``replicates`` test sets: one-sided at ``significance``, and Bonferroni-corrected over ``tests`` diseases.
-
-    ``arm_error_correlation`` is the correlation of the two arms' small-variant estimation errors. The arms are separate
-    fits: their small-variant effects come from the same people (most of each error is shared) but under different
-    priors and columns, with their own approximation and draws. At 1 the error is shared exactly and cancels in the
-    paired difference, so the power is an upper bound; below 1 each arm's error carries an unshared part, which the
-    paired test must see through. A real study's value is measured from the two arms' fitted scores.
-    """
+    ``arm_error_correlation`` is that of the errors in the two arms' small-variant effects: separate fits on the same
+    people. At 1 the errors cancel in the paired difference, so the power is an upper bound. A real study measures it from
+    the two arms' fitted scores."""
     if not isinstance(replicates, int) or replicates <= 0 or not isinstance(tests, int) or tests <= 0 or not 0 < significance < 1:
         raise ValueError("replicates and tests must be positive integers, significance in (0, 1)")
     if not 0 <= arm_error_correlation <= 1:

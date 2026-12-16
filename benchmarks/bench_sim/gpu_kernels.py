@@ -1,4 +1,4 @@
-"""bench-sim harness preparation on a GPU: genomic relationship kernels from observed codes, and the PCs.
+"""What the harness needs from a GPU: genomic relationship kernels from observed codes, and the PCs.
 
 K_simple (SNV+INDEL records) and K_structural (TR+SV records) are each the mean over measured records of outer
 products of columns standardized with training-sample moments, over all N samples. 10 PCs of K_simple (the

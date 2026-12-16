@@ -1,7 +1,7 @@
-"""Independent verification of the variant-side EP-EB engine across randomized regimes (lane verify-engine).
+"""Independent verification of the variant-side empirical Bayes engine across randomized regimes (lane verify-engine).
 
 Every reference here avoids the engine's own formulas: direct quadrature of the tilted integrals, finite
-differences of values (never of the engine's derivatives), the EP evidence log Z_EP itself with EP re-solved
+differences of values (never of the engine's derivatives), the evidence bound itself with its fixed point re-solved
 at every point, and exact integrals of the evidence's integrand. Each certificate the engine returns (the
 kernel floor, the lattice spacing, the Tierney-Kadane-corrected V) is checked against the true error it claims
 to bound. Every number here is a math check [sim-only].
@@ -20,7 +20,6 @@ from sv_pgs.scale_mixture_ep import (
     _HALF_PRECISION,
     AnnotationGroup,
     Cavity,
-    GaussianPosterior,
     MixtureHyperparameters,
     TiltedMoments,
     _ascend_evidence,
@@ -42,11 +41,10 @@ from sv_pgs.scale_mixture_ep import (
     kernel_top,
     log_scale,
     scale_mixture_prior,
-    site_targets,
     spacing_bound,
     tilted_moments,
 )
-from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, cavities, quadrature_majorant_ratio
+from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, dense_mean_field, dense_mean_field_posterior, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _WORKING_BYTES = 1 << 22
@@ -133,30 +131,6 @@ def _objective_rounding(prior, coefficients: np.ndarray, cavity: Cavity) -> floa
     return _EPSILON * total
 
 
-_DENSE_CONDITIONS: list[float] = []
-
-
-def _dense_posterior(covariance: np.ndarray, exact_response: bool) -> GaussianPosterior:
-    """q's responses from a dense covariance: ``solve`` and ``variance_jvp`` exactly, and, with ``exact_response``,
-    the linear response solved by a dense factorization of (I - (I - diag(w) S2) M), S2 = Sigma o Sigma and
-    M = diag(left) Sigma diag(right) + diag(diagonal) (``GaussianPosterior.linear_response``'s contract), so B is
-    tested apart from its Krylov solver's convergence. Each operator's condition number is recorded for the failure
-    messages. Without it the engine solves the response by its block Krylov route."""
-    squared = covariance * covariance
-
-    def linear_response(left, right, diagonal, weight, rhs):
-        size = covariance.shape[0]
-        moved = left[:, None] * covariance * right[None, :] + np.diag(diagonal)
-        matrix = np.eye(size) - (np.eye(size) - weight[:, None] * squared) @ moved
-        _DENSE_CONDITIONS.append(float(np.linalg.cond(matrix)))
-        return np.linalg.solve(matrix, rhs)
-
-    return GaussianPosterior(
-        solve=lambda right, _relative_tolerance: covariance @ right,
-        variance_jvp=lambda weights: -squared @ weights,
-        linear_response=linear_response if exact_response else None,
-        exact=exact_response,
-    )
 
 
 # ---------------------------------------------------------------- 1. tilted moments against direct quadrature
@@ -365,7 +339,7 @@ def test_the_objective_gradient_and_curvature_match_differences_of_its_value(see
         assert abs(float(direction @ hessian @ direction) - fine_second) <= second_bound
 
 
-# ---------------------------------------------------------------- 4. EP on a correlated design: the evidence identities
+# ---------------------------------------------------------------- 4. a correlated design: the evidence identities
 
 
 def _ar1_genotypes(generator: np.random.Generator, variant_count: int, sample_count: int, correlation: float) -> np.ndarray:
@@ -384,98 +358,29 @@ def _gaussian_likelihood(generator: np.random.Generator, genotypes: np.ndarray):
     return genotypes.T @ genotypes, genotypes.T @ targets
 
 
-def _expectation_propagation(prior, coefficients, likelihood_precision, linear_term, sites=None):
-    """Serial EP on exp(-b' Lambda b / 2 + l' b) times the prior, to its fixed point: one site at a time, from the exact
-    covariance. A site update that would leave the posterior precision indefinite or a cavity improper is halved (a
-    numerical safeguard of this reference, not part of the engine); sites may go negative. Returns (site precision,
-    site shift, covariance, cavity, tilted moments)."""
-    variant_count = linear_term.shape[0]
-    hyperparameters = _hyperparameters(prior, coefficients)
-    if sites is None:
-        site_precision = np.full(variant_count, 1.0)
-        site_shift = np.zeros(variant_count)
-    else:
-        site_precision, site_shift = (np.array(part, copy=True) for part in sites)
-
-    def state(precision, shift):
-        covariance = np.linalg.inv(likelihood_precision + np.diag(precision))
-        mean = covariance @ (linear_term + shift)
-        cavity = cavities(mean, np.diag(covariance).copy(), precision, shift)
-        return covariance, cavity, tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES)
-
-    def admissible(precision):
-        try:
-            np.linalg.cholesky(likelihood_precision + np.diag(precision))
-        except np.linalg.LinAlgError:
-            return False
-        return bool(np.all(1.0 / np.diag(np.linalg.inv(likelihood_precision + np.diag(precision))) - precision > 0.0))
-
-    changes = []
-    for _sweep in range(10000):
-        covariance, cavity, moments = state(site_precision, site_shift)
-        target_precision, target_shift = site_targets(moments, cavity)
-        change = max(float(np.max(np.abs(target_precision - site_precision) / (1.0 + np.abs(site_precision)))),
-                     float(np.max(np.abs(target_shift - site_shift) / (1.0 + np.abs(site_shift)))))
-        changes.append(change)
-        # The sites' targets come through Sigma, computed to eps times the condition number of Lambda + diag(tau)
-        # relatively: the fixed point is resolved no further (16 ulps of it).
-        if change <= 16.0 * _EPSILON * float(np.linalg.cond(likelihood_precision + np.diag(site_precision))):
-            return site_precision, site_shift, covariance, cavity, moments
-        for site in range(variant_count):
-            covariance, cavity, moments = state(site_precision, site_shift)
-            target_precision, target_shift = site_targets(moments, cavity)
-            fraction = 1.0
-            while True:
-                trial_precision = site_precision.copy()
-                trial_precision[site] += fraction * (target_precision[site] - site_precision[site])
-                if admissible(trial_precision):
-                    break
-                fraction *= 0.5
-            site_precision = trial_precision
-            site_shift[site] += fraction * (target_shift[site] - site_shift[site])
-    raise AssertionError(
-        f"the reference EP did not reach its fixed point: last changes {changes[-4:]}, condition "
-        f"{np.linalg.cond(likelihood_precision + np.diag(site_precision)):.3g}"
-    )
-
-
-def _log_ep_evidence(likelihood_precision, linear_term, site_precision, site_shift, cavity, moments) -> float:
-    """log Z_EP up to its x-free likelihood constant: log of the integral of exp(-b' Lambda b / 2 + l' b) times the
-    sites, plus sum_j (log Z_j - log of the integral of cavity_j times site_j)."""
-    precision = likelihood_precision + np.diag(site_precision)
-    factor = np.linalg.cholesky(precision)
-    shift = linear_term + site_shift
-    solved = np.linalg.solve(precision, shift)
-    gaussian = 0.5 * shift.shape[0] * np.log(2.0 * np.pi) - float(np.sum(np.log(np.diag(factor)))) + 0.5 * float(shift @ solved)
-    marginal_precision = cavity.precision + site_precision
-    marginal_shift = cavity.shift + site_shift
-    site_normalizers = 0.5 * np.log(2.0 * np.pi / marginal_precision) + 0.5 * np.square(marginal_shift) / marginal_precision
-    return gaussian + float(np.sum(moments.log_normalizer - site_normalizers))
-
-
-def _check_ep_evidence_derivatives(generator: np.random.Generator, genotypes: np.ndarray) -> None:
-    """The fixed-cavity gradient and the total curvature B against differences of log Z_EP, EP re-solved at every
-    point, along random directions. B's linear response is solved densely (``_dense_posterior``)."""
+def _check_evidence_derivatives(generator: np.random.Generator, genotypes: np.ndarray) -> None:
+    """The fixed-cavity gradient and the total curvature B against differences of the evidence bound, its fixed point
+    solved again at every point, along random directions."""
     variant_count = genotypes.shape[1]
     likelihood_precision, linear_term = _gaussian_likelihood(generator, genotypes)
     nodes = np.linspace(np.log(1e-4), np.log(0.3), 8)
     prior = _prior(generator, variant_count, nodes, nodes[0] - 1.0, nodes[-1], class_count=1 + int(generator.integers(2)), annotated=False)
     coefficients = initial_hyperparameters(prior).coefficients + 0.3 * generator.standard_normal(prior.coefficient_size)
-    site_precision, site_shift, covariance, cavity, moments = _expectation_propagation(prior, coefficients, likelihood_precision, linear_term)
+    cavity, moments = dense_mean_field(prior, coefficients, likelihood_precision, linear_term, np.zeros(variant_count), _WORKING_BYTES)
+    apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
     mapping = prior.coefficient_map
     fixed_cavity_gradient = mapping.T @ _data_objective(prior, coefficients, cavity, _WORKING_BYTES).gradient
-    posterior = _dense_posterior(covariance, exact_response=True)
+    posterior = dense_mean_field_posterior(likelihood_precision, moments)
     total_curvature = _total_curvature(prior, coefficients, cavity, posterior, _WORKING_BYTES, _EPSILON)
 
     def evidence(point):
-        solved = _expectation_propagation(prior, point, likelihood_precision, linear_term, (site_precision, site_shift))
-        return _log_ep_evidence(likelihood_precision, linear_term, solved[0], solved[1], solved[3], solved[4])
+        _cavity, solved = dense_mean_field(prior, point, likelihood_precision, linear_term, moments.mean, _WORKING_BYTES)
+        return float(np.sum(solved.log_normalizer)) + 0.5 * float(solved.mean @ apart @ solved.mean)
 
     base = evidence(coefficients)
-    # log Z_EP's rounding: its Gaussian part solves with Lambda + diag(tau) (backward stable, so eps times its
-    # condition number relatively), and each log Z_j rounds K terms.
-    condition = float(np.linalg.cond(likelihood_precision + np.diag(site_precision)))
-    rounding = _EPSILON * condition * abs(base) + _objective_rounding(prior, coefficients, cavity)
+    # The bound's rounding: its quadratic form sums p terms per row, and each log Z_j rounds K terms. The means'
+    # own rounding enters at second order, the bound being at its maximum over them.
+    rounding = variant_count * _EPSILON * float(np.abs(moments.mean) @ np.abs(apart) @ np.abs(moments.mean)) + _objective_rounding(prior, coefficients, cavity)
     for _draw in range(2):
         direction = generator.standard_normal(coefficients.shape[0])
         direction /= np.linalg.norm(direction)
@@ -497,33 +402,15 @@ def _check_ep_evidence_derivatives(generator: np.random.Generator, genotypes: np
 
 @pytest.mark.parametrize("seed", _SEEDS)
 @pytest.mark.parametrize("correlation", (0.0, 0.7, 0.95))
-def test_the_total_curvatures_krylov_solve_matches_the_dense_one(seed, correlation):
-    """``_total_curvature``'s block Krylov solve against the dense response at the relative tolerance ``_evidence`` passes for the
-    fit's evidence tolerance, max(tolerance / D, eps): a relative error e in B is what that tolerance allows."""
+def test_the_fixed_cavity_gradient_and_the_total_curvature_are_the_evidences_derivatives(seed, correlation):
     generator = np.random.default_rng(seed)
-    likelihood_precision, linear_term = _gaussian_likelihood(generator, _ar1_genotypes(generator, 10, 300, correlation))
-    nodes = np.linspace(np.log(1e-4), np.log(0.3), 8)
-    prior = _prior(generator, 10, nodes, nodes[0] - 1.0, nodes[-1], class_count=1 + int(generator.integers(2)), annotated=False)
-    coefficients = initial_hyperparameters(prior).coefficients + 0.3 * generator.standard_normal(prior.coefficient_size)
-    _precision, _shift, covariance, cavity, _moments = _expectation_propagation(prior, coefficients, likelihood_precision, linear_term)
-    relative = max(_EVIDENCE_TOLERANCE / coefficients.shape[0], _EPSILON)
-    krylov = _total_curvature(prior, coefficients, cavity, _dense_posterior(covariance, exact_response=False), _WORKING_BYTES, relative)
-    dense = _total_curvature(prior, coefficients, cavity, _dense_posterior(covariance, exact_response=True), _WORKING_BYTES, relative)
-    error = float(np.linalg.norm(krylov - dense, 2) / np.linalg.norm(dense, 2))
-    assert error <= relative, (error, relative, _DENSE_CONDITIONS[-1])
+    _check_evidence_derivatives(generator, _ar1_genotypes(generator, 10, 300, correlation))
 
 
-@pytest.mark.parametrize("seed", _SEEDS)
-@pytest.mark.parametrize("correlation", (0.0, 0.7, 0.95))
-def test_the_fixed_cavity_gradient_and_the_total_curvature_are_the_ep_evidence_derivatives(seed, correlation):
-    generator = np.random.default_rng(seed)
-    _check_ep_evidence_derivatives(generator, _ar1_genotypes(generator, 10, 300, correlation))
-
-
-def test_the_ep_evidence_derivatives_on_public_1kgp_windows():
+def test_the_evidences_derivatives_on_public_1kgp_windows():
     """Real LD: windows of consecutive common biallelic SNVs from the public 1kGP high-coverage phased panel (EBI),
     as an .npz of dosage matrices named by ``SV_PGS_PUBLIC_WINDOWS``; skipped where no such file is given
-    (``scripts`` in the verify-engine lane builds it on MSI). The traits are simulated [semi-real]."""
+    (``scripts`` in the verify-engine lane builds it on the cluster). The traits are simulated [semi-real]."""
     import os
 
     path = os.environ.get("SV_PGS_PUBLIC_WINDOWS")
@@ -531,7 +418,7 @@ def test_the_ep_evidence_derivatives_on_public_1kgp_windows():
         pytest.skip("no public 1kGP windows given (SV_PGS_PUBLIC_WINDOWS)")
     with np.load(path) as windows:
         for position, name in enumerate(sorted(windows.files)):
-            _check_ep_evidence_derivatives(np.random.default_rng(position), np.asarray(windows[name], dtype=np.float64))
+            _check_evidence_derivatives(np.random.default_rng(position), np.asarray(windows[name], dtype=np.float64))
 
 
 # ---------------------------------------------------------------- 5. V's formula, recomputed independently

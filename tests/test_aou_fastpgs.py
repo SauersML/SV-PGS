@@ -1,5 +1,6 @@
 """The fast SNV-vs-SV baselines fit both arms on one pass: the snv_indel arm reads exactly what a pass of its own would."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -154,6 +155,29 @@ def test_scores_and_the_tuning_choice() -> None:
     assert chosen == {("snv_indel", "ct"): 1, ("with_sv", "ct"): 3, ("with_sv", "ldpred2_auto"): 4}
     assert np.isnan(r2[2])
     assert r2[1] == pytest.approx(_partial_r2(target, tuning[:, 1], covariates))
+    tuning[:, 1] *= -1.0
+    against, same = aou_fastpgs.choose(labels, tuning, target, covariates)
+    np.testing.assert_allclose(same, r2)
+    assert against == chosen | {("snv_indel", "ct"): 0}
+
+
+@pytest.mark.parametrize("tuning_cases,held_cases", [(30, 30), (30, 10), (10, 30), (30, 90)])
+def test_an_accuracy_over_one_to_twenty_cases_or_controls_is_not_printed(tuning_cases: int, held_cases: int) -> None:
+    generator = np.random.default_rng(10)
+    codes = generator.integers(0, 255, size=(20, 200), dtype=np.uint8)
+    training, held = np.arange(100), np.arange(100, 200)
+    targets = np.zeros((200, 1))
+    targets[:tuning_cases] = targets[100 : 100 + held_cases] = 1.0
+    cohort = SimpleNamespace(trait_names=("gout",), targets=targets, covariates=np.ones((200, 1)), research_ids=np.arange(200).astype(str),
+                             families=np.arange(200), ancestry=np.full(200, "eur"))
+    fitted = {"labels": np.array(["snv_indel|ct|p<=1", "with_sv|ct|p<=1"]), "means": codes.mean(axis=1) / 127.0,
+              "effects": generator.normal(size=(20, 2)).astype(np.float32)}
+    lines, arrays = aou_fastpgs._finish_trait(fitted, codes, cohort, 0, 1, ("ct",), np.ones(20, dtype=bool), True, training, held,
+                                              np.ones(100, dtype=bool), {"training": training, "held": held}, np.array([0]))
+    assert len(lines) == 2 and np.all(np.isfinite(arrays["scores"]))
+    for line in lines:
+        assert (line["tuning_partial_r2"] is not None) == (tuning_cases == 30)
+        assert (line["held_out_partial_r2"] is not None) == (line["held_out_auc"] is not None) == (held_cases == 30)
 
 
 def test_a_record_with_no_training_variance_correlates_with_nothing(tmp_path: Path) -> None:

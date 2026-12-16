@@ -1,9 +1,12 @@
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
 from benchmarks.bench_real.extra_test_people import (
     ModelWeights,
     aligned_covariates,
+    check_layout,
     fast_method_weights,
     finished_scores,
     joined_families,
@@ -11,6 +14,8 @@ from benchmarks.bench_real.extra_test_people import (
     shown,
     weight_table,
 )
+from sv_pgs.artifact import sites_digest
+from tests.test_full_data_fit import _store
 
 
 def test_fast_method_weights_reproduce_the_jobs_own_score_and_drop_unused_rows(tmp_path):
@@ -38,7 +43,7 @@ def test_fast_method_weights_reproduce_the_jobs_own_score_and_drop_unused_rows(t
 def test_counts_below_forty_are_masked():
     assert shown(0) == "<40"
     assert shown(1) == "<40" and shown(39) == "<40"
-    assert shown(40) == "40" and shown(7185) == "7185"
+    assert shown(40) == "~50" and shown(7185) == "~7200"
 
 
 def test_mean_score_matches_standardized_formula_with_missing_record_at_its_mean():
@@ -63,3 +68,14 @@ def test_covariates_align_by_name_and_families_join_the_cohort():
     # Old people's components 0, 1; new people: one in component 1 (joins family 7), two sharing a new component.
     families = joined_families(["a", "b"], np.array([3, 7]), ["c", "d", "e"], np.array([0, 1, 1, 2, 2]))
     np.testing.assert_array_equal(families, [7, 8, 8])
+
+
+def test_models_of_another_store_are_refused_even_where_they_agree(tmp_path):
+    for name, counts in (("store", (20, 10)), ("other", (10, 20))):
+        _store(tmp_path / name, 1, counts=counts)
+    run = SimpleNamespace(config=SimpleNamespace(run_directory=tmp_path), summary=lambda step: {"store": "store"})
+    own, other = (ModelWeights(np.arange(1), np.ones(1), np.ones(1), sites_digest(tmp_path / name)) for name in ("store", "other"))
+    check_layout([own, own], run)
+    for models in ([own, other], [other, other]):
+        with pytest.raises(ValueError, match="another store than this run's"):
+            check_layout(models, run)

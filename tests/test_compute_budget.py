@@ -105,7 +105,7 @@ def test_a_limited_cgroup_without_its_memory_stat_entry_raises(tmp_path: Path) -
 
 
 def test_cgroup_v1_limit_on_the_slurm_job_binds_under_unlimited_step_and_task(tmp_path: Path) -> None:
-    # MSI Slurm: the task and step cgroups report the unlimited sentinel, the job holds --mem.
+    # On a Slurm cluster the task and step cgroups report the unlimited sentinel, the job holds --mem.
     proc_file = tmp_path / "proc"
     _write(proc_file, "3:memory:/slurm/uid_7/job_42/step_batch/task_0\n2:cpuset:/slurm/uid_7/job_42\n")
     job = tmp_path / "root" / "memory" / "slurm" / "uid_7" / "job_42"

@@ -135,7 +135,6 @@ def test_a_full_data_fit_saves_its_learned_prior_and_the_script_reads_it(
     reported = prior_tables.traits(run)
     assert reported == [name for name in (*config.diseases, *config.traits) if name not in summaries["score"]["quarantined"]] and reported
     folders = [run / "fit" / "models" / arm / trait for arm in ARMS for trait in reported]
-    assert all(json.loads((folder / "model.json").read_text())["draw_laws"] == ["product_mixture"] for folder in folders)
     assert summaries["effects"]["prior"].startswith(f"the learned prior read from {len(folders)} of {len(folders)} ")
 
     with DosageStore.open(prior_tables.store_path(run)) as store:

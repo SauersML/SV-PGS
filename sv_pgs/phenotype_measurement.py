@@ -502,6 +502,8 @@ def level_posterior(
     its mean as the centre, its standard deviation as the reaches, its ``gaussian_step`` and strip. Steps shrink
     to the certified step until every person's is.
     """
+    if level_variance == 0.0:
+        raise FloatingPointError("the level variance underflowed to 0")  # as an extrapolated log tau^2 can (``trial``)
     persons, occasion_count = residuals.shape
     trapezoid_share = 0.5 * relative_tolerance
     harmonic = 1.0 / float(np.exp(_logsumexp(log_masses - np.log(variances), axis=0)))

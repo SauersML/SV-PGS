@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.draw_laws import DenseDraws, ProductMixtureDraws, law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.config import TraitType
 
 FORMAT = "svpgs-fold-checkpoint-v1"
@@ -34,8 +34,6 @@ def save_checkpoint(path: Path, fit: Any, key: str, elapsed_seconds: float) -> N
                 raise ValueError("checkpoint arrays cannot contain Python objects")
             arrays[name] = value
             return {"array": name}
-        if isinstance(value, (DenseDraws, ProductMixtureDraws)):
-            return {"law": value.kind, "arrays": {name: encode(array) for name, array in value.arrays().items()}}
         if dataclasses.is_dataclass(value):
             return {"class": type(value).__name__, "fields": {field.name: encode(getattr(value, field.name)) for field in dataclasses.fields(value)}}
         if isinstance(value, tuple):
@@ -71,7 +69,7 @@ def load_checkpoint(path: Path, key: str) -> Any:
     from sv_pgs.scale_mixture_ep import MixtureHyperparameters
     from sv_pgs.stage2_wiring import _ModelFit
 
-    classes = {cls.__name__: cls for cls in (_ModelFit, ScoringModel, FitCertificate, MixtureHyperparameters)}
+    classes = {cls.__name__: cls for cls in (_ModelFit, ScoringModel, ProductMixtureDraws, FitCertificate, MixtureHyperparameters)}
     with np.load(path, allow_pickle=False) as archive:
         metadata = json.loads(str(archive["metadata"]))
         if metadata.get("format") != FORMAT or metadata.get("key") != key:
@@ -86,8 +84,6 @@ def load_checkpoint(path: Path, key: str) -> Any:
                 return TraitType(value["trait_type"])
             if "tuple" in value:
                 return tuple(decode(entry) for entry in value["tuple"])
-            if "law" in value:
-                return law_from_arrays(value["law"], {name: decode(array) for name, array in value["arrays"].items()})
             if value.get("class") not in classes:
                 raise ValueError("unknown checkpoint class")
             return classes[value["class"]](**{name: decode(entry) for name, entry in value["fields"].items()})

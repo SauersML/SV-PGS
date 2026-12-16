@@ -11,13 +11,15 @@ span, $X_P=(I-H)X$, $y_P=(I-H)y$, $s_j=\lVert x_{Pj}\rVert^2$. Columns of $X$ ar
 Quantitative: $y=C\alpha+X\beta+e$, $e\sim N(0,\sigma^2 I)$, $\alpha$ flat. Integrating $\alpha$ leaves
 $y_P\sim N(X_P\beta,\sigma^2 I)$ on $n-k$ dimensions, which is where the $n-k$ in every noise formula comes from.
 
-Binary: $y_i\sim\mathrm{Bernoulli}(\mathrm{logit}^{-1}\eta_i)$, $\eta=C\alpha+X\beta$, bounded below (Jaakkola and Jordan) with
-$\kappa_i=y_i-\tfrac12$, $\omega_i=\tanh(\xi_i/2)/2\xi_i$:
+Binary: $y_i\sim\mathrm{Bernoulli}(\mathrm{logit}^{-1}\eta_i)$, $\eta=C\alpha+X\beta$. The objective takes $\eta_i\sim N(m_i,s_i)$ with its
+mean and variance under $q$, an approximation where one non-Gaussian effect dominates $\eta$:
 
-$$\log p(y_i\mid\eta_i)\ \ge\ \kappa_i\eta_i-\tfrac12\omega_i\eta_i^2+\log\mathrm{logit}^{-1}(\xi_i)-\tfrac12\xi_i+\tfrac12\omega_i\xi_i^2 .$$
+$$\sum_iE\log p(y_i\mid\eta_i)-\mathrm{KL}(q(\beta)\,\Vert\,p(\beta))+H(q(\alpha\mid\beta)).$$
 
-At fixed $\xi$ this is the quantitative model for the response $\kappa/\omega$ with weights $\omega$ and noise 1, known; $\alpha$ adds
-$\tfrac k2\log2\pi-\tfrac12\log|C'WC|$. The best $\xi_i^2=E\eta_i^2$ (`binary_likelihood`).
+Its gradient in $(m_i,s_i)$ is that of $b_i\eta_i-\tfrac12\omega_i\eta_i^2$ with $\omega_i=E[\mathrm{logit}^{-1}{}'(\eta_i)]$,
+$b_i=y_i-E\,\mathrm{logit}^{-1}(\eta_i)+\omega_im_i$. At fixed $(\omega,b)$ this is the quantitative model for the response $b/\omega$ with
+weights $\omega$ and noise 1, known; $\alpha$ adds $\tfrac k2\log2\pi-\tfrac12\log|C'WC|$. $q$ and $(\omega,b)$ are solved to their joint
+fixed point (`binary_likelihood`).
 
 ## Prior
 
@@ -49,28 +51,37 @@ $P_j=s_j/\sigma^2$, $h_j=x_{Pj}'(r+x_{Pj}m_j)/\sigma^2$, $r=y_P-X_Pm$. Each upda
 
 $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_j}{2\sigma^2}-\sum_j\Big[h_jm_j-\tfrac12P_j(m_j^2+v_j)-\log Z_j\Big].$$
 
-**EP** (`full_data_fit`, not reached by a command). Gaussian sites $(\tau_j,\nu_j)$, $\Sigma^{-1}=\mathrm{diag}\,\tau+X_P'X_P/\sigma^2$, $P_j=1/\Sigma_{jj}-\tau_j$,
-$h_j=\mu_j/\Sigma_{jj}-\nu_j$; the sites match $m_j$ and $v_j$. $\tau_j$ may be negative.
-
-**Noise.** $\sigma^2=(\lVert r\rVert^2+\mathrm{tr})/(n-k)$, where $\mathrm{tr}$ is $\sum_js_jv_j$ (mean field) or
-$\sigma^2(p-\sum_j\tau_j\Sigma_{jj})$ (EP). A mixture's noise is $\sum_cw_c\sigma_c^2$.
+**Noise.** $\sigma^2=\big(\lVert r\rVert^2+\sum_js_jv_j\big)/(n-k)$. A mixture's noise is $\sum_cw_c\sigma_c^2$.
 
 **Linear response.** Around the mean-field point the means respond through $R^{-1}$, $R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$.
 For a Gaussian prior $R^{-1}$ is the exact posterior covariance and
 $\log p(y)=\mathrm{ELBO}+\tfrac12\big(\sum_j\log(1/v_j)-\log|R|\big)$.
 
 **Several modes.** Near-duplicate columns make several fixed points. Distinct ones $c$ are mixed with
-$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above (`mean_field.evidence_correction`).
+$w_c\propto e^{\mathrm{ELBO}_c}$, without the correction above.
 
 ## Empirical Bayes
 
-With $q$ or the cavities re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope). The
+With $q$ re-solved at each $x$, the gradient in $x$ is that of $F=\sum_j\log Z_j$ at fixed $(P_j,h_j)$ (envelope). The
 curvature $B$ is not: it includes the response of $(P,h,\sigma^2)$ to $x$. $x_\rho$ maximizes $F-\tfrac12x'S_\rho x$, and $\rho$ maximizes
 
 $$V(\rho)=F(x_\rho)-\tfrac12x_\rho'S_\rho x_\rho+\tfrac12\log|S_\rho|_+-\tfrac12\log|B+S_\rho|+\tfrac12\log|N'(B+S_\rho)N|,$$
 
 $N$ being the directions no penalty reaches (the common density's location and width), which are profiled. $\lambda=\infty$ is an exact edge;
-$\lambda=0$ is not in the model (`scale_mixture_ep`).
+$\lambda=0$ is not in the model (`scale_mixture_ep`). To this Laplace value V adds, for each eigendirection $b$ of the profiled $B+S_\rho$,
+scaled to $b'(B+S_\rho)b=1$, its line's exact integral over its Laplace term,
+
+$$\log\frac1{\sqrt{2\pi}}\int e^{G(x_\rho+tb)-G(x_\rho)}\,dt,\qquad G(x)=F(x)-\tfrac12(x-x_\rho)'(B-A)(x-x_\rho)-\tfrac12x'S_\rho x,$$
+
+with $F$ at fixed $(P_j,h_j)$ and $A$ its curvature there, so that $(P,h,\sigma^2)$ respond to second order. It is zero where $G$ is quadratic.
+Mixed terms between directions are left out.
+
+**The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
+is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
+correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2
+to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
+summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
+enrichment are read from the posterior.
 
 ## Score and its uncertainty
 

@@ -6,13 +6,16 @@ kappa in float64 carries relative error <= dimension * kappa * eps.
 
 from __future__ import annotations
 
+import contextlib
 import sys
+import tracemalloc
 
 import numpy as np
 import pytest
 
 from sv_pgs import dual_solve
-from tests.oracles import DenseDualSource, covariance_products, mean_from_dual, rounded_operand
+from sv_pgs.memory_broker import HOST, MemoryBroker
+from tests.oracles import DenseDualSource, mean_from_dual, rounded_operand
 from tests.memory_budget import run_within_budget
 
 EPS = np.finfo(np.float64).eps
@@ -65,9 +68,9 @@ def _solve_bound(right):
     return np.linalg.norm(right, axis=0) * np.sqrt(EPS)
 
 
-def _exact_solve(source, models, right, count, deflation=None):
+def _exact_solve(source, models, right, count):
     bound = _solve_bound(right)
-    return dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(right.shape[1]), bound, count, deflation=deflation)
+    return dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(right.shape[1]), bound, count)
 
 
 def test_the_dual_mean_is_the_posterior_mean_of_every_model() -> None:
@@ -172,8 +175,7 @@ def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, col
     """A certified solve with the relaxed operand error, built and run inside the budget."""
     source = DenseDualSource(genotypes, bounds)
     models = dual_solve.DualModels(weights, variances, covariates)
-    spike_free = dual_solve.Deflation({}, {}, {}, {})
-    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), column_models, bound, dual_solve.PassCount(), deflation=spike_free)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), column_models, bound, dual_solve.PassCount(), relaxed=True)
     return result.residual_norm, result.iterations
 
 
@@ -248,13 +250,12 @@ def test_relaxed_operand_error_keeps_the_exact_certificate() -> None:
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     bound = _solve_bound(right)
     count = dual_solve.PassCount()
-    # The production solves' spike-free deflation turns the relaxed operand error on.
-    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, count, relaxed=True)
     assert np.all(result.residual_norm <= bound)
     assert result.relative_errors[0] == 0.0
     assert any(relative_error > 0.0 for relative_error in result.relative_errors[1:])
-    undeflated = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, dual_solve.PassCount())
-    assert all(relative_error == 0.0 for relative_error in undeflated.relative_errors)
+    exact = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, dual_solve.PassCount())
+    assert all(relative_error == 0.0 for relative_error in exact.relative_errors)
     operators = [_dense(genotypes, covariates, weights, variances, model)[3] for model in range(MODEL_COUNT)]
     exact = right - np.column_stack([operators[model] @ result.solution[:, model] for model in range(MODEL_COUNT)])
     # Two float64 evaluations of b - S z differ by the rounding of S z: n eps ||S|| ||z|| per column.
@@ -304,18 +305,58 @@ def test_a_bound_below_float64_resolution_is_met_at_its_floor() -> None:
     assert np.all(result.residual_norm <= result.residual_bound)
 
 
+def test_a_cycle_that_float64_cannot_finish_ends_at_the_floor() -> None:
+    # One site 1e13 above the rest, left in the operator, and a bound its rounding hides: the recursive residual does not meet
+    # it, and a cycle without an end went on for good.
+    class LimitedReads(dual_solve.PassCount):
+        def note(self, columns: int, relative_error: float, label: str) -> None:
+            super().note(columns, relative_error, label)
+            assert self.passes < 100 * source.sample_count
+
+    genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(61)
+    models.variances[7] *= 1e13
+    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
+    bound = _solve_bound(right)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, LimitedReads())
+    assert np.all(result.residual_norm <= result.residual_bound) and np.all(result.residual_bound >= bound)
+
+
+def test_a_cycle_goes_on_past_n_iterations_while_it_makes_progress() -> None:
+    # Site variances over eight decades, none eliminated: float64 needs several times the n iterations of exact arithmetic,
+    # and the residual rises for all of the first n. A cycle cut there leaves a residual above the one it began with, which
+    # would read as float64's floor.
+    rng = np.random.default_rng(3)
+    sample_count, variant_count = 120, 240
+    genotypes = rng.standard_normal((sample_count, variant_count))
+    variances = 10.0 ** rng.uniform(0.0, 8.0, (variant_count, 1)) / sample_count
+    source = DenseDualSource(genotypes, [(0, variant_count)])
+    models = dual_solve.DualModels(np.ones((sample_count, 1)), variances, np.zeros((sample_count, 1)))
+    right = rng.standard_normal((sample_count, 1))
+    bound = 1e-5 * np.linalg.norm(right, axis=0)
+    result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.zeros(1, dtype=np.int64), bound, dual_solve.PassCount())
+    assert result.iterations > sample_count
+    np.testing.assert_array_equal(result.residual_bound, bound)
+    exact = right - result.solution - genotypes @ (variances * (genotypes.T @ result.solution))
+    rounding = 2 * EPS * (sample_count + variant_count) * np.linalg.norm(genotypes * np.sqrt(variances.T)) ** 2 * np.linalg.norm(result.solution)
+    assert np.linalg.norm(exact) <= bound[0] + rounding
+
+
 def test_resolved_design_pairs_each_column_with_its_site_in_the_given_order() -> None:
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(15)
     source = DenseDualSource(genotypes, bounds)
     models = dual_solve.DualModels(weights, variances, covariates)
     chosen = np.array([124, 28, 85, 3])
     sites = dual_solve.ResolvedSites({0: chosen}, {0: np.ones(chosen.size)}, {0: np.zeros(chosen.size)})
-    designs = dual_solve.resolved_design(source, models, sites)
+    prior_mean = np.random.default_rng(16).standard_normal((genotypes.shape[1], 2))
+    count = dual_solve.PassCount()
+    designs, image = dual_solve.resolved_design(source, models, sites, prior_mean, count)
+    assert count.passes == 1
+    np.testing.assert_allclose(image, genotypes @ prior_mean, rtol=1e-12)
     _projector, design, _precision, _operator = _dense(genotypes, covariates, weights, variances, 0)
     np.testing.assert_allclose(designs[0], design[:, chosen], rtol=0.0, atol=genotypes.shape[0] * EPS * np.abs(design).max())
     repeated = dual_solve.ResolvedSites({0: np.array([3, 3])}, {0: np.ones(2)}, {0: np.zeros(2)})
     with pytest.raises(ValueError, match="distinct"):
-        dual_solve.resolved_design(source, models, repeated)
+        dual_solve.resolved_design(source, models, repeated, prior_mean, count)
 
 class _CodeTileSource:
     """A GenotypeBlockSource over code_products.CodeBlockTile tiles, as the store source streams them."""
@@ -355,7 +396,7 @@ def test_code_block_tiles_stream_through_the_same_certified_solve() -> None:
         right = dual_solve.mean_right_hand_side(models, response, standardized @ prior_mean)
         count = dual_solve.PassCount()
         bound = _solve_bound(right)
-        result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, count, deflation=dual_solve.Deflation({}, {}, {}, {}))
+        result = dual_solve.certified_block_cg(source, models, right, np.zeros_like(right), np.arange(MODEL_COUNT), bound, count, relaxed=True)
         assert np.all(result.residual_norm <= bound)
         solutions.append((result.solution, bound))
     (dense_solution, bound), (streamed_solution, _bound) = solutions
@@ -418,7 +459,7 @@ def test_the_dual_gaussian_is_the_dense_posterior_with_strong_and_negative_sites
     certificate = gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=error_bound, probe_residual_ratio=np.sqrt(EPS))
     assert np.all(certificate.error_bound <= error_bound)
     assert set(negative) <= set(gaussian.bulk_solves[0].resolved)
-    rss = gaussian.residual_sum_of_squares()
+    rss = _residual_squares(gaussian)
     for model in range(MODEL_COUNT):
         posterior_precision, mean, alpha, residual_sum, _design = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, model)
         error = gaussian.mean[:, model] - mean
@@ -453,7 +494,7 @@ def test_compact_training_rows_preserve_probes_and_posterior(weighted):
     np.testing.assert_allclose(compact.mean, full.mean, rtol=np.sqrt(EPS), atol=np.sqrt(EPS))
     np.testing.assert_allclose(compact.alpha, full.alpha, rtol=np.sqrt(EPS), atol=np.sqrt(EPS))
     np.testing.assert_allclose(compact.unit_squares, full.unit_squares, rtol=genotypes.shape[0] * EPS)
-    np.testing.assert_allclose(compact.residual_sum_of_squares(), full.residual_sum_of_squares(), rtol=np.sqrt(EPS))
+    np.testing.assert_allclose(_residual_squares(compact), _residual_squares(full), rtol=np.sqrt(EPS))
 
 
 def test_selected_probe_prefix_keeps_original_sample_random_numbers():
@@ -468,6 +509,12 @@ def test_the_dual_gaussian_refresh_quantities_match_the_dense_bulk_operator() ->
     halves = [piece for start, stop in bounds for piece in ((start, (start + stop) // 2), ((start + stop) // 2, stop))]
     for window_bounds, adjacent in ((bounds, True), (halves, False), (halves, True)):
         _check_refresh_quantities(genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, window_bounds, adjacent)
+
+
+def _residual_squares(gaussian):
+    """Each model's sum of (target - linear predictor)^2 over its training rows."""
+    residual = gaussian.targets - gaussian.linear_predictor
+    return np.sum(gaussian.training * residual * residual, axis=0)
 
 
 def _check_refresh_quantities(genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, window_bounds, adjacent) -> None:
@@ -487,19 +534,32 @@ def _check_refresh_quantities(genotypes, bounds, covariates, training, noise, pr
             core = np.diag(precision[solve.resolved, model]) + design_resolved.T @ inverse @ design_resolved
             np.testing.assert_allclose(solve.resolved_core, core, rtol=0.0, atol=ratio * conditioning * np.abs(core).max() * genotypes.shape[0])
             cross = design.T @ inverse @ design_resolved
-            from sv_pgs.marginal_variances import BulkSolve, window_cross
-
-            reference = window_cross(BulkSolve(solve.site_precision, solve.resolved, solve.resolved_core, cross, solve.bulk_trace,
-                                               solve.bulk_square_trace, solve.kernel_square_trace, solve.sample_count), grams)
-            for block in range(len(grams.blocks)):
-                np.testing.assert_array_equal(solve.resolved_cross.positions[block], reference.positions[block])
-                np.testing.assert_allclose(solve.resolved_cross.values[block], reference.values[block], rtol=0.0,
+            block_of = np.repeat(np.arange(len(grams.blocks)), [members.size for members in grams.blocks])
+            for block, members in enumerate(grams.blocks):
+                inside = np.flatnonzero(np.abs(block_of[solve.resolved] - block) <= adjacent)
+                np.testing.assert_array_equal(solve.resolved_cross.positions[block], inside)
+                np.testing.assert_allclose(solve.resolved_cross.values[block], cross[np.ix_(members, inside)], rtol=0.0,
                                            atol=ratio * conditioning * np.abs(cross).max() * genotypes.shape[0])
+        # Over the covariates' complement, where Xt's columns lie.
+        basis, _triangle = np.linalg.qr(np.sqrt(training[:, model])[:, None] * covariates)
         probes = gaussian.probes[:, gaussian.probe_models == model]
-        count = float(training[:, model].sum())
+        probes = probes - basis @ (basis.T @ probes)
+        count = float(training[:, model].sum()) - covariates.shape[1]
+        assert solve.sample_count == count
         exact_trace = float(np.sum(probes * (inverse @ probes))) / (probes.shape[1] * count)
         # Each probe's quadratic form is off by at most ||z|| ||r|| <= ratio ||z||^2 (S_S >= I).
         assert abs(solve.bulk_trace - exact_trace) <= ratio * float(np.sum(probes * probes)) / (probes.shape[1] * count) * (1.0 + conditioning * genotypes.shape[0] * EPS)
+
+
+def test_a_small_residual_column_keeps_its_own_direction_in_the_block() -> None:
+    """Columns solved to different bounds differ in size by orders: each is a direction, however small beside the largest;
+    a zero column and a repeated one are not."""
+    values = np.random.default_rng(62).standard_normal((50, 3))
+    block = np.column_stack([values[:, 0], 1e-12 * values[:, 1], np.zeros(50), 1e-6 * values[:, 2], 3.0 * values[:, 0]])
+    basis = dual_solve._orthonormal_block(np, block)
+    assert basis.shape == (50, 3)
+    np.testing.assert_allclose(basis.T @ basis, np.eye(3), atol=50 * np.sqrt(EPS))
+    np.testing.assert_allclose(basis @ (basis.T @ values), values, atol=50 * np.sqrt(EPS))
 
 
 def test_the_dual_gaussian_draws_have_the_posterior_covariance() -> None:
@@ -573,6 +633,43 @@ def test_solves_sharing_z_l_refine_it_only_where_it_limits_the_certificate() -> 
     assert refinements() == after_first
 
 
+def test_a_solve_refines_a_loosely_solved_z_l_until_it_meets_its_bound() -> None:
+    # Correlated columns and flat sites, Z_L solved with an answer asked to 1e-2 and then read by one asked to 1e-5. The error
+    # Z_L leaves in the resolved rows is Z_L's: charged to the solve's own residual, it left Z_L as it was and every column
+    # 500 times off. A right side on the resolved sites alone, or nearly, needs no CG at all: its answer still has to be the
+    # one of the refined Z_L, which its certificate is about.
+    rng = np.random.default_rng(1)
+    sample_count, variant_count = 400, 1200
+    raw = np.zeros((sample_count, variant_count))
+    state = rng.standard_normal(sample_count)
+    for column in range(variant_count):
+        state = 0.95 * state + np.sqrt(1.0 - 0.95**2) * rng.standard_normal(sample_count)
+        raw[:, column] = state
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + 100) for start in range(0, variant_count, 100)]
+    precision = variant_count * np.exp(rng.standard_normal((variant_count, 1)))
+    sites = rng.choice(variant_count, 15, replace=False)
+    precision[sites] = -5.0
+    everywhere = rng.standard_normal((variant_count, 6))
+    on_sites = np.zeros_like(everywhere)
+    on_sites[sites] = everywhere[sites]
+    posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams(bounds, False), probe_count=0, seed=1,
+    )
+    for right in (everywhere, on_sites, on_sites + 1e-9 * everywhere):
+        gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=1e-2, indefinite_core=True)
+        for values, relative in ((everywhere[:, :1], 1e-2), (right, 1e-5)):
+            exact = np.linalg.solve(posterior_precision, values)
+            scale = np.sqrt(np.sum(exact * values, axis=0))
+            solved, certificate = gaussian.posterior_solve(values, 0, relative * scale)
+            assert np.all(certificate <= relative * scale)
+            error = solved - exact
+            rounding = variant_count * np.linalg.cond(posterior_precision) * EPS * scale
+            assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
 def test_a_posterior_bound_below_float64_resolution_returns_the_floors_certificate() -> None:
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(57)
     source = DenseDualSource(genotypes, bounds)
@@ -604,37 +701,6 @@ def test_the_recursive_share_minimizes_the_cycles_digit_passes() -> None:
         best = grid[np.argmin([cost(value) for value in grid])]
         # The stationary point is the grid's minimizer to within the grid's spacing.
         assert abs(best - share) <= grid[1] - grid[0]
-
-
-def test_information_solve_gives_the_bulk_back_products_and_coupling() -> None:
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(59)
-    source = DenseDualSource(genotypes, bounds)
-    gaussian = dual_solve.DualGaussian(source=source, training=training, targets=response, offsets=offsets, covariates=covariates, grams=_grams(bounds, True), probe_count=2, seed=8)
-    gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-    rng = np.random.default_rng(60)
-    probes = rng.choice(np.array([-1.0, 1.0]), size=(genotypes.shape[1], 3))
-    for model in (0, 2):
-        resolved = gaussian.bulk_solves[model].resolved
-        _posterior, _mean, _alpha, _rss, design = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, model)
-        bulk = np.setdiff1d(np.arange(genotypes.shape[1]), resolved)
-        variances = np.zeros(genotypes.shape[1])
-        variances[bulk] = 1.0 / precision[bulk, model]
-        kernel = np.eye(genotypes.shape[0]) + (design * variances[None, :]) @ design.T
-        image = design @ (variances[:, None] * probes)
-        inverse_image = np.linalg.solve(kernel, image)
-        design_resolved = design[:, resolved]
-        resolved_duals = np.linalg.solve(kernel, design_resolved)
-        core = np.diag(precision[resolved, model]) + design_resolved.T @ resolved_duals
-        coupling = resolved_duals.T @ image
-        w = inverse_image - resolved_duals @ np.linalg.solve(core, coupling - probes[resolved]) if resolved.size else inverse_image
-        expected = design.T @ w
-        tolerance = np.sqrt(EPS)
-        back_products, resolved_coupling, residual_norm = gaussian.information_solve(probes, model, tolerance)
-        assert np.all(residual_norm <= tolerance)
-        conditioning = np.linalg.cond(kernel) * (np.linalg.cond(core) if resolved.size else 1.0)
-        np.testing.assert_allclose(back_products, expected, rtol=0.0, atol=conditioning * np.sqrt(EPS) * np.abs(expected).max() * genotypes.shape[0])
-        if resolved.size:
-            np.testing.assert_allclose(resolved_coupling, coupling, rtol=0.0, atol=conditioning * np.sqrt(EPS) * np.abs(coupling).max() * genotypes.shape[0])
 
 
 def _rank_losing_problem(seed: int):
@@ -691,7 +757,7 @@ def test_the_dual_gaussian_takes_rank_losing_covariates_and_missing_targets_off_
     source = DenseDualSource(genotypes, bounds)
     gaussian = dual_solve.DualGaussian(source=source, training=training, targets=targets, offsets=offsets, covariates=covariates, grams=_grams(bounds, True), probe_count=2, seed=9)
     gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-    rss = gaussian.residual_sum_of_squares()
+    rss = _residual_squares(gaussian)
     for model in range(MODEL_COUNT):
         rows = training[:, model] > 0
         weights_model = training[:, model] / noise[model]
@@ -724,7 +790,7 @@ def test_missing_targets_off_a_models_rows_are_never_read() -> None:
     for targets in (np.where(training > 0, response, 0.0), np.where(training > 0, response, np.nan)):
         gaussian = dual_solve.DualGaussian(source=source, training=training, targets=targets, offsets=offsets, covariates=covariates, grams=_grams(bounds, True), probe_count=2, seed=10)
         gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-        fits.append((gaussian.mean, gaussian.alpha, gaussian.residual_sum_of_squares()))
+        fits.append((gaussian.mean, gaussian.alpha, _residual_squares(gaussian)))
     for filled, missing in zip(*fits):
         np.testing.assert_array_equal(missing, filled)
     with np.testing.assert_raises(ValueError):
@@ -793,8 +859,122 @@ def test_the_draws_certificate_covers_the_resolved_sites_after_a_loose_refresh()
     assert _draw_map_deviation(draws - gaussian.mean[:, [model]], posterior_precision) <= 2.0 * spread + spread * spread + rounding
 
 
+def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
+    """With more people than variants, equal sites stay however strong a ridge makes them, and one, two or three sites far above
+    the rest go, though two equal ones hide each other from any comparison with the others' spectrum. Each solve is the dense one."""
+    rng = np.random.default_rng(67)
+    sample_count, variant_count = 400, 100
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    spike = 5.0
+    bounds = [(0, 40), (40, variant_count)]
+    training, noise = np.ones((sample_count, 1)), np.ones(1)
+    for outliers, strength in (([], 1.0), ([3, 50, 98], 100.0), ([50], 1e8), ([3, 50], 1e8)):
+        precision = np.full((variant_count, 1), sample_count / spike)
+        precision[outliers] /= strength
+        gaussian = dual_solve.DualGaussian(
+            source=DenseDualSource(genotypes, bounds), training=training, targets=np.zeros((sample_count, 1)), offsets=np.zeros((sample_count, 1)),
+            covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,
+        )
+        gaussian.iterate(site_precision=precision, noise_variance=noise, probe_residual_ratio=np.sqrt(EPS))
+        assert gaussian.resolved_count == len(outliers)
+        right = rng.standard_normal((variant_count, 2))
+        posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+        solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-9))
+        error = solution - np.linalg.solve(posterior_precision, right)
+        rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+        assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
+def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
+    """Three sites far above 37 strong ones and memory for three more columns: the three strongest go and the solve is still the dense one.
+    A solve as wide as the equal sites are many eliminates them all, unless the ledger is full."""
+    assert [dual_solve.resolved_spikes(np.full(100, 5.0), columns, room, 400, np).size for columns, room in ((1, 100), (129, 100), (129, 0))] == [0, 100, 0]
+    rng = np.random.default_rng(68)
+    sample_count, variant_count = 300, 90
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    precision = np.full((variant_count, 1), float(sample_count))
+    precision[:40, 0] /= np.concatenate([np.geomspace(1e3, 1e4, 37), [1e8, 2e8, 3e8]])
+    ledger: list[MemoryBroker] = []
+
+    class ReservingSource(DenseDualSource):
+        def blocks(self):
+            with ledger[-1].reserve(HOST, 2 * 50 * sample_count, "a pass's codes") if ledger else contextlib.nullcontext():
+                yield from super().blocks()
+
+    source = ReservingSource(genotypes, [(0, 50), (50, variant_count)])
+    gaussian = dual_solve.DualGaussian(
+        source=source, training=np.ones((sample_count, 1)), targets=np.zeros((sample_count, 1)),
+        offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
+    )
+    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    assert gaussian.resolved_count == 40
+    pass_bytes, column_bytes = dual_solve.solve_bytes(source)
+    ledger.append(MemoryBroker({HOST: pass_bytes + 3 * column_bytes}))
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
+    gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
+    np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
+    twins = dual_solve.DualGaussian(
+        source=source, training=np.ones((sample_count, 2)), targets=np.zeros((sample_count, 2)),
+        offsets=np.zeros((sample_count, 2)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
+    )
+    # Room for the 40 columns that one model alone would take: two models get their three far sites each, not one all and one none.
+    ledger.append(MemoryBroker({HOST: pass_bytes + 40 * column_bytes}))
+    twins.iterate(site_precision=np.repeat(precision, 2, axis=1), noise_variance=np.ones(2), probe_residual_ratio=np.sqrt(EPS))
+    assert [twins._resolved[model].tolist() for model in range(2)] == [[37, 38, 39], [37, 38, 39]]
+    ledger.pop()
+    with pytest.raises(MemoryError):  # every site must go, and there is room for three
+        gaussian.iterate(site_precision=-precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS), indefinite_core=True)
+    right = rng.standard_normal((variant_count, 2))
+    posterior_precision = genotypes.T @ genotypes + np.diag(precision[:, 0])
+    solution, certificate = gaussian.posterior_solve(right, 0, np.full(2, 1e-6))
+    error = solution - np.linalg.solve(posterior_precision, right)
+    rounding = variant_count * np.linalg.cond(posterior_precision) * EPS
+    assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= certificate + rounding)
+
+
+@pytest.mark.parametrize("model_count", [1, 2])
+@pytest.mark.parametrize("with_mean", [True, False])
+def test_a_factor_holds_no_more_than_it_charges(monkeypatch, with_mean, model_count) -> None:
+    """Two factors in a row, the second after a move of the sites, each formed with a mean or by the first response that reads it:
+    their peak, and what stays, as tracemalloc counts them (every NumPy allocation), against the shared ledger's. A pass's
+    bytes, and those of a response's own column, are the caller's to charge."""
+    rng = np.random.default_rng(71)
+    sample_count, variant_count, block = 6000, 48, 24
+    raw = rng.standard_normal((sample_count, variant_count))
+    genotypes = (raw - raw.mean(0)) / raw.std(0)
+    bounds = [(start, start + block) for start in range(0, variant_count, block)]
+    precision = np.full((variant_count, model_count), float(sample_count))
+    precision[:30] /= np.geomspace(1e7, 1e8, 30)[:, None]
+    broker = MemoryBroker({HOST: 1 << 40})
+    monkeypatch.setattr(dual_solve, "current_broker", lambda: broker)
+    shape = (sample_count, model_count)
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=np.ones(shape), targets=rng.standard_normal(shape), offsets=np.zeros(shape),
+        covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,
+    )
+    own, uncharged = broker.held(HOST), sum(dual_solve.solve_bytes(gaussian.source))
+    tracemalloc.start()
+    try:
+        for strength in (1.0, 3.0):
+            tracemalloc.reset_peak()
+            mean = {"site_shift": np.zeros((variant_count, model_count)), "error_bound": np.full(model_count, 1e-6)} if with_mean else {}
+            gaussian.iterate(site_precision=precision / strength, noise_variance=np.ones(model_count), probe_residual_ratio=np.sqrt(EPS), **mean)
+            for model in range(model_count):
+                gaussian.posterior_solve(np.ones((variant_count, 1)), model, 1e-6)
+            kept, peak = tracemalloc.get_traced_memory()
+            assert gaussian.resolved_count == 30 * model_count
+            assert peak <= broker.peak(HOST) - own + uncharged
+            assert kept <= broker.held(HOST) - own + uncharged
+    finally:
+        tracemalloc.stop()
+    del gaussian
+    assert broker.held(HOST) == 0
+
+
 def _all_resolved_problem(seed: int):
-    """p < n with every spike D ||xt||^2 far above 1: resolved_spikes takes every site, so S_S = I exactly."""
+    """p < n with every site flat: each is resolved, so S_S = I exactly, and the data alone make the posterior proper."""
     rng = np.random.default_rng(seed)
     sample_count, variant_count, block = 40, 12, 6
     raw = rng.standard_normal((sample_count, variant_count))
@@ -803,7 +983,7 @@ def _all_resolved_problem(seed: int):
     covariates = np.column_stack([np.ones(sample_count), rng.standard_normal((sample_count, 2))])
     training = np.ones((sample_count, 1))
     noise = np.ones(1)
-    precision = np.ones((variant_count, 1))
+    precision = np.zeros((variant_count, 1))
     shift = rng.standard_normal((variant_count, 1))
     response = rng.standard_normal((sample_count, 1))
     offsets = np.zeros((sample_count, 1))
@@ -826,54 +1006,6 @@ def test_an_identity_bulk_operator_solves_unit_draws_in_one_exact_step() -> None
     spread = float(np.sqrt(np.sum(np.square(certificates))))
     rounding = draw_models.size * np.linalg.cond(posterior_precision) * EPS
     assert _draw_map_deviation(draws - gaussian.mean[:, [0]], posterior_precision) <= 2.0 * spread + spread * spread + rounding
-
-
-def test_an_infinite_information_tolerance_needs_no_solve() -> None:
-    # information_solve_tolerance is +inf when every site is resolved; the bulk image is then zero, and its bound
-    # must be 0, not inf * 0.
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets = _all_resolved_problem(63)
-    source = DenseDualSource(genotypes, bounds)
-    gaussian = dual_solve.DualGaussian(source=source, training=training, targets=response, offsets=offsets, covariates=covariates, grams=_grams(bounds, True), probe_count=2, seed=10)
-    gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(1, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
-    probes = np.random.default_rng(64).choice(np.array([-1.0, 1.0]), size=(genotypes.shape[1], 3))
-    with np.errstate(invalid="raise", over="raise"):
-        back_products, coupling, _residual_norm = gaussian.information_solve(probes, 0, np.inf)
-
-    posterior_precision = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, 0)[0]
-    expected = np.linalg.solve(posterior_precision, probes)
-    covariance = covariance_products(gaussian.bulk_solves[0], probes, back_products, coupling)
-    np.testing.assert_allclose(covariance, expected, rtol=0.0, atol=np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS * np.abs(expected).max())
-
-
-def test_information_products_stay_within_their_bound_after_a_loose_refresh() -> None:
-    # A refresh at a quarter of float64's digits leaves Z_L that far off, and model 0's negative sites make its
-    # core nearly singular; the returned bound on ||w_hat - w|| / ||u|| must cover the resolved correction too.
-    # Xt'(w_hat - w) is then at most ||Xt||_2 times that bound times ||u|| per column.
-    genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(59)
-    source = DenseDualSource(genotypes, bounds)
-    gaussian = dual_solve.DualGaussian(source=source, training=training, targets=response, offsets=offsets, covariates=covariates, grams=_grams(bounds, True), probe_count=2, seed=8)
-    gaussian.iterate(site_precision=precision, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, EPS**0.25), probe_residual_ratio=EPS**0.25)
-    model = 0
-    resolved = gaussian.bulk_solves[model].resolved
-    assert np.any(precision[resolved, model] < 0.0)
-    probes = np.random.default_rng(60).choice(np.array([-1.0, 1.0]), size=(genotypes.shape[1], 3))
-    _posterior, _mean, _alpha, _rss, design = _dense_gaussian(genotypes, covariates, training, noise, precision, shift, response, offsets, model)
-    bulk = np.setdiff1d(np.arange(genotypes.shape[1]), resolved)
-    variances = np.zeros(genotypes.shape[1])
-    variances[bulk] = 1.0 / precision[bulk, model]
-    kernel = np.eye(genotypes.shape[0]) + (design * variances[None, :]) @ design.T
-    image = design @ (variances[:, None] * probes)
-    resolved_duals = np.linalg.solve(kernel, design[:, resolved])
-    core = np.diag(precision[resolved, model]) + design[:, resolved].T @ resolved_duals
-    w = np.linalg.solve(kernel, image) - resolved_duals @ np.linalg.solve(core, resolved_duals.T @ image - probes[resolved])
-    expected = design.T @ w
-    tolerance = np.sqrt(EPS)
-    back_products, _coupling, relative = gaussian.information_solve(probes, model, tolerance)
-    assert np.all(relative <= tolerance)
-    conditioning = np.linalg.cond(kernel) * np.linalg.cond(core)
-    rounding = genotypes.shape[0] * conditioning * EPS * np.abs(expected).max()
-    allowed = np.linalg.norm(design, 2) * relative * np.linalg.norm(image, axis=0) + rounding
-    assert np.all(np.linalg.norm(back_products - expected, axis=0) <= allowed)
 
 
 def test_an_indefinite_resolved_core_is_solved_exactly_on_the_linear_response_route() -> None:
@@ -932,41 +1064,47 @@ def test_a_warm_started_posterior_solve_is_the_dense_inverse_and_takes_fewer_ite
         energy = np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error))
         assert np.all(energy <= certificate + np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS * scale)
     assert passes[1] <= passes[0], passes
+    # Where Z_L need not be refined, a solve reads the design once for its right-hand side, once per CG iteration, and once
+    # for its exact residual and its answer together.
+    before = gaussian.count.passes
+    solved, certificate = gaussian.posterior_solve(right, model, 1e4 * bound)
+    labels = [label for label, _columns, _error in gaussian.count.records[before:]]
+    assert len(labels) > 2 and labels == ["resolved-design", *(f"posterior:{step}" for step in range(len(labels) - 2)), "posterior:exact"]
+    error = solved - exact
+    assert np.all(np.sqrt(np.einsum("pc,pq,qc->c", error, posterior_precision, error)) <= certificate * (1.0 + np.sqrt(EPS)))
 
 
-def test_an_unfinished_iterate_leaves_the_same_factor_and_reads_the_store_twice_less() -> None:
-    """``finish`` False (the mean-field route's iterate): over a cold iterate and a warm one at nearby sites, the factor
-    ``posterior_solve`` reads gives the same answers, certificates and duals, bit for bit, as the finished iterate's;
-    the only reads not made are the finish's; and the mean and its pieces, which only the finish forms, are unset
-    rather than left at an older iterate's."""
+def test_an_iterate_with_no_shift_leaves_the_factor_to_the_first_solve() -> None:
+    """No ``site_shift`` (the mean-field route): ``iterate`` reads nothing. A model's first ``posterior_solve`` solves its
+    resolved sites' columns with its own, one read to form them all, one per CG iteration and one for every exact residual
+    and the answer; the next solve reads only its own columns. Each meets its certificate against the dense inverse, and the
+    mean and its pieces are unset rather than left at an older iterate's."""
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(57)
-    rng = np.random.default_rng(58)
-    right = rng.standard_normal((genotypes.shape[1], 5))
-    runs = []
-    for finish in (True, False):
-        gaussian = dual_solve.DualGaussian(
-            source=DenseDualSource(genotypes, bounds), training=training, targets=response, offsets=offsets, covariates=covariates,
-            grams=_grams(bounds, True), probe_count=2, seed=7,
-        )
-        answers = []
-        for sites in (precision, precision * (1.0 + 1e-3)):
-            gaussian.iterate(
-                site_precision=sites, site_shift=shift, noise_variance=noise, error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)),
-                probe_residual_ratio=np.sqrt(EPS), indefinite_core=True, finish=finish,
-            )
-            for model in range(MODEL_COUNT):
+    right = np.random.default_rng(58).standard_normal((genotypes.shape[1], 5))
+    gaussian = dual_solve.DualGaussian(
+        source=DenseDualSource(genotypes, bounds), training=training, targets=response, offsets=offsets, covariates=covariates,
+        grams=_grams(bounds, True), probe_count=0, seed=7,
+    )
+    # Every site far above its column's square: none is a spike, and none is resolved.
+    for sites in (precision, precision * (1.0 + 1e-3), np.full(precision.shape, 1e3 * float(np.max(gaussian.unit_squares / noise)))):
+        reads = gaussian.count.passes
+        gaussian.iterate(site_precision=sites, noise_variance=noise, probe_residual_ratio=np.sqrt(EPS), indefinite_core=True)
+        assert gaussian.count.passes == reads
+        for model in range(MODEL_COUNT):
+            posterior_precision = _dense_gaussian(genotypes, covariates, training, noise, sites, shift, response, offsets, model)[0]
+            for width in (gaussian._resolved[model].size, 0):
+                before = len(gaussian.count.records)
                 solved, certificate = gaussian.posterior_solve(right, model, np.full(right.shape[1], 1e-6))
-                answers.append((solved, certificate, gaussian.last_posterior_duals.copy()))
-        runs.append((gaussian, answers, [label for label, _columns, _error in gaussian.count.records]))
-    (finished, finished_answers, finished_reads), (unfinished, unfinished_answers, unfinished_reads) = runs
-    for finished_answer, unfinished_answer in zip(finished_answers, unfinished_answers, strict=True):
-        for finished_value, unfinished_value in zip(finished_answer, unfinished_answer, strict=True):
-            np.testing.assert_array_equal(unfinished_value, finished_value)
-    assert finished_reads.count("finish") == 2 and "finish" not in unfinished_reads
-    assert [label for label in finished_reads if label != "finish"] == unfinished_reads
-    assert finished.mean is not None and len(finished.bulk_solves) == MODEL_COUNT
-    assert unfinished.mean is None and unfinished.genetic_image is None and unfinished.alpha is None
-    assert unfinished.linear_predictor is None and unfinished.bulk_solves == []
+                records = gaussian.count.records[before:]
+                assert records[0][:2] == ("resolved-design", width + right.shape[1])
+                assert records[-1][:2] == ("posterior:exact", width + right.shape[1])
+                assert all(label.startswith("posterior:") for label, _columns, _error in records[1:])
+                error = solved - np.linalg.solve(posterior_precision, right)
+                assert np.all(certificate <= 1e-6)
+                assert np.all(np.sqrt(np.sum(error * (posterior_precision @ error), axis=0)) <= 1e-6 * (1.0 + 1e-3))
+    assert gaussian.resolved_count == 0
+    assert gaussian.mean is None and gaussian.genetic_image is None and gaussian.alpha is None
+    assert gaussian.linear_predictor is None and gaussian.bulk_solves == []
 
 
 def test_a_single_models_complement_is_the_per_column_one() -> None:

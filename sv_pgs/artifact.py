@@ -17,46 +17,44 @@ import hashlib
 import json
 import logging
 import os
+import shutil
 import tempfile
-from dataclasses import dataclass, replace
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterator, Mapping, Sequence
 
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
+from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import tree_digest
 from sv_pgs.config import TraitType
 from sv_pgs.data import InputError, read_arrays
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import law_from_arrays
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.feature_identity import layout_digest, portable
 from sv_pgs.fast_scoring import (
+    BatchReducer,
     GeneticScores,
-    ReadCheckpoint,
     ScoringModel,
     ScoringPlan,
-    posterior_predictive_probability,
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v3"
+MODEL_FORMAT = "svpgs-model v5"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``draw_laws.DrawLaw.arrays``) under this name, its kind in
-model.json: a product mixture's O(components x rows) parameters, never its rows x K draws."""
-CERTIFICATE_STATUS = "outer_criterion_met"
-"""The certificate term every fit records (``full_data_fit.FitCertificate``): per model, whether the outer loop's own
-stopping criterion was met. It is not certification (M04), and a model whose certificate lacks it says nothing at all
-about how its fit ended, so it is not a model this package wrote."""
+"""Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
+x rows) numbers, never its rows x K draws."""
 
 
 @dataclass(frozen=True)
@@ -219,8 +217,6 @@ class FittedModel:
                 raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
             if np.any(model.alpha[1:][~adjusted] != 0.0):
                 raise ValueError("a model's alpha must be 0 on the covariates it did not adjust for.")
-        if CERTIFICATE_STATUS not in self.certificate:
-            raise ValueError(f"the certificate must carry {CERTIFICATE_STATUS!r}; a model that says nothing about its fit is not one.")
         for name, values in self.certificate.items():
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
@@ -237,16 +233,21 @@ class FittedModel:
     def converged(self) -> BoolArray:
         """Per model, whether its fit met its own stopping criterion. Where False, the fit stopped at a limit and the
         model is the best state it reached."""
-        return np.asarray(self.certificate[CERTIFICATE_STATUS], dtype=bool)
+        return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
-    def warn_unconverged(self) -> None:
-        """One warning for each model that did not converge, with the fit's own reasons."""
-        for index in np.flatnonzero(~self.converged):
-            own = f"model {index}: "
-            LOGGER.warning(
-                "%s DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution%s",
-                self.model_names[index], "".join(f"; {reason.removeprefix(own)}" for reason in self.refusals if reason.startswith(own)),
-            )
+    def warn_endings(self) -> None:
+        """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
+        left to say (``ending_notes``)."""
+        for index, converged in enumerate(self.converged):
+            own, notes = f"model {index}: ", ending_notes(self.certificate, index)
+            if not converged:
+                notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
+            elif not notes:
+                continue
+            LOGGER.warning("%s %s", self.model_names[index], "; ".join((
+                "converged at the place it reached" if converged
+                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
+            )))
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
@@ -276,7 +277,7 @@ def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name
     """Model ``name`` of ``model`` restricted to the store records ``kept_records`` marks (one entry per store record),
     as a fitted model of its own named ``part_name``.
 
-    The part keeps the model's posterior means, scales, coefficients and draw law (``DrawLaw.subset``, which draws for
+    The part keeps the model's posterior means, scales, coefficients and draw law (``ProductMixtureDraws.subset``, which draws for
     each kept record the numbers the whole law draws for it) on the kept records, and its covariates, noise variance,
     hyperparameters, certificate terms and refusals (``model_subset``) and the provenance unchanged. A genetic score is a
     sum over its records (``fast_scoring``), so the part's genetic score is exactly the share of ``name``'s that the kept
@@ -296,6 +297,18 @@ def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name
     return replace(single, model_names=(part_name,), scoring=(part,))
 
 
+@contextmanager
+def _staging(target: Path) -> Iterator[Path]:
+    """A new directory beside ``target`` to write it in before a rename puts it in place; gone at the exit, so a write
+    that failed leaves nothing."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    directory = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
+    try:
+        yield directory
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def save_model(path: str | Path, model: FittedModel) -> None:
     """Write ``model`` to the new directory ``path``, atomically."""
     target = Path(path)
@@ -313,43 +326,28 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
-        "acceptance": acceptance(model),
-        "likelihoods": ["bernoulli" if t == TraitType.BINARY else "gaussian" for t in model.trait_types],
-        "effect_scales": ["log_odds" if t == TraitType.BINARY else "outcome_units" for t in model.trait_types],
-        "evidence_guarantee": "directional_approximation_with_local_diagnostics_not_joint_error_bound",
+        "acceptance": acceptance(model.certificate, model.refusals),
         "format": MODEL_FORMAT,
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
         "covariate_names": list(model.covariate_names),
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
-        "gaussian_posteriors": [scoring.gaussian_posterior for scoring in model.scoring],
-        "draw_laws": [scoring.posterior_draws.kind for scoring in model.scoring],
-        "certificate_terms": sorted(model.certificate),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
-        "provenance": {
-            "code_digest": model.provenance.code_digest,
-            "store_digest": model.provenance.store_digest,
-            "sites_digest": model.provenance.sites_digest,
-            "cohort_digest": model.provenance.cohort_digest,
-            "offset_digest": model.provenance.offset_digest,
-            "problem_digest": model.provenance.problem_digest,
-            "prior_digest": model.provenance.prior_digest,
-        },
+        "provenance": asdict(model.provenance),
         "arrays": sorted(arrays),
     }
-    target.parent.mkdir(parents=True, exist_ok=True)
-    staging = Path(tempfile.mkdtemp(prefix=f".{target.name}.", dir=target.parent))
-    with open(staging / _ARRAYS, "wb") as handle:
-        np.savez(handle, **arrays)
-        handle.flush()
-        os.fsync(handle.fileno())
-    metadata["arrays_sha256"] = _arrays_sha256(staging / _ARRAYS)
-    with open(staging / _METADATA, "w", encoding="utf-8") as handle:
-        json.dump(metadata, handle, indent=1, sort_keys=True)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.rename(staging, target)
+    with _staging(target) as staging:
+        with open(staging / _ARRAYS, "wb") as handle:
+            np.savez(handle, **arrays)
+            handle.flush()
+            os.fsync(handle.fileno())
+        metadata["arrays_sha256"] = _arrays_sha256(staging / _ARRAYS)
+        with open(staging / _METADATA, "w", encoding="utf-8") as handle:
+            json.dump(metadata, handle, indent=1, sort_keys=True)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.rename(staging, target)
     directory = os.open(target.parent, os.O_RDONLY)
     try:
         os.fsync(directory)
@@ -360,116 +358,78 @@ def save_model(path: str | Path, model: FittedModel) -> None:
 def _arrays_sha256(path: Path) -> str:
     """The SHA-256 of every byte of a model's arrays.npz, the checksum ``save_model`` writes and ``load_model`` checks:
     a content checksum, the same wherever the file is read. Not ``content_identity.file_digest``, which is a cache
-    identity: under a mounted bucket (``content_identity.GCS_MOUNTS``, /mnt/disks/ops in a job) it is the object's
-    generation, size and CRC32C, which no checksum written on the job's own disk equals. A model saved by one run and
-    read by the next through the mount (``warm_seeds.read_seeds``, the round's warm starts) failed its own checksum,
-    so every such warm start fell back to cold."""
+    identity: under a mounted bucket (``content_identity.GCS_MOUNTS``) it is the object's generation, size and CRC32C,
+    which no checksum written on a local disk equals."""
     with open(path, "rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _required(metadata: Mapping[str, Any], key: str, kind: type) -> Any:
-    if key not in metadata or not isinstance(metadata[key], kind):
-        raise ValueError(f"model.json has no valid {key!r}.")
-    return metadata[key]
-
-
 def load_model(path: str | Path) -> FittedModel:
-    """Read a model written by ``save_model``; anything else raises ``ValueError``."""
+    """Read a model written by ``save_model``; anything else raises ``InputError``."""
     directory = Path(path)
-    with open(directory / _METADATA, encoding="utf-8") as handle:
-        metadata = json.load(handle)
-    if not isinstance(metadata, dict) or metadata.get("format") != MODEL_FORMAT:
-        raise ValueError(f"{directory} is not a {MODEL_FORMAT!r} model.")
-    model_names = tuple(_required(metadata, "model_names", list))
-    trait_types = tuple(TraitType(value) for value in _required(metadata, "trait_types", list))
-    covariate_names = tuple(_required(metadata, "covariate_names", list))
-    shifts = _required(metadata, "predictive_intercept_shifts", list)
-    gaussian_posteriors = _required(metadata, "gaussian_posteriors", list)
-    draw_laws = _required(metadata, "draw_laws", list)
-    terms = _required(metadata, "certificate_terms", list)
-    fit_counts = {str(name): int(count) for name, count in _required(metadata, "fit_counts", dict).items()}
-    refusals = tuple(str(reason) for reason in _required(metadata, "refusals", list))
-    provenance = _required(metadata, "provenance", dict)
-    names = _required(metadata, "arrays", list)
-    if not len(model_names) == len(trait_types) == len(shifts) == len(gaussian_posteriors) == len(draw_laws):
-        raise ValueError("model.json lists models, trait types, intercept shifts and draw laws of different lengths.")
-    # Legacy v3 artifacts have no checksum; new artifacts bind every saved numerical value. Checked before the archive
-    # is opened, so arrays.npz of another save, or damaged, is this ValueError rather than a zipfile error.
-    if "arrays_sha256" in metadata:
-        if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
-            raise ValueError("arrays.npz content checksum does not match model.json")
-    with np.load(directory / _ARRAYS, allow_pickle=False) as archive:
-        if sorted(archive.files) != sorted(names):
-            raise ValueError("arrays.npz does not hold exactly the arrays model.json lists.")
-        arrays = {name: np.array(archive[name]) for name in archive.files}
+    source = directory / _METADATA
+    try:
+        return _read_model(directory, json.loads(source.read_text(encoding="utf-8")))
+    except InputError:
+        raise
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        # arrays.npz has passed its checksum before any of it is used, so what does not fit together is model.json's.
+        raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error
+
+
+def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
+    if metadata.get("format") != MODEL_FORMAT:
+        raise InputError(f"{directory} is not a {MODEL_FORMAT!r} model (its format is {metadata.get('format')!r}); fit it again with this version.")
+    # Checked before the archive is opened, so arrays.npz of another save, or damaged, is this error and not a zipfile's.
+    if metadata["arrays_sha256"] != _arrays_sha256(directory / _ARRAYS):
+        raise InputError(f"{directory / _ARRAYS} is damaged or of another model: its checksum is not the one in model.json.")
+    arrays = read_arrays(directory / _ARRAYS, metadata["arrays"])
     scoring = tuple(
         ScoringModel(
             **{field_name: arrays[f"scoring/{index}/{field_name}"] for field_name in _SCORING_FIELDS},
-            posterior_draws=law_from_arrays(str(draw_laws[index]), {
+            posterior_draws=ProductMixtureDraws.from_arrays({
                 name[len(f"scoring/{index}/{_DRAW_LAW_PREFIX}/"):]: values for name, values in arrays.items()
                 if name.startswith(f"scoring/{index}/{_DRAW_LAW_PREFIX}/")
             }),
-            trait_type=trait_type,
+            trait_type=TraitType(trait_type),
             predictive_intercept_shift=float(shift),
-            gaussian_posterior=gaussian_posteriors[index],
         )
-        for index, (trait_type, shift) in enumerate(zip(trait_types, shifts))
-    )
-    hyperparameters = tuple(
-        MixtureHyperparameters(
-            coefficients=arrays[f"hyperparameters/{index}/coefficients"],
-            log_smoothing=arrays[f"hyperparameters/{index}/log_smoothing"],
-        )
-        for index in range(len(model_names))
+        for index, (trait_type, shift) in enumerate(zip(metadata["trait_types"], metadata["predictive_intercept_shifts"], strict=True))
     )
     return FittedModel(
-        model_names=model_names,
-        covariate_names=covariate_names,
+        model_names=tuple(metadata["model_names"]),
+        covariate_names=tuple(metadata["covariate_names"]),
         covariate_columns=arrays["covariate_columns"],
         scoring=scoring,
         noise_variance=arrays["noise_variance"],
-        hyperparameters=hyperparameters,
-        certificate={name: arrays[f"certificate/{name}"] for name in terms},
-        fit_counts=fit_counts,
-        refusals=refusals,
-        provenance=Provenance(
-            code_digest=str(provenance["code_digest"]),
-            store_digest=str(provenance["store_digest"]),
-            sites_digest=str(provenance["sites_digest"]),
-            cohort_digest=str(provenance["cohort_digest"]),
-            offset_digest=str(provenance["offset_digest"]),
-            problem_digest=str(provenance["problem_digest"]),
-            prior_digest=str(provenance["prior_digest"]),
+        hyperparameters=tuple(
+            MixtureHyperparameters(
+                coefficients=arrays[f"hyperparameters/{index}/coefficients"],
+                log_smoothing=arrays[f"hyperparameters/{index}/log_smoothing"],
+            )
+            for index in range(len(scoring))
         ),
+        certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
+        fit_counts=metadata["fit_counts"],
+        refusals=tuple(metadata["refusals"]),
+        provenance=Provenance(**metadata["provenance"]),
     )
 
 
-class StoreCodeBlocks:
-    """A ``DosageStore`` as ``fast_scoring.CodeBlockSource``: its own read-ahead ring (charged to the ledger by the
-    store's reader), all samples."""
+@dataclass(frozen=True)
+class MeanScores:
+    """Posterior-mean genetic scores and linear predictors (with the intercept and covariates), [samples, models]."""
 
-    owns_buffers = True
-
-    def __init__(self, store: DosageStore, budget: ComputeBudget) -> None:
-        self.store = store
-        self.budget = budget
-
-    @property
-    def sample_count(self) -> int:
-        return int(self.store.n_samples)
-
-    def iter_code_blocks(self, variant_ranges, buffers):
-        yield from self.store.iter_codes(variant_ranges, None, self.budget)
+    genetic: F64Array
+    linear_predictor: F64Array
 
 
 @dataclass(frozen=True)
 class Prediction:
     """Predictions [samples, models] for the scored samples.
 
-    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's drawing law
-    (``fast_scoring``: the posterior's on the full-data route, the fitted product approximation's on the mean-field
-    route, so a spread reported here is the posterior's only in the first case);
+    ``genetic`` holds the posterior-mean genetic scores and their K-draw variances under each model's draw law
+    (``fast_scoring``: the fitted approximation's spread, not the exact posterior's);
     ``linear_predictor`` adds the intercept and covariate effects. ``predictive_mean`` is the linear predictor for a
     quantitative trait and P(y = 1) for a binary one; ``predictive_variance`` is the joint linear-predictor variance plus the noise
     variance for a quantitative trait and p(1 - p) for a binary one.
@@ -479,6 +439,10 @@ class Prediction:
     linear_predictor: F64Array
     predictive_mean: F64Array
     predictive_variance: F64Array
+
+
+class NonFinitePredictions(InputError):
+    """A model's coefficients and a person's covariates overflowed a float64: the model has no usable score."""
 
 
 def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDArray, names: Sequence[str]) -> tuple[NDArray, F64Array]:
@@ -498,96 +462,108 @@ def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDA
     return samples.astype(np.int64), values
 
 
-def predict(model: FittedModel, store: DosageStore, sample_indices: np.ndarray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
-    """Score ``model`` on the store samples ``sample_indices``, whose covariates are ``covariates`` in the model's
-    ``covariate_names`` order without the intercept, from one read of the store."""
-    return predict_models((model,), store, sample_indices, covariates, budget)
+def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
+    """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
+    (``feature_identity.layout_digest``). A store that does not record its alleles must be the training store itself."""
+    layout, whole = sites_digest(store.root), None
+    for model in models:
+        require_scorable(model)
+        if layout != model.provenance.sites_digest:
+            raise InputError(
+                f"{store.root} has a different variant layout than the store the model was fitted on: a model scores only a store "
+                "with the same variants, alleles, order and dosage units."
+            )
+        if not portable(store.root, read_manifest(store.root)):
+            whole = whole or store_digest(store.root)
+            if whole != model.provenance.store_digest:
+                raise InputError(
+                    f"{store.root} does not record its alleles and genome build, so only the store the model was fitted on can be "
+                    "scored, and this is another."
+                )
+
+
+def _scores(
+    models: Sequence[FittedModel], store: DosageStore, samples: NDArray, covariates: F64Array, budget: ComputeBudget,
+    reduce: BatchReducer | None,
+) -> tuple[GeneticScores, F64Array]:
+    """The genetic scores, with variances if ``reduce`` reads the draws, and the linear predictors of every model."""
+    scorings = tuple(scoring for model in models for scoring in model.scoring)
+    genetic = score_genetic(store, ScoringPlan.from_models(scorings), budget, samples, variances=reduce is not None, reduce=reduce)
+    linear_predictor = score_linear_predictor(genetic.means, covariates, scorings)
+    if not np.all(np.isfinite(linear_predictor)):
+        raise NonFinitePredictions("a prediction is not finite: a person's covariates or the model's effects are too large.")
+    return genetic, linear_predictor
 
 
 def predict_models(
     models: Sequence[FittedModel],
     store: DosageStore,
-    sample_indices: np.ndarray,
+    sample_indices: NDArray,
     covariates: F64Array,
     budget: ComputeBudget,
-    checkpoint: ReadCheckpoint | None = None,
-) -> Prediction:
-    """Score every model of every fitted model in ``models`` from one read of the store: the columns of the returned
-    arrays are the models' ``model_names`` in order, ``models[0]``'s first.
+) -> MeanScores:
+    """The mean scores of every model of every fitted model in ``models``, in order, from one read of the store.
 
-    The fitted models were saved separately (each its own fit, certificate and provenance) but must share the
-    covariates (the same ``covariate_names``, which ``covariates`` follows without the intercept) and the store's
-    variant layout; the store read, the dominant cost of scoring, is then paid once for all of them. ``checkpoint``
-    keeps that read part way through, so a restart reads only its rest (``fast_scoring.score_genetic``).
-    """
-    if not models:
-        raise ValueError("scoring needs at least one fitted model.")
-    covariate_names = models[0].covariate_names
-    layout = sites_digest(store.root)
-    complete_store_digest = None
-    for model in models:
-        require_scorable(model)
-        if layout != model.provenance.sites_digest:
-            raise InputError(f"{store.root} has a different variant layout than the store the model was fitted on.")
-        if not portable(store.root, read_manifest(store.root)):
-            if complete_store_digest is None:
-                complete_store_digest = store_digest(store.root)
-            if complete_store_digest != model.provenance.store_digest:
-                raise InputError("Legacy or build-unspecified store cannot score new samples: reconvert with exact allele identities and a genome build")
-        if model.covariate_names != covariate_names:
-            raise ValueError("models scored in one read must share their covariate names.")
-    names = [name for model in models for name in model.model_names]
-    scorings = tuple(scoring for model in models for scoring in model.scoring)
-    noise_variance = np.concatenate([np.asarray(model.noise_variance, dtype=np.float64) for model in models])
-    samples, covariate_matrix = _checked_people(store, sample_indices, covariates, covariate_names)
-    for index, scoring in enumerate(scorings):
-        if not scoring.draw_count:
-            raise ValueError(f"model {names[index]!r} has no posterior draws, so no predictive variance.")
-    fixed_design = np.column_stack([np.ones(samples.size), covariate_matrix])
-    linear_variances = np.empty((samples.size, len(scorings)))
+    The fitted models were saved separately but must share their covariates (``covariate_names``, which ``covariates``
+    follows without the intercept). ``sample_indices`` are ascending."""
+    if any(model.covariate_names != models[0].covariate_names for model in models):
+        raise ValueError("models scored in one read must share their covariate names.")
+    _checked_store(models, store)
+    samples, values = _checked_people(store, sample_indices, covariates, models[0].covariate_names)
+    genetic, linear_predictor = _scores(models, store, samples, values, budget, None)
+    return MeanScores(genetic.means, linear_predictor)
 
-    def linear_variance(index: int, mean_scores: F64Array, draw_scores: F64Array) -> None:
-        # Each draw's move of the linear predictor, its genetic score's and its covariate coefficients' together, formed
-        # while the draw scores are in the scorer's accumulator (none is kept).
-        scoring = scorings[index]
-        deviations = draw_scores - mean_scores[:, None]
-        deviations += fixed_design @ (scoring.covariate_draws - scoring.alpha[:, None])
-        linear_variances[:, index] = np.mean(deviations * deviations, axis=1) + np.einsum(
-            "ij,jk,ik->i", fixed_design, scoring.covariate_covariance, fixed_design
-        )
 
-    genetic = score_genetic(
-        StoreCodeBlocks(store, budget), ScoringPlan.from_models(scorings), budget, samples, draws="variance", reduce=linear_variance, checkpoint=checkpoint
-    )
-    linear_predictor = score_linear_predictor(genetic.means, covariate_matrix, scorings)
-    predictive_mean = np.empty_like(linear_predictor)
-    predictive_variance = np.empty_like(linear_predictor)
-    for index, scoring in enumerate(scorings):
-        linear_variance_values = linear_variances[:, index]
+def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
+    """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
+    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
+    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution."""
+    _checked_store([model], store)
+    samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
+    drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
+    if drawless:
+        raise ValueError(f"models {drawless} have no posterior draws, so no predictive variance.")
+    order = np.argsort(samples)
+    samples, values = samples[order], values[order]
+    design = np.column_stack([np.ones(samples.size), values])
+    variances = np.empty((samples.size, len(model.scoring)))
+
+    def linear_variance(index: int, deviations: F64Array) -> None:
+        # A draw moves the linear predictor by its genetic score's and its covariate coefficients' moves together.
+        scoring = model.scoring[index]
+        deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
+        variances[:, index] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
+        variances[:, index] += np.einsum("ij,jk,ik->i", design, scoring.covariate_covariance, design)
+
+    genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
+    if not np.all(np.isfinite(variances)):
+        raise NonFinitePredictions("a variance is not finite: a person's covariates or the model's effects are too large.")
+    predictive_mean, predictive_variance = linear_predictor.copy(), variances + model.noise_variance
+    for index, scoring in enumerate(model.scoring):
         if scoring.trait_type == TraitType.BINARY:
-            probability = posterior_predictive_probability(
-                linear_predictor[:, index], linear_variance_values, scoring.predictive_intercept_shift
-            )
-            predictive_mean[:, index] = probability
-            predictive_variance[:, index] = probability * (1.0 - probability)
-        else:
-            predictive_mean[:, index] = linear_predictor[:, index]
-            predictive_variance[:, index] = linear_variance_values + noise_variance[index]
-    if not all(np.all(np.isfinite(values)) for values in (genetic.means, linear_predictor, predictive_mean, predictive_variance)) or np.any(predictive_variance < 0):
-        raise ValueError("Non-finite predictions or invalid predictive variances; scoring result quarantined")
-    return Prediction(genetic=genetic, linear_predictor=linear_predictor, predictive_mean=predictive_mean, predictive_variance=predictive_variance)
+            probability = posterior_predictive_probability(linear_predictor[:, index], variances[:, index], scoring.predictive_intercept_shift)
+            predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
+    if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
+        raise ValueError("the predictive variance is not finite and non-negative.")
+    genetic.variances[:, ~model.converged] = predictive_variance[:, ~model.converged] = np.nan
+    given = np.argsort(order)
+    return Prediction(
+        genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
+        predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
+    )
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, ``sample_indices`` and the prediction's
-    arrays [n, models], the people in the order given. An existing output is never overwritten."""
+    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
+    ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
+    existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
-    model.warn_unconverged()
+    model.warn_endings()
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -601,18 +577,21 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         values = values[:, [names.index(name) for name in model.covariate_names]]
     with DosageStore.open(store_path) as store:
         prediction = predict(model, store, people["sample_indices"], values, budget)
-    with open(output, "xb") as handle:
-        np.savez(
-            handle,
-            model_names=np.array(model.model_names),
-            converged=model.converged,
-            sample_indices=people["sample_indices"],
-            genetic_mean=prediction.genetic.means,
-            genetic_variance=prediction.genetic.variances,
-            draw_counts=np.array(prediction.genetic.draw_counts, dtype=np.int64),
-            linear_predictor=prediction.linear_predictor,
-            predictive_mean=prediction.predictive_mean,
-            predictive_variance=prediction.predictive_variance,
-        )
-        handle.flush()
-        os.fsync(handle.fileno())
+    with _staging(output) as staging:
+        with open(staging / output.name, "wb") as handle:
+            np.savez(
+                handle,
+                model_names=np.array(model.model_names),
+                converged=model.converged,
+                penalty_weights=model.certificate["penalty_weights"],
+                never_tried=model.certificate["never_tried"],
+                sample_indices=people["sample_indices"],
+                genetic_mean=prediction.genetic.means,
+                genetic_variance=prediction.genetic.variances,
+                linear_predictor=prediction.linear_predictor,
+                predictive_mean=prediction.predictive_mean,
+                predictive_variance=prediction.predictive_variance,
+            )
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.rename(staging / output.name, output)

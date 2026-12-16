@@ -1,15 +1,19 @@
 """Scattered rows of a dosage store read at once are each row's own codes, and each chunk is read once."""
 from __future__ import annotations
 
+import gc
 import threading
+import weakref
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from benchmarks.stage0_bench import write_store
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS, DosageStore
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_rows import StoreRowReader, finish, row_chunks
+from tests.test_dosage_store import _write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
 _SAMPLES = 70
@@ -19,7 +23,8 @@ _SAMPLES = 70
 def store_and_codes(tmp_path: Path):
     generator = np.random.default_rng(29)
     codes = {name: generator.integers(0, 255, size=(count, _SAMPLES), dtype=np.uint8) for name, count in _COUNTS.items()}
-    write_store(tmp_path / "store", {name: (lambda start, stop, name=name: codes[name][start:stop]) for name in codes}, _COUNTS, _SAMPLES)
+    milli = {name: np.rint(values / 127.0 * 1000.0).astype(np.int64) for name, values in codes.items()}
+    _write_store(tmp_path / "store", [{name: values[:, half] for name, values in milli.items()} for half in (slice(35), slice(35, _SAMPLES))], "zstd")
     with DosageStore.open(tmp_path / "store") as store:
         yield store, np.concatenate(list(codes.values()))
 
@@ -81,3 +86,41 @@ def test_a_failed_read_is_raised_after_every_read_is_done(store_and_codes) -> No
     with pytest.raises(OSError, match="disk"):
         finish(StoreRowReader(store).start(rows, out))
     np.testing.assert_array_equal(out[2:], codes[rows[2:]])
+
+
+def test_a_reader_s_buffers_are_charged_while_it_lives(store_and_codes) -> None:
+    store, codes = store_and_codes
+    budget = ComputeBudget(
+        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=2,
+    )
+    with memory_scope(budget) as broker:
+        before = broker.held(HOST)
+        reader = StoreRowReader(store, np.arange(5))
+        assert broker.held(HOST) - before == store.reader_threads * DEFAULT_INNER_CHUNK_ROWS * 5
+        np.testing.assert_array_equal(reader.read(np.array([7, 9, 2399])), codes[[7, 9, 2399], :5])
+        del reader
+        gc.collect()
+        assert broker.held(HOST) == before
+
+
+def test_a_reader_s_charge_does_not_keep_the_cache_of_its_holder(store_and_codes) -> None:
+    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the holder has a reader. When
+    the ledger goes, so do both."""
+    store, _codes = store_and_codes
+
+    class Holder:
+        def __init__(self) -> None:
+            self.reader = StoreRowReader(store)
+            assert broker.admit(HOST, 1, "a cache", self.drop) is not None
+
+        def drop(self) -> None:
+            pass
+
+    budget = ComputeBudget(
+        device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_compute_capabilities=(), host_bytes=1 << 30, cpu_threads=2,
+    )
+    with memory_scope(budget) as broker:
+        holder = weakref.ref(Holder())
+    del broker
+    gc.collect()
+    assert holder() is None

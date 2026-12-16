@@ -8,8 +8,8 @@ and the converged arms). Each method's own held-out partial r^2 is printed too (
 of the same joint family bootstrap.
 
 Runs inside the workspace (the app), where it reads each run's held-out scores; it prints aggregates only, as one JSON
-line, with any count under 40 masked. The long-read panel's members are dropped, as in the primary. svpgs_vs_ldpred2.py
-draws the figure from that line.
+line, every count of people as sv_gain_meta's ``shown`` writes it. The long-read panel's members are dropped, as in the
+primary. svpgs_vs_ldpred2.py draws the figure from that line.
 
     .venv/bin/python svpgs_vs_ldpred2_app.py SV_GAIN_META_PRIMARY.py LONGREAD_IDS SPEC.json > line.json
 """
@@ -29,6 +29,8 @@ def main() -> None:
     meta = importlib.util.module_from_spec(spec)
     sys.modules["sv_gain_meta"] = meta
     spec.loader.exec_module(meta)
+    if [meta.shown(count) for count in (5, 123)] != ["<40", "~100"]:
+        sys.exit(f"{sys.argv[1]} prints counts of people that are too exact: use the current sv_gain_meta.py from the repo")
     with open(sys.argv[2], encoding="utf-8") as handle:
         rows = [line.rstrip("\n").split("\t") for line in handle if line.strip()]
     column = rows[0].index("research_id") if "research_id" in rows[0] else None
@@ -49,8 +51,7 @@ def main() -> None:
         keep = np.array([str(value) in position for value in run["ids"]], dtype=bool)
         other = np.array([position[str(value)] for value in np.asarray(run["ids"])[keep]], dtype=np.int64)
         agree = bool(np.allclose(ldpred2_target[other], np.asarray(run["target"], dtype=np.float64)[keep]))
-        share = float(keep.mean())
-        notes.append(f"{label}: {share:.3f} of SV-PGS held-out people scored by LDpred2-auto, outcomes agree {agree}")
+        notes.append(f"{label}: {meta.shown(int(np.sum(~keep)))} of SV-PGS's held-out people not scored by LDpred2-auto, outcomes agree {agree}")
         if not agree or keep.sum() < SHOWN:
             continue
         restricted = {key: np.asarray(run[key])[keep] for key in meta.PER_PERSON}
@@ -89,7 +90,7 @@ def main() -> None:
             value, draws = meta.gains(unit, alone)[1][0], meta.gains(weights, alone)[1]
             cells[method] = [float(value), float(np.nanquantile(draws, 0.025)), float(np.nanquantile(draws, 0.975))]
         result["r2"][entry["label"]] = cells
-    result["held_out"] = [int(entry["ids"].shape[0]) if entry["ids"].shape[0] >= SHOWN else None for entry in found]
+    result["held_out"] = [meta.shown(entry["ids"].shape[0]) for entry in found]
     result["notes"] = notes
     print("RESULT " + json.dumps(result))
 
