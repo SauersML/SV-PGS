@@ -8,10 +8,14 @@ a finite weight. At that x, with the weights held, three explanations of a decre
 1. The solve's tolerance: the decrement again with only the fixed point solved tighter.
 2. The curvature: B along the Newton step and along its penalized part, by the dual route, by ``band_solve`` and by differences
    of the gradient with the fixed point solved again.
-3. Several fixed points: the penalized evidence and its slope along the Newton step, there and back without a restart.
+3. Several fixed points: the penalized evidence and its slope along the whole Newton step, there and back without a restart.
+
+Last, Newton from that state with the weights held and B taken again at every step, halved only while the penalized evidence
+does not rise: if it settles, the state is no harder than its steps, and what does not settle is the outer loop's control.
 """
 import argparse
 import json
+import os
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,10 +25,6 @@ import numpy as np
 from benchmarks import scale_fit
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs import scale_mixture_ep as ep
-
-
-class Done(BaseException):
-    """The state has been examined; the fit has nothing left to do."""
 
 
 def say(kind: str, **values) -> None:
@@ -57,6 +57,7 @@ def examine(oracle, call, start, band) -> None:
         )
 
     def curvature(at, relative):
+        oracle.solver_band = band
         correction = ep.curvature_correction(prior, allowed @ at.place, at.point.cavity, at.point.posterior, bytes_, relative * prior.coefficient_size)
         return at.fixed + correction.on(mapping)
 
@@ -70,7 +71,7 @@ def examine(oracle, call, start, band) -> None:
     say("engine", decrement=np.nan if engine is None else engine.decrement, error=np.nan if engine is None else engine.error, mine=decrement(first.gradient, loose),
         smallest=np.linalg.eigvalsh(loose + penalty)[0], largest=np.linalg.eigvalsh(loose + penalty)[-1])
     levels = [first]
-    for power in (9, 12, 16, 20, 26, 32):
+    for power in (12, 20, 32):
         at = solve(origin, 2**power)
         levels.append(at)
         say("solved", nats=0.5 / 2**power, sweeps=at.sweeps, seconds=at.seconds, evidence=at.evidence - first.evidence, decrement=decrement(at.gradient, loose),
@@ -83,7 +84,7 @@ def examine(oracle, call, start, band) -> None:
     started = time.time()
     banded = curvature(tight, 1e-9)
     say("band", seconds=time.time() - started, decrement=decrement(tight.gradient, banded), first=decrement(first.gradient, banded))
-    for draws, at in zip([production] + [2**power for power in (9, 12, 16, 20, 26, 32)], levels):
+    for draws, at in zip([production] + [2**power for power in (12, 20, 32)], levels):
         say("tolerance", nats=0.5 / draws, sweeps=at.sweeps, seconds=at.seconds, evidence_short=tight.evidence - at.evidence,
             move=float(np.asarray(tight.point.precision_norm(at.point.mean - tight.point.mean)).sum()), decrement=decrement(at.gradient, banded),
             gradient_error=decrement(at.gradient - tight.gradient, banded))
@@ -99,7 +100,7 @@ def examine(oracle, call, start, band) -> None:
     for name, direction in (("newton", newton), ("penalized", seen @ (seen.T @ newton))):
         direction = direction / np.sqrt(abs(float(direction @ (dual + penalty) @ direction)))
         products = []
-        for step in (0.1, 0.05):
+        for step in (0.02, 0.01):
             ends = []
             for sign in (1.0, -1.0):
                 tight.point.restore()
@@ -110,17 +111,42 @@ def examine(oracle, call, start, band) -> None:
             steps_differ=np.linalg.norm(products[1] - products[0]) / np.linalg.norm(numeric), dual_error=np.linalg.norm(dual @ direction - numeric) / np.linalg.norm(numeric),
             band_error=np.linalg.norm(banded @ direction - numeric) / np.linalg.norm(numeric))
 
-    # 3. Out along the Newton direction as far as the fit's own steps go, and back, each solve started where the last ended.
+    # 3. The whole Newton step and back, each solve started where the last ended.
     tight.point.restore()
-    along = newton / np.linalg.norm(newton)
-    grid = [0.0, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0]
-    before = tight
-    for way, places in (("out", grid), ("back", grid[::-1]), ("out-", [-t for t in grid]), ("back-", [-t for t in grid[::-1]])):
-        for t in places:
-            at = solve(origin + t * along, 2**20)
-            say("line", way=way, t=t, evidence=at.evidence - tight.evidence, slope=at.gradient @ along, sweeps=at.sweeps,
-                jump=float(np.asarray(tight.point.precision_norm(at.point.mean - before.point.mean)).sum()))
+    slope, before = float(newton @ tight.gradient), tight
+    grid = [0.0, 0.01, 0.03, 0.1, 0.25, 0.5, 1.0]
+    for way, fractions in (("out", grid), ("back", grid[::-1])):
+        for fraction in fractions:
+            at = solve(origin + fraction * newton, 2**20)
+            say("line", way=way, fraction=fraction, evidence=at.evidence - tight.evidence, model=slope * (fraction - 0.5 * fraction**2), slope=(at.gradient @ newton) / slope,
+                sweeps=at.sweeps, jump=float(np.asarray(tight.point.precision_norm(at.point.mean - before.point.mean)).sum()))
             before = at
+
+    # 4. Newton with the weights held.
+    at = tight
+    for step in range(20):
+        values, vectors = np.linalg.eigh(curvature(at, 1e-6) + penalty)
+        along = vectors.T @ at.gradient
+        move, left = vectors @ (along / np.abs(values)), 0.5 * float(np.sum(np.square(along) / np.abs(values)))
+        say("newton", step=step, evidence=at.evidence - tight.evidence, decrement=left, length=np.linalg.norm(move), smallest=values[0], negative=int(np.sum(values < 0.0)))
+        if left <= 1e-6:
+            break
+        fraction = 1.0
+        while True:
+            at.point.restore()
+            try:
+                trial = solve(at.place + fraction * move, 2**20)
+            except RuntimeError as refused:
+                trial = None
+                print("PROBE refused", refused, flush=True)
+            if trial is not None and trial.evidence > at.evidence:
+                break
+            fraction *= 0.5
+            if fraction < 2.0**-20:
+                say("newton", stopped=fraction)
+                return
+        say("moved", fraction=fraction, sweeps=trial.sweeps, gain=trial.evidence - at.evidence, model=2.0 * left * (fraction - 0.5 * fraction**2))
+        at = trial
 
 
 def main() -> None:
@@ -143,17 +169,15 @@ def main() -> None:
             solved[0] += 1
             if solved[0] == given.calls:
                 examine(oracle, call, hyperparameters[0], bands[-1])
-                raise Done()
+                # The fit's own clean-up expects its files closed.
+                print("PROBE finished", flush=True)
+                os._exit(0)
         return points
 
     stage2_wiring.GramBand = Band
     full_data_fit._FullDataMeanField.__call__ = watched
-    try:
-        scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None, "samples")
-    except Done:
-        print("PROBE finished", flush=True)
-    else:
-        print(f"PROBE never reached: the fit ended after {solved[0]} fixed points at a finite weight", flush=True)
+    scale_fit.fit(given.folder, given.out, given.people, "quantitative", 1.0, None, "samples")
+    print(f"PROBE never reached: the fit ended after {solved[0]} fixed points at a finite weight", flush=True)
 
 
 if __name__ == "__main__":
