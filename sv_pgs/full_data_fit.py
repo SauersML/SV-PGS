@@ -2254,8 +2254,8 @@ class _FullDataMeanField:
         residual solve for targets off by it, and their ELBO still rises, so no later sweep would tell. Rounding is far
         below half the digits of y_P, the bound here; a residual off by more, or not finite where the means are, is a
         kernel's or the card's fault, which no smaller step mends, so it ends the fit instead of refusing the trial.
-        Means that are not finite are the sweeps' own refusal."""
-        if self._layout is None:
+        Means that are not finite are the sweeps' own refusal. A round whose every cold solve is skipped has no models."""
+        if self._layout is None or not models:
             return
         started = time.perf_counter()
         residuals = self._sample_residuals(models)

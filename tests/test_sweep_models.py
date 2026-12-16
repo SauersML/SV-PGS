@@ -297,19 +297,12 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
 
 
-def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A covariate within 1e-5 of the intercept: the sweeps' projection rounds with the covariates' condition number, not
+def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path) -> None:
+    """Two covariates within 1e-5 of each other: the sweeps' projection rounds with the covariates' condition number, not
     its square, so thirty sweeps' residual passes the check at a solve's end."""
-    from tests import test_full_data_fit
+    from tests.test_full_data_fit import _two_trait_oracle
 
-    store_of = test_full_data_fit._store
-
-    def nearly_collinear(*arguments, **keywords):
-        store, covariate, targets, genetic = store_of(*arguments, **keywords)
-        return store, 1.0 + 1e-5 * covariate, targets, genetic
-
-    monkeypatch.setattr(test_full_data_fit, "_store", nearly_collinear)
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path, twin=1e-5)
     oracle, kernels, requests = oracle_of([0, 1]), HostPanelKernels(2 * PANEL), {0: starts[0], 1: starts[1]}
     for _sweep in range(30):
         oracle._panel_sweeps(requests, kernels)

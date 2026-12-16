@@ -558,10 +558,10 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
         )
 
 
-def _two_trait_oracle(tmp_path: Path):
+def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
     """Two traits on the same training rows (a group's models, ``stage2_wiring.model_groups``), Stage 0 over both: a
     function building the mean-field oracle of any of them in order, the moment starts of each, Stage 0's statistics and
-    the prior."""
+    the prior. With ``twin``, one more covariate: the first moved by ``twin`` times noise."""
     from sv_pgs.full_data_fit import _FullDataMeanField
     from sv_pgs.scale_mixture_ep import initial_hyperparameters
 
@@ -569,12 +569,13 @@ def _two_trait_oracle(tmp_path: Path):
     generator = np.random.default_rng(3)
     traits = np.column_stack([targets, 0.6 * genetic - 0.2 * covariate + 0.8 * generator.standard_normal(_SAMPLES)])
     training = np.arange(_TRAINING)
+    twins = [] if twin is None else [covariate + twin * generator.standard_normal(_SAMPLES)]
+    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate, *twins])
     statistics = compute_genotype_statistics(
-        DosageStoreTileSource(store, np.arange(store.n_variants)), training, np.column_stack([np.ones(_TRAINING), covariate[training]]),
+        DosageStoreTileSource(store, np.arange(store.n_variants)), training, store_covariates[training],
         traits[training], _budget(), _BLOCK_CAP, tmp_path / "ld",
     )
     member_count = statistics.active_rows.shape[0]
-    store_covariates = np.column_stack([np.ones(_SAMPLES), covariate])
     mask = np.zeros((_SAMPLES, 2))
     mask[training] = 1.0
     offsets = np.zeros(member_count)
