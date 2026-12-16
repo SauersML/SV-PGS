@@ -352,14 +352,17 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
         })
         if number % 8 == 1:
             continue
-        for day in range(int(rng.integers(2, 5))):
-            measurement.append({
-                "sample_id": person, "person_id": person, "measurement_date": datetime.date(2016, 1, 1) + datetime.timedelta(days=day),
-                "age_at_occasion": float(rng.uniform(30.0, 70.0)), "treated": False, "row_count": 1,
-                **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS}, "retained_row_count": 1,
-                "occasion_value": round(float(1.0 + 0.2 * rng.normal()), 1), "unrecognized_unit_labels": [],
-                "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
-            })
+        birthday = (datetime.date(1975, 7, 1) - datetime.date(1970, 1, 1)).days
+        occasions = sorted(
+            (birthday + round(float(rng.uniform(30.0, 70.0)) * 365.25), round(float(1.0 + 0.2 * rng.normal()), 1))
+            for _occasion in range(int(rng.integers(2, 5)))
+        )
+        measurement.append({
+            "person_id": int(person), "row_count": len(occasions), **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS},
+            "occasion_days": [day for day, _value in occasions], "occasion_values": [value for _day, value in occasions],
+            "unrecognized_unit_labels": None, "first_treatment_date": None, "year_of_birth": 1975,
+            "sex_at_birth_concept_id": sex, "sex_at_birth_name": "female" if sex == FEMALE else "male",
+        })
     return disease, measurement
 
 

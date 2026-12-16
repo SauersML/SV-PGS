@@ -14,6 +14,7 @@ import datetime
 import json
 import math
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -221,39 +222,31 @@ def _lab_row(count: int, first: str, last: str) -> dict[str, object]:
     return {"qualifying_occasion_count": count, "first_qualifying_date": first, "last_qualifying_date": last}
 
 
-def _person_days(
+def _person_rows(
     person_id: int,
-    occasions: list[tuple[float, float]] | None = None,
+    occasions: Sequence[tuple[float, float]] = (),
     *,
-    treated_occasions: list[tuple[float, float]] | None = None,
+    treated_occasions: Sequence[tuple[float, float]] = (),
     sex_at_birth_concept_id: int | None = 45878463,
-    excluded: dict[str, int] | None = None,
-    unrecognized_unit_labels: list[str] | None = None,
+    excluded: Mapping[str, int] | None = None,
+    unrecognized_unit_labels: Sequence[str] = (),
 ) -> list[dict[str, object]]:
-    """Person-day rows shaped like the measurement query output: one per (age, value) occasion, untreated then
-    treated, a day later each, plus one day holding the excluded rows when there are any."""
-    sex_name = {45878463: "female", 45880669: "male"}.get(sex_at_birth_concept_id)
-    days = [(age, value, False) for age, value in occasions or []] + [(age, value, True) for age, value in treated_occasions or []]
-    rows: list[dict[str, object]] = []
-    start = datetime.date(2015, 1, 1)
-    for position, (age, value, treated) in enumerate(days):
-        rows.append({
-            "sample_id": str(person_id), "person_id": str(person_id),
-            "measurement_date": start + datetime.timedelta(days=position), "age_at_occasion": age, "treated": treated,
-            "row_count": 1, **{f"{reason}_row_count": 0 for reason in MEASUREMENT_EXCLUSION_REASONS},
-            "retained_row_count": 1, "occasion_value": value, "unrecognized_unit_labels": [],
-            "sex_at_birth_concept_id": sex_at_birth_concept_id, "sex_at_birth_name": sex_name,
-        })
-    if excluded or unrecognized_unit_labels:
-        counts = {reason: 0 for reason in MEASUREMENT_EXCLUSION_REASONS} | (excluded or {})
-        rows.append({
-            "sample_id": str(person_id), "person_id": str(person_id),
-            "measurement_date": start + datetime.timedelta(days=len(days)), "age_at_occasion": 50.0, "treated": False,
-            "row_count": sum(counts.values()), **{f"{reason}_row_count": count for reason, count in counts.items()},
-            "retained_row_count": 0, "occasion_value": None, "unrecognized_unit_labels": unrecognized_unit_labels or [],
-            "sex_at_birth_concept_id": sex_at_birth_concept_id, "sex_at_birth_name": sex_name,
-        })
-    return rows
+    """A person's row of the measurement query, in a list: an occasion on the day nearest each (age, value), those of
+    ``treated_occasions`` from the first treatment date on, and the excluded rows' counts."""
+    birthday = datetime.date(1950, 7, 1)
+    days = [((birthday - datetime.date(1970, 1, 1)).days + round(age * 365.25), value) for age, value in (*occasions, *treated_occasions)]
+    days.sort(key=lambda occasion: occasion[0])
+    counts = dict.fromkeys(MEASUREMENT_EXCLUSION_REASONS, 0) | dict(excluded or {})
+    first_treatment = min((birthday + datetime.timedelta(days=round(age * 365.25)) for age, _value in treated_occasions), default=None)
+    return [{
+        "person_id": person_id, "row_count": len(days) + sum(counts.values()),
+        **{f"{reason}_row_count": count for reason, count in counts.items()},
+        "occasion_days": [day for day, _value in days], "occasion_values": [value for _day, value in days],
+        "unrecognized_unit_labels": "\n".join(unrecognized_unit_labels) or None,
+        "first_treatment_date": first_treatment, "year_of_birth": birthday.year,
+        "sex_at_birth_concept_id": sex_at_birth_concept_id,
+        "sex_at_birth_name": {45878463: "female", 45880669: "male"}.get(sex_at_birth_concept_id),
+    }]
 
 
 def _synthetic_person_rows(
@@ -263,7 +256,7 @@ def _synthetic_person_rows(
     noise_variance: float,
     seed: int,
 ) -> tuple[list[dict[str, object]], np.ndarray]:
-    """Person-day rows simulated from the per-occasion model on the linear scale, recorded to 0.1 unit as a lab
+    """Rows of the measurement query simulated from the per-occasion model on the linear scale, recorded to 0.1 unit as a lab
     reports them; returns the rows and each person's true long-run level net of the age and sex terms."""
     generator = np.random.default_rng(seed)
     rows: list[dict[str, object]] = []
@@ -273,7 +266,7 @@ def _synthetic_person_rows(
         ages = generator.uniform(25.0, 80.0, int(generator.integers(1, 7)))
         values = 90.0 + 0.03 * (ages - 50.0) + (0.5 if female else 0.0) + levels[person_index]
         values = np.round(values + generator.normal(0.0, math.sqrt(noise_variance), ages.shape[0]), 1)
-        rows += _person_days(
+        rows += _person_rows(
             person_index,
             [(float(age), float(value)) for age, value in zip(ages, values, strict=True)],
             sex_at_birth_concept_id=45878463 if female else 45880669,
@@ -886,7 +879,7 @@ def test_measurement_sql_is_one_parameterized_query_for_every_trait(monkeypatch)
     assert "ON by_source.concept_id = measurement.measurement_source_concept_id" in sql
     assert "(by_concept.concept_id IS NOT NULL OR by_source.concept_id IS NOT NULL)" in sql
     assert "LOWER(unit.concept_name)" in sql
-    assert "GROUP BY person_id, measurement_date, age_years, on_treatment" in sql
+    assert "GROUP BY person_id, measurement_date\n" in sql
     assert "race_concept_id" not in sql
     assert "ethnicity_concept_id" not in sql
 
@@ -897,7 +890,7 @@ def test_measurement_sql_scans_the_measurement_table_once(monkeypatch):
     monkeypatch.setenv("WORKSPACE_CDR", DATASET)
     sql = build_all_of_us_measurement_sql()
     assert sql.count(f"`{DATASET}.measurement`") == 1
-    for common_table in ("exclusion_windows", "measurement_rows", "analyte_rows", "classified_rows", "person_days"):
+    for common_table in ("exclusion_windows", "measurement_rows", "analyte_rows", "classified_rows", "person_days", "person_rows"):
         assert f"{common_table} AS (" in sql
         assert len(re.findall(rf"\b(?:FROM|JOIN) {common_table}\b", sql)) == 1, common_table
 
@@ -996,16 +989,16 @@ def test_hba1c_ifcc_units_convert_by_the_ngsp_master_equation():
 def test_untreated_occasions_take_precedence_and_treated_ones_are_corrected(monkeypatch):
     ldl = resolve_measurement_definition("ldl_cholesterol")
     rows, _levels = _synthetic_person_rows(30, level_variance=400.0, noise_variance=100.0, seed=4)
-    rows += _person_days(1001, [(50.0, 150.0), (50.5, 140.0)], treated_occasions=[(55.0, 90.0), (56.0, 85.0), (57.0, 95.0)])
-    rows += _person_days(1002, treated_occasions=[(60.0, 70.0), (61.0, 72.0)])
-    rows += _person_days(1003, excluded={"nonpositive": 2})
+    rows += _person_rows(1001, [(50.0, 150.0), (50.5, 140.0)], treated_occasions=[(55.0, 90.0), (56.0, 85.0), (57.0, 95.0)])
+    rows += _person_rows(1002, treated_occasions=[(60.0, 70.0), (61.0, 72.0)])
+    rows += _person_rows(1003, excluded={"nonpositive": 2})
     occasions, training_rows, summary = _captured_occasions(monkeypatch, ldl, rows)
     by_person = {row["person_id"]: row for row in training_rows}
     assert "1003" not in by_person
     assert len(by_person) == 32
     assert by_person["1001"]["measurement_source"] == "untreated"
     assert by_person["1001"]["occasion_count"] == 2
-    assert by_person["1001"]["age_at_measurement"] == 50.25
+    assert by_person["1001"]["age_at_measurement"] == np.mean([round(age * 365.25) / 365.25 for age in (50.0, 50.5)])
     assert by_person["1002"]["measurement_source"] == "treated_corrected"
     assert summary["n_persons_by_source"] == {"untreated": 31, "treated_corrected": 1}
     assert summary["n_persons_without_retained_occasion"] == 1
@@ -1022,8 +1015,8 @@ def test_untreated_occasions_take_precedence_and_treated_ones_are_corrected(monk
     ],
 )
 def test_treatment_corrections_apply_to_every_treated_occasion(monkeypatch, trait, treated, expected):
-    rows = _person_days(1, treated_occasions=[(60.0, value) for value in treated])
-    rows += _person_days(2, [(40.0, 100.0), (41.0, 110.0)], sex_at_birth_concept_id=45880669)
+    rows = _person_rows(1, treated_occasions=[(60.0, value) for value in treated])
+    rows += _person_rows(2, [(40.0, 100.0), (41.0, 110.0)], sex_at_birth_concept_id=45880669)
     occasions, _training_rows, _summary = _captured_occasions(monkeypatch, resolve_measurement_definition(trait), rows)
     corrected = occasions.values[occasions.person_index == 0]
     # One division or addition each.
@@ -1039,7 +1032,7 @@ def test_treatment_corrections_apply_to_every_treated_occasion(monkeypatch, trai
 def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch):
     heart_rate = resolve_measurement_definition("heart_rate")
     rows, _levels = _synthetic_person_rows(40, level_variance=50.0, noise_variance=20.0, seed=3)
-    rows += _person_days(1000, treated_occasions=[(62.0, 62.0), (63.0, 66.0)])
+    rows += _person_rows(1000, treated_occasions=[(62.0, 62.0), (63.0, 66.0)])
     _occasions, training_rows, summary = _captured_occasions(monkeypatch, heart_rate, rows)
     assert "1000" not in {row["person_id"] for row in training_rows}
     assert summary["n_persons_treated_only_excluded"] == 1
@@ -1049,29 +1042,22 @@ def test_treated_only_persons_are_dropped_when_no_correction_exists(monkeypatch)
 def test_treated_occasions_for_a_trait_without_a_medication_rule_raise():
     height = resolve_measurement_definition("height")
     with pytest.raises(ValueError, match="without a medication rule"):
-        build_all_of_us_measurement_targets(height, _person_days(1, treated_occasions=[(50.0, 170.0)]), 1 << 28)
+        build_all_of_us_measurement_targets(height, _person_rows(1, treated_occasions=[(50.0, 170.0)]), 1 << 28)
 
 
-def test_person_occasions_reads_the_rows_once_in_any_order():
-    # The measurement query's rows stream from BigQuery once, never held; their order does not matter.
-    rows = _person_days(1, [(50.0, 1.0), (51.0, 2.0)], excluded={"censored": 2}, unrecognized_unit_labels=["percent"])
-    rows += _person_days(2, [(40.0, 3.0)], treated_occasions=[(41.0, 4.0)], sex_at_birth_concept_id=45880669)
-    rows += _person_days(3, excluded={"nonpositive": 1})
-    forward = {person.person_id: person for person in person_occasions(iter(rows))}
-    backward = {person.person_id: person for person in person_occasions(iter(rows[::-1]))}
-    assert set(forward) == set(backward) == {"1", "2", "3"}
-    for person_id, person in forward.items():
-        other = backward[person_id]
-        assert person.dates.tolist() == other.dates.tolist() == sorted(person.dates.tolist())
-        for field in ("ages", "values", "treated"):
-            np.testing.assert_array_equal(getattr(person, field), getattr(other, field))
-        assert (person.row_count, person.excluded_row_counts, person.unrecognized_unit_labels) == (
-            other.row_count, other.excluded_row_counts, other.unrecognized_unit_labels,
-        )
-    assert forward["1"].values.tolist() == [1.0, 2.0] and forward["1"].row_count == 4
-    assert forward["1"].excluded_row_counts["censored"] == 2 and forward["1"].unrecognized_unit_labels == {"percent"}
-    assert forward["2"].treated.tolist() == [False, True] and forward["2"].sex_at_birth_name == "male"
-    assert forward["3"].values.size == 0 and forward["3"].excluded_row_counts["nonpositive"] == 1
+def test_person_occasions_gives_each_occasion_its_age_and_treatment():
+    rows = _person_rows(1, [(50.0, 1.0), (51.0, 2.0)], excluded={"censored": 2}, unrecognized_unit_labels=["percent", "no unit"])
+    rows += _person_rows(2, [(40.0, 3.0)], treated_occasions=[(41.0, 4.0), (42.0, 5.0)], sex_at_birth_concept_id=45880669)
+    # BigQuery gives an empty array, not NULL, for a person with no occasion; DuckDB gives NULL.
+    rows += [row | {"occasion_days": empty, "occasion_values": empty} for empty in ([], None) for row in _person_rows(3, excluded={"nonpositive": 1})]
+    first, second, *without = person_occasions(iter(rows))
+    assert first.values.tolist() == [1.0, 2.0] and first.row_count == 4 and first.person_id == "1"
+    assert first.excluded_row_counts["censored"] == 2 and first.unrecognized_unit_labels == {"percent", "no unit"}
+    assert first.dates.tolist() == [datetime.date(2000, 6, 30), datetime.date(2001, 7, 1)] and not first.treated.any()
+    np.testing.assert_array_equal(first.ages, [18262 / 365.25, 18628 / 365.25])
+    assert second.treated.tolist() == [False, True, True] and second.sex_at_birth_name == "male"
+    for person in without:
+        assert person.values.size == person.ages.size == person.treated.size == 0 and person.excluded_row_counts["nonpositive"] == 1
 
 
 def test_occasion_design_models_age_by_sex_and_drops_columns_that_add_no_rank():
@@ -1103,7 +1089,7 @@ def test_the_model_target_tracks_the_true_level_better_than_the_raw_mean():
 
 
 def _replicate_rows(person_count: int, repeated: int, seed: int) -> list[dict[str, object]]:
-    """Person-days of a trait with one occasion per person except the first ``repeated`` persons, who have three,
+    """Rows of a trait with one occasion per person except the first ``repeated`` persons, who have three,
     simulated from the per-occasion model (level variance 4, noise variance 1) at 0.1 resolution."""
     generator = np.random.default_rng(seed)
     rows: list[dict[str, object]] = []
@@ -1111,7 +1097,7 @@ def _replicate_rows(person_count: int, repeated: int, seed: int) -> list[dict[st
         level = generator.normal(0.0, 2.0)
         ages = generator.uniform(25.0, 80.0, 3 if person < repeated else 1)
         values = np.round(90.0 + level + generator.normal(0.0, 1.0, ages.shape[0]), 1)
-        rows += _person_days(person, [(float(age), float(value)) for age, value in zip(ages, values, strict=True)],
+        rows += _person_rows(person, [(float(age), float(value)) for age, value in zip(ages, values, strict=True)],
                              sex_at_birth_concept_id=45878463 if person % 2 else 45880669)
     return rows
 
@@ -1169,8 +1155,8 @@ def test_no_statistic_of_the_occasions_is_a_trait_covariate(monkeypatch):
 
 def test_training_rows_carry_targets_covariates_and_one_hot_sex(monkeypatch):
     rows, _levels = _synthetic_person_rows(200, level_variance=1.0, noise_variance=1.0, seed=1)
-    rows += _person_days(900, [(50.0, 90.0)], unrecognized_unit_labels=["millimole per liter"], excluded={"unrecognized_unit": 2})
-    rows += _person_days(901, [(51.0, 91.0)], unrecognized_unit_labels=["millimole per liter", "unit_concept_id=9999"], excluded={"unrecognized_unit": 2})
+    rows += _person_rows(900, [(50.0, 90.0)], unrecognized_unit_labels=["millimole per liter"], excluded={"unrecognized_unit": 2})
+    rows += _person_rows(901, [(51.0, 91.0)], unrecognized_unit_labels=["millimole per liter", "unit_concept_id=9999"], excluded={"unrecognized_unit": 2})
     occasions, training_rows, summary = _captured_occasions(monkeypatch, resolve_measurement_definition("mcv"), rows)
     assert _columns_of(training_rows) >= {"sex_at_birth_concept_id_45878463", "sex_at_birth_concept_id_45880669"}
     people = {person.person_id: person for person in person_occasions(rows)}
@@ -1248,7 +1234,7 @@ def test_trait_metadata_and_log_write_no_count_of_one_to_twenty(tmp_path: Path, 
     # Three persons whose only rows are censored, in a unit the trait does not know: their count is suppressed, and
     # with it the 120 kept, which 123 less it would give back; so are the rows of theirs.
     for person_id in (900, 901, 902):
-        rows += _person_days(person_id, excluded={"censored": 2, "unrecognized_unit": 1}, unrecognized_unit_labels=["percent"])
+        rows += _person_rows(person_id, excluded={"censored": 2, "unrecognized_unit": 1}, unrecognized_unit_labels=["percent"])
     with caplog.at_level("INFO", logger="sv_pgs.all_of_us"):
         outputs = prepare_all_of_us_measurement_sample_table("total_bilirubin", tmp_path / "bilirubin.tsv", client=_FakeBigQueryClient(rows))
     metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))

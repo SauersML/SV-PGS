@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import array
 import csv
 import datetime
 import hashlib
@@ -1639,15 +1638,17 @@ def ckd_epi_2021(creatinine: np.ndarray, ages: np.ndarray, sex_at_birth: str) ->
 
 def build_all_of_us_measurement_sql() -> str:
     """One parameterized query for every trait; the trait enters only through
-    build_all_of_us_measurement_query_parameters. Returns one row per
-    person-day with at least one analyte row (see the module comment above
-    MEASUREMENT_DEFINITIONS for the per-row rules): the day's row count and
-    per-reason exclusion counts, and when any row is retained, the occasion's
-    value on the linear scale of the canonical unit (same-day repeats
-    averaged), its age and whether it is on treatment. person_occasions
-    groups the rows by person, and a value formula (the CKD-EPI 2021 eGFR of
-    the day's creatinine) is applied to a person's occasions in Python
-    (_possible_readings), which knows the person's sex at birth.
+    build_all_of_us_measurement_query_parameters. Returns one row per person
+    with at least one analyte row (see the module comment above
+    MEASUREMENT_DEFINITIONS for the per-row rules): the row count, the
+    per-reason exclusion counts, and an occasion for each day with a retained
+    row, as two arrays by date: the day, in days from 1970-01-01, and the value
+    on the linear scale of the canonical unit (same-day repeats averaged). An
+    occasion's age and whether it is on treatment follow from the day, the year
+    of birth and the first treatment date (person_occasions), so a vital sign's
+    tens of millions of person-days cross the network as two numbers each. A
+    value formula (the CKD-EPI 2021 eGFR of the day's creatinine) is applied in
+    Python too (_possible_readings).
 
     Each CTE downstream of the measurement scan is referenced once, so
     BigQuery scans `measurement` once (it re-executes a non-recursive CTE at
@@ -1660,7 +1661,9 @@ def build_all_of_us_measurement_sql() -> str:
         f"    COUNTIF(COALESCE(exclusion_reason = '{reason}', FALSE)) AS {reason}_row_count"
         for reason in MEASUREMENT_EXCLUSION_REASONS
     )
-    selected_counts = ",\n".join(f"  person_days.{reason}_row_count" for reason in MEASUREMENT_EXCLUSION_REASONS)
+    person_exclusion_counts = ",\n".join(
+        f"    SUM({reason}_row_count) AS {reason}_row_count" for reason in MEASUREMENT_EXCLUSION_REASONS
+    )
     return f"""
 WITH analyte_concepts AS (
   SELECT concept_id
@@ -1788,8 +1791,7 @@ window_rows AS (
       OR COALESCE(measurement.value_source_value, '') LIKE '%<%'
       OR COALESCE(measurement.value_source_value, '') LIKE '%>%' AS censored,
     measurement.measurement_type_concept_id = {SELF_REPORT_TYPE_CONCEPT_ID} AS self_reported,
-    exclusion_windows.window_priority,
-    COALESCE(measurement.measurement_date >= treatment_starts.first_treatment_date, FALSE) AS on_treatment
+    exclusion_windows.window_priority
   FROM `{dataset}.measurement` AS measurement
   JOIN `{dataset}.person` AS person
     ON person.person_id = measurement.person_id
@@ -1798,8 +1800,6 @@ window_rows AS (
   LEFT JOIN `{dataset}.concept` AS operator
     ON operator.concept_id = measurement.operator_concept_id
     AND operator.concept_id != 0
-  LEFT JOIN treatment_starts
-    ON treatment_starts.person_id = measurement.person_id
   LEFT JOIN exclusion_windows
     ON exclusion_windows.person_id = measurement.person_id
     AND measurement.measurement_date BETWEEN exclusion_windows.window_start AND exclusion_windows.window_end
@@ -1822,8 +1822,7 @@ measurement_rows AS (
     ANY_VALUE(unit_label) AS unit_label,
     ANY_VALUE(censored) AS censored,
     ANY_VALUE(self_reported) AS self_reported,
-    MIN(window_priority) AS exclusion_window,
-    ANY_VALUE(on_treatment) AS on_treatment
+    MIN(window_priority) AS exclusion_window
   FROM window_rows
   GROUP BY measurement_id
 ),
@@ -1855,42 +1854,42 @@ classified_rows AS (
 ),
 person_days AS (
   -- One occasion per person-day: same-day repeats are averaged on the linear
-  -- scale of the canonical unit. age_years and on_treatment are functions of
-  -- the day.
+  -- scale of the canonical unit, NULL on a day with no row retained.
   SELECT
     person_id,
     measurement_date,
-    age_years,
-    on_treatment,
     COUNT(*) AS row_count,
 {day_exclusion_counts},
-    COUNTIF(exclusion_reason IS NULL) AS retained_row_count,
     AVG(IF(exclusion_reason IS NULL, canonical_value, NULL)) AS occasion_value,
-    ARRAY_AGG(
-      DISTINCT IF(exclusion_reason = 'unrecognized_unit', unit_label, NULL) IGNORE NULLS
-    ) AS unrecognized_unit_labels
+    STRING_AGG(DISTINCT IF(exclusion_reason = 'unrecognized_unit', unit_label, NULL), '\\n') AS unrecognized_unit_labels
   FROM classified_rows
-  GROUP BY person_id, measurement_date, age_years, on_treatment
+  GROUP BY person_id, measurement_date
+),
+person_rows AS (
+  SELECT
+    person_id,
+    SUM(row_count) AS row_count,
+{person_exclusion_counts},
+    ARRAY_AGG(IF(occasion_value IS NULL, NULL, UNIX_DATE(measurement_date)) IGNORE NULLS ORDER BY measurement_date) AS occasion_days,
+    ARRAY_AGG(occasion_value IGNORE NULLS ORDER BY measurement_date) AS occasion_values,
+    STRING_AGG(unrecognized_unit_labels, '\\n') AS unrecognized_unit_labels
+  FROM person_days
+  GROUP BY person_id
 )
 SELECT
-  CAST(person_days.person_id AS STRING) AS sample_id,
-  CAST(person_days.person_id AS STRING) AS person_id,
-  person_days.measurement_date,
-  person_days.age_years AS age_at_occasion,
-  person_days.on_treatment AS treated,
-  person_days.row_count,
-{selected_counts},
-  person_days.retained_row_count,
-  person_days.occasion_value,
-  person_days.unrecognized_unit_labels,
+  person_rows.*,
+  treatment_starts.first_treatment_date,
+  person.year_of_birth,
   person.sex_at_birth_concept_id,
   LOWER(sex_concept.concept_name) AS sex_at_birth_name
-FROM person_days
+FROM person_rows
 JOIN `{dataset}.person` AS person
-  ON person.person_id = person_days.person_id
+  ON person.person_id = person_rows.person_id
+LEFT JOIN treatment_starts
+  ON treatment_starts.person_id = person_rows.person_id
 LEFT JOIN `{dataset}.concept` AS sex_concept
   ON sex_concept.concept_id = person.sex_at_birth_concept_id
-ORDER BY person_days.person_id, person_days.measurement_date
+ORDER BY person_rows.person_id
 """.strip()
 
 
@@ -1940,7 +1939,7 @@ def fetch_all_of_us_measurement_rows(
     definition: MeasurementDefinition,
     client: bigquery.Client | None = None,
 ) -> Iterator[dict[str, Any]]:
-    """The trait's person-day rows, streamed (_query_rows): person_occasions reads them once."""
+    """The trait's rows, one per person, streamed (_query_rows)."""
     active_client = _active_bigquery_client(client)
     return _query_rows(
         active_client,
@@ -1951,10 +1950,9 @@ def fetch_all_of_us_measurement_rows(
 
 @dataclass(frozen=True, slots=True)
 class PersonOccasions:
-    """One person's measurement query rows: the retained occasions (linear scale, by date, dates as datetime64[D])
+    """One person's measurement query row: the retained occasions (linear scale, by date, dates as datetime64[D])
     and the row counts."""
 
-    sample_id: str
     person_id: str
     sex_at_birth_concept_id: Any
     sex_at_birth_name: str | None
@@ -1968,61 +1966,24 @@ class PersonOccasions:
 
 
 def person_occasions(rows: Iterable[Mapping[str, Any]]) -> list[PersonOccasions]:
-    """Group the measurement query's person-day rows, in any order, by person, keeping the days with a retained row.
-
-    The rows stream through once and none is kept: each retained day goes into typed columns and each person's counts
-    into running totals, so memory follows the occasions, not the rows. A vital sign has tens of millions of
-    person-days, which held as one dict each would not fit.
-    """
-    positions: dict[str, int] = {}
-    identities: list[tuple[str, Any, str | None]] = []
-    row_counts = array.array("q")
-    excluded = {reason: array.array("q") for reason in MEASUREMENT_EXCLUSION_REASONS}
-    unit_labels: dict[int, set[str]] = {}
-    occasion_persons, occasion_days = array.array("q"), array.array("q")
-    occasion_ages, occasion_values, occasion_treated = array.array("d"), array.array("d"), array.array("b")
+    """The measurement query's rows, one per person, with each occasion's age and whether it is on treatment."""
+    people = []
     for row in rows:
-        position = positions.setdefault(str(row["person_id"]), len(positions))
-        if position == len(identities):
-            identities.append((str(row["sample_id"]), row.get("sex_at_birth_concept_id"), row.get("sex_at_birth_name")))
-            row_counts.append(0)
-            for counts in excluded.values():
-                counts.append(0)
-        row_counts[position] += int(row["row_count"])
-        for reason, counts in excluded.items():
-            counts[position] += int(row[f"{reason}_row_count"])
-        if row.get("unrecognized_unit_labels"):
-            unit_labels.setdefault(position, set()).update(row["unrecognized_unit_labels"])
-        if int(row["retained_row_count"]) > 0:
-            occasion_persons.append(position)
-            occasion_days.append(int(np.datetime64(_as_date(row["measurement_date"]), "D").astype(np.int64)))
-            occasion_ages.append(float(row["age_at_occasion"]))
-            occasion_values.append(float(row["occasion_value"]))
-            occasion_treated.append(bool(row["treated"]))
-    persons = np.asarray(occasion_persons, dtype=np.int64)
-    days = np.asarray(occasion_days, dtype=np.int64)
-    order = np.lexsort((days, persons))
-    bounds = np.searchsorted(persons[order], np.arange(len(identities) + 1))
-    dates = days[order].astype("datetime64[D]")
-    ages = np.asarray(occasion_ages, dtype=np.float64)[order]
-    values = np.asarray(occasion_values, dtype=np.float64)[order]
-    treated = np.asarray(occasion_treated, dtype=np.int8)[order].astype(bool)
-    return [
-        PersonOccasions(
-            sample_id=sample_id,
-            person_id=person_id,
-            sex_at_birth_concept_id=sex_at_birth_concept_id,
-            sex_at_birth_name=sex_at_birth_name,
-            dates=dates[bounds[position]:bounds[position + 1]],
-            ages=ages[bounds[position]:bounds[position + 1]],
-            values=values[bounds[position]:bounds[position + 1]],
-            treated=treated[bounds[position]:bounds[position + 1]],
-            row_count=row_counts[position],
-            excluded_row_counts={reason: counts[position] for reason, counts in excluded.items()},
-            unrecognized_unit_labels=frozenset(unit_labels.get(position, ())),
-        )
-        for position, (person_id, (sample_id, sex_at_birth_concept_id, sex_at_birth_name)) in enumerate(zip(positions, identities, strict=True))
-    ]
+        dates = np.array(row["occasion_days"] or (), dtype="datetime64[D]")
+        first_treatment, labels = row["first_treatment_date"], row["unrecognized_unit_labels"]
+        people.append(PersonOccasions(
+            person_id=str(row["person_id"]),
+            sex_at_birth_concept_id=row["sex_at_birth_concept_id"],
+            sex_at_birth_name=row["sex_at_birth_name"],
+            dates=dates,
+            ages=(dates - np.datetime64(_birthday(int(row["year_of_birth"])))).astype(np.int64) / 365.25,
+            values=np.array(row["occasion_values"] or (), dtype=np.float64),
+            treated=np.zeros(dates.shape, dtype=bool) if first_treatment is None else dates >= np.datetime64(_as_date(first_treatment)),
+            row_count=int(row["row_count"]),
+            excluded_row_counts={reason: int(row[f"{reason}_row_count"]) for reason in MEASUREMENT_EXCLUSION_REASONS},
+            unrecognized_unit_labels=frozenset(labels.split("\n") if labels else ()),
+        ))
+    return people
 
 
 def _possible_readings(definition: MeasurementDefinition, person: PersonOccasions) -> list[tuple[np.ndarray, np.ndarray]]:
@@ -2041,7 +2002,7 @@ def build_all_of_us_measurement_targets(
     rows: Iterable[Mapping[str, Any]],
     working_bytes: int,
 ) -> tuple[list[dict[str, Any]], tuple[str, ...], dict[str, Any]]:
-    """Turn the measurement query's person-day rows, read once, into one training row per person.
+    """Turn the measurement query's rows, one per person, into training rows.
 
     Returns (training rows, one-hot covariate columns, summary for the metadata).
     A person's readings are their occasions through the trait's value formula,
@@ -2123,7 +2084,7 @@ def build_all_of_us_measurement_targets(
         is_female = person.sex_at_birth_name == "female"
         mean_age = float(occasion_ages.mean())
         training_rows.append({
-            "sample_id": person.sample_id,
+            "sample_id": person.person_id,
             "person_id": person.person_id,
             "target": float(targets[position]),
             "occasion_count": int(occasion_ages.shape[0]),
@@ -2649,8 +2610,13 @@ def _as_date(value: Any) -> datetime.date:
 
 
 def _age_on(date: datetime.date, year_of_birth: int) -> float:
-    """Age in years, taking a mid-year birthday as the disease query does."""
-    return (date - datetime.date(year_of_birth, 7, 1)).days / 365.25
+    """Age in years, as the queries take it."""
+    return (date - _birthday(year_of_birth)).days / 365.25
+
+
+def _birthday(year_of_birth: int) -> datetime.date:
+    """The mid-year birthday the queries take, year_of_birth being the only birth field OMOP requires."""
+    return datetime.date(year_of_birth, 7, 1)
 
 
 def _normalize_name(value: str) -> str:
@@ -2680,8 +2646,7 @@ def _query_rows(
     sql: str,
     job_config: bigquery.QueryJobConfig,
 ) -> Iterator[dict[str, Any]]:
-    """Run the query and stream its rows as BigQuery pages them in, one dict at a time: a measurement query returns a
-    row per person-day, which a caller reads once (person_occasions) rather than holds."""
+    """Run the query and stream its rows, one dict at a time, as BigQuery pages them in."""
     query_job = client.query(sql, job_config=job_config)
     return (dict(row.items()) for row in query_job.result())
 
