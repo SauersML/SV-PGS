@@ -21,32 +21,49 @@ SIZES = (5_000, 20_000, 100_000)
 TEST_PEOPLE = 20_000
 
 
+def ancestries(people: int) -> dict[str, int]:
+    counts = {name: int(share * people) for name, share in ANCESTRY.items()}
+    counts["CEU"] += people - sum(counts.values())
+    return counts
+
+
+def region(rng: np.random.Generator, records: int, length: int, order: np.ndarray) -> tuple[np.ndarray, np.ndarray, dict]:
+    """One region's dosages x 127 (records x people, ``order`` a permutation of them), its frequencies, and its records' table."""
+    position, _map, alleles = chromosome(ancestries(order.size), length, records, order, int(rng.integers(2**31)))
+    frequency = alleles.mean(axis=1)
+    table = records_of(position, frequency, rng)
+    return np.concatenate([
+        imputed(alleles[first : first + 64], frequency[first : first + 64], table["quality"][first : first + 64], rng) for first in range(0, records, 64)
+    ]), frequency, table
+
+
+def standardized(codes: np.ndarray, ancestry: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """The columns of standard deviation 1 with every ancestry's mean removed (records x people), and their old spread."""
+    values = codes.astype(np.float64)
+    spread = values.std(axis=1)
+    for group in np.unique(ancestry):
+        values[:, ancestry == group] -= values[:, ancestry == group].mean(axis=1, keepdims=True)
+    values /= np.where(spread > 0, spread, 1.0)[:, None]
+    return values, spread
+
+
+def ancestry_of(order: np.ndarray) -> np.ndarray:
+    return np.searchsorted(np.cumsum(list(ancestries(order.size).values())), order, side="right")
+
+
 def block(job: tuple[int, int, int]) -> dict[str, np.ndarray]:
     """One region: per sample size n, X'X of the columns standardized over the first n people with the ancestry means
     removed, which columns vary there, and the same for the test people; with every record's class and frequency."""
     seed, records, length = job
     rng = np.random.default_rng(seed)
     people = max(SIZES) + TEST_PEOPLE
-    counts = {name: int(share * people) for name, share in ANCESTRY.items()}
-    counts["CEU"] += people - sum(counts.values())
     order = rng.permutation(people)
-    position, _map, alleles = chromosome(counts, length, records, order, int(rng.integers(2**31)))
-    frequency = alleles.mean(axis=1)
-    table = records_of(position, frequency, rng)
-    codes = np.concatenate([
-        imputed(alleles[first : first + 64], frequency[first : first + 64], table["quality"][first : first + 64], rng) for first in range(0, records, 64)
-    ])
-    del alleles
-    ancestry = np.searchsorted(np.cumsum(list(counts.values())), order, side="right")
+    codes, frequency, table = region(rng, records, length, order)
+    ancestry = ancestry_of(order)
     out = {"kind": table["kind"], "frequency": frequency, "quality": table["quality"], "length": table["sv_length"]}
     for name, rows in [*((str(size), slice(0, size)) for size in SIZES), ("test", slice(max(SIZES), people))]:
-        values = codes[:, rows].astype(np.float64)
-        spread = values.std(axis=1)
+        values, spread = standardized(codes[:, rows], ancestry[rows])
         out[f"varies_{name}"] = spread > 0
-        groups = ancestry[rows]
-        for group in np.unique(groups):
-            values[:, groups == group] -= values[:, groups == group].mean(axis=1, keepdims=True)
-        values /= np.where(spread > 0, spread, 1.0)[:, None]
         out[f"gram_{name}"] = values @ values.T
         if name != "test":
             out[f"scale_{name}"] = spread / 127.0

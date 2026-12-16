@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from benchmarks.exact_prior import NATS_LEFT, LogNormalFamily, Problem, TwoLogNormalFamily, climb
+from benchmarks.exact_prior import NATS_LEFT, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb
 from sv_pgs.scale_mixture_ep import class_log_density
 
 
@@ -45,3 +45,13 @@ def test_the_exact_evidence_and_its_optimum_on_independent_records(large_share):
             for slope, move in zip(slopes, 1e-5 * np.eye(at.size)):
                 change = (two.densities(at + move)[0] - two.densities(at - move)[0]) / 2e-5
                 np.testing.assert_allclose(slope, change, atol=1e-5 * (1.0 + np.abs(rows).max()))
+
+
+@pytest.mark.parametrize("fall", [2.0, 0.15, 0.0, -1.0, -30.0])
+def test_the_climbs_curvature_stays_positive_definite(fall):
+    metric, move = np.array([[2.0, 0.5], [0.5, 1.0]]), np.array([0.3, -0.7])
+    length = move @ metric @ move
+    bend = fall * length * np.array([1.0, -1.0]) / (np.array([1.0, -1.0]) @ move)  # the slope falls by ``fall`` times what ``metric`` foretells
+    new = bent_metric(metric, move, bend)
+    assert np.linalg.eigvalsh(new)[0] > 0.0
+    assert move @ new @ move == pytest.approx(max(fall, 0.2) * length)

@@ -321,14 +321,15 @@ class LogNormalFamily:
 class TwoLogNormalFamily(LogNormalFamily):
     """Many small effects and a share of large ones, each log-normal, the structural variants' density the small variants'
     shifted. Parameters: the small effects' location and log width, the large ones' distance above them and log width, the
-    logit of the large ones' share, and the shift. Unlike one log-normal it holds the truths with a share of large effects."""
+    logit of the large ones' share, and with two classes the shift. Unlike one log-normal it holds the truths with a share of
+    large effects."""
 
     def _bounds(self) -> list[tuple[float, float]]:
-        return [(self.nodes[0], self.nodes[-1]), self.widths, (0.0, self.range), self.widths, (np.log(1e-4), 3.0), (-6.0, 6.0)]
+        return [(self.nodes[0], self.nodes[-1]), self.widths, (0.0, self.range), self.widths, (np.log(1e-4), 3.0), (-6.0, 6.0)][: 4 + self.prior.class_count]
 
     def starts(self, centre: float) -> list[np.ndarray]:
         """1% and 20% large effects that carry half of the variance."""
-        return [np.array([centre + np.log(0.5 / (1.0 - share)), 0.0, np.log(1.0 / share - 1.0), 0.0, np.log(share / (1.0 - share)), 0.0]) for share in (0.01, 0.2)]
+        return [np.array([centre + np.log(0.5 / (1.0 - share)), 0.0, np.log(1.0 / share - 1.0), 0.0, np.log(share / (1.0 - share)), 0.0][: 4 + self.prior.class_count]) for share in (0.01, 0.2)]
 
     def truth(self, truth: str, centres: np.ndarray) -> np.ndarray | None:
         if truth not in LARGE:
@@ -337,7 +338,8 @@ class TwoLogNormalFamily(LogNormalFamily):
         return np.array([centres[0] - np.log(share + (1.0 - share) * np.exp(-9.0)) - 9.0, self.widths[0], 9.0, self.widths[0], np.log(share / (1.0 - share)), np.log(ENRICHMENT)])
 
     def densities(self, parameters) -> tuple[np.ndarray, np.ndarray]:
-        place, small, apart, large, logit, shift = parameters
+        place, small, apart, large, logit = parameters[:5]
+        shift = parameters[5] if parameters.size > 5 else 0.0
         logs, slopes = [], []
         kinds = np.arange(self.prior.class_count)[:, None]
         for location, width in ((place, np.exp(small)), (place + apart, np.exp(large))):
@@ -350,7 +352,7 @@ class TwoLogNormalFamily(LogNormalFamily):
         rows = np.logaddexp(np.log1p(-share) + logs[0], np.log(share) + logs[1])
         second = np.exp(np.log(share) + logs[1] - rows)
         by_place = (1.0 - second) * slopes[0][0] + second * slopes[1][0]
-        return rows, np.array([by_place, (1.0 - second) * slopes[0][1], second * slopes[1][0], second * slopes[1][1], second - share, by_place * kinds])
+        return rows, np.array([by_place, (1.0 - second) * slopes[0][1], second * slopes[1][0], second * slopes[1][1], second - share, by_place * kinds][: parameters.size])
 
 
 SHAPES = {"one": LogNormalFamily, "two": TwoLogNormalFamily}
@@ -362,26 +364,46 @@ class Evidence:
     def __init__(self, problem: Problem, family: LogNormalFamily, name: str) -> None:
         self.problem, self.family, self.name = problem, family, name
         self.points, self.calls, self.refused = problem.points("ep" if name == "ep" else "bound"), 0, 0
+        self.held: list | None = None  # for "modes": every block's solutions, which the next prior starts from; None searches anew
+
+    @property
+    def mean(self) -> np.ndarray:
+        return self.summed_mean if self.name == "modes" else self.points.mean.copy()
 
     def value(self, parameters) -> float:
         self.calls += 1
         values = self.family.hyperparameters(parameters)
+        if self.name == "modes":
+            total, self.held, self.summed_mean, self.counting = summed_evidence(self.problem, values, self.held)
+            return total
         (point,) = self.points([values])
         if point is None:
             raise ArithmeticError(self.points.log[-1])
         self.cavity = point.cavity
-        return self.points.evidence + (linear_response(self.points)[0] if self.name == "corrected" else 0.0)
+        parts = {"corrected": None, "by_part": self.problem.parts if self.name == "by_part" else None}
+        return self.points.evidence + (linear_response(self.points, parts[self.name])[0] if self.name in parts else 0.0)
 
     def with_gradient(self, parameters) -> tuple[float, np.ndarray]:
         value = self.value(parameters)
-        if self.name == "corrected":
-            step = 0.02
+        if self.name in ("corrected", "by_part", "modes"):
+            step = 0.05 if self.name == "modes" else 0.02
             moves = step * np.eye(parameters.shape[0])
             return value, np.array([self.value(parameters + move) - self.value(parameters - move) for move in moves]) / (2.0 * step)
         gradient = _data_objective(self.family.prior, self.family.hyperparameters(parameters).coefficients, self.cavity, BYTES).gradient
         return value, self.family.pull_back(parameters, gradient[: self.family.prior.density_size].reshape(self.family.prior.class_count, -1))
 
     def maximize(self, start) -> np.ndarray:
+        if self.name != "modes":
+            return self._maximize(start)
+        for _search in range(4):  # until a new search for solutions at the optimum finds nothing that was missed
+            self.held = None
+            start = self._maximize(start)
+            warm, self.held = self.value(start), None
+            if self.value(start) <= warm + 0.01:
+                break
+        return start
+
+    def _maximize(self, start) -> np.ndarray:
         start_value = self.value(start)  # raises where the start itself has no solution
 
         def negative(parameters):
@@ -395,15 +417,24 @@ class Evidence:
         return minimize(negative, start, jac=True, method="L-BFGS-B", bounds=self.family.bounds, options={"ftol": 1e-10, "gtol": 1e-2, "maxiter": 60}).x
 
 
-def linear_response(points: BlockPoints) -> tuple[float, int]:
+def linear_response(points: BlockPoints, parts: list[np.ndarray] | None = None) -> tuple[float, int]:
     """1/2 (sum log 1/v - log|R|), what the bound leaves out where the posterior is Gaussian, and how many blocks' R are
-    not positive definite (they count as nothing)."""
+    not positive definite (they count as nothing). With ``parts``, sets of records within one block, only R's part inside
+    each set counts: the sum over LD blocks that leaves out the chance LD between them."""
     total, indefinite = 0.0, 0
     omega = points.squares / points.noise
-    for sign, value, span in points.blocks(lambda b: (*np.linalg.slogdet(
-            points.grams[b] / points.noise + np.diag(1.0 / points.variance[points.spans[b]] - omega[points.spans[b]])), points.spans[b])):
+    pieces = [(b, slice(None)) for b in range(len(points.grams))] if parts is None else [(0, part) for part in parts]
+
+    def one(piece):
+        block, part = piece
+        variance = points.variance[points.spans[block]][part]
+        gram = points.grams[block] if parts is None else points.grams[block][np.ix_(part, part)]
+        sign, value = np.linalg.slogdet(gram / points.noise + np.diag(1.0 / variance - omega[points.spans[block]][part]))
+        return sign, value, variance
+
+    for sign, value, variance in points.pool.map(one, pieces):
         if sign > 0:
-            total -= 0.5 * float(np.sum(np.log(points.variance[span]))) + 0.5 * value
+            total -= 0.5 * float(np.sum(np.log(variance))) + 0.5 * value
         else:
             indefinite += 1
     return total, indefinite
@@ -451,9 +482,9 @@ def linkage(problem: Problem) -> dict:
     return {"neighbours_r_above_0.9": float(np.mean(pairs > 0.9)), "neighbours_r2_above_0.9": float(np.mean(pairs**2 > 0.9)), "records_with_a_partner_r_above_0.9": float(np.mean(partners > 0.9)), "with_a_partner_above_0.95_by_block": rounded(strong)}
 
 
-def solution(problem: Problem, block: int, order: np.ndarray, start: np.ndarray, log_density, log_node_variance) -> tuple[np.ndarray, float, float]:
-    """One block's mean-field solution by coordinate ascent in ``order`` from the means ``start``: its means, its bound, and
-    its linear response (-inf where R is not positive definite)."""
+def solution(problem: Problem, block: int, order: np.ndarray, start: np.ndarray, log_density, log_node_variance) -> tuple[np.ndarray, float, float, np.ndarray]:
+    """One block's mean-field solution by coordinate ascent in ``order`` from the means ``start``: its means, its bound, its
+    linear response (-inf where R is not positive definite), and every record's shift."""
     gram, score, member = np.ascontiguousarray(problem.grams[block][np.ix_(order, order)]), problem.scores[block][order], problem.classes[block][order]
     log_node_variance = np.ascontiguousarray(log_node_variance[problem.spans[block]][order])
     count, squares, node_variance = order.size, np.diag(gram).copy(), np.exp(log_node_variance)
@@ -471,9 +502,68 @@ def solution(problem: Problem, block: int, order: np.ndarray, start: np.ndarray,
     root = np.sqrt(variance)
     matrix = gram * root[:, None] * root[None, :] / problem.noise
     np.fill_diagonal(matrix, 1.0)
-    spectrum, back = np.linalg.eigvalsh(matrix), np.empty(count)
-    back[order] = mean
-    return back, value, -0.5 * float(np.sum(np.log(spectrum))) if spectrum[0] > 0.0 else -np.inf
+    spectrum, back = np.linalg.eigvalsh(matrix), np.empty((2, count))
+    back[:, order] = mean, shift
+    return back[0], value, -0.5 * float(np.sum(np.log(spectrum))) if spectrum[0] > 0.0 else -np.inf, back[1]
+
+
+STARTS, OVERLAP_DRAWS = 8, 256
+
+
+def summed_evidence(problem: Problem, values: MixtureHyperparameters, held: list | None) -> tuple[float, list, np.ndarray, list]:
+    """The bound with its linear response, summed over each block's mean-field solutions: the maximum over weights w of
+    sum_c w_c (E_c + C_c + E_qc[log q_c - log sum_d w_d q_d]), whose last term makes solutions that overlap count once. The
+    solutions start from ``held`` or, without it, from zero in the records' order, from the ridge posterior, and from zero
+    with each of the ``STARTS`` - 2 records of largest evidence of its own visited first. Returns the evidence, the distinct
+    solutions, the weighted posterior mean, and per block 1 / sum w^2."""
+    log_density = np.ascontiguousarray(class_log_density(problem.prior, values.coefficients))
+    log_node_variance = log_scale(problem.prior, values.coefficients)[:, None] + problem.prior.log_variance_grid[None, :]
+
+    def one(block):
+        gram, score, span = problem.grams[block], problem.scores[block], problem.spans[block]
+        count, squares, variances = score.size, np.diag(gram), np.exp(log_node_variance[span])
+        ratio = 1.0 + variances * squares[:, None] / problem.noise
+        flat, conditional = log_density[problem.classes[block]] - 0.5 * np.log(ratio), variances / ratio
+        natural = np.arange(count)
+        if held is None:
+            alone = logsumexp(flat + 0.5 * (score[:, None] / problem.noise) ** 2 * conditional, axis=1)
+            ridge_mean = solve(gram, score, np.full(count, (1.0 - problem.noise) / problem.class_index.size), problem.noise)[0]
+            starts = [(natural, np.zeros(count)), (natural, ridge_mean)]
+            starts += [(np.append(first, np.delete(natural, first)), np.zeros(count)) for first in np.argsort(-alone)[: STARTS - 2]]
+        else:
+            starts = [(natural, mean) for mean in held[block]]
+        found = []
+        for order, start in starts:
+            new = solution(problem, block, order, start, log_density, log_node_variance)
+            if all(np.max(np.abs(new[3] - kept[3]) * np.sqrt(conditional.max(axis=1))) > 1e-3 for kept in found):
+                found.append(new)
+        height = np.array([bound + (response if np.isfinite(response) else 0.0) for _mean, bound, response, _shift in found])
+        if len(found) == 1:
+            return float(height[0]), [found[0][0]], found[0][0], 1.0
+        shifts = np.array([part[3] for part in found])
+        logs = flat[None] + 0.5 * shifts[:, :, None] ** 2 * conditional[None]
+        normalizer = logsumexp(logs, axis=2)
+        rng = np.random.default_rng([block, 5])
+        moving = np.flatnonzero(np.ptp(shifts, axis=0) * np.sqrt(conditional.max(axis=1)) > 1e-3)
+        uniform, normal = rng.random((OVERLAP_DRAWS, count))[:, moving], rng.normal(size=(OVERLAP_DRAWS, count))[:, moving]
+        towards = np.empty((len(found), OVERLAP_DRAWS, len(found)))  # log q_d / q_c at the draws from q_c
+        for index in range(len(found)):
+            below = np.cumsum(np.exp(logs[index, moving] - normalizer[index, moving, None]), axis=1)
+            node = np.minimum(np.sum(below[None] < uniform[:, :, None], axis=2), below.shape[1] - 1)
+            narrowed = conditional[moving[None, :], node]
+            draws = shifts[index, moving] * narrowed + np.sqrt(narrowed) * normal
+            towards[index] = draws @ (shifts[:, moving] - shifts[index, moving]).T - np.sum(normalizer[:, moving] - normalizer[index, moving], axis=1)
+        log_weights = height - logsumexp(height)
+        for _round in range(60):
+            apart = -np.mean(logsumexp(log_weights[None, None, :] + towards, axis=2), axis=1)
+            total = float(np.exp(log_weights) @ (height + apart))
+            log_weights = log_weights + height + apart
+            log_weights -= logsumexp(log_weights)
+        weights = np.exp(log_weights)
+        return total, [part[0] for part in found], weights @ np.array([part[0] for part in found]), 1.0 / float(np.sum(weights**2))
+
+    parts = list(problem.pool.map(one, range(len(problem.grams))))
+    return sum(part[0] for part in parts), [part[1] for part in parts], np.concatenate([part[2] for part in parts]), [part[3] for part in parts]
 
 
 def distinct(distance: np.ndarray, bound: np.ndarray) -> list[int]:
@@ -516,7 +606,7 @@ def mixtures(problem: Problem, rows: dict) -> dict:
         starts = ORDERS + 2
         solved = list(problem.pool.map(one, [(block, index) for block in blocks for index in range(starts)]))
         solved = [solved[block * starts:(block + 1) * starts] for block in blocks]
-        means = [np.array([mean for mean, _bound, _response in block]) for block in solved]
+        means = [np.array([part[0] for part in block]) for block in solved]
         bound, response = (np.array([[part[place] for part in block] for block in solved]) for place in (1, 2))
         distance = []
         for gram, mean in zip(problem.grams, means):
@@ -571,7 +661,7 @@ def compact_mixtures(setting, found: dict) -> str:
     return "\n".join(lines)
 
 
-def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dict | None = None, shape: str = "one", methods=("bound", "corrected", "ep")) -> dict:
+def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dict | None = None, shape: str = "one", methods=("bound", "corrected", "ep"), total_sweeps: int | None = None) -> dict:
     """One data set: what each evidence learns, and what that costs against the exact evidence's own optimum. With an
     ``earlier`` run's row the approximations' priors are taken from it, and only the exact part is done again."""
     family = SHAPES[shape](problem)
@@ -589,12 +679,12 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
     else:
         for name in methods:
             started, ends, notes = time.time(), [], []
-            for start in starts:
+            for start in ([optima[other] for other in ("bound", "corrected") if other in optima] if name == "modes" else starts):
                 evidence = Evidence(problem, family, name)
                 try:
                     end = evidence.maximize(np.clip(start, lower, upper))
-                    ends.append((evidence.value(end), len(ends), end, evidence.points.mean.copy()))
-                    notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused})
+                    ends.append((evidence.value(end), len(ends), end, evidence.mean))
+                    notes.append({"evidence": ends[-1][0], "parameters": end.round(3).tolist(), "priors_without_a_solution": evidence.refused, **({"solutions_that_count": rounded(evidence.counting), "solutions": [len(block) for block in evidence.held]} if name == "modes" else {})})
                 except (ArithmeticError, np.linalg.LinAlgError) as error:
                     notes.append({"failed": str(error), "priors_without_a_solution": evidence.refused})
             rows[name] = {"from_two_starts": notes, "seconds": time.time() - started}
@@ -617,7 +707,7 @@ def learned_prior(problem: Problem, sweeps: int, newton_steps: int, earlier: dic
         start = compared[ahead]
     best, (promised, noise) = family.hyperparameters(current), left[-1]
     missed = max(promised if promised > max(NATS_LEFT, 4.0 * noise) else 0.0, gain if gain > max(NATS_LEFT, 4.0 * error) else 0.0)
-    points, total = problem.points("bound"), problem.exact_evidence(best, max(100, sweeps // 5), 701)
+    points, total = problem.points("bound"), problem.exact_evidence(best, total_sweeps or max(100, sweeps // 5), 701)
     points([best])
     rows["exact"] = {**problem.summary(best), "climbs": climbs, "exact_evidence": total, "exact_r2_slope": problem.accuracy(mean), "error_by_block": rounded(problem.errors(mean)),
                      "parameters": current.round(3).tolist(), "bound_there": points.evidence, **response_spectrum(points, best)} | checked(*total, points.evidence)
@@ -642,6 +732,16 @@ def curvature(evidence: Evidence, at: np.ndarray, step: float = 0.05) -> np.ndar
 def definite(second_derivatives) -> np.ndarray:
     values, vectors = np.linalg.eigh(-0.5 * (np.array(second_derivatives) + np.array(second_derivatives).T))
     return (vectors * np.maximum(np.abs(values), 0.01)) @ vectors.T
+
+
+def bent_metric(metric, move, bend) -> np.ndarray:
+    """BFGS's next curvature from the slope's fall ``bend`` along ``move``, with Powell's damping: it stays positive definite
+    where the evidence is flat or convex along the step."""
+    image = metric @ move
+    length, bent = float(move @ image), float(move @ bend)
+    if bent < 0.2 * length:
+        bend = bend + (0.2 * length - bent) / (length - bent) * (image - bend)
+    return metric - np.outer(image, image) / length + np.outer(bend, bend) / float(move @ bend)
 
 
 def climb(problem: Problem, family: LogNormalFamily, start, metric, sweeps: int, steps: int, seed: int) -> tuple[np.ndarray, np.ndarray, list]:
@@ -685,11 +785,7 @@ def climb(problem: Problem, family: LogNormalFamily, start, metric, sweeps: int,
         measured = False
         while used < steps:
             there, spread_there, mean_there = slope(np.clip(current + move, lower, upper))
-            bend, image, promised = gradient - there, metric @ move, float(gradient @ move)
-            length, bent = float(move @ image), float(move @ bend)
-            if bent < 0.2 * length:
-                bend = bend + 0.8 * length / (length - bent) * (image - bend)
-            metric = metric - np.outer(image, image) / length + np.outer(bend, bend) / float(move @ bend)
+            promised, metric = float(gradient @ move), bent_metric(metric, move, gradient - there)
             if promised + float(there @ move) > 0.1 * promised:
                 current, gradient, spread, mean = np.clip(current + move, lower, upper), there, spread_there, mean_there
                 break
@@ -753,7 +849,7 @@ def compact(setting, rows: dict) -> str:
     lines = [f"LINE {setting} shape {rows.get('shape', 'one')}, true h2 {rows['truth']['h2']:.5f}; best: r2 {best['exact_r2_slope'][0]:.4f} slope {best['exact_r2_slope'][1]:.2f} h2 {best['h2']:.5f}, {promised:.3f} nats left (noise {noise:.3f})"
              + (f" NOT THE OPTIMUM by {best['NOT_THE_OPTIMUM']:.2f}: no loss below counts" if "NOT_THE_OPTIMUM" in best else "") + f"; true prior: r2 {rows['true_prior']['exact_r2_slope'][0]:.4f}"
              + (f", less evidence than the best by {-rows['true_prior']['exact_evidence_less_best'][0]:.3f} ({rows['true_prior']['exact_evidence_less_best'][1]:.3f})" if "exact_evidence_less_best" in rows["true_prior"] else "")]
-    for name in ("ridge", "bound", "corrected", "ep"):
+    for name in ("ridge", "bound", "corrected", "modes", "ep"):
         row = rows.get(name, {})
         if "exact_r2_slope" not in row:
             lines.append(f"  {name}: no solution")
@@ -779,7 +875,7 @@ def main() -> None:
     parser.add_argument("--heritability", type=float, nargs="+", default=[0.05, 0.3], help="per 100,000 records")
     parser.add_argument("--truth", nargs="+", default=["gaussian", "lognormal", "sparse"])
     parser.add_argument("--shape", choices=list(SHAPES), default="one", help="of the learned densities: one log-normal per class, or two with the structural variants' shifted")
-    parser.add_argument("--evidences", nargs="+", default=["bound", "corrected", "ep"])
+    parser.add_argument("--evidences", nargs="+", default=["bound", "corrected", "ep"], help="of bound, corrected (with its linear response), modes (that summed over solutions; after the first two) and ep")
     parser.add_argument("--sweeps", type=int, default=2_000)
     parser.add_argument("--newton-steps", type=int, default=30, help="the most gradients of one climb to the exact optimum")
     parser.add_argument("--seeds", type=int, nargs="+", default=[0, 1, 2])
@@ -801,7 +897,11 @@ def main() -> None:
 
         def results(path) -> list[dict]:
             with open(path, encoding="utf-8") as log:
-                return [json.loads(line[len("RESULT "):]) for line in log if line.startswith("RESULT ") and line.endswith("\n")]  # a running job's last line may be unfinished
+                rows = [json.loads(line[len("RESULT "):]) for line in log if line.startswith("RESULT ") and line.endswith("\n")]  # a running job's last line may be unfinished
+            kept = [row for row in rows if row["setting"][2] * arguments.blocks * arguments.records < 1e5]
+            if len(kept) < len(rows):
+                print(f"left out {len(rows) - len(kept)} data sets of a trial with other blocks: no variance is left for the noise at this size", flush=True)
+            return kept
 
         def show(setting, rows) -> None:
             print("RESULT", json.dumps({"setting": setting, **rows}, default=float), flush=True)
