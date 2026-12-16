@@ -1,7 +1,7 @@
 """benchmarks/theory_score.py: the rule on made-up numbers."""
 import pytest
 
-from benchmarks.theory_score import HAND, LESS, NO_FIT, PER_SHARE, RATIO, THESE, TREES, WITH, WITHOUT, gain_of, judge_gain, judge_range, summarized, trait_rows
+from benchmarks.theory_score import BACKGROUND, HAND, LESS, NO_FIT, PER_SHARE, RATIO, THESE, TREES, WITH, WITHOUT, gain_of, judge_gain, judge_range, summarized, trait_rows, written_down
 
 CELL = {"scenario": "sv_10_often", "heritability": "0.05", "trained": "EUR", "people": "10000"}
 
@@ -54,7 +54,7 @@ def test_a_prediction_by_trait_is_compared_in_pairs_and_judged_only_if_it_was_bl
             for method, quantity, value in (("", "sv_share", 0.5), ("", "r2_without_svs", 0.4), ("full", "gain", gain + 0.01), ("one_density", "gain", gain)):
                 lines.append(("EUR", 10000, 72508 if seed >= 1000 else 10000, 0.05, 0.1, 10.0, "closest record", seed, scored, method, quantity, value))
     (tmp_path / "predicted.tsv").write_text("".join("\t".join(map(str, line)) + "\n" for line in (columns, *lines)))
-    made = [{name: str(value) for name, value in row.items()} for row in trait_rows(tmp_path, "now", "1234abcd")]
+    made = [{name: str(value) for name, value in row.items()} for row in trait_rows(tmp_path)]
     assert {row["seen"] for row in made if row.get("seed") and int(row["seed"]) < 9} == {THESE}
     own = [row for row in made if "seed" not in row]
     assert {row["records"] for row in own} == {"72508"} and len(own) == 10
@@ -62,3 +62,9 @@ def test_a_prediction_by_trait_is_compared_in_pairs_and_judged_only_if_it_was_bl
     paired = [row for row in rows if row["measure"] == PER_SHARE and row["method"] == "full" and row["scored"] == "EUR"]
     assert [row["seeds"] for row in paired] == ["0 to 8", "9 to 13"] and [row["verdict"] for row in paired] == ["", "right"]
     assert all(row["difference"] == pytest.approx(-0.02) and row["difference_se"] == pytest.approx(0.0, abs=1e-9) for row in paired)
+
+
+def test_a_version_made_after_the_second_set_was_seen_is_blind_only_for_the_realistic_traits():
+    other = "all neighbours, other weights counted"
+    assert [written_down(seed, other)["seen"] for seed in (8, 9, 200)] == [THESE, NO_FIT, NO_FIT]
+    assert [written_down(seed, BACKGROUND)["seen"] for seed in (8, 13, 200)] == [THESE, THESE, NO_FIT]

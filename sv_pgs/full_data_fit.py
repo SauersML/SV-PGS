@@ -30,6 +30,7 @@ import hashlib
 import weakref
 from copy import deepcopy
 from dataclasses import dataclass
+from functools import cached_property, partial
 from typing import Any, Callable, Generator, Iterator, Sequence
 
 import time
@@ -45,13 +46,13 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, _host, certified_block_cg, column_squares, mean_right_hand_side
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.host_sweep import CpuPanelKernels
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
-from sv_pgs.phase_timer import TimedOracle, timing
+from sv_pgs.phase_timer import GB, TimedOracle, timing
 from sv_pgs.progress import log
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
-from sv_pgs.mean_field import sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -429,13 +430,18 @@ def _collect_cycles() -> None:
         )
 
 
+def _largest_error(solves: list[tuple[float, float]], asked: float) -> float:
+    """``GaussianPosterior.reached`` from each solve's (request, largest relative error over its columns)."""
+    return max((error for request, error in solves if request <= asked), default=0.0)
+
+
 def _relative_solve(
-    gaussian: Any, model: int, variances: F64Array, starts: dict | None = None, reached: list[float] | None = None,
+    gaussian: Any, model: int, variances: F64Array, starts: dict | None = None, reached: list[tuple[float, float]] | None = None,
 ) -> Callable[[F64Array, float], F64Array]:
     """Sigma R, each column to relative error e in the posterior metric, from any solver with the dual solver's
     ``posterior_solve`` contract (``dual_solve.DualGaussian``), warm-started from
-    ``starts`` (``_posterior``). ``reached`` receives each solve's largest relative error over its columns
-    (``GaussianPosterior.reached``): e, or above it where a column stopped at float64's floor."""
+    ``starts`` (``_posterior``). ``reached`` receives each solve's request e and the largest relative error its
+    certificates give over its columns: at most e, or above it where a column stopped at float64's floor."""
 
     def relative_solve(right: F64Array, relative_tolerance: float) -> F64Array:
         # A column is done when its certified error b is at most e times the lower bound on ||x||_A. The first b
@@ -494,7 +500,7 @@ def _relative_solve(
         # at new sites, the factor.
         timing("response_solve", time.perf_counter() - started, columns=values.shape[1], solves=solves, warm=int(held is not None))
         if reached is not None:
-            reached.append(worst)
+            reached.append((relative_tolerance, worst))
         return solution
 
     return relative_solve
@@ -506,13 +512,10 @@ def _member_solve(
     """Sigma R over the tie members from the solver's over the groups (``tie_members``): Sigma_members = C + W Sigma_groups W',
     with W the members' signed shares and C their covariance given their groups' sums."""
     split = MemberSplit(ties, member_precision)
-    weight = split.weight[:, None]
 
     def solve(right: F64Array, relative_tolerance: float) -> F64Array:
         values = np.asarray(right, dtype=np.float64)
-        grouped = np.zeros((ties.group_count,) + values.shape[1:])
-        np.add.at(grouped, ties.group, weight * values)
-        return split.conditional(values) + weight * group_solve(grouped, relative_tolerance)[ties.group]
+        return split.conditional(values) + split.weight[:, None] * group_solve(ties.sums(split.weight, values), relative_tolerance)[ties.group]
 
     return solve
 
@@ -521,7 +524,7 @@ def _times(source: Any, values: F64Array) -> Any:
     """X v (n x r), on the caller's device, for v (groups x r): one read of the store by all its devices (``map_reduce``)."""
 
     def add(start: int, stop: int, tile: Any, _shared: dict, _rows: dict, image: Any) -> None:
-        image += tile.matmat(source.array_module.asarray(values[start:stop]))
+        tile.accumulate_matmat(source.array_module.asarray(values[start:stop]), image, 0.5 * _EPSILON)
 
     return source.map_reduce(add, {}, {}, (source.sample_count, values.shape[1]))
 
@@ -769,8 +772,8 @@ class _FullDataMeanField:
         # Each model's own passes over the store (its sweeps and its predictor-variance reads): a solve's work budget
         # counts its model's, whichever other models' sweeps share its launches (``_solve_models``).
         self.model_passes = np.zeros(model_count, dtype=np.int64)
-        # Where the device sweep's members live, built at the first one, and the models being swept there with their
-        # hyperparameters: their moments and residuals are on the devices until ``_fetch_moments``.
+        # Where the sweeps' members live, built at the first one, and the models being swept with their hyperparameters:
+        # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: tuple[dict[int, MixtureHyperparameters], PanelSweeps] | None = None
         self.version = 0
@@ -782,8 +785,8 @@ class _FullDataMeanField:
         self.unresolved = np.zeros(model_count, dtype=np.int64)
         # Whether a model's empirical Bayes has spent its ``pass_allowance`` (``__call__``).
         self.allowance_spent = np.zeros(model_count, dtype=bool)
-        device = self._device_pool()
-        self._panel_grams = PanelGrams(self._broker, device) if device is not None else PanelGrams()
+        metered = gaussian.array_module is np or self._device_pool() is not None
+        self._panel_grams = PanelGrams(self._broker if metered else None)
         # The cold start (a recipe: zero moments or the start means, the start's sites, and the residual they leave) and
         # the entry noise.
         self._cold_mean = None if start_mean is None else np.asarray(start_mean, dtype=np.float64)
@@ -834,16 +837,20 @@ class _FullDataMeanField:
         every restore of an entry state, a candidate or the best state, and every ``_ensure`` of a fixed point a later
         trial moved: held only for the current sites, each move back read the store again for squares already formed,
         three products of the codes each (the weighted codes, their squares and the covariates' cross-products). The
-        repository's public binary fit read them 68 times, 48 with them held."""
+        repository's public binary fit read them 68 times, 48 with them held.
+
+        The read's whitened regressions of the groups' columns on the covariates, and their whitener F, are held with the
+        squares: ``_predictor_moments`` takes them from here."""
         if model_sites is None:
             return self._training_squares[:, model]
         key = model_sites.key
         entry = self._square_cache.get(key)
         if entry is not None:
-            return entry[1]
+            return entry[1][0]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
-        held = np.asarray(_host(column_squares(self.gaussian.source, single, self.gaussian.count)), dtype=np.float64)[:, 0]
+        regressions = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
+        squares = np.asarray(_host(column_squares(self.gaussian.source, single, self.gaussian.count, regressions)), dtype=np.float64)[:, 0]
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -858,12 +865,12 @@ class _FullDataMeanField:
             def evict() -> None:
                 cache.pop(key, None)
 
-            lease = self._broker.admit(HOST, int(held.nbytes), "a binary model's column squares at sites held", evict)
+            lease = self._broker.admit(HOST, int(squares.nbytes + regressions.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
-                return held
+                return squares
             lease.release_with(self)
-        self._square_cache[key] = (weakref.ref(model_sites), held, lease)
-        return held
+        self._square_cache[key] = (weakref.ref(model_sites), (squares, regressions[:, 0], single.covariate_factor[0]), lease)
+        return squares
 
     def _metric_arrays(self, sites: Sequence[BernoulliSites | None]) -> tuple[F64Array, F64Array, F64Array]:
         """(weights (n, M), targets (n, M), group squares (groups, M)) of the metric the ``sites`` define."""
@@ -915,14 +922,13 @@ class _FullDataMeanField:
         self.reweights += 1
 
     def _dense_columns(self) -> int:
-        """How many dense float64 columns of the design a read may form at once, three (n x width) arrays of them alive: the
-        predictor variance's columns, their weighted copy and their projection, or a panel Gram build's members, one
-        model's masked ones and the product's copy of these. They fit the host working set, and on a device what the shared
-        ledger can grant there (``memory_broker``: the capacity less every live allocation, with the idle caches, the
-        resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them before it
-        refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB piece
-        against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's cached
-        blocks, read at each call, stand in for the ledger."""
+        """How many dense float64 columns of the design a panel Gram build may form at once, three (n x width) arrays of them
+        alive: the members, one model's masked ones and the product's copy of these. They fit the host working set, and on a
+        device what the shared ledger can grant there (``memory_broker``: the capacity less every live allocation, with the
+        idle caches, the resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them
+        before it refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB
+        piece against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's
+        cached blocks, read at each call, stand in for the ledger."""
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         available = self.working_bytes
         xp = self.gaussian.array_module
@@ -936,38 +942,36 @@ class _FullDataMeanField:
         return max(1, int(available // column_bytes))
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
-        z_i - r_i / sqrt(omega_i) and (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the group's column's effect variance (its
-        members' sum: each member is its own independent factor) and H_ii = omega_i ||F'c_i||^2 the weighted covariate
-        leverage (F F' = (C'WC)^+). One read of the store, the projected columns formed piece by piece."""
-        rows = self.training[:, model] > 0.0
-        root = self.root[:, model]
-        safe = np.where(rows, root, 1.0)
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / safe, 0.0)
-        group_variance = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
+
+        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
+        independent factor) and the covariates' coefficients have (C'WC)^+, so
+
+            Var eta_i = sum_g V_g (x_ig - U_i b_g)^2 + |U_i|^2
+                      = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
+
+        One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
+        (``_group_squares``), or this read's where the ledger holds them no more."""
+        rows, root = self.training[:, model] > 0.0, self.root[:, model]
+        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
         xp = self.gaussian.array_module
-        models = self.models
-        root = xp.asarray(self.root[:, model])
-        explained = xp.zeros(self.sample_count)
+        entry = self._square_cache.get(self.sites[model].key)
+        held, factor = (None, self.models.covariate_factor[model]) if entry is None else entry[1][1:]
+        basis = xp.ascontiguousarray(self.models.covariates @ factor)
+        weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
+        variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
+        squares, image, moment = xp.zeros(self.sample_count), xp.zeros(basis.shape), xp.eye(basis.shape[1])
         for start, stop, tile in self.gaussian.source.blocks():
-            width = self._dense_columns()
-            for first in range(0, stop - start, width):
-                last = min(first + width, stop - start)
-                local = xp.arange(first, last, dtype=xp.int64)
-                masked = xp.asarray(tile.columns(local), dtype=xp.float64) * root[:, None]
-                projected = models.complement(masked, xp.full(last - first, model, dtype=xp.int64))
-                del masked
-                explained += xp.square(projected) @ xp.asarray(group_variance[start + first:start + last])
-                del projected
-        explained = np.asarray(_host(explained), dtype=np.float64)
+            regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
+            scaled = variances[start:stop, None] * regressions
+            squares += tile.weighted_row_squares(variances[start:stop])
+            image += tile.matmat(scaled)
+            moment += regressions.T @ scaled
         self.passes += 1
         self.model_passes[model] += 1
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
-        whitened = covariates @ factor
-        leverage = self.weights[:, model] * np.sum(whitened * whitened, axis=1)
-        variance = np.where(rows, (explained + leverage) / (safe * safe), 0.0)
-        return mean, variance
+        variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+        return mean, np.where(rows, np.asarray(_host(variance), dtype=np.float64), 0.0)
 
     # state
 
@@ -1107,22 +1111,13 @@ class _FullDataMeanField:
 
     # the design, streamed
 
-    def _member_pieces(self) -> Iterator[tuple[object, I64Array, I64Array]]:
-        """(tile, members, their columns in the tile) per piece, the blocks and their members in order."""
-        for (start, stop, tile), members in zip(self.gaussian.source.blocks(), self.member_blocks):
-            for piece_start, piece_stop in self._pieces(members.shape[0]):
-                piece = members[piece_start:piece_stop]
-                yield tile, piece, self.ties.group[piece] - start
-
     def _group_values(self, values: F64Array) -> F64Array:
         """sum_j s_j v_j per group, for member values (p_members x r)."""
-        grouped = np.zeros((self.ties.group_count,) + values.shape[1:])
-        np.add.at(grouped, self.ties.group, self.sign.reshape((-1,) + (1,) * (values.ndim - 1)) * values)
-        return grouped
+        return self.ties.sums(self.sign, values)
 
     def _pieces(self, count: int) -> Iterator[tuple[int, int]]:
-        """Column ranges of a block whose two dense (n x width) float64 arrays (the tile's columns and their
-        projection) fit the working set."""
+        """The members of a block whose node terms a sweep forms at once (``device_sweep``): no more than have two dense
+        (n x width) float64 arrays in the working set."""
         width = max(1, self.working_bytes // (2 * self.sample_count * np.dtype(np.float64).itemsize))
         for start in range(0, count, width):
             yield start, min(start + width, count)
@@ -1130,15 +1125,6 @@ class _FullDataMeanField:
     def _metric(self, metric: tuple | None) -> tuple[DualModels, F64Array]:
         """(the projector, the root weights (n, M)): the current metric's, or a fixed point's own held one."""
         return (self.models, self.root) if metric is None else metric
-
-    def _projected(self, tile, local: I64Array, model: int) -> F64Array:
-        """Xt_b = (I - H) W^1/2 X_b on the tile's ``local`` columns (n x |local|, F-ordered). The columns are weighted where they
-        lie, so beside the projection no other array of its size is held (``_pieces``)."""
-        xp = self.gaussian.array_module
-        columns = xp.asarray(tile.columns(xp.asarray(local)), dtype=xp.float64)
-        columns *= xp.asarray(self.root[:, model])[:, None]
-        projected = self.models.complement(columns, xp.full(local.shape[0], model, dtype=xp.int64))
-        return np.asfortranarray(np.asarray(_host(projected), dtype=np.float64))
 
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
@@ -1191,9 +1177,8 @@ class _FullDataMeanField:
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
-        started = time.perf_counter()
-        grouped = np.zeros((self.ties.group_count, right.shape[1]))
-        np.add.at(grouped, self.ties.group, split.weight[:, None] * right)
+        started, read_before = time.perf_counter(), self.solver_band.read_bytes
+        grouped = self.ties.sums(split.weight, right)
         group_omega = np.zeros(self.ties.group_count)
         group_omega[self.ties.group] = omega
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
@@ -1201,8 +1186,17 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         models, root = metric
         source, xp = self.gaussian.source, self.gaussian.array_module
-        weight = xp.asarray(root[:, model])[:, None]
         leases: list[Lease] = []
+        weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
+
+        def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
+            def call(values: F64Array) -> F64Array:
+                began = time.perf_counter()
+                result = work(values)
+                spent[entry] += time.perf_counter() - began
+                return result
+
+            return call
 
         def product(values: F64Array) -> F64Array:
             if self._broker is not None:
@@ -1212,15 +1206,15 @@ class _FullDataMeanField:
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         try:
-            form, rank, products = inverse_form(product, factor.solve, grouped, tolerance)
+            form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
         finally:
             for lease in leases:
                 lease.release()
         timing(
-            "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
-            products=products, coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
+            "curvature_form", time.perf_counter() - started, factor=factored - started, read_gb=(self.solver_band.read_bytes - read_before) / GB,
+            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
-        return right.T @ split.conditional(right) + form
+        return split.conditional_form(right) + form
 
     def _gram_product(self, columns: F64Array, model: int, metric: tuple | None = None) -> F64Array:
         """Xp'Xp c over the members (members x r), each group's column once, signed."""
@@ -1242,40 +1236,17 @@ class _FullDataMeanField:
 
     # the sweeps
 
-    def _sweep(self, model: int, hyperparameters: MixtureHyperparameters) -> tuple[float, float, float, float]:
-        """One sweep of ``model`` on the host: (divergence, weighted variance, residual square, sizes)."""
-        prior = self.prior
-        log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
-        scales = log_scale(prior, hyperparameters.coefficients)
-        divergence = weighted_variance = sizes = 0.0
-        residual = self.residual[model]
-        noise = float(self.noise[model])
-        for tile, rows, local in self._member_pieces():
-                projected = self._projected(tile, local, model)
-                projected *= self.sign[rows]
-                log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
-                with np.errstate(over="ignore"):
-                    node_variance = np.exp(log_node_variance)
-                mean, variance, shift, third, fourth = (np.ascontiguousarray(values[rows, model]) for values in (self.mean, self.variance, self.shift, self.third, self.fourth))
-                part = host_sweep(
-                    projected, np.ascontiguousarray(self.member_squares[rows, model]), np.arange(rows.shape[0], dtype=np.int64), self.class_index[rows],
-                    log_density, node_variance, log_node_variance, noise, mean, residual, variance, shift, third, fourth,
-                    np.arange(rows.shape[0], dtype=np.int64),
-                )
-                for values, piece in ((self.mean, mean), (self.variance, variance), (self.shift, shift), (self.third, third), (self.fourth, fourth)):
-                    values[rows, model] = piece
-                divergence += part[0]
-                weighted_variance += part[1]
-                sizes += part[3]
-        self.passes += 1
-        self.model_passes[model] += 1
-        return divergence, weighted_variance, float(residual @ residual), sizes
+    @cached_property
+    def _kernels(self) -> CpuPanelKernels | CudaPanelKernels:
+        """The sweeps' kernels where the fit runs."""
+        xp = self.gaussian.array_module
+        return CpuPanelKernels() if xp is np else CudaPanelKernels(xp, self.prior.grid_size)
 
-    def _panel_sweeps(self, requests: dict[int, MixtureHyperparameters], kernels: Any = None) -> dict[int, tuple[float, float, float, float]]:
+    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """One sweep of each requested model (model -> its hyperparameters) on the store's codes, all of them in one
         pass over the blocks, on the device that holds each block's codes (``device_sweep.PanelSweeps``, which keeps the
-        moments there from one request to the next of the same models: ``_fetch_moments``); each model's (divergence,
-        weighted variance, residual square, sizes) as ``_sweep``'s. ``kernels`` are the CUDA kernels unless given.
+        moments there from one request to the next of the same models: ``_fetch_moments``); each model's divergence sum_j
+        KL(q_j || p_j), weighted variance sum_j ||x_j||^2 v_j, residual square and the sizes of the divergence's pieces.
 
         A model's sweep reads and moves only its own columns, residual, mask, sites and noise, and its arithmetic is the
         same whichever models share its launches. The batched pass is one read of the store (``passes``) and one pass
@@ -1290,16 +1261,15 @@ class _FullDataMeanField:
                     self.gaussian.covariates,
                 )
             self._swept = dict(requests), PanelSweeps(
-                xp, CudaPanelKernels(xp, prior.grid_size) if kernels is None else kernels, self._layout, grams=self._panel_grams,
+                xp, self._kernels, self._layout, grams=self._panel_grams,
                 keys=[(model, b"" if self.sites[model] is None else self.sites[model].key) for model in models], masks=self.root[:, models].T,
                 residuals=np.stack([self.residual[model] for model in models]),
                 log_density=np.stack([class_log_density(prior, requests[model].coefficients) for model in models]),
                 grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
                 log_scale=np.column_stack([log_scale(prior, requests[model].coefficients) for model in models]),
                 squares=self.member_squares[:, models], mean=self.mean[:, models],
-                # The host sweep's own whiteners (``dual_solve.covariate_whitener``), so its rank cutoff and its rounding.
                 covariate_factors=[self.models.covariate_factor[model] for model in models], gram_columns=lambda: max(PANEL, self._dense_columns() // PANEL * PANEL),
-                every_panel=not self.gaussian.panels_checked[models].all(),
+                every_panel=self._kernels.checking > 0 and not self.gaussian.panels_checked[models].all(),
             )
         # A sweep that fails leaves the oracle's moments and residuals where they were, never the devices' half-swept ones.
         swept, self._swept = self._swept, None
@@ -1307,7 +1277,8 @@ class _FullDataMeanField:
             residuals, totals = swept[1].sweep(tiles, self.noise[models])
         self._swept = swept
         # A model whose sweep is not finite is refused, and its check says nothing.
-        self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
+        if self._kernels.checking:
+            self.gaussian.panels_checked[models] |= np.isfinite(totals).all(axis=1) & np.isfinite(residuals).all(axis=1)
         self.passes += 1
         self.model_passes[models] += 1
         return {
@@ -1333,7 +1304,7 @@ class _FullDataMeanField:
         below half the digits of y_P, the bound here; a residual off by more, or not finite where the means are, is a
         kernel's or the card's fault, which no smaller step mends, so it ends the fit instead of refusing the trial.
         Means that are not finite are the sweeps' own refusal. A round whose every cold solve is skipped has no models."""
-        if self._layout is None or not models:
+        if self._layout is None or not self._kernels.checking or not models:
             return
         started = time.perf_counter()
         residuals = self._sample_residuals(models)
@@ -1343,20 +1314,6 @@ class _FullDataMeanField:
             size, off = float(np.linalg.norm(self.projected_targets[model])), float(np.linalg.norm(self.residual[model] - residual))
             if np.all(np.isfinite(residual)) and not off <= np.sqrt(_EPSILON) * size:
                 raise RuntimeError(f"model {model}: the device sweeps' residual is not that of their means (off by {off / size:.3g} of the targets)")
-
-    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
-        """One sweep of each requested model: on a device, every one in one batched pass (``_panel_sweeps``); else each
-        model's own (``_sweep``), a model's refusal (FloatingPointError, ZeroDivisionError) its outcome, the others
-        swept."""
-        if self.gaussian.array_module is not np:
-            return self._panel_sweeps(requests)
-        outcomes: dict[int, tuple[float, float, float, float] | BaseException] = {}
-        for model, hyperparameters in requests.items():
-            try:
-                outcomes[model] = self._sweep(model, hyperparameters)
-            except (FloatingPointError, ZeroDivisionError) as error:
-                outcomes[model] = error
-        return outcomes
 
     def _elbo(self, model: int, divergence: float, weighted_variance: float, residual_square: float, sizes: float) -> tuple[float, float]:
         """This model's ELBO after a sweep and its rounding bound: a binary model's quadratic objective at unit
@@ -1407,12 +1364,7 @@ class _FullDataMeanField:
                         outcomes[model] = error
                         del solves[model]
                 if solves:
-                    for model, outcome in self._sweeps({model: hyperparameters[model] for model in solves}).items():
-                        if isinstance(outcome, BaseException):
-                            outcomes[model] = outcome
-                            solves.pop(model).close()
-                        else:
-                            swept[model] = outcome
+                    swept = self._sweeps({model: hyperparameters[model] for model in solves})
         finally:
             self._fetch_moments()
         self._check_residuals(models)
@@ -1718,17 +1670,18 @@ class _FullDataMeanField:
         # R^-1 right: the dual solver's A = Xp'Xp / sigma^2 + diag(tau) at these sites is R itself. The solves are
         # warm-started across fixed points and hold the oracle and this host snapshot only: ``_ensure`` refactors the
         # shared solver when they are asked, so no old device factor belongs to a point an outer state keeps.
-        reached: list[float] = []
+        reached: list[tuple[float, float]] = []
         solve = _member_solve(
             self._answered(state, model, _relative_solve(self.gaussian, model, group_variance, self._solve_starts, reached)), self.ties, tau,
         )
-        noise_solve: tuple[F64Array, float] | None = None
+        # (dh_1, the noise equation's coefficient, the relative tolerance both were solved to).
+        noise_solve: tuple[F64Array, float, float] | None = None
 
         def cavity_response(mean_by_z: F64Array, variance_by_z: F64Array, relative_tolerance: float) -> tuple[F64Array, F64Array]:
             # The docstring's formulas, R^-1 by the dual solver to the relative tolerance asked and Xp'Xp by tile passes.
             nonlocal noise_solve
             scaled = np.where(live[:, None], mean_by_z / np.where(live, variance, 1.0)[:, None], 0.0)
-            if binary or noise_solve is not None:
+            if binary or (noise_solve is not None and noise_solve[2] <= relative_tolerance):
                 mean_step = solve(scaled, relative_tolerance)
                 # Xp'Xp dm and r'Xp dm (``_response_products``: on the samples from one image X dm, which both read).
                 products, residual_terms = self._response_products(residual, mean_step, model, metric)
@@ -1744,7 +1697,7 @@ class _FullDataMeanField:
                 scalar = residual_dimension - (
                     2.0 * residual_one + float(squares @ (variance_by_shift * shift_one[:, 0] - variance_by_omega * omega))
                 ) / noise
-                noise_solve = shift_one, scalar
+                noise_solve = shift_one, scalar, relative_tolerance
             shift_step = -(products - squares[:, None] * mean_step) / noise
             if binary:
                 # Known noise: no noise response. The sites' own response is left out of the
@@ -1755,7 +1708,7 @@ class _FullDataMeanField:
                 # quantitative fixture's B, whose response is exact, differs from its own differences [sim].
                 return shift_step, np.zeros_like(shift_step)
             assert noise_solve is not None
-            shift_one, scalar = noise_solve
+            shift_one, scalar, _asked = noise_solve
             right = -2.0 * residual_terms + squares @ (
                 np.where(live[:, None], variance_by_z, 0.0) + variance_by_shift[:, None] * shift_step
             )
@@ -1769,7 +1722,7 @@ class _FullDataMeanField:
                 return np.inf
             return float(np.sum(np.square(values[live]) / variance[live]))
 
-        posterior = GaussianPosterior(cavity_response=cavity_response, reached=lambda: max(reached, default=0.0))
+        posterior = GaussianPosterior(cavity_response=cavity_response, reached=partial(_largest_error, reached))
         if self.solver_band is not None:
             split = MemberSplit(self.ties, tau)
 
@@ -1958,7 +1911,7 @@ class _GramMeanField(_FullDataMeanField):
         # rounding enters the ELBO's bound with the KL pieces' (``_elbo``'s count of summands covers its sums).
         return result.divergence, result.weighted_variance, residual_square, result.sizes + size / (2.0 * noise)
 
-    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float] | BaseException]:
+    def _sweeps(self, requests: dict[int, MixtureHyperparameters]) -> dict[int, tuple[float, float, float, float]]:
         """The band's own sweep (``_sweep``), on a device too."""
         return {model: self._sweep(model, hyperparameters) for model, hyperparameters in requests.items()}
 

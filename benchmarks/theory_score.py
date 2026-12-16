@@ -1,8 +1,8 @@
 """Predictions of what SVs add to a score, scored against the fits. Makes ``results/theory/summary.tsv`` for ``summarize``.
 
 ``predicted.tsv`` has every prediction with the time it was written down, the commit whose code gives it, and what had been
-``seen`` by then; ``fits.tsv`` has the fits of ``results/sv_gain`` that it is scored on. A gain is r2 with the SVs less r2
-without them. Per share, it is divided by the SVs' share of the genetic variance, each summed over the traits, and errors
+``seen`` by then. It is scored on the fits of ``results/sv_gain`` and ``results/sv_gain_all_records``. A gain is r2 with the
+SVs less r2 without them. Per share, it is divided by the SVs' share of the genetic variance, each summed over the traits, and errors
 leave out one trait at a time. The rule, written down before the first fit was seen:
 
 - One gain: right within .05 or two standard errors, otherwise wrong; not decided if two standard errors are above .15.
@@ -18,10 +18,9 @@ Settled after the numbers were seen: the one it misses is wrong, the one it touc
 A prediction made trait by trait is compared with the fits of the same traits, so the error is that of the paired
 difference. It gets a verdict only if no fit of these traits had been seen.
 
-The two inputs come from other scripts:
+``predicted.tsv`` is put together from what the two calculations wrote:
 
-    python -m benchmarks.theory_score --fits benchmarks/results/sv_gain/fits.tsv
-    python -m benchmarks.theory_score --trees <sv_study_prediction's --out> --traits <sv_study_by_trait's --out> ... --written "2026-12-16 17:00" --commit 1234abcd
+    python -m benchmarks.theory_score --trees <sv_study_prediction's --out> --traits <sv_study_by_trait's --out> ...
 """
 from __future__ import annotations
 
@@ -49,9 +48,24 @@ GAIN, PER_SHARE, RATIO, LESS = "r2", "r2 per sv_share", "r2 per sv_share, over E
 NO_FIT, THESE = "no fit", "these fits"
 HAND, TREES = "by hand", "simulated trees"
 FIRST_RUNS = {"scenario": "sv_10_often", "heritability": "0.05", "trained": HOME, "people": 10_000, "records": 10_000}
-PLACED = {"best sum": "f5e6ccee", "best sum, other weights counted": "f5e6ccee", "closest record": "f5e6ccee", "closest record, other weights counted": "f5e6ccee"}
-"""The versions whose numbers for the first set of traits were written down at 15:21, and their commit."""
+FITTED = ("sv_gain", "sv_gain_all_records")
+"""The folders beside this one whose ``fits.tsv`` the predictions are scored on."""
+BACKGROUND = "background"
+AT_FIRST = ("best sum", "best sum, other weights counted", "closest record", "closest record, other weights counted")
 Row = dict[str, object]
+
+
+def written_down(seed: int, version: str) -> Row:
+    """When a version's numbers for this trait were written down, the commit whose code gives them, and what had been seen
+    by then. The first set's fits were known to every version, the second set's only to ``BACKGROUND``."""
+    known = seed <= SETS[1 if version == BACKGROUND else 0][1]
+    if version == BACKGROUND:
+        when, commit = "2026-12-16 @REALISTIC@", "8330be9f"
+    elif known and version in AT_FIRST:
+        when, commit = "2026-12-16 15:21", "f5e6ccee"
+    else:
+        when, commit = "2026-12-16 16:27" if seed <= SETS[1][1] else "2026-12-16 @REALISTIC@", "008bbbd0"
+    return {"written": when, "commit": commit, "seen": THESE if known else NO_FIT}
 
 
 def gain_of(method: str) -> str:
@@ -104,7 +118,7 @@ def tree_rows(folder: Path) -> list[Row]:
     return [*rows, {**first[ABROAD], "measure": RATIO, "predicted": ratio, "se": None, "low": 1.6, "high": 2.4}]
 
 
-def trait_rows(folder: Path, written: str, commit: str) -> list[Row]:
+def trait_rows(folder: Path) -> list[Row]:
     """``sv_study_by_trait``'s numbers: of each trait if they are the study's, and their mean if it drew its own."""
     named = {"gain": GAIN, "r2_without_svs": GAIN, "sv_share": "sv_share"}
     rows: list[Row] = []
@@ -114,11 +128,9 @@ def trait_rows(folder: Path, written: str, commit: str) -> list[Row]:
         if seed > SETS[-1][1]:
             own.setdefault(tuple(cell.items()), {}).setdefault((row["quantity"], row["method"]), {})[seed] = float(row["value"])
             continue
-        known = seed <= SETS[0][1]
-        when = {"written": "2026-12-16 15:21", "commit": PLACED[row["prediction"]]} if known and row["prediction"] in PLACED else {"written": written, "commit": commit}
         for method in (row["method"],) if row["method"] else ("full", "one_density") if row["quantity"] == "r2_without_svs" else ("",):
             what = gain_of(method) if row["quantity"] == "gain" else f"{method}, {WITHOUT}" if method else ""
-            rows.append({**cell, **when, "seen": THESE if known else NO_FIT, "seed": seed, "measure": named[row["quantity"]], "what": what, "predicted": float(row["value"])})
+            rows.append({**cell, **written_down(seed, row["prediction"]), "seed": seed, "measure": named[row["quantity"]], "what": what, "predicted": float(row["value"])})
     for cell, found in own.items():
         values = {name: np.array([by_seed[seed] for seed in sorted(by_seed)]) for name, by_seed in found.items()}
         share, count = values["sv_share", ""], values["sv_share", ""].size
@@ -127,7 +139,7 @@ def trait_rows(folder: Path, written: str, commit: str) -> list[Row]:
             gain = values["gain", method]
             expected.append((PER_SHARE, gain_of(method), jackknife(lambda stay: gain[stay].sum() / share[stay].sum(), count)))
             expected.append((GAIN, f"{method}, {WITHOUT}", jackknife(lambda stay: values["r2_without_svs", ""][stay].mean(), count)))
-        rows += [{**dict(cell), "written": written, "commit": commit, "seen": NO_FIT, "measure": measure, "what": what, "predicted": value, "se": error} for measure, what, (value, error) in expected]
+        rows += [{**dict(cell), **written_down(SETS[-1][1], str(dict(cell)["prediction"])), "measure": measure, "what": what, "predicted": value, "se": error} for measure, what, (value, error) in expected]
     return rows
 
 
@@ -135,10 +147,12 @@ def summarized(fits: list[dict[str, str]], predicted: list[dict[str, str]]) -> I
     for cell in dict.fromkeys(tuple(row[name] for name in CELL) for row in fits):
         for first, last, records in SETS:
             known = [row for row in predicted if (*(row[name] for name in CELL), row["records"]) == (*cell, str(records))]
-            members = [row for row in fits if tuple(row[name] for name in CELL) == cell and first <= int(row["seed"]) <= last]
+            members = [row for row in fits if known and tuple(row[name] for name in CELL) == cell and first <= int(row["seed"]) <= last]
             for method in dict.fromkeys(row["method"] for row in members):
                 table = {(row["scored"], int(row["seed"]), row["variants"]): row for row in members if row["method"] == method}
-                seeds = sorted({seed for _scored, seed, _variants in table})
+                seeds = sorted({seed for _scored, seed, _variants in table if {(HOME, seed, WITHOUT), (HOME, seed, WITH)} <= set(table)})
+                if not seeds:
+                    continue
                 settled = [seed for seed in seeds if all(table[HOME, seed, variants]["converged"] != "no" for variants in (WITHOUT, WITH))]
                 head = {**dict(zip(CELL, cell)), "records": records, "seeds": f"{seeds[0]} to {seeds[-1]}", "method": method}
                 every = [{**head, "traits": "all", **row} for row in judged(table, seeds, known, method)]
@@ -216,29 +230,22 @@ def judged(table: dict[tuple[str, int, str], dict[str, str]], seeds: Sequence[in
 
 
 def tables(folder: Path) -> dict[str, str]:
-    """The folder's summary, for ``summarize``; nothing before there are fits."""
-    return {} if not (folder / "fits.tsv").exists() else {"summary.tsv": table_text(SUMMARY, summarized(read_table(folder / "fits.tsv", (*FITS, "sv_share")), read_table(folder / "predicted.tsv", PREDICTED)))}
+    """The folder's summary, for ``summarize``: the fits whose traits, strength and training a prediction is about."""
+    predicted = read_table(folder / "predicted.tsv", PREDICTED)
+    cells = {tuple(row[name] for name in CELL) for row in predicted}
+    fits = [row for name in FITTED for row in read_table(folder.parent / name / "fits.tsv", (*FITS, "sv_share")) if tuple(row[name] for name in CELL) in cells]
+    return {"summary.tsv": table_text(SUMMARY, summarized(fits, predicted))}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--folder", type=Path, default=FOLDER)
-    parser.add_argument("--fits", type=Path, help="sv_gain's fits.tsv")
-    parser.add_argument("--trees", type=Path)
-    parser.add_argument("--traits", type=Path, nargs="+")
-    parser.add_argument("--written", help="when the numbers of --traits were written down")
-    parser.add_argument("--commit", help="the commit whose code gave them")
+    parser.add_argument("--trees", type=Path, required=True)
+    parser.add_argument("--traits", type=Path, nargs="+", required=True)
     args = parser.parse_args()
     args.folder.mkdir(parents=True, exist_ok=True)
-    predicted = read_table(args.folder / "predicted.tsv", PREDICTED)
-    if args.trees and args.traits:
-        predicted = [*hand_rows(), *tree_rows(args.trees), *(row for folder in args.traits for row in trait_rows(folder, args.written, args.commit))]
-        (args.folder / "predicted.tsv").write_text(table_text(PREDICTED, predicted))
-        predicted = read_table(args.folder / "predicted.tsv", PREDICTED)
-    if args.fits:
-        cells = {tuple(row[name] for name in CELL) for row in predicted}
-        fits = [row for row in read_table(args.fits, (*FITS, "sv_share")) if tuple(row[name] for name in CELL) in cells and any(first <= int(row["seed"]) <= last for first, last, _records in SETS)]
-        (args.folder / "fits.tsv").write_text(table_text((*FITS, "sv_share"), fits))
+    predicted = [*hand_rows(), *tree_rows(args.trees), *(row for folder in args.traits for row in trait_rows(folder))]
+    (args.folder / "predicted.tsv").write_text(table_text(PREDICTED, predicted))
     for name, contents in tables(args.folder).items():
         (args.folder / name).write_text(contents)
 
