@@ -331,6 +331,24 @@ def _forward_few(codes, place, signed, shift, offset, rows, image):
                 image[start + i, k] += total[k, i] - offset[k]
 
 
+@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+def _add_squares(codes, mean, weight, out):
+    """out += weight (codes - mean)^2."""
+    for i in range(out.shape[0]):
+        deviation = np.float64(codes[i]) - mean
+        out[i] += weight * (deviation * deviation)
+
+
+@numba.njit(parallel=True, nogil=True, cache=True)
+def _forward_squares(codes, place, means, weights, rows, image):
+    """image += (S - mean)^2' weights, the squares entry by entry."""
+    for task in numba.prange(-(-image.shape[0] // rows)):
+        start = np.int64(task) * rows
+        stop = min(image.shape[0], start + rows)
+        for variant in range(place.shape[0]):
+            _add_squares(codes[place[variant], start:stop], means[variant], weights[variant], image[start:stop])
+
+
 @numba.njit(parallel=True, nogil=True, cache=True)
 def _standardize(codes, place, means, scales, out):
     """out[r] = the standardized genotypes of the variant in row place[r] of the codes."""
@@ -449,6 +467,13 @@ class HostCodes:
             _launch_blas(
                 _forward, self.codes, self.words, self.place, self.flipped, np.flatnonzero(listed), np.flatnonzero(~listed), scaled, offset, rows, side, image,
             )
+
+    def row_squares(self, weights: Any) -> NDArray[np.float64]:
+        """(X * X) weights [n] for weights [p]."""
+        operand, image = self._operand(np.reshape(weights, (-1, 1)), self.means.shape[0])[:, 0] / np.square(self.scales), np.zeros(self.samples)
+        with workers_for(self.size):
+            launch(_forward_squares, self.codes, self.place, self.means, operand, _task_rows(self.samples, self._few_samples()), image)
+        return image
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
         """The standardized columns X[:, variants], dense [n, len(variants)] and F-ordered."""

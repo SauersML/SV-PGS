@@ -377,6 +377,9 @@ class DenseDualTile:
     def weighted_column_squares(self, weights: Any) -> Any:
         return (self.values * self.values).T @ weights
 
+    def weighted_row_squares(self, weights: Any) -> Any:
+        return (self.values * self.values) @ weights
+
     def columns(self, local: Any) -> Any:
         return self.values[:, local]
 

@@ -159,6 +159,11 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     # a deviation's own rounding is relative to the codes, not to it, so the bound carries the codes' size
     assert np.all(np.abs(block.back_squared(weights) - exact) <= (samples + 8) * unit * (np.square(size) @ weights))
 
+    weights = rng.uniform(0.0, 1.0, variants) * 2.0 ** rng.integers(-60, 61)
+    ratio = np.array([int(Fraction(float(value)) / Fraction(float(scale)) ** 2 * 2**_POINT) for value, scale in zip(weights, scales)], dtype=object)
+    exact = _nearest((deviations * deviations).T @ ratio, 3 * _POINT)
+    assert np.all(np.abs(block.row_squares(weights) - exact) <= (variants + 8) * unit * (np.square(size).T @ weights))
+
     right = _operand(rng, variants, columns)
     ratio = np.array([[int(Fraction(float(value)) / Fraction(float(scale)) * 2**_POINT) for value in row] for row, scale in zip(right, scales)], dtype=object)
     exact = _nearest(((codes.T @ ratio) << _POINT) - means @ ratio, 2 * _POINT)
@@ -202,6 +207,8 @@ def test_operands_of_the_wrong_length_are_refused():
             block.accumulate(np.zeros((7, columns)), np.zeros((40, columns)))
         with pytest.raises(ValueError, match="image"):
             block.accumulate(np.zeros((6, columns)), np.zeros((39, columns)))
+    with pytest.raises(ValueError, match="operand"):
+        block.row_squares(np.zeros(7))
     for variant in (-1, 6):
         with pytest.raises(IndexError):
             block.columns([variant])

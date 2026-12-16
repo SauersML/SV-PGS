@@ -893,16 +893,20 @@ class _FullDataMeanField:
         every restore of an entry state, a candidate or the best state, and every ``_ensure`` of a fixed point a later
         trial moved: held only for the current sites, each move back read the store again for squares already formed,
         three products of the codes each (the weighted codes, their squares and the covariates' cross-products). The
-        repository's public binary fit read them 68 times, 48 with them held."""
+        repository's public binary fit read them 68 times, 48 with them held.
+
+        The read's whitened regressions of the groups' columns on the covariates, and their whitener F, are held with the
+        squares: ``_predictor_moments`` takes them from here."""
         if model_sites is None:
             return self._training_squares[:, model]
         key = model_sites.key
         entry = self._square_cache.get(key)
         if entry is not None:
-            return entry[1]
+            return entry[1][0]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
-        held = np.asarray(_host(column_squares(self.gaussian.source, single, self.gaussian.count)), dtype=np.float64)[:, 0]
+        regressions = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
+        squares = np.asarray(_host(column_squares(self.gaussian.source, single, self.gaussian.count, regressions)), dtype=np.float64)[:, 0]
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -917,12 +921,12 @@ class _FullDataMeanField:
             def evict() -> None:
                 cache.pop(key, None)
 
-            lease = self._broker.admit(HOST, int(held.nbytes), "a binary model's column squares at sites held", evict)
+            lease = self._broker.admit(HOST, int(squares.nbytes + regressions.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
-                return held
+                return squares
             lease.release_with(self)
-        self._square_cache[key] = (weakref.ref(model_sites), held, lease)
-        return held
+        self._square_cache[key] = (weakref.ref(model_sites), (squares, regressions[:, 0], single.covariate_factor[0]), lease)
+        return squares
 
     def _metric_arrays(self, sites: Sequence[BernoulliSites | None]) -> tuple[F64Array, F64Array, F64Array]:
         """(weights (n, M), targets (n, M), group squares (groups, M)) of the metric the ``sites`` define."""
@@ -974,14 +978,13 @@ class _FullDataMeanField:
         self.reweights += 1
 
     def _dense_columns(self) -> int:
-        """How many dense float64 columns of the design a read may form at once, three (n x width) arrays of them alive: the
-        predictor variance's columns, their weighted copy and their projection, or a panel Gram build's members, one
-        model's masked ones and the product's copy of these. They fit the host working set, and on a device what the shared
-        ledger can grant there (``memory_broker``: the capacity less every live allocation, with the idle caches, the
-        resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them before it
-        refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB piece
-        against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's cached
-        blocks, read at each call, stand in for the ledger."""
+        """How many dense float64 columns of the design a panel Gram build may form at once, three (n x width) arrays of them
+        alive: the members, one model's masked ones and the product's copy of these. They fit the host working set, and on a
+        device what the shared ledger can grant there (``memory_broker``: the capacity less every live allocation, with the
+        idle caches, the resident codes and the panel Grams, counted as reclaimable, since the ledger's allocator evicts them
+        before it refuses); the device also holds what the host budget does not see (bench-sim scenario_014 [sim]: a 4.3 GB
+        piece against 43 GB already held on a 48 GB A40). Outside a ledger's scope the device's free bytes and its pool's
+        cached blocks, read at each call, stand in for the ledger."""
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         available = self.working_bytes
         xp = self.gaussian.array_module
@@ -995,38 +998,36 @@ class _FullDataMeanField:
         return max(1, int(available // column_bytes))
 
     def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``):
-        z_i - r_i / sqrt(omega_i) and (sum_g Xp_ig^2 V_g + H_ii) / omega_i, V_g the group's column's effect variance (its
-        members' sum: each member is its own independent factor) and H_ii = omega_i ||F'c_i||^2 the weighted covariate
-        leverage (F F' = (C'WC)^+). One read of the store, the projected columns formed piece by piece."""
-        rows = self.training[:, model] > 0.0
-        root = self.root[:, model]
-        safe = np.where(rows, root, 1.0)
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / safe, 0.0)
-        group_variance = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
+
+        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
+        independent factor) and the covariates' coefficients have (C'WC)^+, so
+
+            Var eta_i = sum_g V_g (x_ig - U_i b_g)^2 + |U_i|^2
+                      = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
+
+        One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
+        (``_group_squares``), or this read's where the ledger holds them no more."""
+        rows, root = self.training[:, model] > 0.0, self.root[:, model]
+        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
         xp = self.gaussian.array_module
-        models = self.models
-        root = xp.asarray(self.root[:, model])
-        explained = xp.zeros(self.sample_count)
+        entry = self._square_cache.get(self.sites[model].key)
+        held, factor = (None, self.models.covariate_factor[model]) if entry is None else entry[1][1:]
+        basis = xp.ascontiguousarray(self.models.covariates @ factor)
+        weighted = xp.asarray(self.weights[:, model])[:, None] * basis if held is None else None
+        variances = xp.asarray(np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count))
+        squares, image, moment = xp.zeros(self.sample_count), xp.zeros(basis.shape), xp.eye(basis.shape[1])
         for start, stop, tile in self.gaussian.source.blocks():
-            width = self._dense_columns()
-            for first in range(0, stop - start, width):
-                last = min(first + width, stop - start)
-                local = xp.arange(first, last, dtype=xp.int64)
-                masked = xp.asarray(tile.columns(local), dtype=xp.float64) * root[:, None]
-                projected = models.complement(masked, xp.full(last - first, model, dtype=xp.int64))
-                del masked
-                explained += xp.square(projected) @ xp.asarray(group_variance[start + first:start + last])
-                del projected
-        explained = np.asarray(_host(explained), dtype=np.float64)
+            regressions = tile.rmatmat(weighted) if held is None else xp.asarray(held[start:stop])
+            scaled = variances[start:stop, None] * regressions
+            squares += tile.weighted_row_squares(variances[start:stop])
+            image += tile.matmat(scaled)
+            moment += regressions.T @ scaled
         self.passes += 1
         self.model_passes[model] += 1
-        covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
-        factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
-        whitened = covariates @ factor
-        leverage = self.weights[:, model] * np.sum(whitened * whitened, axis=1)
-        variance = np.where(rows, (explained + leverage) / (safe * safe), 0.0)
-        return mean, variance
+        variance = squares + xp.sum((basis @ moment - 2.0 * image) * basis, axis=1)
+        return mean, np.where(rows, np.asarray(_host(variance), dtype=np.float64), 0.0)
 
     # state
 

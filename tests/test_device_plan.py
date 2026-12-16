@@ -273,6 +273,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
         np.testing.assert_array_equal(peer.matmat(right[start:stop]), single.matmat(right[start:stop]))
         np.testing.assert_array_equal(peer.rmatmat(left), single.rmatmat(left))
         np.testing.assert_array_equal(peer.columns(np.arange(stop - start)), single.columns(np.arange(stop - start)))
+        np.testing.assert_array_equal(peer.weighted_row_squares(right[start:stop, 0] ** 2), single.weighted_row_squares(right[start:stop, 0] ** 2))
         images.append(single.matmat(right[start:stop] * single.rmatmat(left)))
 
     def work(start, stop, tile, shared, rows, image):

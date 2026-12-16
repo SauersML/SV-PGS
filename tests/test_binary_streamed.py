@@ -117,6 +117,9 @@ def test_the_streamed_binary_fixed_point_is_joint_and_its_moments_are_the_dense_
     assert np.allclose(mean[rows], c @ alpha + x @ effects, atol=1e-8)
     expected = (oblique**2) @ oracle.variance[:, 0] + np.einsum("ij,jk,ik->i", c, np.linalg.inv(gram), c)
     assert np.allclose(variance[rows], expected, rtol=1e-8, atol=1e-12)
+    # Without the regressions the column squares' read held, the moments' own read forms them.
+    oracle._square_cache.clear()
+    np.testing.assert_allclose(oracle._predictor_moments(0)[1], variance, rtol=1e-12, atol=0.0)
     np.testing.assert_allclose(oracle.covariate_coefficients(0), alpha, rtol=1e-8, atol=1e-10)
 
 

@@ -44,6 +44,7 @@ from typing import Any, Callable, Iterator, Protocol
 import numpy as np
 
 from sv_pgs import host_kernels
+from sv_pgs._typing import F64Array
 from sv_pgs.marginal_variances import BlockGrams, BulkSolve, WindowCross
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
 from sv_pgs.progress import log
@@ -91,6 +92,10 @@ class DualTile(Protocol):
 
     def weighted_column_squares(self, weights: Any) -> Any:
         """(X_b * X_b)' weights for weights (n, M): (p_b, M)."""
+        ...
+
+    def weighted_row_squares(self, weights: Any) -> Any:
+        """(X_b * X_b) weights for weights (p_b,): (n,)."""
         ...
 
     def columns(self, local: Any) -> Any:
@@ -369,8 +374,9 @@ def _orthonormal_block(array_module: Any, values: Any) -> Any:
     return basis
 
 
-def column_squares(source: DualTileSource, models: DualModels, count: PassCount) -> Any:
-    """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||F'(C'Wx_k)||^2, F F' = (C'WC)^+."""
+def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
+    """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
+    the host's ``regressions`` (variants, models, covariates) where it is given."""
     array_module = source.array_module
     squares = array_module.zeros((source.variant_count, models.model_count))
     covariate_count = int(models.covariates.shape[1])
@@ -381,6 +387,8 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
         cross = tile.rmatmat(weighted_covariates).reshape(stop - start, models.model_count, covariate_count)
         whitened = array_module.einsum("vma,mab->vmb", cross, models.covariate_factor)
         squares[start:stop] = tile.weighted_column_squares(models.weights) - array_module.sum(whitened * whitened, axis=2)
+        if regressions is not None:
+            regressions[start:stop] = _host(whitened)
     count.note(models.model_count * (1 + covariate_count), 0.0, "column-squares")
     return squares
 

@@ -194,6 +194,10 @@ class _PeerTile:
         return self._run(self._tile.weighted_column_squares, self._there(weights))
 
     @gpu_guard.traced
+    def weighted_row_squares(self, weights: Any) -> Any:
+        return self._run(self._tile.weighted_row_squares, self._there(weights))
+
+    @gpu_guard.traced
     def columns(self, local: Any) -> Any:
         return self._run(self._tile.columns, self._there(local))
 
