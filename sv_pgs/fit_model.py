@@ -402,7 +402,8 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
 
     The fit works in ``.<model name>.work`` beside the model, removed once the model is saved. A fit that stopped before
     that leaves it, and the same command goes on from its restart units (``restart_store``: each is keyed by its inputs,
-    so none made from other ones is read). One command at a time fits a model path.
+    so none made from other ones is read): finished models are kept, the others start again. One command at a time fits
+    a model path.
     """
     target = Path(model_path)
     if target.exists():
@@ -424,7 +425,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     target.parent.mkdir(parents=True, exist_ok=True)
     work_dir = target.with_name(f".{target.name}.work")
     work_dir.mkdir(exist_ok=True)
-    log(f"fit: working in {work_dir}; a fit stopped before its model is saved goes on from there")
+    log(f"fit: working in {work_dir}")
     try:
         model = fit(
             FitRequest(
@@ -446,6 +447,6 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
         )
         save_model(target, model)
     except BaseException:
-        log(f"fit: stopped before its model was saved; the same command goes on from {work_dir}")
+        log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     shutil.rmtree(work_dir)

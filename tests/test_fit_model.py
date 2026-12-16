@@ -418,7 +418,7 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     with pytest.raises(RuntimeError, match="stopped"):
         main(command)
     assert not (tmp_path / "model").exists()
-    assert f"goes on from {tmp_path / '.model.work'}" in capsys.readouterr().err
+    assert f"goes on from {tmp_path / '.model.work'}: finished models are kept, the others start again" in capsys.readouterr().err
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert main(command) == 0
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
