@@ -144,7 +144,7 @@ def fit(cohort: Path, out: Path, case: tuple[str, str, float, int], again: bool)
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("folder", type=Path)
-    parser.add_argument("--jobs", type=int, default=max((os.cpu_count() or 1) // FIT_THREADS, 1), help="fits at a time, each with 4 threads and up to 3 GB")
+    parser.add_argument("--jobs", type=int, default=max(len(os.sched_getaffinity(0)) // FIT_THREADS, 1), help="fits at a time, each with 4 threads and up to 3 GB")
     args = parser.parse_args()
     commit, changed = engine_commit()
     cohort, out = cohorts.build("small", args.folder), args.folder / "results" / (commit[:8] + "-changed" * changed)
