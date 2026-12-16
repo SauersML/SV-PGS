@@ -1396,21 +1396,23 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
-def _scripted_fit(monkeypatch, weight, value, propose):
+def _scripted_fit(monkeypatch, weight, value, propose, moves=(0.0,)):
     """A fit from one place, every penalty weight at ``weight``, whose hyper steps are ``propose``'s: given the place and the
     blocks it may not free and may not move to their edge, the hyperparameters it moves to and the gain it promises. V is
     ``value`` of the hyperparameters, None where they have no fixed point, known without error, and x is at its maximum
-    everywhere. Returns the start, the fit and the hyperparameters solved in turn."""
+    everywhere. ``moves`` are how far the second solve, the third and so on move q's mean, the last of them every later one
+    as well. Returns the start, the fit and the hyperparameters solved in turn."""
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     start = MixtureHyperparameters(coefficients=initial_hyperparameters(prior).coefficients, log_smoothing=np.full(len(prior.smoothing_blocks), weight))
     size, solved = start.coefficients.size, []
 
     def fixed_points(hyperparameters):
         (asked,) = hyperparameters
+        move = moves[min(len(solved), len(moves) - 1)]
         solved.append(asked)
         return [None if value(asked) is None else FixedPoint(
             cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
-            precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=0.0,
+            precision_norm=lambda direction: move, effective_effects=0.0, evidence_offset=0.0,
         )]
 
     def outer_state(_prior, hyperparameters, *arguments):
@@ -1462,6 +1464,16 @@ def test_a_refused_move_of_a_weight_leaves_open_only_what_nothing_judged(monkeyp
     assert sum(map(moved, solved)) == 1 and not moved(fit.hyperparameters)
     np.testing.assert_array_equal(fit.hyperparameters.coefficients, start.coefficients)
     assert fit.remaining_gain == left and fit.certified == (left == 0.0) and bool(fit.refusal) == (left > 0.0)
+
+
+@pytest.mark.parametrize("moves, certified", [((1.0, 0.0), True), ((1.0, 0.5, 0.0), True), ((1.0, 1.0), False)], ids=["second", "third", "never"])
+def test_a_place_that_was_not_at_its_fixed_point_is_solved_further(monkeypatch, moves, certified):
+    """The plan is the place itself and may certify, but the trial that would confirm it still moves q's mean: the first
+    solve had stopped short. The search goes on from the second and certifies once a solve moves nothing. It ends uncertified
+    where the moves do not get shorter, with one more solve that leaves the oracle at the returned place."""
+    start, fit, solved = _scripted_fit(monkeypatch, 0.0, lambda hyperparameters: 0.0, lambda place, *held: (place, 0.0), moves)
+    assert all(np.array_equal(asked.coefficients, start.coefficients) for asked in solved)
+    assert fit.certified == certified and len(solved) == (len(moves) + 1 if certified else 4)
 
 
 def test_a_trial_refused_at_xs_maximum_is_solved_once(monkeypatch):

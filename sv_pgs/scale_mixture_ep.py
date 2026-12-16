@@ -4997,13 +4997,14 @@ def _freed(weights: F64Array, before: F64Array) -> frozenset[int]:
 
 @dataclass(frozen=True)
 class _Place:
-    """Where a search stands: its hyperparameters (x, rho), the fixed point there, C at it, and V's value, None where V
-    has no certified one."""
+    """Where a search stands: its hyperparameters (x, rho), the fixed point there, C at it, V's value, None where V has no
+    certified one, and how far its last solve moved q's mean from the one before at the same place, infinite after one."""
 
     hyperparameters: MixtureHyperparameters
     point: FixedPoint
     correction: CurvatureCorrection
     state: _State | None
+    move: float = np.inf
 
 
 @dataclass(frozen=True)
@@ -5233,7 +5234,8 @@ class _Search:
         return point
 
     def _stay(self) -> _Trials[None]:
-        """A pass of the oracle this search has no trial for: its point is solved again where it stands."""
+        """A pass of the oracle after this search has its answer: its point is solved again where it stands, and nothing is
+        planned from it any more."""
         point = yield self.place.hyperparameters
         if point is not None:
             self.place = replace(self.place, point=point)
@@ -5330,6 +5332,8 @@ class _Search:
             self._certify(plan.remaining, point, trial)
         reached = None if point is None else self._placed(trial, point)
         end = None if reached is None else reached.state
+        if whole and reached is not None and _same_point(trial, self.place.hyperparameters) and self._solved_further(reached):
+            return None
         if whole:
             self.whole_uncertifiable = end is None
         gain, resolution, accepted = -np.inf, np.nan, False
@@ -5377,6 +5381,22 @@ class _Search:
         curvature = reached.correction.on(mapping) - mapping.T @ objective.hessian @ mapping
         negative = np.count_nonzero(np.linalg.eigvalsh(0.5 * (curvature + curvature.T)) < 0.0)
         return float(penalized) + 0.25 * negative + reached.point.evidence_offset - (state.value + state.offset)
+
+    def _solved_further(self, again: _Place) -> bool:
+        """Whether the search goes on from ``again``, a second solve of its place, which starts from the first. It does where
+        that solve still moved q's mean or V by more than a certificate allows, so that the first was not at its fixed point
+        yet, and as long as such moves get shorter. The value is renewed with the point: against the old one, the next plan
+        would take what the solve moved for a gain."""
+        state, end, move = self._state(), again.state, self._mean_move(again.point)
+        if end is None or not move < self.place.move:
+            return False
+        change, _resolution = _path_gain(self.prior, state, end, again.hyperparameters.coefficients - self.place.hyperparameters.coefficients)
+        if move <= 2.0 * self.tolerance and abs(change) <= self.tolerance:
+            return False
+        log(f"eb outer: model {self.model} goes on from a second solve of its place, which moved q's mean by {move:.3g} and V by {change:.3g}")
+        polish = replace(end, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
+        self.place, self.displaced, self.planned_at = replace(again, state=polish, move=move), False, None
+        return True
 
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
