@@ -9,6 +9,7 @@ from __future__ import annotations
 import pathlib
 import weakref
 from dataclasses import replace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -2742,6 +2743,27 @@ def test_another_hill_of_the_model_is_tried_once_from_a_place(monkeypatch, evide
         assert fit.certified and len(solved) == 3
     else:
         assert not fit.certified and fit.remaining_gain >= 33.0 and "another hill" in fit.refusal
+
+
+@pytest.mark.parametrize("sign, raised", [(-1.0, 0.0), (1.0, 0.25)])
+def test_a_trial_without_a_value_may_have_gained_a_quarter_nat_a_negative_direction(monkeypatch, sign, raised):
+    """Where the evidence is concave in x, V's determinants only lower it, so a trial's penalized evidence bounds V there.
+    Each direction in which it is convex can raise V by up to a quarter of a nat."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    here = initial_hyperparameters(prior)
+    here = replace(here, log_smoothing=np.full(len(prior.smoothing_blocks), 2.0))
+    data = engine._data_objective(prior, here.coefficients, cavity, _WORKING_BYTES)
+    objective = replace(data, hessian=sign * np.eye(data.hessian.shape[0]))
+    monkeypatch.setattr(engine, "_data_objective", lambda *arguments, **options: objective)
+    point = FixedPoint(
+        cavity=cavity, posterior=diagonal_posterior(np.ones(prior.variant_count)), mean=np.zeros(prior.variant_count),
+        precision_norm=lambda direction: 0.0, effective_effects=0.0, evidence_offset=3.0,
+    )
+    search = SimpleNamespace(prior=prior, working_bytes=_WORKING_BYTES, _state=lambda: SimpleNamespace(value=5.0, offset=1.0))
+    ceiling = engine._Search._ceiling(search, engine._Place(here, point, INDEPENDENT_EFFECTS, None))
+    penalized = data.value - engine._penalty_value(prior, here.log_smoothing, here.coefficients)[0]
+    directions = np.linalg.matrix_rank(prior.coefficient_map)
+    assert ceiling == pytest.approx(penalized + 3.0 - 6.0 + raised * directions, rel=1e-12)
 
 
 def test_an_indefinite_step_with_no_certified_value_at_either_end_is_refused_and_shortened(monkeypatch):

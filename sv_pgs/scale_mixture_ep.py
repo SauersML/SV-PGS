@@ -5365,13 +5365,18 @@ class _Search:
 
     def _ceiling(self, reached: _Place) -> float:
         """The most V can have gained at a trial without a certified value: its penalized evidence there less V at the
-        place, since V's determinants only lower it where the evidence is concave. NaN where the oracle knows no evidence."""
+        place, and a quarter of a nat for each direction in which B is negative. V adds -1/2 log(1 + mu) for each
+        eigenvalue mu of B relative to S, which is not positive for mu >= 0. A negative mu, which has no such value from -1
+        on, counts at most as its second-order expansion -1/2 (mu + mu^2 / 2), whose top is 1/4 at mu = -1. NaN where the
+        oracle knows no evidence."""
         weights, state = reached.hyperparameters.log_smoothing, self._state()
         view, allowed = _restricted_prior(self.prior, frozenset(int(position) for position in np.flatnonzero(weights == np.inf)))
-        finite, coefficients = weights[np.isfinite(weights)], allowed.T @ reached.hyperparameters.coefficients
-        objective = _data_objective(view, coefficients, reached.point.cavity, self.working_bytes, hessian_too=False)
+        finite, coefficients, mapping = weights[np.isfinite(weights)], allowed.T @ reached.hyperparameters.coefficients, view.coefficient_map
+        objective = _data_objective(view, coefficients, reached.point.cavity, self.working_bytes)
         penalized = _penalized(view, objective, finite, _penalty_matrix(view, finite), coefficients)[0]
-        return float(penalized) + reached.point.evidence_offset - (state.value + state.offset)
+        curvature = reached.correction.on(mapping) - mapping.T @ objective.hessian @ mapping
+        negative = np.count_nonzero(np.linalg.eigvalsh(0.5 * (curvature + curvature.T)) < 0.0)
+        return float(penalized) + 0.25 * negative + reached.point.evidence_offset - (state.value + state.offset)
 
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
