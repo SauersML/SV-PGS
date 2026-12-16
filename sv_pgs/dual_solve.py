@@ -470,35 +470,24 @@ def certified_block_cg(
     deflation: Deflation | None = None,
     label: str = "cg",
 ) -> SolveResult:
-    """Solve S_m z = b for every column; each model's columns share one block Krylov space.
+    """Solve S_m z = b for every column; each model's columns share one block Krylov space. A column is done when its exact
+    residual meets ||b - S z|| <= residual_bound (the certificate).
 
-    A column is done when its exact residual meets ||b - S z|| <= residual_bound (the certificate).
-    Iterations run with relaxed operand error (van den Eshof and Sleijpen 2004): iteration k's
-    product error F_k moves the true residual away from the recursive one by at most
-    ||F_k|| ||r_k|| (S >= I and orthonormal directions give ||alpha_k|| <= ||r_k||), and
-    ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k. Each restart cycle splits a
-    column's bound B into s B for the recursive residual and (1 - s) B for the drift, with s from
-    recursive_share, and each iteration spends at most the drift budget still left over the
-    iterations still expected, eps_k = (budget left) / (2 lambda ||r_k|| N_left), so the spent drift
-    never exceeds (1 - s) B whatever N_left turns out to be. A column stops when its recursive
-    residual plus its spent drift is below B. lambda is the largest Ritz value seen, a lower bound on
-    lambda_max, so the drift bound is an estimate: the certificate is the exact residual each
-    restart begins with, and a column that misses it continues.
+    With ``deflation``, which solves each model's spikes exactly, the iterations run with relaxed operand error (van den Eshof
+    and Sleijpen 2004); with the spikes still in S, relaxed products would delay CG, so without it every product is exact.
+    Iteration k's product error F_k moves the true residual away from the recursive one by at most ||F_k|| ||r_k|| (S >= I and
+    orthonormal directions give ||alpha_k|| <= ||r_k||), and ||F_k|| <= 2 lambda eps_k for two operands of relative error eps_k.
+    A restart cycle splits a column's bound B into s B for the recursive residual and (1 - s) B for this drift
+    (recursive_share), and an iteration takes eps_k = (budget left) / (2 lambda ||r_k|| N_left) of the N_left still expected, so
+    the drift stays within (1 - s) B whatever N_left turns out to be. lambda is the largest Ritz value seen, a lower bound on
+    lambda_max, so the drift is an estimate: the exact residual each restart begins with certifies, and a column that misses it
+    continues. With no scale known (operator_scale 1) the first iteration runs exact to find one. A restart from a zero start
+    needs no product, since then r = b.
 
-    With no scale known (operator_scale 1) the first iteration runs exact to find one. The error is
-    relaxed only on a deflated operator: with its spikes still in S, relaxed products delayed CG by
-    3-22 iterations (finite-precision CG re-converges its outlying Ritz values), and on the deflated
-    operator they cost none (measured on the s1M_100k real-haplotype subset). A restart from a zero
-    start needs no product, since then r = b. `deflation` solves each model's spikes exactly and CG
-    the rest.
-
-    There is no iteration cap; the residual's own progress bounds the loop. float64 cannot resolve a
-    residual below the rounding of forming b - S z, eps (||b|| + (n + p) lambda ||z||) (lambda the
-    largest Ritz value seen), so a column's bound below that estimate is raised to it at each restart, and a
-    column whose exact residual did not fall across a restart has reached what float64 attains for it
-    and stops at that residual. ``residual_bound`` reports the bound each column met, the one asked for
-    or the one float64 set, so the caller sees which. A residual that is not finite fails loudly: NaN
-    compares false against every bound, so it would otherwise pass as certified.
+    There is no iteration cap; the residual's own progress bounds the loop. float64 resolves no residual below the rounding of
+    b - S z, eps (||b|| + (n + p) lambda ||z||), so a bound below that is raised to it at each restart, and a column whose exact
+    residual did not fall across a restart stops there; the result's ``residual_bound`` is the bound each column met. A residual
+    that is not finite raises: NaN compares false against every bound, so it would pass as certified.
     """
     array_module = source.array_module
     host_models = to_host(column_models)

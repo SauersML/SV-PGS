@@ -88,11 +88,10 @@ UV_EXTRAS = "--extra gpu"
 GPU_TYPES = {"a2-highgpu": "nvidia-tesla-a100", "a2-ultragpu": "nvidia-a100-80gb"}
 """The GPU of each family of A2 machines."""
 ONE_GPU = {"machine_type": "a2-highgpu-1g", "gpu_type": "nvidia-tesla-a100", "gpu_count": 1, "run_disk_type": "local-ssd", "run_disk_gb": 4 * LOCAL_SSD_GB}
-"""A fit job's shape by default: every logged arm's resident codes, 16.6-29.6 GB [real],
-fit one A100-40 beside the fit's own ~4 GB, and the fused sweep is one serial chain that a second device only shards.
-Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
+"""A fit job's shape by default: an arm's resident codes fit one A100 of 40 GB beside the fit's own memory, and the fused sweep is one
+serial chain that a second device only shards. Four local SSDs hold an arm of the whole 547 GB store (~830-880 GB)."""
 TWO_GPU = dict(ONE_GPU, machine_type="a2-highgpu-2g", gpu_count=2)
-"""Every arm's shape but the canaries' while canaries are named: the live rounds' machine, on the same disks."""
+"""Every arm's shape but the canaries' while canaries are named, on the same disks."""
 CPU_MERGE = {"machine_type": "n2d-standard-16", "run_disk_type": "pd-balanced", "run_disk_gb": 200}
 """A merge job's shape (submit.sh merge, on the store job's CPU template): it restores no store, only
 what finishing reads (the steps' records, the cohort and both arms' parts), so a small disk; 16 vCPUs for the report
