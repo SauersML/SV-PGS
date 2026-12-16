@@ -1130,18 +1130,15 @@ def test_relative_solve_retries_from_its_latest_duals_for_the_unfinished_columns
     right = np.array([[1.0, 0.0, 0.0], [0.0, 0.0, 1.0]])
     starts = {(0, b"directions", 3): (np.array([[3.0, 4.0, 5.0]]), None)} if cached else None
     seen = []
-    gaussian = SimpleNamespace(array_module=np)
 
     def posterior_solve(values, model, bound, start):
         seen.append(None if start is None else start.copy())
         if len(seen) == 1:
-            gaussian.last_posterior_duals = np.array([[11.0, 22.0]])
-            return values.copy(), np.array([0.01, 0.5])
+            return values.copy(), np.array([0.01, 0.5]), np.array([[11.0, 22.0]])
         np.testing.assert_array_equal(values, right[:, 2:])
-        gaussian.last_posterior_duals = np.array([[23.0]])
-        return values.copy(), np.array([0.001])
+        return values.copy(), np.array([0.001]), np.array([[23.0]])
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     token = solve_key.set(b"directions" if cached else None)
     try:
         solved = _relative_solve(gaussian, 0, np.full(2, 100.0), starts)(right, 0.1)
@@ -1166,15 +1163,14 @@ def test_a_column_stopped_at_its_floor_is_charged_the_error_it_reached():
     from sv_pgs.scale_mixture_ep import _EPSILON, GaussianPosterior, _charged_resolution
 
     right = np.eye(2)
-    gaussian = SimpleNamespace(array_module=np, last_posterior_duals=np.zeros((1, 2)))
     calls = []
 
     def posterior_solve(values, model, bound, start):
         # Column 0 meets its request; column 1 stops at a certificate 50 times its bound.
         calls.append(bound.copy())
-        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]])
+        return values.copy(), np.array([0.5 * bound[0], 50.0 * bound[1]]), np.zeros((1, 2))
 
-    gaussian.posterior_solve = posterior_solve
+    gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     reached: list[float] = []
     solved = _relative_solve(gaussian, 0, np.ones(2), None, reached)(right, 1e-4)
     np.testing.assert_array_equal(solved, right)
@@ -1257,8 +1253,7 @@ def test_relative_solve_certifies_an_indefinite_response_in_few_rounds():
         direction = generator.standard_normal(values.shape)
         direction /= np.sqrt(np.einsum("pc,pq,qc->c", direction, metric, direction))
         rounds.append(values.shape[1])
-        gaussian.last_posterior_duals = np.zeros((1, values.shape[1]))
-        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy()
+        return np.linalg.solve(response, values) + direction * bound, np.asarray(bound, dtype=np.float64).copy(), np.zeros((1, values.shape[1]))
 
     gaussian = SimpleNamespace(array_module=np, posterior_solve=posterior_solve)
     relative_tolerance = 0.1

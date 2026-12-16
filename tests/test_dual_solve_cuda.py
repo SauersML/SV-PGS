@@ -64,7 +64,7 @@ def test_cuda_posterior_solves_are_the_dense_ones() -> None:
     gaussian.set_sites(site_precision=cupy.asarray(precision), noise_variance=noise)
     assert gaussian._resolved[0].size > 0
     for model in range(MODEL_COUNT):
-        solved, certificate = gaussian.posterior_solve(cupy.asarray(right), model, np.sqrt(EPS))
+        solved, certificate, _duals = gaussian.posterior_solve(cupy.asarray(right), model, np.sqrt(EPS))
         assert float(certificate.max()) <= np.sqrt(EPS)
         _check_solve(_dense_precision(genotypes, covariates, training, noise, precision, model), right, cupy.asnumpy(solved), cupy.asnumpy(certificate))
 
