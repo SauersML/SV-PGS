@@ -130,10 +130,10 @@ def poster_copy(poster) -> dict:
 
 
 def test_poster_design_lists_the_causal_sv_shares_the_grid_simulates(monkeypatch, tmp_path):
-    from benchmarks.power import grid
+    from docs.poster.ashg2026 import study
 
     poster = poster_module(monkeypatch, tmp_path)
-    assert set(poster.DESIGN_SHARES) == {point["sv_causal_fraction"] for point in grid.POINTS.values()}
+    assert set(poster.DESIGN_SHARES) == {point["sv_causal_fraction"] for point in study.POINTS.values()}
     assert "causal SV share (0%, 5% or 20%)" in poster_copy(poster)["grid"][0]
 
 

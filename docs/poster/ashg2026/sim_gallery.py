@@ -1,4 +1,4 @@
-"""Figures of the simulation study run on MSI (benchmarks/power/grid.py on bench-sim v7's 1000 Genomes chr22 cohort,
+"""Figures of the simulation study run on MSI (study.py, on bench-sim v7's 1000 Genomes chr22 cohort,
 Beagle-imputed arm), drawn for the poster and fit for print. Nothing here is from All of Us.
 
 Every value is read from the replicate results copied from MSI (simulation.py's LOCAL tree: grid, grid-truth, window,
@@ -38,7 +38,7 @@ from matplotlib.transforms import ScaledTranslation, blended_transform_factory
 from scipy import stats
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
-from benchmarks.power.truths import fieller, mean_test, truth_gains  # noqa: E402
+from docs.poster.ashg2026.study import fieller, mean_test, truth_gains  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 LOCAL = Path.home() / "svpgs-bench" / "poster-grid2"
@@ -536,7 +536,7 @@ def source_legend(ax, across: float, up: float) -> None:
 
 def sv_gain_figure(grids):
     """The gain from adding SVs per architecture with true and with imputed SV genotypes, over simulations: each
-    simulation's gain is its mean over the training sizes both sources finished (benchmarks/power/truths.py), since a
+    simulation's gain is its mean over the training sizes both sources finished (study.py), since a
     simulation's sizes share its causal variants and test individuals and are not independent replicates."""
     gains = truth_gains(grids["window-truth"], grids["window"])
     true = {point: [gain for _, gain, _ in rows] for point, rows in gains.items()}
@@ -733,7 +733,7 @@ def runs(ax, x, y, parts, **style):
 
 
 def imputation_panel(ax, accuracy) -> None:
-    """The r² of each variant's measured dosage with its true genotype (benchmarks/power/imputation_accuracy.py, not
+    """The r² of each variant's measured dosage with its true genotype (not
     Beagle's own DR2) by minor allele frequency, SNVs called from simulated reads and SVs imputed by Beagle: each
     frequency bin's median with its approximate 95% interval (Figure 5a). Beside them, when its summary is present, the
     median r² of SVs imputed in All of Us per frequency bin, with no interval."""
@@ -890,8 +890,7 @@ POSTER_METHODS = (("with_sv_auc", "SV-PGS", SV_PGS, "o", -1), ("ldpred2_auc", "L
 """Each method's AUC column, its name as the figure labels it, colour, marker, and the side of its training size its
 simulations' dots take. No figure carries a citation mark; the poster's text cites LDpred2-auto (Privé 2020,
 build_pptx.py's REFERENCES). SV-PGS fits every SNV, indel and SV with no frequency or r² floor
-(stage2_wiring.fit_models); LDpred2-auto SNVs of training MAF >= 1% thinned to HapMap3's chr22 count, at most 16,000
-(benchmarks/bench_sim/submissions/ldpred2_auto.py)."""
+(stage2_wiring.fit_models); LDpred2-auto SNVs of training MAF >= 1% thinned to HapMap3's chr22 count, at most 16,000"""
 POSTER_AUC_FLOOR = 0.47
 """The AUC every poster AUC axis starts at, under the lowest simulation's AUC, so that every dot shows at its value; the
 ticks start at 0.5. A dot under it stops the build."""
@@ -1116,7 +1115,7 @@ was 0.00068 (95% CI 0.00002 to 0.00134), and without it 0.00022 (-0.00084 to 0.0
 
 def gain_sets(grids) -> dict[str, dict]:
     """The SV gain with true genotypes and with called SNVs and imputed SVs over simulated truths
-    (benchmarks/power/truths.py) at FOREST_SIZES, for every architecture with causal SVs, those whose causal SVs are
+    (study.py) at FOREST_SIZES, for every architecture with causal SVs, those whose causal SVs are
     well imputed, and the control with no causal SVs: each set's label, architecture count, mean gain per source with
     its t interval and sign-flip p, and the imputed gain's share of the true gain with Fieller's interval."""
     gains = truth_gains(*([row for row in grids[grid] if int(row["train_count"]) in FOREST_SIZES]

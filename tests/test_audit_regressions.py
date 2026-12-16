@@ -3,21 +3,10 @@ from types import SimpleNamespace
 import weakref
 
 import numpy as np
-import pytest
 
-from benchmarks.bench_sim.harness import auc
-from benchmarks import svpgs_method
 from sv_pgs import scale_mixture_ep as mixture
 from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts
 from sv_pgs.small_n import dense_statistics, small_n_prior, small_n_start, _DenseFixedPoints
-
-
-def test_auc_ties_are_order_invariant():
-    for labels in ([0, 0, 1, 1], [1, 1, 0, 0], [0, 1, 0, 1]):
-        assert auc(np.array(labels), np.zeros(4)) == 0.5
-    assert auc(np.array([0, 1, 0, 1]), np.array([0, 1, 1, 2])) == 0.875
-    with pytest.raises(ValueError, match="both"):
-        auc(np.ones(4), np.arange(4))
 
 
 def test_residual_variance_ignores_redundant_covariates_and_held_out_nan():
@@ -70,18 +59,6 @@ def test_kernel_classes_are_streamed_before_allocating_over_budget(monkeypatch):
         iterator.close()
     finally:
         mixture._STEP_CACHE.reset(token)
-
-
-def test_benchmark_preserves_dosage_cn_and_reliability():
-    values = np.array([[0., 0.], [0.5, 3.], [2., 6.]])
-    codes, units = svpgs_method.bench_real_encoding(values)
-    np.testing.assert_allclose(codes / units, values, atol=0.5 / units.min())
-    np.testing.assert_array_equal(codes[-1], [254, 254])
-    offsets = svpgs_method.bench_real_log_reliability(SimpleNamespace(reliability=np.array([1., 0.25, 0.])))
-    np.testing.assert_allclose(offsets, [0., np.log(0.25), -np.inf])
-    with pytest.raises(ValueError, match="defined"):
-        svpgs_method.bench_real_log_reliability(SimpleNamespace(reliability=np.array([np.nan])))
-    assert svpgs_method._training_seed(values, np.arange(3)) != svpgs_method._training_seed(np.floor(values), np.arange(3))
 
 
 def test_real_stage0_tie_moment_start(tmp_path):

@@ -129,6 +129,13 @@ def records_of(position: np.ndarray, frequency: np.ndarray, rng: np.random.Gener
     }
 
 
+def imputed(alleles: np.ndarray, frequency: np.ndarray, r2: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Dosage codes [sites, people] of haplotypes [sites, 2 * people]: an allele is known with probability ``r2``."""
+    known = rng.random(alleles.shape, dtype=np.float32) < r2[:, None]
+    dosage = np.where(known, alleles, frequency[:, None].astype(np.float32))
+    return np.rint(CODES_PER_ALLELE * (dosage[:, 0::2] + dosage[:, 1::2])).astype(np.uint8)
+
+
 def principal_components(dosages: np.ndarray, count: int, rng: np.random.Generator) -> np.ndarray:
     """The leading components of standardized dosages [records, people], by a randomized range finder."""
     centred = dosages.astype(np.float32)
@@ -169,9 +176,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
         del genotypes
         for start in range(0, position.size, 1024):
             block = slice(start, start + 1024)
-            known = rng.random(alleles[block].shape, dtype=np.float32) < table["quality"][block, None]
-            dosage = np.where(known, alleles[block], frequency[block, None].astype(np.float32))
-            codes[first + start : first + start + dosage.shape[0]] = np.rint(CODES_PER_ALLELE * (dosage[:, 0::2] + dosage[:, 1::2])).astype(np.uint8)
+            codes[first + start : first + min(start + 1024, position.size)] = imputed(alleles[block], frequency[block], table["quality"][block], rng)
         common = np.flatnonzero((np.minimum(frequency, 1 - frequency) > 0.05) & (kind == 0))
         panels.append(codes[first + np.sort(rng.choice(common, size=min(common.size, 5_000 // size.chromosomes), replace=False))])
         tables.append({"chromosome": np.full(position.size, index + 1), "position": position, "centimorgans": centimorgans, "frequency": frequency, "effect": effect, **table})
