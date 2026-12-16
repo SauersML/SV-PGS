@@ -1,4 +1,4 @@
-"""The device sweep (``device_sweep``) against the host sweep (``mean_field._sweep``) on the same projected problem."""
+"""The device sweep (``device_sweep``) against the host sweep (``mean_field.sweep``) on the same projected problem."""
 from __future__ import annotations
 
 import numpy as np
@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import PANEL, PanelGrams, sweep_piece
-from sv_pgs.mean_field import _sweep as host_sweep
+from sv_pgs.mean_field import sweep as host_sweep
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")

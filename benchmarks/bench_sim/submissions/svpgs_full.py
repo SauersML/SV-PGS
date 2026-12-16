@@ -25,8 +25,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.svpgs_method import RUNQ_MEMORY_VARIABLE, _resident_bytes
-from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
+from sv_pgs.compute_budget import RUNQ_MEMORY_VARIABLE, ComputeBudget, detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
@@ -43,6 +42,12 @@ CHROMOSOME = 22
 """bench-sim v1 is chr22 only."""
 TR_CLASS = 2
 """bench-sim's TR class (``cls``): an indel in a repeat."""
+
+
+def _resident_bytes() -> int:
+    """This process's resident memory (Linux ``/proc/self/statm``)."""
+    with open("/proc/self/statm", encoding="utf-8") as handle:
+        return int(handle.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
 
 
 def variant_classes(cls: np.ndarray, len_change: np.ndarray) -> np.ndarray:

@@ -661,7 +661,15 @@ def test_a_group_preempted_mid_eb_resumes_on_a_fresh_disk_from_its_mirrored_rest
     certificate = resumed.certificate
     assert np.all(np.isfinite(certificate.remaining_gain) | ~np.asarray(certificate.outer_criterion_met))
     assert np.all(certificate.noise_gain <= 0.5 / 16)
-    assert np.corrcoef(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)[0, 1] > 0.99
+    # The outer loop starts again from the saved state, not at the step it was at, so the two fits are not bit for bit
+    # the same; their fitted values differ by less than the draws resolve.
+    signed = store.read_codes(0, store.n_variants)[:, training[:, 0]].astype(np.float64) - 127.0
+    fitted = [
+        ((signed[model.store_rows] - model.signed_means[:, None]) / model.signed_scales[:, None]).T @ model.coefficients
+        + np.column_stack([np.ones(samples), covariate])[training[:, 0]] @ model.alpha
+        for model in (resumed.scoring[0], reference.scoring[0])
+    ]
+    assert np.sum((fitted[0] - fitted[1]) ** 2) / reference.noise_variance[0] <= 1.0 / 16
     # The group is checkpointed: its Stage 0, far field, band and EB starts are released, its checkpoint kept.
     second = RestartStore(tmp_path / "second" / "restart" / "snv")
     assert [len(second.units(kind)) for kind in restart_store.KINDS] == [0, 0, 0, 0, 0, 1]

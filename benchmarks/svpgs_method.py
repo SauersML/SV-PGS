@@ -1,46 +1,16 @@
-"""SV-PGS as a benchmark method, for both harnesses.
+"""SV-PGS as a bench-sim method: ``fit(train) -> model`` and ``model.score(test)``.
 
-- **bench-sim:** ``fit(train) -> model`` and ``model.score(test)``.
-- **bench-real:** ``fit_expression(train) -> predictor`` and ``predictor.predict(genotypes)``, per
-  benchmarks/bench_real/harness.py. The method spec is ``benchmarks/svpgs_method.py:fit_expression``.
+The training view becomes a one-chromosome dosage store holding the harness's public variant table as the store's prior
+columns (codes are dosage x 127, the store's own format); ``sv_pgs.fit_model.fit`` fits one model on every training
+sample, and the test codes go through the production scorer (``fast_scoring.score_genetic``), read straight from the
+harness's code view. The store carries the arm's imputation r^2 as its ``quality`` column (``bench_sim_annotations``);
+``log_variance_offset=None`` in ``_fit_one`` means that column (``stage2_wiring.store_log_reliability``), not perfect
+measurement. Covariate effects are left out of the score, as the harness adjusts for covariates itself.
 
-bench-sim's training view becomes a one-chromosome dosage store holding the harness's public variant table as the
-store's prior columns (codes are dosage x 127, the store's own format); ``sv_pgs.fit_model.fit`` fits one model on
-every training sample, and the test codes go through the production scorer (``fast_scoring.score_genetic``), read
-straight from the harness's code view.
-
-bench-real's cis windows have far fewer samples than columns, so they go by the small-n route
-(``sv_pgs.small_n.fit_small_n``: Stage 0 dense and Stage 2's EP-EB with exact algebra in the n x n kernel form) on
-the training calls as codes, which 0/1/2 map onto exactly. The small-n prior reads each record's variant class only:
-annotation columns wait for e2e's prior design builder. Test genotypes are dosages (the SV-credit arm sets SV columns
-to their training means), so they are scored in closed form from the fitted ``ScoringModel``, with no rounding to
-codes.
-
-Every bench-real arm here passes the harness's reliability (``bench_real_log_reliability``: 1 for the panel's hard
-calls, Beagle's DR2 for an imputed overlay's columns) to the small-n route (``imputation_reliability``): the
-reliability enters the frequency function's argument log Var(G), never a second offset. On the default dataset every
-reliability is 1, so a bench-real number there measures the prior and the inference, not the measurement model. bench-sim's
-store carries the arm's imputation r^2 as its ``quality`` column (``bench_sim_annotations``); ``log_variance_offset=None``
-in ``_fit_one`` means that column (``stage2_wiring.store_log_reliability``), not perfect measurement.
-
-The prediction is the posterior-mean genetic score (plus the fitted intercept for bench-real, whose phenotype is
-already residualized). Covariate effects are left out, as the harnesses adjust for covariates themselves.
-
-bench-real arms, benchmark adapters only (no production path):
-- ``fit_expression``: the full model, classes by SVTYPE where a record has one.
-- ``fit_expression_no_sv_terms``: the SV-specific prior terms withheld. Every record is classed by the small-variant
-  rule on its allele lengths (so SNVs, deletions and insertions keep their classes, symbolic SVs included, and no SV
-  type is read).
-- ``fit_expression_no_annotations``: one class for every record, so the prior sees only the genotypes, as mr.ash does.
-- ``fit_expression_target_centered``: the full fit, scored with each column centred at the scored genotypes' own
-  mean (the target population's frequency) instead of its training mean.
-
-Both harnesses load this file without registering it as a module, so it has no ``from __future__ import
-annotations``: dataclasses would then look the module up to resolve its string annotations, and fail.
+The harness loads this file without registering it as a module, so it has no ``from __future__ import annotations``:
+dataclasses would then look the module up to resolve its string annotations, and fail.
 """
 
-import hashlib
-import os
 import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -49,11 +19,10 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 import numpy as np
 
 from sv_pgs import fit_model
-from sv_pgs.compute_budget import RUNQ_MEMORY_VARIABLE, ComputeBudget, detect_compute_budget
+from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE,
     DEFAULT_INNER_CHUNK_ROWS,
     MAXIMUM_CODE,
     DosageStore,
@@ -61,10 +30,8 @@ from sv_pgs.dosage_store import (
     chromosome_number,
     write_dosage_store,
 )
-from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, ScoringPlan, score_genetic
-from sv_pgs.small_n import fit_small_n
+from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic
 from sv_pgs.store_converter import overlap_group_first
-from sv_pgs.variant_typing import normalize_variant_token, structural_variant_class_from_token
 
 _CLASS_CODES = {variant_class: index for index, variant_class in enumerate(VariantClass)}
 
@@ -276,216 +243,3 @@ def fit(train: Any) -> BenchSimModel:
         records=kept,
         budget=budget,
     )
-
-
-# ---------------------------------------------------------------------------
-# bench-real
-# ---------------------------------------------------------------------------
-
-
-def bench_real_signed_change(variants: Any) -> np.ndarray:
-    """Each record's signed allele-length change. A sequence-resolved record carries it in the harness; a symbolic SV
-    has harness change 0, so it comes from its type: a deletion loses the bases it spans (END - POS, or its SVLEN if
-    longer), a duplication gains them, an insertion gains its SVLEN, and a balanced event (INV, BND) or a multi-allelic
-    copy-number record changes none (bench-real's convention)."""
-    change = np.asarray(variants.allele_length_change, dtype=np.int64).copy()
-    span = np.asarray(variants.end, dtype=np.int64) - np.asarray(variants.position, dtype=np.int64)
-    length = np.abs(np.asarray(variants.sv_length, dtype=np.int64))
-    tokens = np.asarray(variants.sv_type, dtype=str)
-    for token in np.unique(tokens).tolist():
-        normalized = normalize_variant_token(token)
-        if normalized in (None, "."):  # "." is VCF's missing value
-            continue
-        symbolic = (tokens == token) & (change == 0)
-        variant_class = structural_variant_class_from_token(normalized)
-        if variant_class == VariantClass.DELETION:
-            change[symbolic] = -np.maximum(span, length)[symbolic]
-        elif variant_class == VariantClass.DUPLICATION:
-            change[symbolic] = np.maximum(span, length)[symbolic]
-        elif variant_class in (VariantClass.INSERTION, VariantClass.INSERTION_MEI):
-            change[symbolic] = length[symbolic]
-    return change
-
-
-def bench_real_allele_lengths(variants: Any) -> tuple[np.ndarray, np.ndarray]:
-    """REF length from the record's span (END = POS + len(REF) - 1, which a symbolic record's END also gives) and
-    ALT length = REF length + the signed change."""
-    reference_length = np.asarray(variants.end, dtype=np.int64) - np.asarray(variants.position, dtype=np.int64) + 1
-    return reference_length, reference_length + bench_real_signed_change(variants)
-
-
-def bench_real_classes(variants: Any) -> np.ndarray:
-    """SV-PGS classes of bench-real rows: by the SVTYPE token where there is one (an indel's is its SV counterpart's),
-    else by allele lengths."""
-    classes = _length_class(*bench_real_allele_lengths(variants))
-    tokens = np.asarray(variants.sv_type, dtype=str)
-    for token in np.unique(tokens).tolist():
-        normalized = normalize_variant_token(token)
-        if normalized not in (None, "."):
-            classes[tokens == token] = _CLASS_CODES[structural_variant_class_from_token(normalized)]
-    return classes
-
-
-def bench_real_classes_for_arm(variants: Any, arm: str) -> np.ndarray:
-    """The full model's classes; without the SV terms, every record by the small-variant rule on its allele lengths
-    (SNV, deletion, insertion; a balanced multi-base event is complex), so no SV type is read; one class without any
-    annotation."""
-    if arm == "full":
-        return bench_real_classes(variants)
-    if arm == "no_sv_terms":
-        classes = _length_class(*bench_real_allele_lengths(variants))
-        # A typed record with no length change (an inversion, a breakend, a copy-number record) is complex, not an SNV.
-        typed = np.array([normalize_variant_token(token) not in (None, ".") for token in np.asarray(variants.sv_type, dtype=str)], dtype=bool)
-        classes[typed & (bench_real_signed_change(variants) == 0)] = _CLASS_CODES[VariantClass.OTHER_COMPLEX_SV]
-        return classes
-    return np.full(np.asarray(variants.position).shape[0], _CLASS_CODES[VariantClass.SNV], dtype=np.uint8)
-
-
-@dataclass(frozen=True)
-class BenchRealPredictor:
-    """``centering`` says where each column is centred when scoring: at its training mean (the fitted model's
-    x_j = (127 d_j - 127 - mu_j) / sigma_j), or at the mean of the genotypes being scored, the target population's
-    own frequency (novel-portable, Theorem 1). The two differ by one constant per scored set."""
-
-    scoring: ScoringModel
-    columns: np.ndarray
-    centering: str
-    input_columns: int
-    codes_per_unit: np.ndarray
-
-    @property
-    def coefficients(self) -> np.ndarray:
-        """Each input column's effect on the genotype (0/1/2) scale, bench-real's ``sv_coefficients`` contract:
-        127 beta_k / sigma_k summed over the model columns k read from it, and 0 for a column the fit left out."""
-        effects = np.zeros(int(self.input_columns))
-        np.add.at(effects, self.columns, self.codes_per_unit[self.columns] * self.scoring.coefficients / self.scoring.signed_scales)
-        return effects
-
-    def predict(self, genotypes: np.ndarray, covariates: np.ndarray | None = None) -> np.ndarray:
-        """The genetic score plus the intercept, in closed form from dosages."""
-        dosages = np.asarray(genotypes, dtype=np.float64)[:, self.columns]
-        signed = self.codes_per_unit[self.columns] * dosages - SIGNED_CODE_OFFSET
-        centre = self.scoring.signed_means if self.centering == "training" else signed.mean(axis=0)
-        standardized = (signed - centre) / self.scoring.signed_scales
-        score = standardized @ self.scoring.coefficients + self.scoring.alpha[0]
-        # The fixed covariate effects, when the harness passes the scored samples' covariates (the fit's own, without
-        # the intercept: ``bench_real_covariates``); its prediction rule residualizes the score on them either way.
-        if covariates is not None and self.scoring.alpha.shape[0] > 1:
-            score = score + np.asarray(covariates, dtype=np.float64) @ self.scoring.alpha[1:]
-        return score
-
-
-def _resident_bytes() -> int:
-    """This process's resident memory (Linux ``/proc/self/statm``)."""
-    with open("/proc/self/statm", encoding="utf-8") as handle:
-        return int(handle.read().split()[1]) * os.sysconf("SC_PAGE_SIZE")
-
-
-def one_core_budget() -> ComputeBudget:
-    """One core's share of the machine: bench-real fits one gene per forked worker, one worker per core (its
-    ``--workers`` defaults to the task's cores), so each fit gets one thread and its share of host memory, on the CPU
-    (a device can't be split between the workers). MemAvailable and the cgroup headroom already exclude what the
-    workers hold; the runner's per-task allotment covers the whole task, so each worker's share of it is reduced by
-    what this worker already holds (svpgs-profiler: shares that ignored it summed past the allotment)."""
-    machine = detect_compute_budget()
-    host_bytes = machine.host_bytes // machine.cpu_threads
-    allotment = os.environ.get(RUNQ_MEMORY_VARIABLE)
-    if allotment is not None:
-        host_bytes = min(host_bytes, int(allotment) // machine.cpu_threads - _resident_bytes())
-    if host_bytes <= 0:
-        raise MemoryError("a worker's share of the task's memory allotment is already spent by what it holds.")
-    return ComputeBudget(
-        device_kind="cpu",
-        device_ids=(),
-        device_names=(),
-        device_bytes=(),
-        device_compute_capabilities=(),
-        host_bytes=host_bytes,
-        cpu_threads=1,
-    )
-
-
-def bench_real_covariates(train: Any) -> np.ndarray:
-    """The fit's fixed-effect covariates, intercept first: [1, C] with C the covariates bench-real residualized the
-    phenotype on (``TrainData.covariates``: sex, genotype PCs, PEER factors; review-mathbugs C2), so the design is
-    projected on them and the noise has n - k dimensions; [1] for a harness that does not carry them."""
-    samples = np.asarray(train.genotypes).shape[0]
-    covariates = getattr(train, "covariates", None)
-    if covariates is None:
-        return np.ones((samples, 1))
-    return np.column_stack([np.ones(samples), np.asarray(covariates, dtype=np.float64)])
-
-
-# Recorded in every bench-real run record (``harness.run``: ``method_assumptions``); the bench-sim route reads the
-# store's quality column instead (``bench_sim_annotations``).
-ASSUMPTIONS = {"measurement": "bench-real arms: the harness's reliability per column (1 for hard calls, DR2 for an imputed overlay), calibration slope 1: the reliability enters log Var(G), never the offset"}
-
-
-def fit_expression(train: Any) -> BenchRealPredictor:
-    """bench-real: fit SV-PGS on one gene's cis window (harness.py)."""
-    return _fit_expression(train, "full", "training")
-
-
-def fit_expression_no_sv_terms(train: Any) -> BenchRealPredictor:
-    """bench-real ablation arm: ``fit_expression`` with the SV-specific prior terms withheld (module docstring)."""
-    return _fit_expression(train, "no_sv_terms", "training")
-
-
-def fit_expression_no_annotations(train: Any) -> BenchRealPredictor:
-    """bench-real ablation arm: ``fit_expression`` on the genotypes alone, every annotation withheld (module docstring)."""
-    return _fit_expression(train, "no_annotations", "training")
-
-
-def fit_expression_target_centered(train: Any) -> BenchRealPredictor:
-    """bench-real: ``fit_expression``'s fit, scored with each column centred at the scored genotypes' own mean."""
-    return _fit_expression(train, "full", "target")
-
-
-def bench_real_encoding(genotypes: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Quantize nonnegative dosages/CN with a training-only scale for every column.
-
-    Diploid columns use the store's 127 codes per dosage; larger copy-number
-    ranges use all 254 codes. Predictors retain these scales for held-out data.
-    """
-    values = np.asarray(genotypes, dtype=np.float64)
-    if values.ndim != 2 or not np.all(np.isfinite(values)) or np.any(values < 0.0):
-        raise ValueError("genotypes must be a finite nonnegative [samples, records] matrix.")
-    units = (2 * CODES_PER_DOSAGE) / np.maximum(2.0, values.max(axis=0))
-    return np.rint(values * units).astype(np.uint8), units
-
-
-def bench_real_log_reliability(variants: Any) -> np.ndarray | None:
-    """Use the harness's r², rejecting undefined measurements instead of inventing certainty."""
-    if variants.reliability is None:
-        return None
-    reliability = np.asarray(variants.reliability, dtype=np.float64)
-    if reliability.ndim != 1 or not np.all((reliability >= 0.0) & (reliability <= 1.0)):
-        raise ValueError("reliability must be a defined r² in [0, 1] per record.")
-    result = np.full(reliability.shape, -np.inf)
-    np.log(reliability, out=result, where=reliability > 0.0)
-    return result
-
-
-def _fit_expression(train: Any, arm: str, centering: str) -> BenchRealPredictor:
-    """The small-n route (``sv_pgs.small_n``): n training samples against a cis window's columns, with exact dense
-    algebra in the n x n kernel form."""
-    genotypes = np.asarray(train.genotypes)
-    codes, units = bench_real_encoding(genotypes)
-    fitted = fit_small_n(
-        codes=codes,
-        covariates=bench_real_covariates(train),
-        target=np.asarray(train.phenotype, dtype=np.float64),
-        variant_class=bench_real_classes_for_arm(train.variants, arm),
-        log_variance_offset=bench_real_log_reliability(train.variants),
-        draw_count=fit_model.DRAW_COUNT,
-        working_bytes=one_core_budget().working_bytes,
-        seed=_training_seed(genotypes, train.phenotype),
-        codes_per_unit=units,
-    )
-    return BenchRealPredictor(scoring=fitted.scoring, columns=fitted.scoring.store_rows, centering=centering, input_columns=genotypes.shape[1], codes_per_unit=units)
-
-
-def _training_seed(genotypes: np.ndarray, phenotype: np.ndarray) -> int:
-    """The fit's seed from its training data, so the same training set always gives the same model."""
-    digest = hashlib.sha256(np.ascontiguousarray(genotypes, dtype="<f8").tobytes() + np.asarray(phenotype, dtype="<f8").tobytes()).digest()
-    return int.from_bytes(digest[:8], "big")

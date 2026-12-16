@@ -43,7 +43,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, encode
 
 people, records = 2000, 500
 rng = np.random.default_rng(1)
-# ALT-allele dosages [records, people] from 0 to 2: hard calls here, imputed dosages work the same way.
+# ALT-allele dosages [records, people] from 0 to 2: hard calls here; for imputed dosages see below.
 dosages = rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))
 codes = encode_dosage_milli(1000 * dosages)
 sum_code, sum_code2 = code_sums(codes)
@@ -101,6 +101,11 @@ np.savez(
     covariate_names=np.array(["age"]),                       # the model's, in any order
 )
 ```
+
+Imputed dosages must be posterior means, such as the DS field of GLIMPSE2 or Beagle. A drawn or best-guess genotype is
+not calibrated, and the fit does not correct it: its effects come out too small. State how well each record is imputed
+in the `quality` column, as the squared correlation r² of its dosage with the true genotype (Beagle's DR2, GLIMPSE2's
+INFO). Without that column every record counts as measured exactly.
 
 Points to know:
 
