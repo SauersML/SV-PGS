@@ -16,7 +16,8 @@ After a change to any of them, run
 
     uv run python -m benchmarks.summarize
 
-It writes every `summary.tsv` and the overview in `benchmarks/README.md`. A test checks that they are up to date.
+It writes every `summary.tsv` and the overview in `benchmarks/README.md`. With folders' names behind it, it makes only those and the
+overview. A test checks that all of them are up to date.
 
 ## The columns of `fits.tsv`
 

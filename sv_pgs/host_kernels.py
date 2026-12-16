@@ -610,25 +610,40 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
             magnitude[first:last] = absolute
 
 
+@numba.njit(nogil=True, cache=True)
+def _by_place(place, count):
+    """The rows by their places, those of one place in their own order, and where each place's begin."""
+    starts = np.zeros(count + 1, dtype=np.int64)
+    for row in range(place.shape[0]):
+        starts[place[row] + 1] += 1
+    for index in range(count):
+        starts[index + 1] += starts[index]
+    order, free = np.empty(place.shape[0], dtype=np.int64), starts.copy()
+    for row in range(place.shape[0]):
+        order[free[place[row]]] = row
+        free[place[row]] += 1
+    return order, starts
+
+
 @numba.njit(parallel=True, nogil=True, cache=True)
-def _row_sums(place, weight, values, span, out):
-    for task in numba.prange(-(-values.shape[1] // span)):
+def _row_sums(order, starts, weight, values, span, out):
+    for task in numba.prange(-(-out.shape[0] // span)):
         first = np.int64(task) * span
-        last = min(first + span, values.shape[1])
-        for row in range(values.shape[0]):
-            for column in range(first, last):
-                out[place[row], column] += weight[row] * values[row, column]
+        for index in range(first, min(first + span, out.shape[0])):
+            out[index] = 0.0
+            for row in order[starts[index] : starts[index + 1]]:
+                for column in range(values.shape[1]):
+                    out[index, column] += weight[row] * values[row, column]
 
 
 def row_sums(place: NDArray[np.int64], weight: NDArray[np.float64], values: NDArray[np.float64], count: int) -> NDArray[np.float64]:
-    """The ``count`` sums [count, K] of weight_j values_j over the rows j of values [n, K] with one ``place``, added in the rows' order."""
+    """The ``count`` sums [count, K] of weight_j values_j over the rows j of values [n, K] with one ``place``, added in the rows' order.
+    Each worker makes whole rows: by strips of columns, every worker would meet the others at every page of the result."""
     if place.shape != weight.shape or values.shape[0] != place.shape[0] or np.any((place < 0) | (place >= count)):
         raise ValueError(f"{values.shape[0]} rows need a weight and a place below {count} each")
-    out = np.zeros((count, values.shape[1]))
+    out = np.empty((count, values.shape[1]))
     with workers_for(values.size):
-        # Whole cache lines of a row to a task.
-        span = -(-_task_rows(values.shape[1], max(values.shape[1], 1)) // _LINE) * _LINE
-        launch(_row_sums, place, weight, np.ascontiguousarray(values), span, out)
+        launch(_row_sums, *_by_place(place, count), weight, np.ascontiguousarray(values), _task_rows(count, max(count, 1)), out)
     return out
 
 
