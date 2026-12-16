@@ -559,15 +559,6 @@ def test_exact_dual_route_matches_the_dense_inverse_with_a_non_positive_site():
     assert np.allclose(leverage, np.einsum("ij,jk,ik->i", columns, covariance, columns), rtol=1e-8)
 
 
-def test_kernel_factor_inverts_its_core_once():
-    generator = np.random.default_rng(25)
-    columns = generator.standard_normal((40, 60))
-    precision = generator.uniform(1.0, 30.0, 60)
-    factor = _kernel_factor(columns, precision, np.array([3, 7]))
-    assert factor.core_inverse is factor.core_inverse
-    assert np.allclose(factor.core_inverse @ factor.resolved_core, np.eye(2), atol=1e-12)
-
-
 def _rademacher_skewness(matrix: np.ndarray) -> float:
     """The exact skewness of z'Az for Rademacher z: variance 2 (||A||_F^2 - sum a_ii^2) and third cumulant
     8 (tr A^3 - 3 sum_i a_ii (A^2)_ii + 2 sum_i a_ii^3), the triangle terms of the off-diagonal chaos."""

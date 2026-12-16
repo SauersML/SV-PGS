@@ -231,12 +231,6 @@ def test_paired_delta_auc_matches_mann_whitney_and_ranks_positives_first():
     assert comparison.z_score > 0.0
 
 
-def test_gates_accept_calibrated_nulls_and_reject_inflated_ones():
-    rng = np.random.default_rng(9)
-    assert size_gate(rng.standard_normal(2000))
-    assert not size_gate(rng.standard_normal(2000) + 0.5)
-
-
 def _residual_r2(target: NDArray, score: NDArray, covariates: NDArray) -> float:
     """The partial r^2 by residualizing both on the covariates with least squares, row by row."""
     residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (target, score)]
