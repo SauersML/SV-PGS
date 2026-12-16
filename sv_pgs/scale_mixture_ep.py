@@ -5328,7 +5328,9 @@ def fit_hyperparameters(
             if fits[model] is None and stalled[model] >= EB_STALL_TRIALS:
                 stall(model)
         for model in range(count):
-            if fits[model] is None and pending[model] is None:
+            # A plan that only settled its state (x polished where it stood, a release judged) is made again at once: a fixed
+            # point solved again there moves the cavity, and the state's V and curvature would be another cavity's.
+            while fits[model] is None and pending[model] is None:
                 pending[model] = plan(model)
             if fits[model] is not None:
                 pending[model] = None
@@ -5342,7 +5344,7 @@ def fit_hyperparameters(
         trial_points = list(fixed_points(trials))
         for model, entry in enumerate(pending):
             if entry is None:
-                # An oracle that refuses refuses every model at once; a model without a trial keeps its point.
+                # A model that has ended; an oracle that refuses refuses every model at once, and it keeps its point then.
                 if trial_points[model] is not None:
                     points[model] = trial_points[model]
                 displaced[model] = False

@@ -505,7 +505,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused: all a refusal may name is that the outer loop has no certificate, the expected failure below.
+    # refresh is solved, none refused: all a refusal may name is an earlier stage's search that ended open.
     assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     assert fit.member_mean.shape == (member_count, 1)
@@ -516,11 +516,7 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     expected = standardized.T[training] @ fit.member_mean[:, 0]
     np.testing.assert_allclose(scores.means[training, 0], expected, rtol=1e-8, atol=1e-8)
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
-    if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
-        pytest.xfail(
-            "the outer loop has no certificate on the tied store: V's model predicts a fall of 1.69 and then of 0.13 from the very "
-            "place it is made at, which bounds no gain (it was once taken for a remaining gain of -1.53, and certified)"
-        )
+    assert certificate.remaining_gain[0] <= 0.5 / _DRAWS
 
 
 def _two_trait_oracle(tmp_path: Path, twin: float | None = None):
