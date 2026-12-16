@@ -7,18 +7,18 @@ import numpy as np
 import pytest
 from scipy.stats import norm
 
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.gatksv_source import MISSING_QUALITY, GatksvBlock
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.gatksv_source import GatksvBlock, MISSING_QUALITY
 from sv_pgs.gatksv_store_rows import (
-    RELIABILITY_SOURCES,
     GatksvRows,
     ImputedSvRecords,
     PairEvidence,
+    RELIABILITY_SOURCES,
+    _filled_row,
     conflict_z,
     gatksv_block_rows,
-    _filled_row,
     gatksv_sites,
     one_to_one,
 )
@@ -39,7 +39,7 @@ class FusionPairs:
 
 def gatksv_store_rows(gatksv: GatksvBlock, imputed: ImputedSvRecords, groups: I64Array = _ONE_GROUP) -> tuple[GatksvRows, FusionPairs]:
     """A whole chromosome as one block: its rows and its pairs resolved one to one, each pair's GATK-SV record as its
-    row. The direct_sv step reads blocks and resolves their pairs together (``workspace_pipeline``); this is the
+    row. The direct_sv step reads blocks and resolves their pairs together (``all_of_us.direct_sv``); this is the
     one-block reference its blocks are checked against."""
     rows, evidence = gatksv_block_rows(gatksv, imputed, groups)
     row_of_record = np.full(gatksv.record_count, -1, dtype=np.int64)

@@ -59,6 +59,18 @@ def tilted_law(h, omega, row, member, log_density, node_variance, log_node_varia
     return log_normalizer, new_mean, new_variance, new_third, new_fourth
 
 
+@numba.njit(parallel=True, cache=True)
+def tilted_laws(h, omega, rows, log_density, node_variance, log_node_variance):
+    """Every member's ``tilted_law``, one a row."""
+    laws = np.empty((h.shape[0], 5))
+    for member in numba.prange(h.shape[0]):
+        scratch = np.empty((2, node_variance.shape[1]))
+        law = tilted_law(h[member], omega[member], rows[member], member, log_density, node_variance, log_node_variance, scratch[0], scratch[1])
+        for quantity in range(laws.shape[1]):
+            laws[member, quantity] = law[quantity]
+    return laws
+
+
 @numba.njit(cache=True, fastmath={"reassoc", "contract"})
 def sweep(design, squares, members, class_index, log_density, node_variance, log_node_variance, noise, mean, residual, variance, shift, third, fourth, order):
     """One coordinate-ascent sweep over the members in ``order``, in place: each q_j's moments (``mean`` to ``fourth``),

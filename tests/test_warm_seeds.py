@@ -8,7 +8,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,14 +16,8 @@ from typing import ClassVar
 import numpy as np
 import pytest
 
-from sv_pgs import (
-    content_identity,
-    fit_model,
-    full_data_fit,
-    stage2_wiring,
-    warm_seeds,
-    workspace_pipeline,
-)
+from all_of_us.fit import _mode_seeds, _request_people
+from sv_pgs import content_identity, fit_model, full_data_fit, stage2_wiring, warm_seeds
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
@@ -368,43 +361,8 @@ def test_the_other_arm_started_from_this_arm_reaches_its_cold_fit(arms: SimpleNa
     assert passes < arms.passes["with_sv"]
 
 
-def test_the_fit_step_starts_each_arm_from_the_best_saved_model_its_patterns_find(arms: SimpleNamespace) -> None:
-    """Candidates rank by the same records' reliabilities, the same problem, acceptance, then age; an unreadable one
-    is passed over for the next, and one of another store's sites is never a candidate."""
-    mirror = arms.root / "mirror"
-    saved = {arm: arms.root / "models" / arm / "trait" for arm in ("snv_indel", "with_sv")}
-    places = {
-        "own": (saved["with_sv"], mirror / "a" / "run" / "fit" / "models" / "with_sv" / "trait", 1_000),
-        "other_arm": (saved["snv_indel"], mirror / "b" / "run" / "fit.partial" / "models" / "with_sv" / "trait", 2_000),
-        "broken": (saved["with_sv"], mirror / "c" / "run" / "fit" / "models" / "with_sv" / "trait", 3_000),
-        "other_sites": (saved["with_sv"], mirror / "d" / "run" / "fit" / "models" / "with_sv" / "trait", 4_000),
-    }
-    for source, target, modified in places.values():
-        shutil.copytree(source, target)
-        os.utime(target / "model.json", (modified, modified))
-    (places["broken"][1] / "arrays.npz").unlink()
-    metadata = json.loads((places["other_sites"][1] / "model.json").read_text())
-    metadata["provenance"]["sites_digest"] = "another store"
-    (places["other_sites"][1] / "model.json").write_text(json.dumps(metadata))
-    pattern = str(mirror / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}")
-    run = SimpleNamespace(config=SimpleNamespace(warm_start_models=(pattern,)), budget=_budget())
-    cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
-    request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    (seed,) = workspace_pipeline._warm_seeds(run, cohort, arms.store, request, "with_sv")
-    assert seed is not None and seed.source == str(places["own"][1])
-    # Without the own arm's model, the other arm's is the start; with no pattern, the fit is not seeded at all.
-    shutil.rmtree(places["own"][1])
-    (seed,) = workspace_pipeline._warm_seeds(run, cohort, arms.store, request, "with_sv")
-    assert seed is not None and seed.source == str(places["other_arm"][1])
-    assert workspace_pipeline._warm_seeds(run, cohort, arms.store, request, "snv_indel") == (None,)
-    assert workspace_pipeline._warm_seeds(SimpleNamespace(config=SimpleNamespace(warm_start_models=()), budget=_budget()), cohort, arms.store, request, "with_sv") is None
-    assert warm_seeds.seeds_from_model(load_model(saved["with_sv"]), "x", _WORKING_BYTES)["trait/fold0"].offset_digest == fit_model.offset_digest(arms.offsets["with_sv"])
-    # The problem the fit step ranks by is the one fit_model.fit records.
-    assert workspace_pipeline._request_problem(request) == load_model(saved["with_sv"]).provenance.problem_digest
-
-
 def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A round's warm start reads the earlier run's model through the job's gcsfuse mount of the ops bucket
+    """A round's mode seeds are read from the earlier run's model through the job's gcsfuse mount of the ops bucket
     (/mnt/disks/ops, ``content_identity.GCS_MOUNTS``), where ``content_identity.file_digest`` is the object's
     generation. The model's checksum is of its bytes, written on the saving job's own disk and checked on the mount
     alike, so the model is a seed and no object's metadata is asked for; a damaged copy is passed over for the next."""
@@ -412,9 +370,8 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     saved = arms.root / "models" / "with_sv" / "trait"
     good = mount / "svpgs" / "base" / "run" / "fit" / "models" / "with_sv" / "trait"
     damaged = mount / "svpgs" / "other" / "run" / "fit" / "models" / "with_sv" / "trait"
-    for target, modified in ((good, 1_000), (damaged, 2_000)):
+    for target in (good, damaged):
         shutil.copytree(saved, target)
-        os.utime(target / "model.json", (modified, modified))
     content = bytearray((damaged / "arrays.npz").read_bytes())
     content[len(content) // 2] ^= 0xFF
     (damaged / "arrays.npz").write_bytes(bytes(content))
@@ -426,11 +383,11 @@ def test_a_saved_model_read_through_the_mounted_bucket_is_a_seed(arms: SimpleNam
     metadata = json.loads((good / "model.json").read_text())
     assert metadata["arrays_sha256"] == hashlib.sha256((good / "arrays.npz").read_bytes()).hexdigest()
     assert read_seeds(good, _WORKING_BYTES) and read_seeds(damaged, _WORKING_BYTES) == {}
-    run = SimpleNamespace(config=SimpleNamespace(warm_start_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=_budget())
+    run = SimpleNamespace(config=SimpleNamespace(mode_seed_models=(str(mount / "svpgs" / "*" / "run" / "fit*" / "models" / "{arm}" / "{trait}"),)), budget=_budget())
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    (seed,) = workspace_pipeline._warm_seeds(run, cohort, arms.store, request, "with_sv")
-    assert seed is not None and seed.source == str(good) and asked == []
+    ((seed,),) = _mode_seeds(run, cohort, arms.store, request, "with_sv")
+    assert seed.source == str(good) and asked == []
 
 
 def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_alone(arms: SimpleNamespace) -> None:
@@ -440,23 +397,17 @@ def test_a_seed_must_hold_the_models_name_and_be_trained_on_its_training_people_
     the outcomes of the people this model is tested on."""
     mirror = arms.root / "provenance_mirror"
     saved = arms.root / "models" / "with_sv" / "trait"
-    places = {
-        "own": (mirror / "a" / "models" / "with_sv" / "trait", 1_000),
-        "other_name": (mirror / "b" / "models" / "with_sv" / "trait", 2_000),
-        "other_people": (mirror / "c" / "models" / "with_sv" / "trait", 3_000),
-    }
-    for target, modified in places.values():
+    places = {name: mirror / name / "models" / "with_sv" / "trait" for name in ("own", "other_name", "other_people")}
+    for target in places.values():
         shutil.copytree(saved, target)
     for key, change in (("other_name", lambda metadata: metadata.update(model_names=["trait/all_rows"])),
                         ("other_people", lambda metadata: metadata["provenance"].update(cohort_digest="every person"))):
-        metadata = json.loads((places[key][0] / "model.json").read_text())
+        metadata = json.loads((places[key] / "model.json").read_text())
         change(metadata)
-        (places[key][0] / "model.json").write_text(json.dumps(metadata))
-    for target, modified in places.values():
-        os.utime(target / "model.json", (modified, modified))
+        (places[key] / "model.json").write_text(json.dumps(metadata))
     cohort = SimpleNamespace(trait_names=("trait",), trait_models=lambda trait: np.array([0]))
     request = fit_model.FitRequest(**_request_arguments(arms.store, arms.covariate, arms.targets, arms.offsets["with_sv"], arms.root / "work" / "unused"))
-    assert load_model(saved).provenance.cohort_digest == workspace_pipeline._request_people(request, 0)
+    assert load_model(saved).provenance.cohort_digest == _request_people(request, 0)
     pattern = str(mirror / "*" / "models" / "{arm}" / "{trait}")
     warm = SimpleNamespace(config=SimpleNamespace(warm_start_models=(pattern,)), budget=_budget())
     (seed,) = workspace_pipeline._warm_seeds(warm, cohort, arms.store, request, "with_sv")

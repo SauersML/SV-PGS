@@ -20,7 +20,7 @@ also with other members.
 
 A seed changes where the outer loop starts and skips the nested search from the moment start. The prior, the data, the acceptance criteria and the certificate are
 those of a cold fit, and no seed value is ever reported as a fit. The objective has local maxima, so a warm fit can end
-at another one than a cold fit; its certificate's ``note`` and its checkpoint key (``digest``) therefore name the seed.
+at another one than a cold fit; its certificate's ``note`` and its identity (``fit_model.fit_identity``) therefore name the seed.
 
 Not recoverable from a seed: LD (Stage 0, the summary band, the resident codes), a binary model's sites, and an EP fit's.
 """
@@ -34,8 +34,9 @@ from pathlib import Path
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.artifact import _METADATA, FittedModel, load_model, named_digest
+from sv_pgs.artifact import _METADATA, FittedModel, load_model
 from sv_pgs.config import TraitType
+from sv_pgs.content_identity import named_digest
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SweepDraws
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import (

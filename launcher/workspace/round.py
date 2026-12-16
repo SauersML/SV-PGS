@@ -17,16 +17,11 @@ What a round uses:
   env.tar, copied from a run staged at the same uv.lock and pyproject.toml. Every job names it as STAGED_SOURCE, so no
   run has a source of its own and a round stages once. Each run's STAGED_SOURCE object names it.
 - The steps before the fit (samples .. direct_sv) from each trait's base run, where their keys hold, through BASE_RUN
-  (run_mirror's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
-  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``workspace_pipeline.step_key``).
+  (all_of_us/mirror.py's bases: the job restores them from the base's mirror and its push names the base, so no copy is made and
+  the base must be kept as long as the run is). A step's key is its version, its upstream steps' keys and its inputs, the run config's (``all_of_us.run.step_key``).
   A run's config is its base run's, but for its marker directory and the keys only the fit and later steps read
   (CONFIG_OVERRIDES), so the inputs hold; a step whose record names another version than the commit's (STEP_VERSIONS), or that
   reads such a step, is the job's to make.
-- Each arm's empirical Bayes started from its own arm's saved model of the trait in the trait's warm_from runs (by
-  default its base run; warm_seeds): the config names run/fit*/models/{arm}/{trait} of each such run, the same patterns
-  for both arms of a trait so their fit keys agree. The plan reads each model's model.json (names and digests, no
-  values) and says per arm whether it starts warm and from which model, or cold and why; a trait whose two arms would
-  start unlike (one warm, one cold) fails the plan, since the comparison's difference must be the data's, not the starts'.
 - Every job: SHARED_RUNTIME=1, Spot with MAX_RETRIES 1 under the job templates' RETRY_TASK lifecycle (a retry only when
   the VM went away), unless the spec says otherwise; a GPU job's attempts capped at max_run_hours. The ledger holds every
   attempt a job may take until it ends, so a third is --follow's to submit, reserved only once it is needed.
@@ -68,9 +63,7 @@ ROUND.json:
   through             report (or export)
   env_from            the run whose env.tar is copied, or its round's: the first trait's base run
   config              CONFIG_OVERRIDES' keys, for every run
-  warm_start          true: each arm from its own earlier model; false: every arm cold
-A trait may carry its own shape, as one whose codes outgrow one A100-40 does, and its "warm_from", the runs whose saved
-models start its arms (its base_run; name both runs of a pair, such as ["aou-wl5", "aou-wl1"], while neither holds both arms).
+A trait may carry its own shape, as one whose codes outgrow one A100-40 does.
 The workspace's own settings come from the environment, as for submit.sh (WORKSPACE_ENVIRONMENT).
 
 Standard library only, Python 3.8 or later (the workspace app's python3). It prints names, sizes and dollars, never a
@@ -108,7 +101,7 @@ except ImportError:  # run as a script, from its own directory
 
 HERE = Path(__file__).resolve().parent
 ARMS = ("snv_indel", "with_sv")
-"""workspace_pipeline.ARMS."""
+"""all_of_us.config.ARMS."""
 ARM_DIGITS = {"snv_indel": "1", "with_sv": "2"}
 """A run's arm in its RUN_ID (aou-wl1, aou-wl2)."""
 UPSTREAM = {
@@ -116,30 +109,19 @@ UPSTREAM = {
     "direct_sv": ("samples", "cohort", "store", "measurement"), "fit": ("cohort", "measurement", "direct_sv"), "score": ("cohort", "fit"),
     "report": ("cohort", "score"), "effects": ("cohort", "fit", "score"), "export": ("report", "effects"),
 }
-"""The pipeline's steps in order, each with the steps whose keys its key holds (workspace_pipeline._STEPS; tests/test_round.py
+"""The pipeline's steps in order, each with the steps whose keys its key holds (all_of_us.pipeline._STEPS; tests/test_round.py
 checks they agree)."""
 STEPS = tuple(UPSTREAM)
 PREPARED = STEPS[: STEPS.index("fit")]
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_variant_sites", "disease_likelihood", "annotated_prior",
-    "fit_region", "fit_regions", "export", "warm_start_models",
+    "fit_region", "fit_regions", "export", "fit_memory_gb",
 )
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
-fit's and the export's own, which no step before the fit reads (warm_start_models, saved-model patterns such as "/mnt/disks/ops/svpgs/<earlier run>/run/fit/models/
-{arm}/{trait}", starts each arm's empirical Bayes from an earlier round's model, warm_seeds: set here, it replaces the
-patterns of the traits' warm_from runs and goes unchecked). A key the commit's driver does not name fails the plan."""
-WARM_PATTERN = "{run}/run/fit*/models/{{arm}}/{{trait}}"
-"""A warm_from run's saved models under OPS_MOUNT as warm_start_models names them (``workspace_pipeline._warm_seeds``
-fills {arm} and {trait}): its completed fit's and its partial's (a FIT_ARMS run's own arm before its merge), each arm
-its own."""
-STARTS = ("warm_start_models",)
-"""The run config's keys that name saved models a fit starts from: a round's own, never taken from a base's config."""
-MEAN_FIELD = "sweeps"
-"""The draw law of a saved mean-field model, the only kind ``_warm_seeds`` starts a fit from (model.json's draw_laws)."""
+fit's and the export's own, which no step before the fit reads (all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""
 NULL_EFFECT = 1e-12
 """A saved model whose coefficients' mean |b| (``effect_scale``) is below this is a collapsed null: EB fitted no genetic
-signal. The asthma and CKD seeds aou-ws6 and aou-wk7 had 2.8e-21 and 5.4e-18, and both arms warm-started from them
-stayed at the null; the eGFR and hyperlipidemia seeds aou-we6s and aou-wy5, real fits, had 9e-4 and 8e-7."""
+signal. The two collapsed fits seen so far had 2.8e-21 and 5.4e-18, real ones 8e-7 and more."""
 NULL_COLLAPSE = "run/NULL_COLLAPSE.json"
 """In a run whose trait's fitted arm is a collapsed null (``Follower.signal``): each arm's model and mean |b|. The pair
 is no SV test, and its report is no gain."""
@@ -152,14 +134,14 @@ WORKSPACE_ENVIRONMENT = (
 )
 """submit.sh's settings that are the workspace's, the same for every job of every round: read from the environment."""
 REGIONS = "regions"
-"""A run's regional fits under run/ (workspace_pipeline.REGIONS_DIRECTORY), each with its own restart units and partials."""
+"""A run's regional fits under run/ (all_of_us.config.REGIONS_DIRECTORY), each with its own restart units and partials."""
 ROUNDS = "_rounds"
 """The ops bucket's directory under svpgs/ of each round's one staging (STAGED_SOURCE) and its record (round.json)."""
 OPS_MOUNT = "/mnt/disks/ops/svpgs"
 """The ops bucket's svpgs/ as a job's mount shows it (run_step.sh.template)."""
 COMPLETE = "_COMPLETE.json"
 BASES = ".bases"
-"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (run_mirror.BASES)."""
+"""In a run's mirror, an empty object .bases/<bucket>/<prefix> for each base mirror it reads (all_of_us.mirror.BASES)."""
 LOCAL_SSD_GB = 375
 UV_EXTRAS = "--extra gpu"
 """A fit job's extras, which key its shared runtime (run_step.sh.template); a CPU job has none."""
@@ -221,7 +203,6 @@ TRAIT_KEYS = {
     "name": ("lower-case letters, digits and _, a letter first", _text(r"[a-z][a-z0-9_]*")),
     "code": ("1 to 3 lower-case letters and digits, a letter first", _text(r"[a-z][a-z0-9]{0,2}")),
     "base_run": ("a run's RUN_ID", _RUN),
-    "warm_from": ("a list of runs, each once", _listed(_RUN)),
     **SHAPE_KEYS,
 }
 SPEC_KEYS = {
@@ -234,7 +215,6 @@ SPEC_KEYS = {
     "run_prefix": ("up to 20 lower-case letters, digits and -, a letter first", _text(r"[a-z][a-z0-9-]{0,19}")),
     "env_from": ("a run's RUN_ID", _RUN),
     "config": (f"an object that sets only {CONFIG_OVERRIDES}: any other key moves a reused step's key", lambda value: isinstance(value, dict) and set(value) <= set(CONFIG_OVERRIDES)),
-    "warm_start": ("true (each arm from its own earlier model) or false", lambda value: type(value) is bool),
     "provisioning_model": ("SPOT or STANDARD", ("SPOT", "STANDARD").__contains__),
     "through": ("report or export: a round ends with every trait's report", ("report", "export").__contains__),
     "max_retries": ("0 to 10 (Batch's limit)", _whole(0, 10)),
@@ -257,16 +237,13 @@ def _checked(entry: dict, keys: dict, what: str) -> None:
 def read_spec(raw: dict) -> dict:
     """The spec with its defaults, checked: a RoundError names the first key that is wrong."""
     spec = {
-        **dict.fromkeys(("round", "source_commit", "spend_cap_usd", "traits")), "arms": list(ARMS), "canaries": [], "config": {}, "warm_start": True,
+        **dict.fromkeys(("round", "source_commit", "spend_cap_usd", "traits")), "arms": list(ARMS), "canaries": [], "config": {},
         "provisioning_model": "SPOT", "through": "report", "max_resubmissions": 4, "max_run_hours": 8, "machine_type": ONE_GPU["machine_type"], **raw,
     }
     _checked(spec, SPEC_KEYS, "the spec")
-    seeded = spec["warm_start"] and "warm_start_models" not in spec["config"]
-    for trait in spec["traits"]:
+    traits = spec["traits"]
+    for trait in traits:
         _checked({**dict.fromkeys(("name", "code", "base_run")), **trait}, TRAIT_KEYS, f"the trait {trait.get('name')!r}")
-        if "warm_from" in trait and not seeded:
-            raise RoundError(f"{trait['name']}'s warm_from names runs where " + ("config sets warm_start_models" if spec["warm_start"] else "warm_start is false"))
-    traits = spec["traits"] = [{"warm_from": [trait["base_run"]] if seeded else [], **trait} for trait in spec["traits"]]
     for key in ("name", "code"):
         if len({trait[key] for trait in traits}) != len(traits):
             raise RoundError(f"each trait's {key} is its own")
@@ -389,10 +366,10 @@ class Gcloud:
         return {path.removeprefix(f"{run}/run/").removesuffix(f"/{COMPLETE}") for path in self.matching(f"{run}/run/{within}*/{COMPLETE}")}
 
     def models(self, run: str) -> dict:
-        """The saved models a run's mirror holds where warm_start_models looks (WARM_PATTERN): each model's directory
-        under svpgs/ by (arm, trait), from one listing of their model.json."""
+        """The saved models a run's mirror holds, its completed fit's and its partial's (a FIT_ARMS run's own arm before its
+        merge): each model's directory under svpgs/ by (arm, trait), from one listing of their model.json."""
         found: dict = {}
-        for path in self.matching(WARM_PATTERN.format(run=run).format(arm="*", trait="*") + "/model.json"):
+        for path in self.matching(f"{run}/run/fit*/models/*/*/model.json"):
             folder = path.removesuffix("/model.json")
             found.setdefault(tuple(folder.split("/")[-2:]), []).append(folder)
         return found
@@ -472,7 +449,7 @@ def runtime_key(tree: Path, extras: str = UV_EXTRAS) -> str:
 
 def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
     """For each of ``steps``, the run whose mirror holds it completed: ``base``'s own, or a base it names (BASES), and
-    those the bases name in turn, as a job's restore reads them (run_mirror.bases_of). And the bases named in another
+    those the bases name in turn, as a job's restore reads them (all_of_us.mirror.bases_of). And the bases named in another
     bucket, which this does not follow."""
     held, elsewhere, seen, pending = {}, [], set(), [base]
     while pending and len(held) < len(steps):
@@ -494,8 +471,15 @@ def holders(cloud: Gcloud, base: str, steps: list) -> tuple:
 
 
 def step_versions(source: str) -> dict:
-    """The version of what each step writes, from the text of sv_pgs/workspace_pipeline.py (its STEP_VERSIONS)."""
+    """The version of what each step writes, from the text of all_of_us/run.py (its STEP_VERSIONS)."""
     return ast.literal_eval(re.search(r"^STEP_VERSIONS = (\{.*?^\})", source, re.M | re.S)[1])
+
+
+def config_keys(source: str) -> set:
+    """The keys a run config may hold, from the text of all_of_us/config.py: WorkspaceConfig's fields, a popped
+    batch's two files as keys of their own."""
+    config = next(entry for entry in ast.parse(source).body if isinstance(entry, ast.ClassDef) and entry.name == "WorkspaceConfig")
+    return {entry.target.id for entry in config.body if isinstance(entry, ast.AnnAssign)} - {"popped"} | {"strata_directory", "bubble_split"}
 
 
 def reusable(complete: set, same: dict, steps: tuple = PREPARED) -> tuple:
@@ -616,88 +600,17 @@ def effect_scale(cloud: Gcloud, folder: str) -> float:
         raise ValueError(f"{path}: {error}") from None
 
 
-def warm_start(cloud: Gcloud, trait: dict, arm: str, store, saved: dict, keys: dict, metadata: dict, model_format: str, scales: dict) -> tuple:
-    """Where ``arm``'s fit of ``trait`` starts: ("warm", the first of its warm_from runs' saved models that
-    ``workspace_pipeline._warm_seeds`` can take, and how many there are) or ("cold", why each run gives none). A model
-    qualifies in a run whose store record has the key of the store this run keeps (``store``: the same store has the
-    same sites, which _warm_seeds requires) where its model.json lists a mean-field draw law and is of the commit's
-    ``model_format`` (artifact.MODEL_FORMAT, the only one load_model reads). The job ranks every model
-    that qualifies (``_seed_rank``: the same arm's reliabilities, the same problem, an accepted fit, the newer), so with
-    several it may take another than the one named. ("refused", why) where any model that qualifies is a collapsed null
-    (mean |b| under NULL_EFFECT, ``effect_scale``) or its coefficients cannot be read: the job would rank it with the
-    others, and a fit started from it stays at the null. ``saved``, ``keys``, ``metadata`` and ``scales`` keep the
-    bucket's reads for the other arms and runs."""
-    found, reasons, refused = [], [], []
-    for run in trait["warm_from"]:
-        if run not in saved:
-            saved[run] = cloud.models(run)
-        folders = saved[run].get((arm, trait["name"]), [])
-        if not folders:
-            reasons.append(f"no saved model in {run}")
-            continue
-        if run not in keys:
-            keys[run] = records(cloud, holders(cloud, run, ["store"])[0]).get("store", {}).get("key")
-        if store is None or keys[run] != store:
-            reasons.append(f"{run}'s store is not the one this run keeps")
-            continue
-        for folder in folders:
-            if folder not in metadata:
-                text = cloud.read(f"{folder}/model.json")
-                try:
-                    metadata[folder] = json.loads(text) if text else None
-                except ValueError:
-                    metadata[folder] = None
-            shown = metadata[folder]
-            if not isinstance(shown, dict):
-                reasons.append(f"{folder}/model.json unreadable")
-            elif shown.get("format") != model_format:
-                reasons.append(f"{folder} is a {shown.get('format')!r} model, not {model_format!r}")
-            elif MEAN_FIELD not in shown.get("draw_laws", ()):
-                reasons.append(f"{folder} holds no mean-field model")
-            else:
-                if folder not in scales:
-                    try:
-                        scales[folder] = effect_scale(cloud, folder)
-                    except (Unavailable, ValueError) as error:
-                        scales[folder] = str(error)
-                scale = scales[folder]
-                if isinstance(scale, str):
-                    refused.append(f"svpgs/{folder}: its coefficients were not read ({scale[-200:]})")
-                elif not scale >= NULL_EFFECT:  # nor is a NaN a fitted effect
-                    refused.append(f"svpgs/{folder} is a collapsed null model (mean |b| {scale:.1e}, under {NULL_EFFECT:g})")
-                else:
-                    found.append((folder, bool((shown.get("acceptance") or {}).get("accepted", False))))
-    if refused:
-        return "refused", "; ".join(refused) + ": the job would rank it among its seeds"
-    if not found:
-        return "cold", "; ".join(reasons) or "no warm_from run named"
-    folder, accepted = found[0]
-    return "warm", f"svpgs/{folder} ({'an accepted fit' if accepted else 'a fit not accepted'}" + (f"; {len(found)} models, the job takes the best)" if len(found) > 1 else ")")
-
-
-def warm_patterns(trait: dict) -> list:
-    """warm_start_models for a run of ``trait``: WARM_PATTERN of each of its warm_from runs."""
-    return [f"{OPS_MOUNT}/" + WARM_PATTERN.format(run=run) for run in trait["warm_from"]]
-
-
 def run_config(base: dict, run_id: str, trait: dict, spec: dict) -> dict:
-    """A run's config: its base run's, with its own marker directory, the round's fit-only keys and warm_start_models of
-    its trait's warm_from runs (none where the spec's config names them)."""
+    """A run's config: its base run's, with its own marker directory and the round's fit-only keys."""
     config = dict(base, marker_directory=f"{OPS_MOUNT}/{run_id}/markers")
-    # A base a round made carries that round's starts, not this run's.
-    for key in STARTS:
-        config.pop(key, None)
-    config.update(spec["config"])
-    if trait["warm_from"]:
-        config["warm_start_models"] = warm_patterns(trait)
-    return config
+    return {**config, **spec["config"]}
 
 
 # ---------------------------------------------------------------------------
 # The plan
 # ---------------------------------------------------------------------------
 class Plan:
-    """The round as planned: its runs (each with the steps it keeps and remakes and its arm's start) and their fit jobs;
+    """The round as planned: its runs (each with the steps it keeps and remakes) and their fit jobs;
     each trait's finish by the later arm's job and its CPU merge job for --follow (``finishes``); the checks and
     the notes."""
 
@@ -755,13 +668,6 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     launcher = sorted(name for name in plan.files if name.startswith("launcher/workspace/") and name != "launcher/workspace/round.py")
     differs = [name for name in launcher if not (repository / name).is_file() or hashlib.sha256((repository / name).read_bytes()).hexdigest() != plan.files[name][1]]
     plan.check(not differs, "launcher: this checkout's launcher/workspace " + (f"differs from the commit's: {', '.join(differs)}" if differs else "is the commit's (submit.sh renders each job's task from it)"))
-    if "warm_start_models" in spec["config"]:
-        plan.notes.append("warm starts: the spec's config names warm_start_models for every run; its models are not checked")
-    elif not spec["warm_start"]:
-        plan.notes.append("warm starts: off (warm_start false), every arm starts cold")
-    model_format = re.search(r'^MODEL_FORMAT = "([^"]+)"', (commit / "sv_pgs/artifact.py").read_text(encoding="utf-8"), re.M).group(1)
-    # The bucket's reads that several arms and runs share.
-    saved, keys, metadata, scales = {}, {}, {}, {}
     listed = runs_of(spec)
     if spec["canaries"]:
         plan.notes.append(f"canaries: {len(spec['canaries'])} of {len(listed)} arms on {spec['machine_type']} ({', '.join(spec['canaries'])}), the others on "
@@ -796,15 +702,15 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
         plan.check(not missing, "bases: each has its run_config.json" + (f"; these have none: {', '.join(missing)}" if missing else ""))
         for trait in spec["traits"]:
             taken = bases.get(trait["base_run"], {})
-            shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"] and key not in STARTS]
+            shown = [f"{key} {json.dumps(taken[key])}" for key in CONFIG_OVERRIDES if key in taken and key not in spec["config"]]
             if shown:
                 plan.notes.append(f"{trait['name']}'s fits take from {trait['base_run']}'s config, as the spec's names none: {', '.join(shown)}")
-    wanted = step_versions((commit / "sv_pgs/workspace_pipeline.py").read_text(encoding="utf-8"))
+    wanted = step_versions((commit / "all_of_us/run.py").read_text(encoding="utf-8"))
     found: dict = {}
     for run_id, trait, arm in listed:
         shape, base = shape_of(spec, trait, arm), trait["base_run"]
         config = None if base not in bases else run_config(bases[base], run_id, trait, spec)
-        held, start = {}, None
+        held = {}
         if cloud is None:
             made, taken = {"steps": "offline: the base was not read"}, []
         else:
@@ -817,24 +723,13 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
             taken, made = reusable(set(held), {step: same_versions(step, record, wanted, bases.get(base, {})) for step, record in finished.items()})
             if "store" not in taken:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
-            if spec["warm_start"] and "warm_start_models" not in spec["config"]:
-                kept = finished["store"].get("key") if "store" in taken else None
-                start = warm_start(cloud, trait, arm, kept, saved, keys, metadata, model_format, scales)
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "arm": arm, "base": base, "reuse": taken,
-                          "made": made, "config": config, "shape": shape, "start": start})
+                          "made": made, "config": config, "shape": shape})
         plan.jobs.append(dict(_job(run_id, FIT_SLOT, "fit", job_environment(spec, run_id, FIT_SLOT, shape, plan.staging, base, FIT_ARMS=arm)), trait=trait["name"]))
-    started = [(run, *run["start"]) for run in plan.runs if run["start"]]
-    if started:
-        # The study's rule (_warm_seeds): a trait's two arms start alike, both cold or each from its own arm's model.
-        refused = [f"{run['run_id']} {run['arm']} {run['trait']}: {where}" for run, state, where in started if state == "refused"]
-        plan.check(not refused, f"warm starts: no seed is a collapsed null model (mean |b| under {NULL_EFFECT:g})" + (
-            f", but {'; '.join(refused)}. Drop that run from the trait's warm_from, or set warm_start false" if refused else ""))
-        states = [state for _run, state, _where in started]
-        unlike = [trait["name"] for trait in spec["traits"] if {"warm", "cold"} <= {state for run, state, _where in started if run["trait"] == trait["name"]}]
-        plan.check(not unlike, "warm starts: each trait's arms start alike" + (
-            f", but not {', '.join(unlike)}: name the run holding the cold arm's model in its warm_from, or [] for both cold" if unlike else ""))
-        plan.check("cold" not in states, f"warm starts: {states.count('warm')} of {len(states)} arms start from an earlier model"
-                   + (f", {states.count('cold')} cold (each named under its run)" if "cold" in states else ""), failure="warn")
+    foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys((commit / "all_of_us/config.py").read_text(encoding="utf-8")))
+    plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
+    unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]
+    plan.check(not unset, "memory: each run's config sets fit_memory_gb, without which no fit starts" + (f"; not {', '.join(unset)}" if unset else ""))
     if len(spec["arms"]) > 1:
         for first, second in zip(plan.jobs[::2], plan.jobs[1::2]):
             first["environment"]["PARTNER_RUN"], second["environment"]["PARTNER_RUN"] = second["run_id"], first["run_id"]
@@ -885,19 +780,12 @@ def render(plan: Plan) -> str:
         f"round {spec['round']}: {len(spec['traits'])} trait{'s' if len(spec['traits']) > 1 else ''} x {len(spec['arms'])} arms, one run each (FIT_ARMS), each trait's finished by its later arm's job",
         f"jobs: {usual['machine_type']} x{usual['gpu_count']} {usual['gpu_type']} {spec['provisioning_model']}, MAX_RETRIES {spec['max_retries']}, "
         f"run disk {usual['run_disk_type']} {usual['run_disk_gb']} GB, through {spec['through']}; steps before the fit by BASE_RUN (no copy)",
-        *plan.notes, "", f"runs ({len(plan.runs)}): each step before the fit kept from the base or remade by the job, and each arm's start:",
+        *plan.notes, "", f"runs ({len(plan.runs)}): each step before the fit kept from the base or remade by the job:",
         f"  {'RUN_ID':<14} {'arm':<18} {'base':<12} steps before the fit",
     ]
     for run in plan.runs:
         made = ", ".join(f"{step} ({why})" for step, why in run["made"].items()) or "-"
         lines.append(f"  {run['run_id']:<14} {run['arm']:<18} {run['base']:<12} kept: {' '.join(run['reuse']) or '-'}; remade: {made}")
-        if (run["config"] or {}).get("warm_start_models"):
-            lines.append(f"  {'':<14} warm_start_models: {' '.join(run['config']['warm_start_models'])}")
-        patterns = next(warm_patterns(trait) for trait in spec["traits"] if trait["name"] == run["trait"])
-        if run["start"]:
-            lines.append(f"  {'':<14} {run['start'][0]} {run['arm']} {run['trait']}: {run['start'][1]}")
-        elif patterns:
-            lines.append(f"  {'':<14} start unchecked (the bucket was not read): warm_start_models {' '.join(patterns)}")
         if run["shape"] != usual:
             shape = run["shape"]
             lines.append(f"  {'':<14} shape: {shape['machine_type']} x{shape['gpu_count']} {shape['gpu_type']}, {shape['run_disk_type']} {shape['run_disk_gb']} GB")
@@ -1015,7 +903,7 @@ ON_VM_EXITS = {50001: "preempted", 50003: "preempted", 50006: "preempted", 75: "
 """A task's last exit that Batch, not the task, chose: its VM went away and Batch's retries ran out (the job templates'
 RETRY_TASK codes), its attempt reached maxRunDuration, or its VM stopped answering."""
 TASK_EXITS = {"exit-push-stuck": "push-stuck", "exit-no-gpu": "no-gpu", "exit-restore": "restore", "exit-push": "push", "exit-install": "install",
-              "exit-source": "source", "exit-adopt": "adopt", "exit-after": "after", "exit-check": "check",
+              "exit-source": "source", "exit-memory": "memory", "exit-adopt": "adopt", "exit-after": "after", "exit-check": "check",
               "merge-waiting": "merge-waiting"}
 """run_step.sh's markers of a task that stopped before or after its driver, and why."""
 RESUBMITTED = {"preempted": None, "time-cap": None, "vm-lost": 1, "push-stuck": 1, "no-gpu": 1, "restore": 1, "push": 1}

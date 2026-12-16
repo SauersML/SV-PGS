@@ -1,0 +1,428 @@
+"""A run's configuration: its inputs, its people, its traits and what the fit reads, from the JSON file the user gives."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import dataclasses
+import importlib
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable, Mapping, Sequence
+
+import numpy as np
+
+from sv_pgs.all_of_us import resolve_disease_definition, resolve_measurement_definition
+from sv_pgs.cohort import LONG_READ_SOURCE
+from sv_pgs.dosage_store import Codec, chromosome_number
+
+ARMS = ("snv_indel", "with_sv")
+"""The study's two arms, fitted on the same people, folds and seeds, so that their held-out predictions are paired: ``snv_indel``
+without the records of COMMUNITY_SV_MINIMUM_LENGTH and longer and the copy numbers, ``with_sv`` with every record."""
+ARM_KEEPS_STRUCTURAL = {"snv_indel": False, "with_sv": True}
+ALL_ROWS_MODEL = "all"
+"""The model of a trait trained on every person who has the trait: the released score and the effects step's source.
+The fit itself never holds rows out; the folds' models exist only to measure held-out accuracy."""
+REGIONS_DIRECTORY = "regions"
+"""The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
+REGION_NAME = re.compile(r"[a-z0-9_]+")
+"""A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
+KEY_HINTS = {
+    "gene_annotation": (
+        "gene_annotation is the public GENCODE v38 basic annotation GTF, gencode.v38.basic.annotation.gtf.gz from "
+        "https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_38/ (GRCh38, chr-prefixed contigs)."
+    ),
+    "genetic_map": (
+        "genetic_map is null where every imputed record carries INFO/CM. For batches whose records lack it (AoU's popped "
+        "batches declare it but carry it on no record) it is a path pattern over {chromosome} to the public Beagle GRCh38 PLINK maps, plink.GRCh38.map.zip from "
+        "https://bochet.gcc.biostat.washington.edu/beagle/genetic_maps/plink.GRCh38.map.zip, unzipped: e.g. "
+        "<dir>/no_chr_in_chrom_field/plink.{chromosome}.GRCh38.map."
+    ),
+    "imputation_reference_ids": (
+        "imputation_reference_ids is a one-column file headed research_id listing everyone whose genome was in the "
+        "imputation's reference panel, or null; with truth_calls set and it null, no calibration pair is used."
+    ),
+    "direct_sv": (
+        "direct_sv is null (no direct read-based rows) or {\"gatksv_calls\": a path pattern over {chromosome} to the CDR's "
+        "GATK-SV call set, one VCF per chromosome, e.g. "
+        "${CDR_STORAGE_PATH}/wgs/short_read/structural_variants/vcf/full/AoU_srWGS_SV.v8.{chromosome}.vcf.gz}."
+    ),
+    "fit_memory_gb": (
+        "fit_memory_gb is {\"host\": GB, \"card\": GB}, what a fit plans with of the machine's memory and of each GPU's: what they have, "
+        "divided by how many times its budget a fit was measured to take at its peak."
+    ),
+}
+"""What to point a key at, for the keys whose file is a public download or whose null changes what the run does."""
+
+
+def _is_integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _is_text(value: Any) -> bool:
+    return isinstance(value, str) and value != ""
+
+
+def _are_texts(value: Any) -> bool:
+    return isinstance(value, (list, tuple)) and all(_is_text(item) for item in value)
+
+
+def _is_text_or_null(value: Any) -> bool:
+    return value is None or _is_text(value)
+
+
+def _path_or_null(value: str | None) -> Path | None:
+    return None if value is None else Path(value)
+
+
+def _unchanged(value: Any) -> Any:
+    return value
+
+
+def _column_names(*columns: str) -> tuple[str, Callable[[Any], bool], Callable[[Any], Any]]:
+    return f"the names of the columns ({', '.join(columns)})", lambda value: _are_texts(value) and len(value) == len(columns), tuple
+
+
+CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tuple[str, ...]], ...] = (
+    ("a path", _is_text, Path, ("run_directory", "tandem_repeats", "gene_annotation", "crosswalk", "ancestry", "relatedness")),
+    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "imputation_reference_ids", "baseline_directory")),
+    ("a path or null", _is_text_or_null, _unchanged,
+     ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
+    ("a list of names", _are_texts, tuple, ("chromosomes", "diseases", "traits", "export")),
+    (*_column_names("research", "sequencing"), ("crosswalk_columns",)),
+    (*_column_names("first", "second", "kinship"), ("relatedness_columns",)),
+    ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
+    ("gaussian_working or bernoulli", lambda value: value in ("gaussian_working", "bernoulli"), _unchanged, ("disease_likelihood",)),
+    ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
+    ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
+    ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
+     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2")),
+    ("an integer of at least 2, never rounded or coerced", lambda value: _is_integer(value) and value >= 2, _unchanged, ("fold_count",)),
+    ("an integer of at least 0, never rounded or coerced", lambda value: _is_integer(value) and value >= 0, _unchanged, ("seed",)),
+    ("{host, card}, two positive numbers of GB, or null",
+     lambda value: value is None or isinstance(value, Mapping) and set(value) == {"host", "card"} and all(_is_number(gb) and 0 < gb < np.inf for gb in value.values()),
+     lambda value: None if value is None else (float(value["host"]), float(value["card"])), ("fit_memory_gb",)),
+)
+"""What the run config's plain values must be: how an error says it, its check, what the value becomes, and its keys."""
+
+
+@dataclass(frozen=True, slots=True)
+class ImputedHalfInput:
+    """One imputation half: its imputed batches in batch order, and each (chromosome, batch) file's path pattern."""
+
+    label: str
+    batches: tuple[str, ...]
+    batch_path: str
+
+    def path(self, chromosome: str, batch: str) -> Path:
+        return Path(self.batch_path.format(chromosome=chromosome, batch=batch))
+
+
+@dataclass(frozen=True, slots=True)
+class PoppedSidecars:
+    """The popped batches' sidecars: the strata directory, and bubble.split's path pattern over ``{chromosome}``."""
+
+    strata_directory: Path
+    bubble_split: str
+
+    def bubble_split_path(self, chromosome: str) -> Path:
+        return Path(self.bubble_split.format(chromosome=chromosome))
+
+
+@dataclass(frozen=True, slots=True)
+class PanelInputs:
+    """The pre-registered panel test, frozen before any test phenotype is
+    read: the outer fold its per-trait tests are read on, and each trait's non-negative weight, proportional to the
+    trait's expected z under a power model that uses no SV biology."""
+
+    primary_fold: int
+    weights: tuple[tuple[str, float], ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Any, phenotypes: Sequence[str], fold_count: int) -> PanelInputs | None:
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping) or set(raw) != {"primary_fold", "weights"}:
+            raise ValueError("panel is null or {primary_fold, weights}.")
+        fold = raw["primary_fold"]
+        if not _is_integer(fold) or not 0 <= fold < fold_count:
+            raise ValueError(f"panel primary_fold must be an integer fold in [0, {fold_count}).")
+        weights = raw["weights"]
+        if not isinstance(weights, Mapping) or set(weights) != set(phenotypes):
+            raise ValueError("panel weights name every disease and trait of the run, each once.")
+        values = [weights[name] for name in phenotypes]
+        if not all(_is_number(value) and 0 <= value < np.inf for value in values):
+            raise ValueError("panel weights are finite and non-negative.")
+        if not sum(values) > 0:
+            raise ValueError("panel weights cannot all be 0.")
+        return cls(primary_fold=int(fold), weights=tuple((name, float(weights[name])) for name in phenotypes))
+
+
+@dataclass(frozen=True, slots=True)
+class DirectSvInputs:
+    """The ``direct_sv`` config: the GATK-SV call set as a path pattern over ``{chromosome}``, one VCF per store
+    chromosome (samples named by research ID)."""
+
+    gatksv_calls: str
+
+    @classmethod
+    def from_mapping(cls, raw: Any) -> DirectSvInputs | None:
+        """None for a null ``direct_sv``, which adds no direct row; any key but ``gatksv_calls`` is refused."""
+        if raw is None:
+            return None
+        if not isinstance(raw, Mapping) or set(raw) != {"gatksv_calls"}:
+            raise ValueError(f"direct_sv is null or names gatksv_calls and nothing else. {KEY_HINTS['direct_sv']}")
+        calls = str(raw["gatksv_calls"])
+        if "{chromosome}" not in calls:
+            raise ValueError("direct_sv.gatksv_calls is a path pattern over {chromosome}: the call set is one VCF per chromosome.")
+        return cls(calls)
+
+    def gatksv_path(self, chromosome: str) -> Path:
+        return Path(self.gatksv_calls.format(chromosome=chromosome))
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceConfig:
+    """The run's inputs, from the JSON config supplied inside the workspace. Every field without a default is a required key, so
+    nothing runs on a default nobody chose. A path pattern names its chromosome as ``{chromosome}``."""
+
+    run_directory: Path
+    marker_directory: Path | None
+    chromosomes: tuple[str, ...]
+    imputed_halves: tuple[ImputedHalfInput, ...]
+    truth_calls: str | None
+    """Path pattern of the long-read hard calls on the imputed site list, samples named by research ID. None: no stacked
+    long-read half, no calibration pairs, no D*, and each step's summary says so."""
+    imputation_reference_ids: Path | None
+    """The research IDs whose genomes were in the imputation's reference panel: the calibration pairs leave out these people and
+    their close relatives (``calibrating_pairs``). With truth calls and None, no calibration pair is used."""
+    popped: PoppedSidecars | None
+    """Popped batches' two keys, ``strata_directory`` and ``bubble_split``; None (both null) for plain imputed VCF/BCFs."""
+    genetic_map: str | None
+    """Path pattern of a PLINK-format map, read for a chromosome whose records do not all carry INFO/CM."""
+    tandem_repeats: Path
+    gene_annotation: Path
+    crosswalk: Path
+    crosswalk_columns: tuple[str, str]
+    ancestry: Path
+    relatedness: Path
+    relatedness_columns: tuple[str, str, str]
+    diseases: tuple[str, ...]
+    traits: tuple[str, ...]
+    fold_count: int
+    seed: int
+    codec: Codec
+    export: tuple[str, ...]
+    """The report files the user has approved for staging, by name."""
+    direct_sv: DirectSvInputs | None
+    """The direct read-based channel's call set. None: the step adds no row and says so."""
+    genome_build: str = "unspecified"
+    disease_likelihood: str = "gaussian_working"
+    calibration_fraction: float = 0.0
+    annotated_prior: bool = True
+    panel: PanelInputs | None = None
+    cross_fit: bool = True
+    """True: one model per fold, each scored on the fold it left out, and an all-rows model per trait. False: one model per trait,
+    trained on every fold but the test fold (the panel's primary fold, else fold 0), scored on that one, and released."""
+    fit_minimum_minor_allele_frequency: float = 0.0
+    fit_minimum_r2: float = 0.0
+    """The fit leaves out records below these floors: the minor allele frequency over the store's samples (of a copy number the
+    variance, ``fit_filtered``) and the measurement model's r^2."""
+    fit_variant_sites: str | None = None
+    """A site list (``listed_sites``), such as HapMap3's: of the records above the floors, the fit keeps the single-base
+    substitutions at its sites and every structural record. None keeps them all."""
+    fit_region: tuple[int, int, int] | None = None
+    """A window (chromosome number, first position, last position), both ends included: the fit keeps only its records, of every
+    class (``region_records``), under the same floors and site list. None keeps every chromosome whole."""
+    fit_regions: tuple[tuple[str, tuple[int, int, int]], ...] | None = None
+    """Named windows as fit_region's, each fitted alone: its steps from the fit on run in REGIONS_DIRECTORY/<name>
+    (``region_runs``), on the steps before the fit that all share. A run sets fit_region or fit_regions, never both."""
+    baseline_directory: Path | None = None
+    """Where the report reads other methods' held-out scores (``baselines``); None is BASELINE_DIRECTORY of the run directory. The
+    run mirror carries steps only, so scores written after a job's driver are kept in the bucket and named here."""
+    locus_panel: str | None = None
+    """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
+    per trait, arm and class (``locus_variance``), or None."""
+    fit_memory_gb: tuple[float, float] | None = None
+    """The host's and each card's memory a fit plans with (``fit_budget``); in the fit's key. None: no fit starts, a finished one stands."""
+
+    @classmethod
+    def read(cls, path: str | Path) -> WorkspaceConfig:
+        return cls.from_mapping(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
+        """The config ``raw`` holds: every field without a default is required, a popped batch's two files as
+        ``strata_directory`` and ``bubble_split``. A value that is not what its key takes (``CONFIG_VALUES``) is refused,
+        never converted into one that is."""
+        optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
+        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped"} | {"strata_directory", "bubble_split"}
+        missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
+        if missing or unknown:
+            hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
+            raise ValueError(f"the run config lacks {missing} and has unknown keys {unknown}; every key is required." + hints)
+        values = {**optional, **raw}
+        for what, accepts, convert, keys in CONFIG_VALUES:
+            for key in keys:
+                if not accepts(values[key]):
+                    raise ValueError(f"{key} must be {what}.")
+                values[key] = convert(values[key])
+
+        halves = values["imputed_halves"] = tuple(
+            ImputedHalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))
+            for half in raw["imputed_halves"]
+        )
+        labels = [half.label for half in halves]
+        if not halves or len(set(labels)) != len(labels) or LONG_READ_SOURCE in labels or any(not half.batches for half in halves):
+            raise ValueError(f"imputed_halves needs distinct labels other than {LONG_READ_SOURCE!r}, each with its batches.")
+        strata, bubbles = values.pop("strata_directory"), values.pop("bubble_split")
+        if (strata is None) != (bubbles is None):
+            raise ValueError("strata_directory and bubble_split are set together (popped batches) or null together (plain imputed VCF/BCFs).")
+        values["popped"] = None if strata is None else PoppedSidecars(Path(strata), bubbles)
+        if values["truth_calls"] is None and values["imputation_reference_ids"] is not None:
+            raise ValueError("imputation_reference_ids is read only for the calibration pairs of truth_calls; set it null.")
+        values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
+
+        phenotypes = values["diseases"] + values["traits"]
+        for names, definition in ((values["diseases"], resolve_disease_definition), (values["traits"], resolve_measurement_definition)):
+            for name in names:
+                if definition(name).canonical_name != name:
+                    raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
+        if len(set(phenotypes)) != len(phenotypes) or not phenotypes:
+            raise ValueError("diseases and traits must name at least one phenotype, each once.")
+        numbers = [chromosome_number(chromosome) for chromosome in values["chromosomes"]]
+        if not numbers or len(set(numbers)) != len(numbers):
+            raise ValueError("chromosomes must list each store chromosome once.")
+
+        if values["fit_region"] is not None and values["fit_regions"] is not None:
+            raise ValueError("a run sets fit_region (its own models' window) or fit_regions (a model set per named window), never both.")
+        if values["fit_region"] is not None:
+            values["fit_region"] = _fit_window(values["fit_region"], numbers, "fit_region")
+        if values["fit_regions"] is not None:
+            values["fit_regions"] = _named_fit_windows(values["fit_regions"], numbers)
+        values["panel"] = PanelInputs.from_mapping(values["panel"], phenotypes, values["fold_count"])
+        return cls(**values)
+
+    def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
+        """Each of ``fit_regions`` by name, as the run its steps from the fit on make: in REGIONS_DIRECTORY/<name> of the
+        run directory (and of the marker and baseline directories), with the region's window as its fit_region. None
+        without fit_regions."""
+        return tuple(
+            (name, dataclasses.replace(
+                self, run_directory=self.run_directory / REGIONS_DIRECTORY / name, fit_region=window, fit_regions=None,
+                marker_directory=None if self.marker_directory is None else self.marker_directory / REGIONS_DIRECTORY / name,
+                baseline_directory=None if self.baseline_directory is None else self.baseline_directory / REGIONS_DIRECTORY / name,
+            ))
+            for name, window in self.fit_regions or ()
+        )
+
+    def baselines(self) -> Path:
+        """The directory of other methods' held-out scores (``baseline_directory``)."""
+        return self.run_directory / BASELINE_DIRECTORY if self.baseline_directory is None else self.baseline_directory
+
+    def model_folds(self) -> tuple[int, ...]:
+        """Each trait's models by the fold they leave out, in model order: every fold then fold_count (the all-rows
+        model, which leaves out no one) when cross-fitting; the test fold alone for a single split."""
+        if self.cross_fit:
+            return tuple(range(self.fold_count + 1))
+        return (0 if self.panel is None else self.panel.primary_fold,)
+
+    def truth_path(self, chromosome: str) -> Path:
+        if self.truth_calls is None:
+            raise ValueError("this run has no truth calls.")
+        return Path(self.truth_calls.format(chromosome=chromosome))
+
+    def genetic_map_path(self, chromosome: str) -> Path:
+        if self.genetic_map is None:
+            raise ValueError(
+                f"{chromosome}: the batches' records lack INFO/CM, so their genetic positions come from genetic_map, which is "
+                f"null; nothing assumes a rate of cM per Mb. {KEY_HINTS['genetic_map']}"
+            )
+        return Path(self.genetic_map.format(chromosome=chromosome))
+
+    def half_labels(self) -> tuple[str, ...]:
+        """Each store half's label: the imputed halves in config order, then the long-read half if there is one."""
+        imputed = tuple(half.label for half in self.imputed_halves)
+        return imputed if self.truth_calls is None else (*imputed, LONG_READ_SOURCE)
+
+
+@dataclass(frozen=True, slots=True)
+class WorkspaceBindings:
+    """The entry points of the steps that other modules own.
+
+    ``workspace_bindings`` binds the production ones. A test binds doubles of the same signatures; ``fit`` is called
+    with a real ``fit_model.FitRequest`` either way, so a double cannot stand in for the fitter's own input.
+    """
+
+    bigquery_client: Callable[[], Any]
+    calibration_moments: Callable[..., Any]
+    concatenate_calibration_moments: Callable[..., Any]
+    calibration_pairs: Callable[..., Any]
+    fit_measurement_model: Callable[..., Any]
+    pooled_measurement_model: Callable[..., Any]
+    load_measurement_model: Callable[..., Any]
+    fit: Callable[..., Any]
+    save_model: Callable[..., None]
+    load_model: Callable[..., Any]
+    predict: Callable[..., Any]
+
+
+def workspace_bindings() -> WorkspaceBindings:
+    """The production entry points: the measurement model (``measurement_model``) and the fit, model files and
+    prediction (``fit_model``, ``artifact``).
+
+    They are imported when the run starts, so a checkout without them fails before any step runs. BigQuery gets
+    None, from which all_of_us builds the workspace's own client (GOOGLE_PROJECT).
+    """
+    measurement_model = importlib.import_module("sv_pgs.measurement_model")
+    fit_model = importlib.import_module("sv_pgs.fit_model")
+    artifact = importlib.import_module("sv_pgs.artifact")
+    return WorkspaceBindings(
+        bigquery_client=lambda: None,
+        calibration_moments=measurement_model.calibration_moments,
+        concatenate_calibration_moments=measurement_model.concatenate_calibration_moments,
+        calibration_pairs=measurement_model.CalibrationPairs,
+        fit_measurement_model=measurement_model.fit_measurement_model,
+        pooled_measurement_model=measurement_model.pooled_measurement_model,
+        load_measurement_model=measurement_model.MeasurementModel.load,
+        fit=fit_model.fit,
+        save_model=artifact.save_model,
+        load_model=artifact.load_model,
+        predict=artifact.predict_models,
+    )
+
+
+def _fit_window(window: Any, chromosomes: Sequence[int], key: str) -> tuple[int, int, int]:
+    """A fit window (``WorkspaceConfig.fit_region``) from the config's {chromosome, start, end}: the number of one of
+    the store's ``chromosomes`` and the window's first and last positions, integers never rounded or coerced."""
+    if (
+        not isinstance(window, Mapping) or set(window) != {"chromosome", "start", "end"} or not all(_is_integer(value) for value in window.values())
+        or window["chromosome"] not in chromosomes or not 1 <= window["start"] <= window["end"]
+    ):
+        raise ValueError(
+            f"{key} is {{chromosome, start, end}}: the number of one of the store's chromosomes and the window's first and last "
+            "positions (1-based, both included, in the store's build); never rounded or coerced."
+        )
+    return window["chromosome"], window["start"], window["end"]
+
+
+def _named_fit_windows(regions: Any, chromosomes: Sequence[int]) -> tuple[tuple[str, tuple[int, int, int]], ...]:
+    """``WorkspaceConfig.fit_regions`` from the config's list of {name, chromosome, start, end}."""
+    if not isinstance(regions, Sequence) or isinstance(regions, str) or not regions or not all(isinstance(entry, Mapping) for entry in regions):
+        raise ValueError("fit_regions is null or a non-empty list of {name, chromosome, start, end}.")
+    names = [entry.get("name") for entry in regions]
+    if any(not isinstance(name, str) or not REGION_NAME.fullmatch(name) for name in names) or len(set(names)) != len(names):
+        raise ValueError(f"each of fit_regions has a distinct name matching {REGION_NAME.pattern}: it names the region's directory.")
+    return tuple(
+        (name, _fit_window({key: value for key, value in entry.items() if key != "name"}, chromosomes, f"fit_regions[{index}]"))
+        for index, (name, entry) in enumerate(zip(names, regions))
+    )
+
+
+BASELINE_DIRECTORY = "baselines"
+"""``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
+run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""

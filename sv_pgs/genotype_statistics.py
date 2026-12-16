@@ -3,24 +3,23 @@
 Each chromosome streams once, in variant order, as tiles of half a block. For every
 tile the device buffer (``genotype_buffers``)
 
-1. uploads and lays out the codes (``s = code - 127``, samples grouped),
+1. uploads and lays out the codes (``s = code - 127``, the pass's samples),
 2. multiplies the tile's profile samples against the previous ``cap - 1`` variants and turns
    the band into fixed-point pair weights, the LD each cut position would separate.
 
 ``ld_partition.OnlineBlockPartitioner`` solves the minimum-cost block partition online and
 releases each block as soon as its boundaries are certain; the buffer then computes the
-block's exact per-group Gram, sums and cross-products from the rows it still holds. Chromosome
+block's exact Gram, sums and cross-products from the rows it still holds. Chromosome
 ends are always cuts, so chromosomes are independent: with several devices each takes whole
 chromosomes (longest first, onto the least-loaded device) with its own read-ahead thread and
 a double-buffered upload, so reading, uploading and computing overlap.
 
-Per block and sample group ``g`` the pass keeps exact integers,
+Per block the pass forms exact integers over its n samples,
 
-    S_g = sum_{i in g} s_i s_i^T,    u_g = sum_{i in g} s_i,    n_g = |g|,
+    S = sum_i s_i s_i^T,    u = sum_i s_i,
 
-and, against the chromosome's previous block, A_g = sum_{i in g} s_i^(previous) s_i^T (the
-buffer keeps that block's rows one block longer for it), which add across groups (every fold
-but one is an exact sum). Standardization happens once, in fp64, from ``N = n S - u u^T``
+and, against the chromosome's previous block, A = sum_i s_i^(previous) s_i^T (the buffer keeps
+that block's rows one block longer for it). Standardization happens once, in fp64, from ``N = n S - u u^T``
 (exact int64; ``|N| <= 127^2 n^2``, so its fp64 value is exact below n = 747,000):
 ``X^T X = n R`` with ``R = N / sqrt(diag N diag N^T)`` for the model's population-sd
 standardized columns. The 1/127 of ``DS = (s + 127) / 127`` cancels.
@@ -35,7 +34,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, Sequence
@@ -181,7 +180,7 @@ class GenotypeBuffer(Protocol):
 
     def block_statistics(self, slot: int, rows: int) -> tuple[Any, Any, Any]: ...
 
-    def cross_block_grams(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any: ...
+    def cross_block_gram(self, first_slot: int, first_rows: int, second_slot: int, second_rows: int) -> Any: ...
 
     def parallel_rows(self, function: Callable[[int, int], None], rows: int) -> None: ...
 
@@ -196,25 +195,23 @@ class GenotypeBuffer(Protocol):
 class BlockStatistics:
     """Exact statistics of the variants ``[start, stop)`` of one chromosome (source order).
 
-    Arrays live in ``array_module`` (NumPy, or CuPy on the buffer's device): ``grams``
-    ``(G, width, width)`` int32 when every group has at most ``genotype_buffers.INT32_EXACT_ROWS``
-    samples, else int64 (``SampleLayout.gram_dtype``); ``sums`` ``(G, width)`` int64;
-    ``cross_products`` ``(G, width, columns)`` float64 ``sum_{i in g} s_i y_i^T``, or ``None``.
-    ``group_counts`` is NumPy. ``previous_grams`` ``(G, previous width, width)``, of the grams' dtype, is the exact Gram
-    against the chromosome's previous block ``[previous_start, start)``; both are ``None`` for a
-    chromosome's first block.
+    Arrays live in ``array_module`` (NumPy, or CuPy on the buffer's device): ``gram`` ``(width, width)``, int32 with at most
+    ``genotype_buffers.INT32_EXACT_ROWS`` samples, else int64 (``SampleLayout.gram_dtype``); ``sums`` ``(width,)`` int64;
+    ``cross_products`` ``(width, columns)`` float64 ``sum_i s_i y_i^T``, or ``None``. ``previous_gram``
+    ``(previous width, width)``, of the Gram's dtype, is the exact Gram against the chromosome's previous block
+    ``[previous_start, start)``; both are ``None`` for a chromosome's first block.
     """
 
     chromosome: str
     start: int
     stop: int
-    group_counts: NDArray[np.int64]
+    sample_count: int
     sums: Any
-    grams: Any
+    gram: Any
     cross_products: Any
     array_module: ModuleType = np
     previous_start: int | None = None
-    previous_grams: Any = None
+    previous_gram: Any = None
 
     @property
     def width(self) -> int:
@@ -442,26 +439,26 @@ def _run_chromosome(
     def emit(cuts: list[int]) -> None:
         for cut in cuts:
             start = boundaries[-1]
-            sums, grams, cross = buffer.block_statistics(start - base, cut - start)
+            sums, gram, cross = buffer.block_statistics(start - base, cut - start)
             previous_start = boundaries[-2] if len(boundaries) > 1 else None
-            previous_grams = None
+            previous_gram = None
             if previous_start is not None:
                 if previous_start < base:
                     raise RuntimeError(f"{chromosome}: the rows of the block at {previous_start} left the buffer before its successor")
-                previous_grams = buffer.cross_block_grams(previous_start - base, start - previous_start, start - base, cut - start)
+                previous_gram = buffer.cross_block_gram(previous_start - base, start - previous_start, start - base, cut - start)
             with buffer.context():
                 sink(
                     BlockStatistics(
                         chromosome=chromosome,
                         start=start,
                         stop=cut,
-                        group_counts=layout.group_counts.copy(),
+                        sample_count=layout.sample_count,
                         sums=sums,
-                        grams=grams.astype(layout.gram_dtype, copy=False),
+                        gram=gram.astype(layout.gram_dtype, copy=False),
                         cross_products=cross,
                         array_module=buffer.array_module,
                         previous_start=previous_start,
-                        previous_grams=None if previous_grams is None else previous_grams.astype(layout.gram_dtype, copy=False),
+                        previous_gram=None if previous_gram is None else previous_gram.astype(layout.gram_dtype, copy=False),
                     ),
                     buffer,
                 )
@@ -793,6 +790,41 @@ class GenotypeSufficientStatistics:
     boundaries: LdBlockBoundaries
 
 
+STATISTICS = "statistics.npz"
+
+
+def save_statistics(directory: Path, statistics: GenotypeSufficientStatistics) -> None:
+    """Stage 0's arrays beside its LD files (``directory``/ld): every field with its stored dtype and exact values, the
+    tie map as its three arrays and the boundaries' cut costs per chromosome, never a pickle."""
+    ties, boundaries = statistics.tie_map, statistics.boundaries
+    arrays = {name: np.asarray(getattr(statistics, name)) for name in _names(statistics) if name not in ("ld", "tie_map", "boundaries")}
+    arrays.update(tie_kept=ties.kept_indices, tie_reduced=ties.original_to_reduced, tie_signs=ties.signs)
+    arrays.update({f"boundary_{name}": np.asarray(getattr(boundaries, name)) for name in _names(boundaries) if name != "cut_costs"})
+    names = sorted(boundaries.cut_costs)
+    arrays["cut_names"] = np.array(names, dtype=np.str_)
+    arrays.update({f"cut{index}": np.asarray(boundaries.cut_costs[name]) for index, name in enumerate(names)})
+    np.savez(directory / STATISTICS, **arrays)
+
+
+def load_statistics(directory: Path) -> GenotypeSufficientStatistics:
+    """The statistics ``save_statistics`` wrote in ``directory``, its LD store opened from ``directory``/ld."""
+    with np.load(directory / STATISTICS, allow_pickle=False) as saved:
+        arrays: dict[str, Any] = {name: np.array(saved[name]) for name in saved.files}
+    for name in ("sample_count", "covariate_rank", "boundary_block_cap", "boundary_forced_cuts"):
+        arrays[name] = int(arrays[name])
+    ties = TieMap(arrays.pop("tie_kept"), arrays.pop("tie_reduced"), arrays.pop("tie_signs"))
+    boundary = {
+        "cut_costs": {str(name): arrays.pop(f"cut{index}") for index, name in enumerate(arrays.pop("cut_names"))},
+        "chromosomes": tuple(str(name) for name in arrays.pop("boundary_chromosomes")),
+    }
+    boundary.update({name.removeprefix("boundary_"): arrays.pop(name) for name in list(arrays) if name.startswith("boundary_")})
+    return GenotypeSufficientStatistics(**arrays, tie_map=ties, boundaries=LdBlockBoundaries(**boundary), ld=LdGramStore(directory / "ld"))
+
+
+def _names(record: Any) -> list[str]:
+    return [each.name for each in fields(record)]
+
+
 @dataclass(frozen=True, slots=True)
 class _Projection:
     covariate_count: int
@@ -827,13 +859,13 @@ def _exact_ties(
     sign = np.ones(width, dtype=np.float32)
     if candidates.shape[0] == 0:
         return representative, sign
-    count = int(block.group_counts[0])
+    count = block.sample_count
     rows = active_index[candidates]
     xp = block.array_module
-    grams = buffer.to_host(block.grams[0][xp.asarray(rows[:, 0]), xp.asarray(rows[:, 1])]).tolist()
-    first_diagonal = buffer.to_host(block.grams[0][xp.asarray(rows[:, 0]), xp.asarray(rows[:, 0])]).tolist()
-    second_diagonal = buffer.to_host(block.grams[0][xp.asarray(rows[:, 1]), xp.asarray(rows[:, 1])]).tolist()
-    sums = buffer.to_host(block.sums[0])
+    grams = buffer.to_host(block.gram[xp.asarray(rows[:, 0]), xp.asarray(rows[:, 1])]).tolist()
+    first_diagonal = buffer.to_host(block.gram[xp.asarray(rows[:, 0]), xp.asarray(rows[:, 0])]).tolist()
+    second_diagonal = buffer.to_host(block.gram[xp.asarray(rows[:, 1]), xp.asarray(rows[:, 1])]).tolist()
+    sums = buffer.to_host(block.sums)
     for (first, second), (first_row, second_row), gram, first_square, second_square in zip(
         candidates.tolist(), rows.tolist(), grams, first_diagonal, second_diagonal
     ):
@@ -883,10 +915,10 @@ def _project_block(
     store a whole-genome arm writes [real], about 4 minutes a read on its 700 MiB/s disk.
     """
     xp = block.array_module
-    count = int(block.group_counts[0])
+    count = block.sample_count
     width = block.width
-    sums = block.sums[0].astype(xp.float64)
-    diagonal = xp.diagonal(block.grams[0]).astype(xp.float64)
+    sums = block.sums.astype(xp.float64)
+    diagonal = xp.diagonal(block.gram).astype(xp.float64)
     variance_numerator = count * diagonal - sums * sums
     means = sums / count
     scales = xp.sqrt(variance_numerator) / count
@@ -903,7 +935,7 @@ def _project_block(
 
     def correlate(start: int, stop: int) -> None:
         panel = correlation[start:stop]
-        panel[...] = block.grams[0][start:stop]
+        panel[...] = block.gram[start:stop]
         panel *= count
         panel -= sums[start:stop, None] * sums[None, :]
         panel *= inverse_root[start:stop, None]
@@ -920,7 +952,7 @@ def _project_block(
     representative, sign = _exact_ties(position[pairs], block, active_index, buffer)
     kept = active_index[representative == np.arange(representative.shape[0])]
     kept_device = xp.asarray(kept)
-    raw_cross = block.cross_products[0][kept_device]
+    raw_cross = block.cross_products[kept_device]
     centered = raw_cross - xp.outer(sums[kept_device], xp.asarray(projection.column_sums)) / count
     standardized = centered * (count * inverse_root[kept_device])[:, None]
     covariate_cross = standardized[:, : projection.covariate_count]
@@ -969,7 +1001,7 @@ def _project_block(
     del gram
     adjacent = xp.zeros(0, dtype=xp.float32)
     adjacent_square_rows = adjacent_square_columns = xp.zeros(0, dtype=xp.float64)
-    if block.previous_grams is not None:
+    if block.previous_gram is not None:
         if previous is None or (previous.chromosome, previous.start) != (block.chromosome, block.previous_start):
             raise RuntimeError(f"{block.chromosome}: the block at {block.start} arrived without its predecessor's projection")
         adjacent = xp.empty((previous.kept.shape[0], kept.shape[0]), dtype=xp.float32)
@@ -979,7 +1011,7 @@ def _project_block(
             """The same steps as the block's own Gram, in row panels: standardized correlations, times n, less the
             covariate part."""
             rows = previous.kept[start:stop]
-            panel = block.previous_grams[0][rows][:, kept_device].astype(xp.float64)
+            panel = block.previous_gram[rows][:, kept_device].astype(xp.float64)
             panel *= count
             panel -= xp.outer(previous.sums[rows], kept_sums)
             panel *= previous.inverse_root[rows][:, None]
@@ -1094,9 +1126,7 @@ def compute_genotype_statistics(
     if covariate_matrix.shape[0] != indices.shape[0] or target_matrix.shape[0] != indices.shape[0]:
         raise ValueError("covariates and targets must have one row per training sample")
     sample_side = np.concatenate((covariate_matrix, target_matrix), axis=1)
-    sample_groups = np.full(source.sample_count, -1, dtype=np.int64)
-    sample_groups[indices] = 0
-    layout = build_sample_layout(sample_groups)
+    layout = build_sample_layout(indices, source.sample_count)
     maximum_cap = stage0_block_cap(budget, layout, sample_side.shape[1])
     if block_cap > maximum_cap:
         raise MemoryError(f"an LD block cap of {block_cap} exceeds the {maximum_cap} this device's memory allows")
