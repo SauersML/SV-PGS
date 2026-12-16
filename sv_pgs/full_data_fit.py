@@ -1215,7 +1215,7 @@ class _FullDataMeanField:
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> F64Array:
         """T'R^-1 T for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
-        started = time.perf_counter()
+        started, read_before = time.perf_counter(), self.solver_band.read_bytes
         grouped = np.zeros((self.ties.group_count, right.shape[1]))
         np.add.at(grouped, self.ties.group, split.weight[:, None] * right)
         group_omega = np.zeros(self.ties.group_count)
@@ -1243,8 +1243,8 @@ class _FullDataMeanField:
 
         form, rank, products = inverse_form(timed(0, product), timed(1, factor.solve), grouped, tolerance)
         timing(
-            "curvature_form", time.perf_counter() - started, factor=factored - started, columns=right.shape[1], rank=rank,
-            products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
+            "curvature_form", time.perf_counter() - started, factor=factored - started, read_gb=(self.solver_band.read_bytes - read_before) / 1e9,
+            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], coupling=factor.coupling, wider=int(np.count_nonzero(split.group_precision < 0.0)),
         )
         return right.T @ split.conditional(right) + form
 
