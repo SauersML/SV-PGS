@@ -163,9 +163,8 @@ class SweepResult:
 
 class GramBand:
     """Stage 0's banded Gram, read block by block on demand: R_b within each block and R_{b,b+1} between genome-adjacent
-    blocks (float32, as stored), the groups' squares ||x_g||^2 (R's diagonal, float32-exact) and the covariates'
-    cross-products X'C, which every target of Stage 0 shares, and per target (a column each) the projected scores s
-    (float64, groups x targets), y'Py and C'y for the covariate coefficients.
+    blocks (float32, as stored) and the groups' squares ||x_g||^2 (R's diagonal, float32-exact), which every target of
+    Stage 0 shares, and per target (a column each) the projected scores s (float64, groups x targets) and y'Py.
 
     ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
     charged to the shared ledger for as long as its array lives, and kept for later passes only as a ledger cache
@@ -173,7 +172,7 @@ class GramBand:
 
     def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
         # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
-        # else Stage 0's own blocks; the scores, squares and covariate products are Stage 0's either way.
+        # else Stage 0's own blocks; the scores and squares are Stage 0's either way.
         ld = statistics.ld
         grams = ld if store is None else store
         self.ld = grams
@@ -189,17 +188,15 @@ class GramBand:
         blocks = [ld.block(block) for block in range(int(ld.block_count))]
         target_count = int(np.shape(statistics.target_gram)[0])
         self.scores = np.concatenate([np.asarray(block.projected_score, dtype=np.float64) for block in blocks]) if blocks else np.zeros((0, target_count))
-        self.covariate_cross = np.concatenate([np.asarray(block.covariate_cross, dtype=np.float64) for block in blocks], axis=0)
         del blocks
         # R_jj stored in float32, kept as R_jj / n in float64: n times it rounds back to the stored float32 exactly (its
         # relative error, two float64 roundings, is far below float32's half unit).
         self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
         covariate_target = np.asarray(statistics.covariate_target, dtype=np.float64)
-        self.covariate_target = covariate_target
-        self.covariate_pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
+        pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
         target_gram = np.asarray(statistics.target_gram, dtype=np.float64)
         self.target_square = np.array([
-            float(target_gram[target, target] - covariate_target[:, target] @ self.covariate_pseudo_inverse @ covariate_target[:, target])
+            float(target_gram[target, target] - covariate_target[:, target] @ pseudo_inverse @ covariate_target[:, target])
             for target in range(target_count)
         ])
         self.band_width = max(
@@ -217,7 +214,6 @@ class GramBand:
     @classmethod
     def from_arrays(
         cls, within: list, cross: list, scores: F64Array, target_square: float, sample_count: int, residual_dimension: float, working_bytes: int,
-        covariate_cross: F64Array | None = None, covariate_target: F64Array | None = None, covariate_pseudo_inverse: F64Array | None = None,
     ) -> "GramBand":
         """A band held in memory: ``within[b]`` R_b and ``cross[b]`` R_{b,b+1} (None where no Gram links the blocks),
         the rest as ``__init__`` reads it from Stage 0 for one target (tests, and callers with their own Grams)."""
@@ -234,9 +230,6 @@ class GramBand:
         band.scores = np.asarray(scores, dtype=np.float64)[:, None]
         band.squares = np.concatenate([np.asarray(_host(values.diagonal()), dtype=np.float64) for values in within])
         band.target_square = np.array([target_square], dtype=np.float64)
-        band.covariate_cross = np.zeros((band.group_count, 0)) if covariate_cross is None else np.asarray(covariate_cross, dtype=np.float64)
-        band.covariate_target = np.zeros((0, 1)) if covariate_target is None else np.asarray(covariate_target, dtype=np.float64)[:, None]
-        band.covariate_pseudo_inverse = np.zeros((0, 0)) if covariate_pseudo_inverse is None else np.asarray(covariate_pseudo_inverse, dtype=np.float64)
         band.band_width = max(
             (int(widths[block]) + (int(widths[block - 1]) if block and band.linked[block - 1] else 0)
              + (int(widths[block + 1]) if block + 1 < band.block_count and band.linked[block] else 0)
