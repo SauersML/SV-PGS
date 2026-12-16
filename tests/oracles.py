@@ -275,7 +275,7 @@ def _line_log_integral(
     prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], value: float, cavity: Cavity, working_bytes: int, share: float
 ) -> float:
     """``_line_log_integrals`` for one direction."""
-    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share, np.array([np.inf]))[0])
+    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share, np.zeros(1), np.inf)[0][0])
 
 
 def rounded_operand(values: Any, relative_error: float, array_module: Any) -> Any:

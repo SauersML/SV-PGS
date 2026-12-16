@@ -30,7 +30,6 @@ from sv_pgs.scale_mixture_ep import (
     _evidence,
     _curvature_trace_gradient,
     _data_value,
-    _directional_derivatives,
     _corrected,
     _ascend_evidence,
     _best_certified,
@@ -739,128 +738,16 @@ def test_tilted_cumulants_are_the_shift_derivatives_of_log_z():
     np.testing.assert_allclose(fourth, numeric_fourth, rtol=1e-3, atol=1e-8)
 
 
-def test_directional_third_and_fourth_derivatives_match_finite_differences():
-    prior, cavity = _problem(variant_count=25, seed=35, node_count=10)
-    coefficients = _hyperparameters(prior, 36).coefficients
-    directions = np.random.default_rng(37).standard_normal((prior.coefficient_size, 3)) * 0.2
-    third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, _WORKING_BYTES)
-    step = 2e-2
-    for column in range(3):
-        values = [_data_value(prior, coefficients + multiple * step * directions[:, column], cavity, _WORKING_BYTES) for multiple in (-2, -1, 0, 1, 2)]
-        numerical_third = (values[4] - 2.0 * values[3] + 2.0 * values[1] - values[0]) / (2.0 * step**3)
-        numerical_fourth = (values[4] - 4.0 * values[3] + 6.0 * values[2] - 4.0 * values[1] + values[0]) / step**4
-        np.testing.assert_allclose(third[column], numerical_third, rtol=2e-3, atol=1e-3)
-        np.testing.assert_allclose(fourth[column], numerical_fourth, rtol=2e-2, atol=1e-2)
-
-
-def test_directional_derivatives_of_every_direction_at_once_are_the_direct_cumulant_sums():
-    # With an annotation design every direction comes from w-moments about each variant's modal node, over row chunks
-    # and pieces; the direct sums form theta' to theta'''' per direction and take their joint cumulants under w.
-    prior, cavity = _problem(variant_count=400, seed=41, node_count=24)
-    coefficients = _hyperparameters(prior, 42).coefficients
-    directions = np.random.default_rng(43).standard_normal((prior.coefficient_size, 9))
-    working_bytes = engine._ROW_INTERMEDIATES * 8 * prior.grid_size * 37
-    third, fourth = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    directions_z = prior.coefficient_map @ directions
-    grid_size = prior.grid_size
-    scale_steps = directions_z[prior.density_size : prior.density_size + prior.scale_size]
-    density = np.exp(class_log_density(prior, coefficients))
-    expected_third = np.zeros(directions.shape[1])
-    expected_fourth = np.zeros(directions.shape[1])
-    for class_position, rows, terms in engine._class_terms(prior, coefficients, cavity, working_bytes):
-        weights = terms.responsibility
-        for column in range(directions.shape[1]):
-            density_step = directions_z[class_position * grid_size : (class_position + 1) * grid_size, column]
-            scale_step = (prior.scale_design[rows] @ scale_steps[:, column])[:, None]
-            first = density_step[None, :] + terms.first * scale_step
-            second, third_term, fourth_term = terms.second * scale_step**2, terms.third * scale_step**3, terms.fourth * scale_step**4
-            centred, centred_second, centred_third = (values - np.sum(weights * values, axis=1, keepdims=True) for values in (first, second, third_term))
-            variance = np.sum(weights * centred**2, axis=1)
-            expected_third[column] += np.sum(
-                np.sum(weights * centred**3, axis=1) + 3.0 * np.sum(weights * centred * centred_second, axis=1) + np.sum(weights * third_term, axis=1)
-            )
-            expected_fourth[column] += np.sum(
-                np.sum(weights * centred**4, axis=1) - 3.0 * variance**2 + 6.0 * np.sum(weights * centred**2 * centred_second, axis=1)
-                + 3.0 * np.sum(weights * centred_second**2, axis=1) + 4.0 * np.sum(weights * centred * centred_third, axis=1)
-                + np.sum(weights * fourth_term, axis=1)
-            )
-    for class_position, class_rows in enumerate(prior.class_rows):
-        step = directions_z[class_position * grid_size : (class_position + 1) * grid_size]
-        centred = step - density[class_position] @ step
-        variance = density[class_position] @ centred**2
-        expected_third -= class_rows.shape[0] * (density[class_position] @ centred**3)
-        expected_fourth -= class_rows.shape[0] * (density[class_position] @ centred**4 - 3.0 * variance**2)
-    np.testing.assert_allclose(third, expected_third, rtol=1e-9, atol=1e-9 * np.max(np.abs(expected_third)))
-    np.testing.assert_allclose(fourth, expected_fourth, rtol=1e-9, atol=1e-9 * np.max(np.abs(expected_fourth)))
-
-
-def test_directional_derivatives_in_row_blocks_and_after_refused_blocks_are_the_whole_chunks(monkeypatch):
-    # With an annotation design the Laplace pass forms each chunk's moments a block of rows at a time and halves a block
-    # the ledger refuses (the whole chunk at once refused 1.0 GB with 40.8 GB held on device0 [real, aou-m1d-h1]): any
-    # blocking sums the same per-row terms, so the derivatives agree with the whole chunk's to rounding.
-    prior, cavity = _problem(variant_count=400, seed=41, node_count=24)
-    assert prior.scale_size
-    coefficients = _hyperparameters(prior, 42).coefficients
-    directions = np.random.default_rng(43).standard_normal((prior.coefficient_size, 9))
-    working_bytes = engine._ROW_INTERMEDIATES * 8 * prior.grid_size * prior.variant_count
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: prior.variant_count)
-    whole = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: 7)
-    sizes: list[int] = []
-    moments = engine._scale_direction_moments
-
-    def counted(xp, weights, derivatives, steps, scale_steps):
-        sizes.append(int(weights.shape[0]))
-        return moments(xp, weights, derivatives, steps, scale_steps)
-
-    monkeypatch.setattr(engine, "_scale_direction_moments", counted)
-    blocked = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    assert max(sizes) == 7 and sum(sizes) == prior.variant_count
-    for got, expected in zip(blocked, whole):
-        np.testing.assert_allclose(got, expected, rtol=1e-11, atol=1e-11 * np.max(np.abs(expected)))
-
-    # A refused block is halved, down to one row, and the halved size holds for the class's later blocks.
-    monkeypatch.setattr(engine, "_directional_rows", lambda grid_size, direction_count, working_bytes: prior.variant_count)
-    sizes.clear()
-
-    def refusing(xp, weights, derivatives, steps, scale_steps):
-        if weights.shape[0] > 5:
-            raise MemoryError("a device allocation needs more than the budget holds")
-        return counted(xp, weights, derivatives, steps, scale_steps)
-
-    monkeypatch.setattr(engine, "_scale_direction_moments", refusing)
-    halved = _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-    assert max(sizes) <= 5 and sum(sizes) == prior.variant_count
-    for got, expected in zip(halved, whole):
-        np.testing.assert_allclose(got, expected, rtol=1e-11, atol=1e-11 * np.max(np.abs(expected)))
-
-    # A refused single row is a refusal of the pass.
-    monkeypatch.setattr(engine, "_scale_direction_moments", lambda *arguments: (_ for _ in ()).throw(MemoryError("refused")))
-    with pytest.raises(MemoryError):
-        _directional_derivatives(prior, coefficients, cavity, directions, working_bytes)
-
-
-def test_directional_blocks_are_sized_from_the_room_the_device_has_left(monkeypatch):
-    # Per row: the block's kernel rows, their responsibilities and its moments' rows x K arrays, each with a per-row
-    # value, and its scale steps; at least one row.
-    grid_size, direction_count = 24, 9
-    arrays = engine._HELD_ARRAYS_PER_ROW_SET + 1 + engine._DIRECTIONAL_ROW_ARRAYS
-    per_row = 8 * (arrays * (grid_size + 1) + direction_count)
-    monkeypatch.setattr(engine, "_device_room", lambda working_bytes: min(working_bytes, 7 * per_row + per_row - 1))
-    assert engine._directional_rows(grid_size, direction_count, 1 << 40) == 7
-    assert engine._directional_rows(grid_size, direction_count, 3 * per_row) == 3
-    assert engine._directional_rows(grid_size, direction_count, 1) == 1
-
-
 def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_directions():
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    corrections, _reached = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    _value, directions, _slopes = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
     value = _data_value(prior, evidence.coefficients, cavity, _WORKING_BYTES) - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients)[0]
     steps = np.linspace(-12.0, 12.0, 4801)
-    for index in np.argsort(-np.abs(terms))[:3]:
+    for index in np.argsort(-np.abs(corrections))[:3]:
         line = np.array([
             _data_value(prior, evidence.coefficients + step * directions[:, index], cavity, _WORKING_BYTES)
             - _penalty_value(prior, hyperparameters.log_smoothing, evidence.coefficients + step * directions[:, index])[0]
@@ -868,9 +755,21 @@ def test_quadrature_corrections_are_the_exact_integrals_along_the_standardized_d
         ])
         reference = np.log(np.trapz(np.exp(line - value), steps)) - 0.5 * np.log(2.0 * np.pi)
         np.testing.assert_allclose(corrections[index], reference, atol=1e-6)
-    # Where the Tierney-Kadane term is tiny, the exact correction is of its size.
-    tiny = np.abs(terms) < 1e-5
-    assert np.all(np.abs(corrections[tiny]) <= 2.0 * np.abs(terms[tiny]) + 1e-7)
+
+
+def test_v_is_charged_the_error_its_integrals_reached_not_the_one_asked_for():
+    # A certificate at a tolerance keeps that tolerance for what is left to gain: V's own error stays far below it.
+    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
+    hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
+    evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0)
+    assert evidence is not None
+    exact, *others = (
+        engine._corrected(prior, hyperparameters.log_smoothing, evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, tolerance) for tolerance in (0.0, 1.0, 0.1, 1.0 / 128.0)
+    )
+    for tolerance, corrected in zip((1.0, 0.1, 1.0 / 128.0), others):
+        charged = corrected.error - evidence.error
+        assert abs(corrected.value - exact.value) <= charged + exact.error - evidence.error
+        assert charged < 0.25 * tolerance
 
 
 def test_the_kronrod_rule_is_quadpacks():
@@ -912,10 +811,11 @@ def test_the_line_integral_matches_a_tight_quadrature_to_its_share():
     posterior = INDEPENDENT_EFFECTS
     evidence = _evidence(prior, hyperparameters.log_smoothing, hyperparameters.coefficients, cavity, posterior, _WORKING_BYTES, 0.0)
     assert evidence is not None
-    _corrections, terms, directions = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    corrections, _reached = _laplace_corrections(prior, hyperparameters.log_smoothing, evidence, cavity, posterior, _WORKING_BYTES, 0.0)
+    _value, directions, _slopes = engine._standardized(prior, hyperparameters.log_smoothing, evidence.coefficients, cavity, _WORKING_BYTES)
     value = evidence.penalized_value
     share = _EVIDENCE_TOLERANCE / 16.0
-    for index in np.argsort(-np.abs(terms))[:3]:
+    for index in np.argsort(-np.abs(corrections))[:3]:
         direction = directions[:, index]
         found = _line_log_integral(prior, hyperparameters.log_smoothing, evidence.coefficients, direction, value, cavity, _WORKING_BYTES, share)
 
@@ -945,7 +845,7 @@ def test_a_line_integral_whose_settled_errors_outgrow_a_falling_total_raises_the
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: log_integrand(step) for column, step in steps.items()})
     with pytest.raises(FloatingPointError, match="settled against an earlier total"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.array([np.inf]))
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.zeros(1), np.inf)
 
 
 def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_once(monkeypatch):
@@ -961,8 +861,9 @@ def test_a_line_integral_whose_finite_nodes_sum_past_double_precision_raises_at_
 
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lines)
     with pytest.raises(FloatingPointError, match="rises past its value at x"):
-        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.array([np.inf]))
-    assert rounds == [1]
+        engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, np.zeros(1), np.inf)
+    # The four points beside x and the first round.
+    assert rounds == [1, 1]
 
 
 @pytest.mark.parametrize("gain", [0.0, 2.0])
@@ -977,8 +878,10 @@ def test_a_line_that_climbs_a_second_hill_has_no_value(monkeypatch, gain):
             return np.logaddexp(own, second - 0.5 * np.square(steps - 40.0))
 
         monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: line(step) for column, step in steps.items()})
-        limits = np.array([gain + _EVIDENCE_TOLERANCE])
-        return float(engine._line_log_integrals(SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, limits)[0])
+        slopes = np.array([np.sqrt(2.0 * gain)])
+        return float(engine._line_log_integrals(
+            SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), 0.0, None, _WORKING_BYTES, 1e-3, slopes, _EVIDENCE_TOLERANCE,
+        )[0][0])
 
     assert abs(integral(-np.inf) - gain) <= 1e-3
     with pytest.raises(FloatingPointError, match="left to gain"):
@@ -996,11 +899,10 @@ def test_a_skewed_hill_keeps_its_value_away_from_its_top(monkeypatch, start):
             return -(np.exp(-points) + points - 1.0)
 
     scale = np.exp(0.5 * start)
-    third, fourth = np.array([scale**3 * np.exp(-start)]), np.array([-(scale**4) * np.exp(-start)])
-    limits = engine._remaining_gains(np.array([scale * (np.exp(-start) - 1.0)]), third, fourth) + _EVIDENCE_TOLERANCE
     monkeypatch.setattr(engine, "_lines", lambda *arguments: lambda steps: {column: hill(start + scale * step) for column, step in steps.items()})
-    found = engine._line_log_integrals(
-        SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), float(hill(np.array(start))), None, _WORKING_BYTES, 1e-3, limits,
+    found, _reached = engine._line_log_integrals(
+        SimpleNamespace(density_size=1), None, None, np.zeros((1, 1)), float(hill(np.array(start))), None, _WORKING_BYTES, 1e-3,
+        np.array([scale * (np.exp(-start) - 1.0)]), _EVIDENCE_TOLERANCE,
     )
     # The hill's integral over u is e.
     assert abs(float(found[0]) - (1.0 - np.log(scale) - float(hill(np.array(start))) - 0.5 * np.log(2.0 * np.pi))) <= 1e-3
@@ -1094,8 +996,8 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     weights, evidence, interior = _ascended(prior, cavity)
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
-    assert base is not None and base.replaced_directions is not None and base.replaced_directions.shape[1] > 0
-    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    assert base is not None
+    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE), _EVIDENCE_TOLERANCE)
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
@@ -1107,11 +1009,11 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
                 _evidence(prior, weights + sign * unit, base.coefficients + sign * step * base.responses[:, position], cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                 cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE,
             )
-            assert moved is not None and moved.replaced_directions.shape[1] == base.replaced_directions.shape[1]
+            assert moved is not None
             sides.append(moved.value - moved.laplace_value)
         reference = (sides[0] - sides[1]) / (2.0 * step)
-        # The reference's own error: each side's quadrature (its share) over 2 h, and its truncation.
-        assert abs(slopes[position] - reference) <= errors[position] + base.replaced_share * base.replaced_directions.shape[1] / step + 1e-3
+        # The reference's own error: each side's quadratures (half the tolerance) over 2 h, and its truncation.
+        assert abs(slopes[position] - reference) <= errors[position] + 0.5 * _EVIDENCE_TOLERANCE / step + 1e-3
 
 
 def _annotated_problem(seed: int):
@@ -1139,6 +1041,21 @@ def _ascended(prior, cavity):
     lower, upper = np.array([bound[0] for bound in bounds]), np.array([bound[1] for bound in bounds])
     weights, evidence = _ascend_evidence(prior, np.zeros(2), start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, lower, upper, _EVIDENCE_TOLERANCE, flat)
     return weights, evidence, (weights > lower) & (weights < upper)
+
+
+def test_a_place_has_one_value_whatever_accuracy_is_asked_for():
+    """The outer loop compares places valued at different accuracies. Here one direction's line integral corrects V by
+    -.341, though the leading terms of its expansion nearly cancel: judged by those, a coarse V would leave it out."""
+    from types import SimpleNamespace
+
+    prior, cavity = _annotated_problem(41)
+    weights = np.full(len(prior.smoothing_blocks), -4.0)
+    top = _evidence(prior, weights, initial_hyperparameters(prior).coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1e-6)
+    place = MixtureHyperparameters(coefficients=top.coefficients, log_smoothing=weights)
+    point = SimpleNamespace(cavity=cavity, evidence_offset=0.0)
+    coarse, fine = (engine._outer_state(prior, place, point, INDEPENDENT_EFFECTS, _WORKING_BYTES, accuracy) for accuracy in (1.0 / 32.0, 1.0 / 2048.0))
+    assert coarse.error + fine.error < 0.1  # small enough to see the direction
+    assert abs(coarse.value - fine.value) <= coarse.error + fine.error
 
 
 # Seeds 101 and 303 certify since the lambda = infinity start with releases at the range's centre (lead, 2026-09-21).
@@ -1186,7 +1103,7 @@ def test_a_maximum_at_its_basins_fold_is_certified_one_sided(monkeypatch):
     prior, cavity = _annotated_problem(101)
     weights, evidence, interior = _ascended(prior, cavity)
     position = int(np.flatnonzero(interior)[0])
-    gradient = engine._full_gradient(prior, weights, evidence, interior, cavity, _WORKING_BYTES, engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE))[0]
+    gradient = engine._full_gradient(prior, weights, evidence, interior, cavity, _WORKING_BYTES, engine._coarse_targets(evidence, interior, _EVIDENCE_TOLERANCE), _EVIDENCE_TOLERANCE)[0]
     climb = 1.0 if gradient[position] >= 0.0 else -1.0
     corrected = engine._corrected
 
@@ -2677,16 +2594,16 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
     from types import SimpleNamespace
 
     evidence = SimpleNamespace(
-        replaced_directions=np.ones((1, 1)), effective_degrees=np.ones(1), penalty_sizes=np.ones(1), magnitude=1.0,
+        effective_degrees=np.ones(1), penalty_sizes=np.ones(1), magnitude=1.0,
         coefficients=np.zeros(1), responses=np.zeros((1, 1)),
     )
 
     def no_integral(*arguments):
         pytest.fail("a non-finite difference step must not integrate a line")
 
-    monkeypatch.setattr(engine, "_correction_value", no_integral)
+    monkeypatch.setattr(engine, "_line_corrections", no_integral)
     slopes, errors, second = engine._correction_slopes(
-        None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
+        SimpleNamespace(coefficient_size=1, null_basis=np.zeros((1, 0))), np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]), _EVIDENCE_TOLERANCE,
     )
     np.testing.assert_array_equal(slopes, np.zeros(1))
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
