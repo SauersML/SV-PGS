@@ -1028,11 +1028,10 @@ class _Model:
         """ECME (Liu and Rubin 1994) to the penalized maximum at one penalty weight; returns the state and its
         E-step with Louis' information.
 
-        Each iteration is one ``newton_step`` from one E-step. Where the point has no evidence
-        (``laplace_evidence``), or that step does not rise, it takes SQUAREM-accelerated EM updates instead
-        (``squarem_step``), which rise. Near
-        the maximum the ascent is linear at a rate r, so after an increment d the remaining gain is
-        d r / (1 - r). It stops when that bound, with r the ratio of the last two increments, the increment itself
+        Each iteration is one ``newton_step`` from one E-step. Where the point has no evidence (``laplace_evidence``), or
+        that step does not rise, it takes SQUAREM-accelerated EM updates instead (``squarem_step``), which rise. Near the
+        maximum the ascent is linear at a rate r, so after an increment d the remaining gain is d r / (1 - r). It stops
+        when that bound, with r the ratio of the last two increments, the increment itself
         and (where there is one) the Newton decrement are below FIT_TOLERANCE, or when an increment is not
         positive. Only there is the lattice refined (``_refined``), and the ascent goes on where it was too coarse: on the
         way, a density that has not reached the readings asks for a far finer one. It also says whether the end is certified:
