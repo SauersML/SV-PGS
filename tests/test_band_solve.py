@@ -60,11 +60,12 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
 )
 @pytest.mark.parametrize("converged", [False, True], ids=["generic", "one-at-once"])
 @pytest.mark.parametrize("tolerance", [1e-3, 1e-6, 1e-9])
-def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float) -> None:
+@pytest.mark.parametrize("seed", [2, 3, 4])
+def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.ndarray, converged: bool, tolerance: float, seed: int) -> None:
     """With a factor stored in float32 and far from R. A column along an eigenvector converges at the first step: kept in the
     residual block it made every later step amplify rounding, and the solve never ended. Nor did it over five orders of magnitude and
     more, where rounding hides the tolerance."""
-    generator = np.random.default_rng(2)
+    generator = np.random.default_rng(seed)
     count = spectrum.size
     basis = np.linalg.qr(generator.standard_normal((count, count)))[0]
     noise = generator.standard_normal((count, count))
