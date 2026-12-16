@@ -1,381 +1,381 @@
-method,setting,trait,genetic_r2,commit
-elastic,default,annotated_h0.05_s5,0.41263,83fc9e9f
-elastic,default,annotated_h0.05_s6,0.69524,83fc9e9f
-elastic,default,binary_20_h0.05_s5,0.30326,83fc9e9f
-elastic,default,binary_20_h0.05_s6,0.41400,83fc9e9f
-elastic,default,binary_5_h0.05_s5,0.68845,83fc9e9f
-elastic,default,binary_5_h0.05_s6,0.14882,83fc9e9f
-elastic,default,classes_h0.05_s5,0.68179,83fc9e9f
-elastic,default,classes_h0.05_s6,0.84226,83fc9e9f
-elastic,default,infinitesimal_h0.05_s5,0.35757,83fc9e9f
-elastic,default,infinitesimal_h0.05_s6,0.37314,83fc9e9f
-elastic,default,sparse_h0.05_s5,0.12435,83fc9e9f
-elastic,default,sparse_h0.05_s6,0.80069,83fc9e9f
-elastic,default,structured_h0.05_s5,0.69884,83fc9e9f
-elastic,default,structured_h0.05_s6,0.62285,83fc9e9f
-elastic,default,sv_per_base_h0.05_s5,0.25359,83fc9e9f
-elastic,default,sv_per_base_h0.05_s6,0.52779,83fc9e9f
-elastic,default,sv_per_record_h0.05_s5,0.57340,83fc9e9f
-elastic,default,sv_per_record_h0.05_s6,0.20713,83fc9e9f
-elastic,default,wrong_h0.05_s5,0.07965,83fc9e9f
-elastic,default,wrong_h0.05_s6,0.60319,83fc9e9f
-gvamp,default,annotated_h0.05_s5,0.49009,83fc9e9f
-gvamp,default,annotated_h0.05_s6,0.63457,83fc9e9f
-gvamp,default,binary_20_h0.05_s5,0.21793,83fc9e9f
-gvamp,default,binary_20_h0.05_s6,0.35713,83fc9e9f
-gvamp,default,binary_5_h0.05_s5,0.68420,83fc9e9f
-gvamp,default,binary_5_h0.05_s6,0.02440,83fc9e9f
-gvamp,default,classes_h0.05_s5,0.64277,83fc9e9f
-gvamp,default,classes_h0.05_s6,0.81560,83fc9e9f
-gvamp,default,infinitesimal_h0.05_s5,0.26064,83fc9e9f
-gvamp,default,infinitesimal_h0.05_s6,0.17444,83fc9e9f
-gvamp,default,sparse_h0.05_s5,0.36822,83fc9e9f
-gvamp,default,sparse_h0.05_s6,0.68332,83fc9e9f
-gvamp,default,structured_h0.05_s5,0.62869,83fc9e9f
-gvamp,default,structured_h0.05_s6,0.56165,83fc9e9f
-gvamp,default,sv_per_base_h0.05_s5,0.22001,83fc9e9f
-gvamp,default,sv_per_base_h0.05_s6,0.43050,83fc9e9f
-gvamp,default,sv_per_record_h0.05_s5,0.49429,83fc9e9f
-gvamp,default,sv_per_record_h0.05_s6,0.45500,83fc9e9f
-gvamp,default,wrong_h0.05_s5,0.11186,83fc9e9f
-gvamp,default,wrong_h0.05_s6,0.60777,83fc9e9f
-gvamp,100 steps,annotated_h0.05_s5,0.44106,83fc9e9f
-gvamp,100 steps,annotated_h0.05_s6,0.63849,83fc9e9f
-gvamp,100 steps,binary_20_h0.05_s5,0.21919,83fc9e9f
-gvamp,100 steps,binary_20_h0.05_s6,0.35754,83fc9e9f
-gvamp,100 steps,binary_5_h0.05_s5,0.67916,83fc9e9f
-gvamp,100 steps,binary_5_h0.05_s6,0.03020,83fc9e9f
-gvamp,100 steps,classes_h0.05_s5,0.64376,83fc9e9f
-gvamp,100 steps,classes_h0.05_s6,0.80720,83fc9e9f
-gvamp,100 steps,infinitesimal_h0.05_s5,0.29965,83fc9e9f
-gvamp,100 steps,infinitesimal_h0.05_s6,0.23828,83fc9e9f
-gvamp,100 steps,sparse_h0.05_s5,0.23597,83fc9e9f
-gvamp,100 steps,sparse_h0.05_s6,0.70147,83fc9e9f
-gvamp,100 steps,structured_h0.05_s5,0.59299,83fc9e9f
-gvamp,100 steps,structured_h0.05_s6,0.54781,83fc9e9f
-gvamp,100 steps,sv_per_base_h0.05_s5,0.25403,83fc9e9f
-gvamp,100 steps,sv_per_base_h0.05_s6,0.34170,83fc9e9f
-gvamp,100 steps,sv_per_record_h0.05_s5,0.47738,83fc9e9f
-gvamp,100 steps,sv_per_record_h0.05_s6,0.46120,83fc9e9f
-gvamp,100 steps,wrong_h0.05_s5,0.07500,83fc9e9f
-gvamp,100 steps,wrong_h0.05_s6,0.61206,83fc9e9f
-gvamp,1000 steps,annotated_h0.05_s5,0.43838,83fc9e9f
-gvamp,1000 steps,annotated_h0.05_s6,0.61215,83fc9e9f
-gvamp,1000 steps,binary_20_h0.05_s5,0.22427,83fc9e9f
-gvamp,1000 steps,binary_20_h0.05_s6,0.37462,83fc9e9f
-gvamp,1000 steps,binary_5_h0.05_s5,0.67106,83fc9e9f
-gvamp,1000 steps,binary_5_h0.05_s6,0.03051,83fc9e9f
-gvamp,1000 steps,classes_h0.05_s5,0.64474,83fc9e9f
-gvamp,1000 steps,classes_h0.05_s6,0.80862,83fc9e9f
-gvamp,1000 steps,infinitesimal_h0.05_s5,0.29926,83fc9e9f
-gvamp,1000 steps,infinitesimal_h0.05_s6,0.23840,83fc9e9f
-gvamp,1000 steps,sparse_h0.05_s5,0.24544,83fc9e9f
-gvamp,1000 steps,sparse_h0.05_s6,0.64250,83fc9e9f
-gvamp,1000 steps,structured_h0.05_s5,0.60111,83fc9e9f
-gvamp,1000 steps,structured_h0.05_s6,0.54799,83fc9e9f
-gvamp,1000 steps,sv_per_base_h0.05_s5,0.25293,83fc9e9f
-gvamp,1000 steps,sv_per_base_h0.05_s6,0.34334,83fc9e9f
-gvamp,1000 steps,sv_per_record_h0.05_s5,0.37932,83fc9e9f
-gvamp,1000 steps,sv_per_record_h0.05_s6,0.46108,83fc9e9f
-gvamp,1000 steps,wrong_h0.05_s5,0.05092,83fc9e9f
-gvamp,1000 steps,wrong_h0.05_s6,0.57834,83fc9e9f
-megaprs,default,annotated_h0.05_s5,0.49973,83fc9e9f
-megaprs,default,annotated_h0.05_s6,0.66701,83fc9e9f
-megaprs,default,binary_20_h0.05_s5,0.37194,83fc9e9f
-megaprs,default,binary_20_h0.05_s6,0.49847,83fc9e9f
-megaprs,default,binary_5_h0.05_s5,0.70067,83fc9e9f
-megaprs,default,binary_5_h0.05_s6,0.11240,83fc9e9f
-megaprs,default,classes_h0.05_s5,0.69240,83fc9e9f
-megaprs,default,classes_h0.05_s6,0.84542,83fc9e9f
-megaprs,default,infinitesimal_h0.05_s5,0.45582,83fc9e9f
-megaprs,default,infinitesimal_h0.05_s6,0.31376,83fc9e9f
-megaprs,default,sparse_h0.05_s5,0.40337,83fc9e9f
-megaprs,default,sparse_h0.05_s6,0.79999,83fc9e9f
-megaprs,default,structured_h0.05_s5,0.58547,83fc9e9f
-megaprs,default,structured_h0.05_s6,0.57826,83fc9e9f
-megaprs,default,sv_per_base_h0.05_s5,0.28964,83fc9e9f
-megaprs,default,sv_per_base_h0.05_s6,0.51640,83fc9e9f
-megaprs,default,sv_per_record_h0.05_s5,0.53230,83fc9e9f
-megaprs,default,sv_per_record_h0.05_s6,0.37858,83fc9e9f
-megaprs,default,wrong_h0.05_s5,0.07457,83fc9e9f
-megaprs,default,wrong_h0.05_s6,0.58301,83fc9e9f
-megaprs,no-scale,annotated_h0.05_s5,0.41530,83fc9e9f
-megaprs,no-scale,annotated_h0.05_s6,0.67704,83fc9e9f
-megaprs,no-scale,binary_20_h0.05_s5,0.39829,83fc9e9f
-megaprs,no-scale,binary_20_h0.05_s6,0.46318,83fc9e9f
-megaprs,no-scale,binary_5_h0.05_s5,0.72076,83fc9e9f
-megaprs,no-scale,binary_5_h0.05_s6,0.07319,83fc9e9f
-megaprs,no-scale,classes_h0.05_s5,0.62343,83fc9e9f
-megaprs,no-scale,classes_h0.05_s6,0.82859,83fc9e9f
-megaprs,no-scale,infinitesimal_h0.05_s5,0.44615,83fc9e9f
-megaprs,no-scale,infinitesimal_h0.05_s6,0.34206,83fc9e9f
-megaprs,no-scale,sparse_h0.05_s5,0.40237,83fc9e9f
-megaprs,no-scale,sparse_h0.05_s6,0.79664,83fc9e9f
-megaprs,no-scale,structured_h0.05_s5,0.65489,83fc9e9f
-megaprs,no-scale,structured_h0.05_s6,0.60432,83fc9e9f
-megaprs,no-scale,sv_per_base_h0.05_s5,0.25237,83fc9e9f
-megaprs,no-scale,sv_per_base_h0.05_s6,0.60428,83fc9e9f
-megaprs,no-scale,sv_per_record_h0.05_s5,0.47953,83fc9e9f
-megaprs,no-scale,sv_per_record_h0.05_s6,0.36060,83fc9e9f
-megaprs,no-scale,wrong_h0.05_s5,0.09448,83fc9e9f
-megaprs,no-scale,wrong_h0.05_s6,0.58718,83fc9e9f
-megaprs_annotated,default,annotated_h0.05_s5,0.52467,83fc9e9f
-megaprs_annotated,default,annotated_h0.05_s6,0.64922,83fc9e9f
-megaprs_annotated,default,binary_20_h0.05_s5,0.22970,83fc9e9f
-megaprs_annotated,default,binary_20_h0.05_s6,0.50114,83fc9e9f
-megaprs_annotated,default,binary_5_h0.05_s5,0.69884,83fc9e9f
-megaprs_annotated,default,binary_5_h0.05_s6,0.03372,83fc9e9f
-megaprs_annotated,default,classes_h0.05_s5,0.60267,83fc9e9f
-megaprs_annotated,default,classes_h0.05_s6,0.84557,83fc9e9f
-megaprs_annotated,default,infinitesimal_h0.05_s5,0.43268,83fc9e9f
-megaprs_annotated,default,infinitesimal_h0.05_s6,0.33664,83fc9e9f
-megaprs_annotated,default,sparse_h0.05_s5,0.21205,83fc9e9f
-megaprs_annotated,default,sparse_h0.05_s6,0.80310,83fc9e9f
-megaprs_annotated,default,structured_h0.05_s5,0.64089,83fc9e9f
-megaprs_annotated,default,structured_h0.05_s6,0.58623,83fc9e9f
-megaprs_annotated,default,sv_per_base_h0.05_s5,0.21822,83fc9e9f
-megaprs_annotated,default,sv_per_base_h0.05_s6,0.46011,83fc9e9f
-megaprs_annotated,default,sv_per_record_h0.05_s5,0.48706,83fc9e9f
-megaprs_annotated,default,sv_per_record_h0.05_s6,0.37394,83fc9e9f
-megaprs_annotated,default,wrong_h0.05_s5,0.06714,83fc9e9f
-megaprs_annotated,default,wrong_h0.05_s6,0.53530,83fc9e9f
-megaprs_annotated,no-scale,annotated_h0.05_s5,0.53522,83fc9e9f
-megaprs_annotated,no-scale,annotated_h0.05_s6,0.68965,83fc9e9f
-megaprs_annotated,no-scale,binary_20_h0.05_s5,0.38391,83fc9e9f
-megaprs_annotated,no-scale,binary_20_h0.05_s6,0.49249,83fc9e9f
-megaprs_annotated,no-scale,binary_5_h0.05_s5,0.71977,83fc9e9f
-megaprs_annotated,no-scale,binary_5_h0.05_s6,0.04997,83fc9e9f
-megaprs_annotated,no-scale,classes_h0.05_s5,0.72290,83fc9e9f
-megaprs_annotated,no-scale,classes_h0.05_s6,0.84070,83fc9e9f
-megaprs_annotated,no-scale,infinitesimal_h0.05_s5,0.43158,83fc9e9f
-megaprs_annotated,no-scale,infinitesimal_h0.05_s6,0.31040,83fc9e9f
-megaprs_annotated,no-scale,sparse_h0.05_s5,0.34013,83fc9e9f
-megaprs_annotated,no-scale,sparse_h0.05_s6,0.80342,83fc9e9f
-megaprs_annotated,no-scale,structured_h0.05_s5,0.56057,83fc9e9f
-megaprs_annotated,no-scale,structured_h0.05_s6,0.65106,83fc9e9f
-megaprs_annotated,no-scale,sv_per_base_h0.05_s5,0.22881,83fc9e9f
-megaprs_annotated,no-scale,sv_per_base_h0.05_s6,0.58589,83fc9e9f
-megaprs_annotated,no-scale,sv_per_record_h0.05_s5,0.56693,83fc9e9f
-megaprs_annotated,no-scale,sv_per_record_h0.05_s6,0.35185,83fc9e9f
-megaprs_annotated,no-scale,wrong_h0.05_s5,0.06404,83fc9e9f
-megaprs_annotated,no-scale,wrong_h0.05_s6,0.50409,83fc9e9f
-prscs,scale learned,annotated_h0.05_s5,0.40206,83fc9e9f
-prscs,scale learned,annotated_h0.05_s6,0.63358,83fc9e9f
-prscs,scale learned,binary_20_h0.05_s5,0.37357,83fc9e9f
-prscs,scale learned,binary_20_h0.05_s6,0.49494,83fc9e9f
-prscs,scale learned,binary_5_h0.05_s5,0.71402,83fc9e9f
-prscs,scale learned,binary_5_h0.05_s6,0.07100,83fc9e9f
-prscs,scale learned,classes_h0.05_s5,0.63405,83fc9e9f
-prscs,scale learned,classes_h0.05_s6,0.82137,83fc9e9f
-prscs,scale learned,infinitesimal_h0.05_s5,0.36764,83fc9e9f
-prscs,scale learned,infinitesimal_h0.05_s6,0.26149,83fc9e9f
-prscs,scale learned,sparse_h0.05_s5,0.26780,83fc9e9f
-prscs,scale learned,sparse_h0.05_s6,0.74161,83fc9e9f
-prscs,scale learned,structured_h0.05_s5,0.65514,83fc9e9f
-prscs,scale learned,structured_h0.05_s6,0.58102,83fc9e9f
-prscs,scale learned,sv_per_base_h0.05_s5,0.21148,83fc9e9f
-prscs,scale learned,sv_per_base_h0.05_s6,0.49746,83fc9e9f
-prscs,scale learned,sv_per_record_h0.05_s5,0.55448,83fc9e9f
-prscs,scale learned,sv_per_record_h0.05_s6,0.37350,83fc9e9f
-prscs,scale learned,wrong_h0.05_s5,0.07126,83fc9e9f
-prscs,scale learned,wrong_h0.05_s6,0.59761,83fc9e9f
-prscs,scale 1e-2,annotated_h0.05_s5,0.27901,83fc9e9f
-prscs,scale 1e-2,annotated_h0.05_s6,0.53071,83fc9e9f
-prscs,scale 1e-2,binary_20_h0.05_s5,0.26116,83fc9e9f
-prscs,scale 1e-2,binary_20_h0.05_s6,0.32398,83fc9e9f
-prscs,scale 1e-2,binary_5_h0.05_s5,0.62075,83fc9e9f
-prscs,scale 1e-2,binary_5_h0.05_s6,0.07022,83fc9e9f
-prscs,scale 1e-2,classes_h0.05_s5,0.52834,83fc9e9f
-prscs,scale 1e-2,classes_h0.05_s6,0.62074,83fc9e9f
-prscs,scale 1e-2,infinitesimal_h0.05_s5,0.43682,83fc9e9f
-prscs,scale 1e-2,infinitesimal_h0.05_s6,0.33148,83fc9e9f
-prscs,scale 1e-2,sparse_h0.05_s5,0.20936,83fc9e9f
-prscs,scale 1e-2,sparse_h0.05_s6,0.65582,83fc9e9f
-prscs,scale 1e-2,structured_h0.05_s5,0.53877,83fc9e9f
-prscs,scale 1e-2,structured_h0.05_s6,0.50546,83fc9e9f
-prscs,scale 1e-2,sv_per_base_h0.05_s5,0.11738,83fc9e9f
-prscs,scale 1e-2,sv_per_base_h0.05_s6,0.39703,83fc9e9f
-prscs,scale 1e-2,sv_per_record_h0.05_s5,0.41586,83fc9e9f
-prscs,scale 1e-2,sv_per_record_h0.05_s6,0.25407,83fc9e9f
-prscs,scale 1e-2,wrong_h0.05_s5,0.03851,83fc9e9f
-prscs,scale 1e-2,wrong_h0.05_s6,0.32504,83fc9e9f
-prscs,scale 1e-4,annotated_h0.05_s5,0.35963,83fc9e9f
-prscs,scale 1e-4,annotated_h0.05_s6,0.66411,83fc9e9f
-prscs,scale 1e-4,binary_20_h0.05_s5,0.36536,83fc9e9f
-prscs,scale 1e-4,binary_20_h0.05_s6,0.51437,83fc9e9f
-prscs,scale 1e-4,binary_5_h0.05_s5,0.70618,83fc9e9f
-prscs,scale 1e-4,binary_5_h0.05_s6,0.13560,83fc9e9f
-prscs,scale 1e-4,classes_h0.05_s5,0.61353,83fc9e9f
-prscs,scale 1e-4,classes_h0.05_s6,0.80749,83fc9e9f
-prscs,scale 1e-4,infinitesimal_h0.05_s5,0.34982,83fc9e9f
-prscs,scale 1e-4,infinitesimal_h0.05_s6,0.24798,83fc9e9f
-prscs,scale 1e-4,sparse_h0.05_s5,0.26188,83fc9e9f
-prscs,scale 1e-4,sparse_h0.05_s6,0.74547,83fc9e9f
-prscs,scale 1e-4,structured_h0.05_s5,0.65934,83fc9e9f
-prscs,scale 1e-4,structured_h0.05_s6,0.55669,83fc9e9f
-prscs,scale 1e-4,sv_per_base_h0.05_s5,0.22543,83fc9e9f
-prscs,scale 1e-4,sv_per_base_h0.05_s6,0.53808,83fc9e9f
-prscs,scale 1e-4,sv_per_record_h0.05_s5,0.54298,83fc9e9f
-prscs,scale 1e-4,sv_per_record_h0.05_s6,0.35265,83fc9e9f
-prscs,scale 1e-4,wrong_h0.05_s5,0.07253,83fc9e9f
-prscs,scale 1e-4,wrong_h0.05_s6,0.60888,83fc9e9f
-sbayesrc,default,annotated_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,annotated_h0.05_s6,0.68993,83fc9e9f
-sbayesrc,default,binary_20_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,binary_20_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,binary_5_h0.05_s5,0.69570,83fc9e9f
-sbayesrc,default,binary_5_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,classes_h0.05_s5,0.69745,83fc9e9f
-sbayesrc,default,classes_h0.05_s6,0.85515,83fc9e9f
-sbayesrc,default,infinitesimal_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,infinitesimal_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,sparse_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,sparse_h0.05_s6,0.79686,83fc9e9f
-sbayesrc,default,structured_h0.05_s5,0.66862,83fc9e9f
-sbayesrc,default,structured_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,sv_per_base_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,sv_per_base_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,sv_per_record_h0.05_s5,0.57583,83fc9e9f
-sbayesrc,default,sv_per_record_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,default,wrong_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,default,wrong_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,other shares and heritability 0.05,annotated_h0.05_s5,failed,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,annotated_h0.05_s6,0.69442,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,binary_20_h0.05_s5,0.33482,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,binary_20_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,binary_5_h0.05_s5,0.69453,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,binary_5_h0.05_s6,0.07130,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,classes_h0.05_s5,0.69484,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,classes_h0.05_s6,0.85269,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,infinitesimal_h0.05_s5,0.37512,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,infinitesimal_h0.05_s6,0.31004,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sparse_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sparse_h0.05_s6,0.80177,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,structured_h0.05_s5,0.64715,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,structured_h0.05_s6,0.59128,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sv_per_base_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sv_per_base_h0.05_s6,0.52281,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sv_per_record_h0.05_s5,0.57750,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,sv_per_record_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,wrong_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,other shares and heritability 0.05,wrong_h0.05_s6,0.56206,4ba3b8d8
-sbayesrc,heritability 0.05,annotated_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,annotated_h0.05_s6,0.68441,4ba3b8d8
-sbayesrc,heritability 0.05,binary_20_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,binary_20_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,binary_5_h0.05_s5,0.69338,4ba3b8d8
-sbayesrc,heritability 0.05,binary_5_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,classes_h0.05_s5,failed,4ba3b8d8
-sbayesrc,heritability 0.05,classes_h0.05_s6,0.85917,4ba3b8d8
-sbayesrc,heritability 0.05,infinitesimal_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,infinitesimal_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,sparse_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,sparse_h0.05_s6,0.79867,4ba3b8d8
-sbayesrc,heritability 0.05,structured_h0.05_s5,0.67328,4ba3b8d8
-sbayesrc,heritability 0.05,structured_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,sv_per_base_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,sv_per_base_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,sv_per_record_h0.05_s5,0.57789,4ba3b8d8
-sbayesrc,heritability 0.05,sv_per_record_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,wrong_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc,heritability 0.05,wrong_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc,other shares,annotated_h0.05_s5,0.38524,83fc9e9f
-sbayesrc,other shares,annotated_h0.05_s6,0.69227,83fc9e9f
-sbayesrc,other shares,binary_20_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,other shares,binary_20_h0.05_s6,0.32929,83fc9e9f
-sbayesrc,other shares,binary_5_h0.05_s5,0.68862,83fc9e9f
-sbayesrc,other shares,binary_5_h0.05_s6,0.00000,83fc9e9f
-sbayesrc,other shares,classes_h0.05_s5,0.66854,83fc9e9f
-sbayesrc,other shares,classes_h0.05_s6,0.85475,83fc9e9f
-sbayesrc,other shares,infinitesimal_h0.05_s5,0.39829,83fc9e9f
-sbayesrc,other shares,infinitesimal_h0.05_s6,0.24963,83fc9e9f
-sbayesrc,other shares,sparse_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,other shares,sparse_h0.05_s6,0.79305,83fc9e9f
-sbayesrc,other shares,structured_h0.05_s5,0.65763,83fc9e9f
-sbayesrc,other shares,structured_h0.05_s6,0.56293,83fc9e9f
-sbayesrc,other shares,sv_per_base_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,other shares,sv_per_base_h0.05_s6,0.53129,83fc9e9f
-sbayesrc,other shares,sv_per_record_h0.05_s5,0.58951,83fc9e9f
-sbayesrc,other shares,sv_per_record_h0.05_s6,0.38482,83fc9e9f
-sbayesrc,other shares,wrong_h0.05_s5,0.00000,83fc9e9f
-sbayesrc,other shares,wrong_h0.05_s6,0.56070,83fc9e9f
-sbayesrc_plain,default,annotated_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,default,annotated_h0.05_s6,0.68851,83fc9e9f
-sbayesrc_plain,default,binary_20_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,default,binary_20_h0.05_s6,0.46818,83fc9e9f
-sbayesrc_plain,default,binary_5_h0.05_s5,0.71583,83fc9e9f
-sbayesrc_plain,default,binary_5_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,default,classes_h0.05_s5,0.69616,83fc9e9f
-sbayesrc_plain,default,classes_h0.05_s6,0.85419,83fc9e9f
-sbayesrc_plain,default,infinitesimal_h0.05_s5,0.43575,83fc9e9f
-sbayesrc_plain,default,infinitesimal_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,default,sparse_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,default,sparse_h0.05_s6,0.79820,83fc9e9f
-sbayesrc_plain,default,structured_h0.05_s5,0.67621,83fc9e9f
-sbayesrc_plain,default,structured_h0.05_s6,0.62656,83fc9e9f
-sbayesrc_plain,default,sv_per_base_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,default,sv_per_base_h0.05_s6,0.57827,83fc9e9f
-sbayesrc_plain,default,sv_per_record_h0.05_s5,0.56670,83fc9e9f
-sbayesrc_plain,default,sv_per_record_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,default,wrong_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,default,wrong_h0.05_s6,0.56408,83fc9e9f
-sbayesrc_plain,other shares and heritability 0.05,annotated_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,annotated_h0.05_s6,0.68391,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,binary_20_h0.05_s5,0.37349,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,binary_20_h0.05_s6,0.47207,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,binary_5_h0.05_s5,0.71629,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,binary_5_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,classes_h0.05_s5,0.69984,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,classes_h0.05_s6,0.85493,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,infinitesimal_h0.05_s5,0.00043,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,infinitesimal_h0.05_s6,0.32645,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sparse_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sparse_h0.05_s6,0.79879,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,structured_h0.05_s5,0.66931,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,structured_h0.05_s6,0.55523,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sv_per_base_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sv_per_base_h0.05_s6,0.58056,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sv_per_record_h0.05_s5,0.56996,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,sv_per_record_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,wrong_h0.05_s5,0.04663,4ba3b8d8
-sbayesrc_plain,other shares and heritability 0.05,wrong_h0.05_s6,0.55780,4ba3b8d8
-sbayesrc_plain,heritability 0.05,annotated_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,annotated_h0.05_s6,0.68672,4ba3b8d8
-sbayesrc_plain,heritability 0.05,binary_20_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,binary_20_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,binary_5_h0.05_s5,0.71590,4ba3b8d8
-sbayesrc_plain,heritability 0.05,binary_5_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,classes_h0.05_s5,0.70383,4ba3b8d8
-sbayesrc_plain,heritability 0.05,classes_h0.05_s6,0.85524,4ba3b8d8
-sbayesrc_plain,heritability 0.05,infinitesimal_h0.05_s5,0.43930,4ba3b8d8
-sbayesrc_plain,heritability 0.05,infinitesimal_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sparse_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sparse_h0.05_s6,0.79777,4ba3b8d8
-sbayesrc_plain,heritability 0.05,structured_h0.05_s5,0.67563,4ba3b8d8
-sbayesrc_plain,heritability 0.05,structured_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sv_per_base_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sv_per_base_h0.05_s6,0.58022,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sv_per_record_h0.05_s5,0.56443,4ba3b8d8
-sbayesrc_plain,heritability 0.05,sv_per_record_h0.05_s6,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,wrong_h0.05_s5,0.00000,4ba3b8d8
-sbayesrc_plain,heritability 0.05,wrong_h0.05_s6,0.55570,4ba3b8d8
-sbayesrc_plain,other shares,annotated_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,other shares,annotated_h0.05_s6,0.68526,83fc9e9f
-sbayesrc_plain,other shares,binary_20_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,other shares,binary_20_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,other shares,binary_5_h0.05_s5,0.71537,83fc9e9f
-sbayesrc_plain,other shares,binary_5_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,other shares,classes_h0.05_s5,0.70254,83fc9e9f
-sbayesrc_plain,other shares,classes_h0.05_s6,0.85529,83fc9e9f
-sbayesrc_plain,other shares,infinitesimal_h0.05_s5,0.43925,83fc9e9f
-sbayesrc_plain,other shares,infinitesimal_h0.05_s6,0.32853,83fc9e9f
-sbayesrc_plain,other shares,sparse_h0.05_s5,0.33062,83fc9e9f
-sbayesrc_plain,other shares,sparse_h0.05_s6,0.79790,83fc9e9f
-sbayesrc_plain,other shares,structured_h0.05_s5,0.67452,83fc9e9f
-sbayesrc_plain,other shares,structured_h0.05_s6,0.62516,83fc9e9f
-sbayesrc_plain,other shares,sv_per_base_h0.05_s5,0.20380,83fc9e9f
-sbayesrc_plain,other shares,sv_per_base_h0.05_s6,0.57284,83fc9e9f
-sbayesrc_plain,other shares,sv_per_record_h0.05_s5,0.57077,83fc9e9f
-sbayesrc_plain,other shares,sv_per_record_h0.05_s6,0.00000,83fc9e9f
-sbayesrc_plain,other shares,wrong_h0.05_s5,0.00000,83fc9e9f
-sbayesrc_plain,other shares,wrong_h0.05_s6,0.55606,83fc9e9f
+method,setting,trait,genetic_r2
+elastic,default,annotated_h0.05_s5,0.41263
+elastic,default,annotated_h0.05_s6,0.69524
+elastic,default,binary_20_h0.05_s5,0.30326
+elastic,default,binary_20_h0.05_s6,0.41400
+elastic,default,binary_5_h0.05_s5,0.68845
+elastic,default,binary_5_h0.05_s6,0.14882
+elastic,default,classes_h0.05_s5,0.68179
+elastic,default,classes_h0.05_s6,0.84226
+elastic,default,infinitesimal_h0.05_s5,0.35757
+elastic,default,infinitesimal_h0.05_s6,0.37314
+elastic,default,sparse_h0.05_s5,0.12435
+elastic,default,sparse_h0.05_s6,0.80069
+elastic,default,structured_h0.05_s5,0.69884
+elastic,default,structured_h0.05_s6,0.62285
+elastic,default,sv_per_base_h0.05_s5,0.25359
+elastic,default,sv_per_base_h0.05_s6,0.52779
+elastic,default,sv_per_record_h0.05_s5,0.57340
+elastic,default,sv_per_record_h0.05_s6,0.20713
+elastic,default,wrong_h0.05_s5,0.07965
+elastic,default,wrong_h0.05_s6,0.60319
+gvamp,default,annotated_h0.05_s5,0.49009
+gvamp,default,annotated_h0.05_s6,0.63457
+gvamp,default,binary_20_h0.05_s5,0.21793
+gvamp,default,binary_20_h0.05_s6,0.35713
+gvamp,default,binary_5_h0.05_s5,0.68420
+gvamp,default,binary_5_h0.05_s6,0.02440
+gvamp,default,classes_h0.05_s5,0.64277
+gvamp,default,classes_h0.05_s6,0.81560
+gvamp,default,infinitesimal_h0.05_s5,0.26064
+gvamp,default,infinitesimal_h0.05_s6,0.17444
+gvamp,default,sparse_h0.05_s5,0.36822
+gvamp,default,sparse_h0.05_s6,0.68332
+gvamp,default,structured_h0.05_s5,0.62869
+gvamp,default,structured_h0.05_s6,0.56165
+gvamp,default,sv_per_base_h0.05_s5,0.22001
+gvamp,default,sv_per_base_h0.05_s6,0.43050
+gvamp,default,sv_per_record_h0.05_s5,0.49429
+gvamp,default,sv_per_record_h0.05_s6,0.45500
+gvamp,default,wrong_h0.05_s5,0.11186
+gvamp,default,wrong_h0.05_s6,0.60777
+gvamp,100 steps,annotated_h0.05_s5,0.44106
+gvamp,100 steps,annotated_h0.05_s6,0.63849
+gvamp,100 steps,binary_20_h0.05_s5,0.21919
+gvamp,100 steps,binary_20_h0.05_s6,0.35754
+gvamp,100 steps,binary_5_h0.05_s5,0.67916
+gvamp,100 steps,binary_5_h0.05_s6,0.03020
+gvamp,100 steps,classes_h0.05_s5,0.64376
+gvamp,100 steps,classes_h0.05_s6,0.80720
+gvamp,100 steps,infinitesimal_h0.05_s5,0.29965
+gvamp,100 steps,infinitesimal_h0.05_s6,0.23828
+gvamp,100 steps,sparse_h0.05_s5,0.23597
+gvamp,100 steps,sparse_h0.05_s6,0.70147
+gvamp,100 steps,structured_h0.05_s5,0.59299
+gvamp,100 steps,structured_h0.05_s6,0.54781
+gvamp,100 steps,sv_per_base_h0.05_s5,0.25403
+gvamp,100 steps,sv_per_base_h0.05_s6,0.34170
+gvamp,100 steps,sv_per_record_h0.05_s5,0.47738
+gvamp,100 steps,sv_per_record_h0.05_s6,0.46120
+gvamp,100 steps,wrong_h0.05_s5,0.07500
+gvamp,100 steps,wrong_h0.05_s6,0.61206
+gvamp,1000 steps,annotated_h0.05_s5,0.43838
+gvamp,1000 steps,annotated_h0.05_s6,0.61215
+gvamp,1000 steps,binary_20_h0.05_s5,0.22427
+gvamp,1000 steps,binary_20_h0.05_s6,0.37462
+gvamp,1000 steps,binary_5_h0.05_s5,0.67106
+gvamp,1000 steps,binary_5_h0.05_s6,0.03051
+gvamp,1000 steps,classes_h0.05_s5,0.64474
+gvamp,1000 steps,classes_h0.05_s6,0.80862
+gvamp,1000 steps,infinitesimal_h0.05_s5,0.29926
+gvamp,1000 steps,infinitesimal_h0.05_s6,0.23840
+gvamp,1000 steps,sparse_h0.05_s5,0.24544
+gvamp,1000 steps,sparse_h0.05_s6,0.64250
+gvamp,1000 steps,structured_h0.05_s5,0.60111
+gvamp,1000 steps,structured_h0.05_s6,0.54799
+gvamp,1000 steps,sv_per_base_h0.05_s5,0.25293
+gvamp,1000 steps,sv_per_base_h0.05_s6,0.34334
+gvamp,1000 steps,sv_per_record_h0.05_s5,0.37932
+gvamp,1000 steps,sv_per_record_h0.05_s6,0.46108
+gvamp,1000 steps,wrong_h0.05_s5,0.05092
+gvamp,1000 steps,wrong_h0.05_s6,0.57834
+megaprs,default,annotated_h0.05_s5,0.49973
+megaprs,default,annotated_h0.05_s6,0.66701
+megaprs,default,binary_20_h0.05_s5,0.37194
+megaprs,default,binary_20_h0.05_s6,0.49847
+megaprs,default,binary_5_h0.05_s5,0.70067
+megaprs,default,binary_5_h0.05_s6,0.11240
+megaprs,default,classes_h0.05_s5,0.69240
+megaprs,default,classes_h0.05_s6,0.84542
+megaprs,default,infinitesimal_h0.05_s5,0.45582
+megaprs,default,infinitesimal_h0.05_s6,0.31376
+megaprs,default,sparse_h0.05_s5,0.40337
+megaprs,default,sparse_h0.05_s6,0.79999
+megaprs,default,structured_h0.05_s5,0.58547
+megaprs,default,structured_h0.05_s6,0.57826
+megaprs,default,sv_per_base_h0.05_s5,0.28964
+megaprs,default,sv_per_base_h0.05_s6,0.51640
+megaprs,default,sv_per_record_h0.05_s5,0.53230
+megaprs,default,sv_per_record_h0.05_s6,0.37858
+megaprs,default,wrong_h0.05_s5,0.07457
+megaprs,default,wrong_h0.05_s6,0.58301
+megaprs,no-scale,annotated_h0.05_s5,0.41530
+megaprs,no-scale,annotated_h0.05_s6,0.67704
+megaprs,no-scale,binary_20_h0.05_s5,0.39829
+megaprs,no-scale,binary_20_h0.05_s6,0.46318
+megaprs,no-scale,binary_5_h0.05_s5,0.72076
+megaprs,no-scale,binary_5_h0.05_s6,0.07319
+megaprs,no-scale,classes_h0.05_s5,0.62343
+megaprs,no-scale,classes_h0.05_s6,0.82859
+megaprs,no-scale,infinitesimal_h0.05_s5,0.44615
+megaprs,no-scale,infinitesimal_h0.05_s6,0.34206
+megaprs,no-scale,sparse_h0.05_s5,0.40237
+megaprs,no-scale,sparse_h0.05_s6,0.79664
+megaprs,no-scale,structured_h0.05_s5,0.65489
+megaprs,no-scale,structured_h0.05_s6,0.60432
+megaprs,no-scale,sv_per_base_h0.05_s5,0.25237
+megaprs,no-scale,sv_per_base_h0.05_s6,0.60428
+megaprs,no-scale,sv_per_record_h0.05_s5,0.47953
+megaprs,no-scale,sv_per_record_h0.05_s6,0.36060
+megaprs,no-scale,wrong_h0.05_s5,0.09448
+megaprs,no-scale,wrong_h0.05_s6,0.58718
+megaprs_annotated,default,annotated_h0.05_s5,0.52467
+megaprs_annotated,default,annotated_h0.05_s6,0.64922
+megaprs_annotated,default,binary_20_h0.05_s5,0.22970
+megaprs_annotated,default,binary_20_h0.05_s6,0.50114
+megaprs_annotated,default,binary_5_h0.05_s5,0.69884
+megaprs_annotated,default,binary_5_h0.05_s6,0.03372
+megaprs_annotated,default,classes_h0.05_s5,0.60267
+megaprs_annotated,default,classes_h0.05_s6,0.84557
+megaprs_annotated,default,infinitesimal_h0.05_s5,0.43268
+megaprs_annotated,default,infinitesimal_h0.05_s6,0.33664
+megaprs_annotated,default,sparse_h0.05_s5,0.21205
+megaprs_annotated,default,sparse_h0.05_s6,0.80310
+megaprs_annotated,default,structured_h0.05_s5,0.64089
+megaprs_annotated,default,structured_h0.05_s6,0.58623
+megaprs_annotated,default,sv_per_base_h0.05_s5,0.21822
+megaprs_annotated,default,sv_per_base_h0.05_s6,0.46011
+megaprs_annotated,default,sv_per_record_h0.05_s5,0.48706
+megaprs_annotated,default,sv_per_record_h0.05_s6,0.37394
+megaprs_annotated,default,wrong_h0.05_s5,0.06714
+megaprs_annotated,default,wrong_h0.05_s6,0.53530
+megaprs_annotated,no-scale,annotated_h0.05_s5,0.53522
+megaprs_annotated,no-scale,annotated_h0.05_s6,0.68965
+megaprs_annotated,no-scale,binary_20_h0.05_s5,0.38391
+megaprs_annotated,no-scale,binary_20_h0.05_s6,0.49249
+megaprs_annotated,no-scale,binary_5_h0.05_s5,0.71977
+megaprs_annotated,no-scale,binary_5_h0.05_s6,0.04997
+megaprs_annotated,no-scale,classes_h0.05_s5,0.72290
+megaprs_annotated,no-scale,classes_h0.05_s6,0.84070
+megaprs_annotated,no-scale,infinitesimal_h0.05_s5,0.43158
+megaprs_annotated,no-scale,infinitesimal_h0.05_s6,0.31040
+megaprs_annotated,no-scale,sparse_h0.05_s5,0.34013
+megaprs_annotated,no-scale,sparse_h0.05_s6,0.80342
+megaprs_annotated,no-scale,structured_h0.05_s5,0.56057
+megaprs_annotated,no-scale,structured_h0.05_s6,0.65106
+megaprs_annotated,no-scale,sv_per_base_h0.05_s5,0.22881
+megaprs_annotated,no-scale,sv_per_base_h0.05_s6,0.58589
+megaprs_annotated,no-scale,sv_per_record_h0.05_s5,0.56693
+megaprs_annotated,no-scale,sv_per_record_h0.05_s6,0.35185
+megaprs_annotated,no-scale,wrong_h0.05_s5,0.06404
+megaprs_annotated,no-scale,wrong_h0.05_s6,0.50409
+prscs,scale learned,annotated_h0.05_s5,0.40206
+prscs,scale learned,annotated_h0.05_s6,0.63358
+prscs,scale learned,binary_20_h0.05_s5,0.37357
+prscs,scale learned,binary_20_h0.05_s6,0.49494
+prscs,scale learned,binary_5_h0.05_s5,0.71402
+prscs,scale learned,binary_5_h0.05_s6,0.07100
+prscs,scale learned,classes_h0.05_s5,0.63405
+prscs,scale learned,classes_h0.05_s6,0.82137
+prscs,scale learned,infinitesimal_h0.05_s5,0.36764
+prscs,scale learned,infinitesimal_h0.05_s6,0.26149
+prscs,scale learned,sparse_h0.05_s5,0.26780
+prscs,scale learned,sparse_h0.05_s6,0.74161
+prscs,scale learned,structured_h0.05_s5,0.65514
+prscs,scale learned,structured_h0.05_s6,0.58102
+prscs,scale learned,sv_per_base_h0.05_s5,0.21148
+prscs,scale learned,sv_per_base_h0.05_s6,0.49746
+prscs,scale learned,sv_per_record_h0.05_s5,0.55448
+prscs,scale learned,sv_per_record_h0.05_s6,0.37350
+prscs,scale learned,wrong_h0.05_s5,0.07126
+prscs,scale learned,wrong_h0.05_s6,0.59761
+prscs,scale 1e-2,annotated_h0.05_s5,0.27901
+prscs,scale 1e-2,annotated_h0.05_s6,0.53071
+prscs,scale 1e-2,binary_20_h0.05_s5,0.26116
+prscs,scale 1e-2,binary_20_h0.05_s6,0.32398
+prscs,scale 1e-2,binary_5_h0.05_s5,0.62075
+prscs,scale 1e-2,binary_5_h0.05_s6,0.07022
+prscs,scale 1e-2,classes_h0.05_s5,0.52834
+prscs,scale 1e-2,classes_h0.05_s6,0.62074
+prscs,scale 1e-2,infinitesimal_h0.05_s5,0.43682
+prscs,scale 1e-2,infinitesimal_h0.05_s6,0.33148
+prscs,scale 1e-2,sparse_h0.05_s5,0.20936
+prscs,scale 1e-2,sparse_h0.05_s6,0.65582
+prscs,scale 1e-2,structured_h0.05_s5,0.53877
+prscs,scale 1e-2,structured_h0.05_s6,0.50546
+prscs,scale 1e-2,sv_per_base_h0.05_s5,0.11738
+prscs,scale 1e-2,sv_per_base_h0.05_s6,0.39703
+prscs,scale 1e-2,sv_per_record_h0.05_s5,0.41586
+prscs,scale 1e-2,sv_per_record_h0.05_s6,0.25407
+prscs,scale 1e-2,wrong_h0.05_s5,0.03851
+prscs,scale 1e-2,wrong_h0.05_s6,0.32504
+prscs,scale 1e-4,annotated_h0.05_s5,0.35963
+prscs,scale 1e-4,annotated_h0.05_s6,0.66411
+prscs,scale 1e-4,binary_20_h0.05_s5,0.36536
+prscs,scale 1e-4,binary_20_h0.05_s6,0.51437
+prscs,scale 1e-4,binary_5_h0.05_s5,0.70618
+prscs,scale 1e-4,binary_5_h0.05_s6,0.13560
+prscs,scale 1e-4,classes_h0.05_s5,0.61353
+prscs,scale 1e-4,classes_h0.05_s6,0.80749
+prscs,scale 1e-4,infinitesimal_h0.05_s5,0.34982
+prscs,scale 1e-4,infinitesimal_h0.05_s6,0.24798
+prscs,scale 1e-4,sparse_h0.05_s5,0.26188
+prscs,scale 1e-4,sparse_h0.05_s6,0.74547
+prscs,scale 1e-4,structured_h0.05_s5,0.65934
+prscs,scale 1e-4,structured_h0.05_s6,0.55669
+prscs,scale 1e-4,sv_per_base_h0.05_s5,0.22543
+prscs,scale 1e-4,sv_per_base_h0.05_s6,0.53808
+prscs,scale 1e-4,sv_per_record_h0.05_s5,0.54298
+prscs,scale 1e-4,sv_per_record_h0.05_s6,0.35265
+prscs,scale 1e-4,wrong_h0.05_s5,0.07253
+prscs,scale 1e-4,wrong_h0.05_s6,0.60888
+sbayesrc,default,annotated_h0.05_s5,0.00000
+sbayesrc,default,annotated_h0.05_s6,0.68993
+sbayesrc,default,binary_20_h0.05_s5,0.00000
+sbayesrc,default,binary_20_h0.05_s6,0.00000
+sbayesrc,default,binary_5_h0.05_s5,0.69570
+sbayesrc,default,binary_5_h0.05_s6,0.00000
+sbayesrc,default,classes_h0.05_s5,0.69745
+sbayesrc,default,classes_h0.05_s6,0.85515
+sbayesrc,default,infinitesimal_h0.05_s5,0.00000
+sbayesrc,default,infinitesimal_h0.05_s6,0.00000
+sbayesrc,default,sparse_h0.05_s5,0.00000
+sbayesrc,default,sparse_h0.05_s6,0.79686
+sbayesrc,default,structured_h0.05_s5,0.66862
+sbayesrc,default,structured_h0.05_s6,0.00000
+sbayesrc,default,sv_per_base_h0.05_s5,0.00000
+sbayesrc,default,sv_per_base_h0.05_s6,0.00000
+sbayesrc,default,sv_per_record_h0.05_s5,0.57583
+sbayesrc,default,sv_per_record_h0.05_s6,0.00000
+sbayesrc,default,wrong_h0.05_s5,0.00000
+sbayesrc,default,wrong_h0.05_s6,0.00000
+sbayesrc,other shares and heritability 0.05,annotated_h0.05_s5,failed
+sbayesrc,other shares and heritability 0.05,annotated_h0.05_s6,0.69442
+sbayesrc,other shares and heritability 0.05,binary_20_h0.05_s5,0.33482
+sbayesrc,other shares and heritability 0.05,binary_20_h0.05_s6,0.00000
+sbayesrc,other shares and heritability 0.05,binary_5_h0.05_s5,0.69453
+sbayesrc,other shares and heritability 0.05,binary_5_h0.05_s6,0.07130
+sbayesrc,other shares and heritability 0.05,classes_h0.05_s5,0.69484
+sbayesrc,other shares and heritability 0.05,classes_h0.05_s6,0.85269
+sbayesrc,other shares and heritability 0.05,infinitesimal_h0.05_s5,0.37512
+sbayesrc,other shares and heritability 0.05,infinitesimal_h0.05_s6,0.31004
+sbayesrc,other shares and heritability 0.05,sparse_h0.05_s5,0.00000
+sbayesrc,other shares and heritability 0.05,sparse_h0.05_s6,0.80177
+sbayesrc,other shares and heritability 0.05,structured_h0.05_s5,0.64715
+sbayesrc,other shares and heritability 0.05,structured_h0.05_s6,0.59128
+sbayesrc,other shares and heritability 0.05,sv_per_base_h0.05_s5,0.00000
+sbayesrc,other shares and heritability 0.05,sv_per_base_h0.05_s6,0.52281
+sbayesrc,other shares and heritability 0.05,sv_per_record_h0.05_s5,0.57750
+sbayesrc,other shares and heritability 0.05,sv_per_record_h0.05_s6,0.00000
+sbayesrc,other shares and heritability 0.05,wrong_h0.05_s5,0.00000
+sbayesrc,other shares and heritability 0.05,wrong_h0.05_s6,0.56206
+sbayesrc,heritability 0.05,annotated_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,annotated_h0.05_s6,0.68441
+sbayesrc,heritability 0.05,binary_20_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,binary_20_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,binary_5_h0.05_s5,0.69338
+sbayesrc,heritability 0.05,binary_5_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,classes_h0.05_s5,failed
+sbayesrc,heritability 0.05,classes_h0.05_s6,0.85917
+sbayesrc,heritability 0.05,infinitesimal_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,infinitesimal_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,sparse_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,sparse_h0.05_s6,0.79867
+sbayesrc,heritability 0.05,structured_h0.05_s5,0.67328
+sbayesrc,heritability 0.05,structured_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,sv_per_base_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,sv_per_base_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,sv_per_record_h0.05_s5,0.57789
+sbayesrc,heritability 0.05,sv_per_record_h0.05_s6,0.00000
+sbayesrc,heritability 0.05,wrong_h0.05_s5,0.00000
+sbayesrc,heritability 0.05,wrong_h0.05_s6,0.00000
+sbayesrc,other shares,annotated_h0.05_s5,0.38524
+sbayesrc,other shares,annotated_h0.05_s6,0.69227
+sbayesrc,other shares,binary_20_h0.05_s5,0.00000
+sbayesrc,other shares,binary_20_h0.05_s6,0.32929
+sbayesrc,other shares,binary_5_h0.05_s5,0.68862
+sbayesrc,other shares,binary_5_h0.05_s6,0.00000
+sbayesrc,other shares,classes_h0.05_s5,0.66854
+sbayesrc,other shares,classes_h0.05_s6,0.85475
+sbayesrc,other shares,infinitesimal_h0.05_s5,0.39829
+sbayesrc,other shares,infinitesimal_h0.05_s6,0.24963
+sbayesrc,other shares,sparse_h0.05_s5,0.00000
+sbayesrc,other shares,sparse_h0.05_s6,0.79305
+sbayesrc,other shares,structured_h0.05_s5,0.65763
+sbayesrc,other shares,structured_h0.05_s6,0.56293
+sbayesrc,other shares,sv_per_base_h0.05_s5,0.00000
+sbayesrc,other shares,sv_per_base_h0.05_s6,0.53129
+sbayesrc,other shares,sv_per_record_h0.05_s5,0.58951
+sbayesrc,other shares,sv_per_record_h0.05_s6,0.38482
+sbayesrc,other shares,wrong_h0.05_s5,0.00000
+sbayesrc,other shares,wrong_h0.05_s6,0.56070
+sbayesrc_plain,default,annotated_h0.05_s5,0.00000
+sbayesrc_plain,default,annotated_h0.05_s6,0.68851
+sbayesrc_plain,default,binary_20_h0.05_s5,0.00000
+sbayesrc_plain,default,binary_20_h0.05_s6,0.46818
+sbayesrc_plain,default,binary_5_h0.05_s5,0.71583
+sbayesrc_plain,default,binary_5_h0.05_s6,0.00000
+sbayesrc_plain,default,classes_h0.05_s5,0.69616
+sbayesrc_plain,default,classes_h0.05_s6,0.85419
+sbayesrc_plain,default,infinitesimal_h0.05_s5,0.43575
+sbayesrc_plain,default,infinitesimal_h0.05_s6,0.00000
+sbayesrc_plain,default,sparse_h0.05_s5,0.00000
+sbayesrc_plain,default,sparse_h0.05_s6,0.79820
+sbayesrc_plain,default,structured_h0.05_s5,0.67621
+sbayesrc_plain,default,structured_h0.05_s6,0.62656
+sbayesrc_plain,default,sv_per_base_h0.05_s5,0.00000
+sbayesrc_plain,default,sv_per_base_h0.05_s6,0.57827
+sbayesrc_plain,default,sv_per_record_h0.05_s5,0.56670
+sbayesrc_plain,default,sv_per_record_h0.05_s6,0.00000
+sbayesrc_plain,default,wrong_h0.05_s5,0.00000
+sbayesrc_plain,default,wrong_h0.05_s6,0.56408
+sbayesrc_plain,other shares and heritability 0.05,annotated_h0.05_s5,0.00000
+sbayesrc_plain,other shares and heritability 0.05,annotated_h0.05_s6,0.68391
+sbayesrc_plain,other shares and heritability 0.05,binary_20_h0.05_s5,0.37349
+sbayesrc_plain,other shares and heritability 0.05,binary_20_h0.05_s6,0.47207
+sbayesrc_plain,other shares and heritability 0.05,binary_5_h0.05_s5,0.71629
+sbayesrc_plain,other shares and heritability 0.05,binary_5_h0.05_s6,0.00000
+sbayesrc_plain,other shares and heritability 0.05,classes_h0.05_s5,0.69984
+sbayesrc_plain,other shares and heritability 0.05,classes_h0.05_s6,0.85493
+sbayesrc_plain,other shares and heritability 0.05,infinitesimal_h0.05_s5,0.00043
+sbayesrc_plain,other shares and heritability 0.05,infinitesimal_h0.05_s6,0.32645
+sbayesrc_plain,other shares and heritability 0.05,sparse_h0.05_s5,0.00000
+sbayesrc_plain,other shares and heritability 0.05,sparse_h0.05_s6,0.79879
+sbayesrc_plain,other shares and heritability 0.05,structured_h0.05_s5,0.66931
+sbayesrc_plain,other shares and heritability 0.05,structured_h0.05_s6,0.55523
+sbayesrc_plain,other shares and heritability 0.05,sv_per_base_h0.05_s5,0.00000
+sbayesrc_plain,other shares and heritability 0.05,sv_per_base_h0.05_s6,0.58056
+sbayesrc_plain,other shares and heritability 0.05,sv_per_record_h0.05_s5,0.56996
+sbayesrc_plain,other shares and heritability 0.05,sv_per_record_h0.05_s6,0.00000
+sbayesrc_plain,other shares and heritability 0.05,wrong_h0.05_s5,0.04663
+sbayesrc_plain,other shares and heritability 0.05,wrong_h0.05_s6,0.55780
+sbayesrc_plain,heritability 0.05,annotated_h0.05_s5,0.00000
+sbayesrc_plain,heritability 0.05,annotated_h0.05_s6,0.68672
+sbayesrc_plain,heritability 0.05,binary_20_h0.05_s5,0.00000
+sbayesrc_plain,heritability 0.05,binary_20_h0.05_s6,0.00000
+sbayesrc_plain,heritability 0.05,binary_5_h0.05_s5,0.71590
+sbayesrc_plain,heritability 0.05,binary_5_h0.05_s6,0.00000
+sbayesrc_plain,heritability 0.05,classes_h0.05_s5,0.70383
+sbayesrc_plain,heritability 0.05,classes_h0.05_s6,0.85524
+sbayesrc_plain,heritability 0.05,infinitesimal_h0.05_s5,0.43930
+sbayesrc_plain,heritability 0.05,infinitesimal_h0.05_s6,0.00000
+sbayesrc_plain,heritability 0.05,sparse_h0.05_s5,0.00000
+sbayesrc_plain,heritability 0.05,sparse_h0.05_s6,0.79777
+sbayesrc_plain,heritability 0.05,structured_h0.05_s5,0.67563
+sbayesrc_plain,heritability 0.05,structured_h0.05_s6,0.00000
+sbayesrc_plain,heritability 0.05,sv_per_base_h0.05_s5,0.00000
+sbayesrc_plain,heritability 0.05,sv_per_base_h0.05_s6,0.58022
+sbayesrc_plain,heritability 0.05,sv_per_record_h0.05_s5,0.56443
+sbayesrc_plain,heritability 0.05,sv_per_record_h0.05_s6,0.00000
+sbayesrc_plain,heritability 0.05,wrong_h0.05_s5,0.00000
+sbayesrc_plain,heritability 0.05,wrong_h0.05_s6,0.55570
+sbayesrc_plain,other shares,annotated_h0.05_s5,0.00000
+sbayesrc_plain,other shares,annotated_h0.05_s6,0.68526
+sbayesrc_plain,other shares,binary_20_h0.05_s5,0.00000
+sbayesrc_plain,other shares,binary_20_h0.05_s6,0.00000
+sbayesrc_plain,other shares,binary_5_h0.05_s5,0.71537
+sbayesrc_plain,other shares,binary_5_h0.05_s6,0.00000
+sbayesrc_plain,other shares,classes_h0.05_s5,0.70254
+sbayesrc_plain,other shares,classes_h0.05_s6,0.85529
+sbayesrc_plain,other shares,infinitesimal_h0.05_s5,0.43925
+sbayesrc_plain,other shares,infinitesimal_h0.05_s6,0.32853
+sbayesrc_plain,other shares,sparse_h0.05_s5,0.33062
+sbayesrc_plain,other shares,sparse_h0.05_s6,0.79790
+sbayesrc_plain,other shares,structured_h0.05_s5,0.67452
+sbayesrc_plain,other shares,structured_h0.05_s6,0.62516
+sbayesrc_plain,other shares,sv_per_base_h0.05_s5,0.20380
+sbayesrc_plain,other shares,sv_per_base_h0.05_s6,0.57284
+sbayesrc_plain,other shares,sv_per_record_h0.05_s5,0.57077
+sbayesrc_plain,other shares,sv_per_record_h0.05_s6,0.00000
+sbayesrc_plain,other shares,wrong_h0.05_s5,0.00000
+sbayesrc_plain,other shares,wrong_h0.05_s6,0.55606
