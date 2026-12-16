@@ -658,7 +658,8 @@ def test_only_a_fault_of_the_band_route_fits_a_model_again(tmp_path: Path, monke
             searched = fit.search(models)
             value = np.full(np.shape(searched.certificate.remaining_gain), 0.0 if met else np.inf)
             settled = np.full(value.shape, met or not search_open)
-            terms = {"remaining_gain": value, "prediction_move": value} if search_open else {"far_field": value}
+            search = value if search_open else np.zeros_like(value)
+            terms = {"remaining_gain": search, "prediction_move": search} | ({} if search_open else {"far_field": value})
             return dataclasses.replace(searched, certificate=dataclasses.replace(searched.certificate, outer_criterion_met=settled, **terms))
 
         return dataclasses.replace(fit, certified=np.full_like(fit.certified, met or not search_open), search=search)
