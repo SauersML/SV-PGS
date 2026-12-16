@@ -277,7 +277,7 @@ def test_halving_the_lattice_keeps_every_class_density():
 
 
 def test_halving_a_three_class_lattice_keeps_every_class_density():
-    # review-mathbugs L-0: the natural end conditions were scalars for a spline over C classes, which scipy accepted
+    # The natural end conditions were scalars for a spline over C classes, which scipy accepted
     # only when C equalled their count (two).
     generator = np.random.default_rng(71)
     count = 90
@@ -1200,14 +1200,14 @@ def test_the_outer_loop_refuses_a_trial_without_a_fixed_point_and_still_certifie
 
     (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert fit.unresolved >= 1 and len(calls) > 2 and fit.certified
-    # The oracle's last fixed point is the returned model's own (review-mathbugs E1).
+    # The oracle's last fixed point is the returned model's own.
     np.testing.assert_array_equal(solved[-1], fit.hyperparameters.coefficients)
     assert fit.remaining_gain <= _EVIDENCE_TOLERANCE
     assert fit.prediction_move <= fit.prediction_tolerance
 
 
 def test_the_prediction_check_holds_each_block_to_its_own_budget():
-    # Two independently scored blocks share x: each is held to its own KL budget (fit-api P1). Normal means, as in the
+    # Two independently scored blocks share x: each is held to its own KL budget. Normal means, as in the
     # refusal test; with block 0's metric inflated past any budget, no step that moves its mean can certify.
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     halves = (slice(0, 30), slice(30, 60))
@@ -1268,7 +1268,7 @@ def test_an_empirical_bayes_with_no_certified_rise_ends_uncertified_at_its_no_pr
 
 
 def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass():
-    # review-mathbugs N1 [real: gene 3 snv_sv's first outer trial]: with every node below the floor given v = 0, a
+    # On a real gene's first outer trial, with every node below the floor given v = 0, a
     # class whose density sits there had tilted variance exactly 0, and its precision was infinite.
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     nodes = prior.log_variance_grid
@@ -1279,7 +1279,7 @@ def test_a_density_below_the_kernel_floor_is_a_near_zero_effect_not_a_point_mass
 
 def test_the_first_trust_region_trial_is_bounded_by_the_cauchy_step():
     # The first trust radius is the Cauchy step's length on |B + S|: a direction the data barely curve cannot send the
-    # first trial off to the rounding floor's 1 / eps (review-mathbugs: |x| 1.3e4 on a real gene). An indefinite model
+    # first trial off to the rounding floor's 1 / eps (|x| 1.3e4 on a real gene). An indefinite model
     # (the saddle correction of the outer-step test) steps inside it.
     prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
     hyperparameters = _hyperparameters(prior, 18, log_smoothing=2.0)
@@ -1476,7 +1476,7 @@ def test_a_joint_trial_rises_on_vs_lower_bound_with_only_its_end_decrement_credi
 def test_a_refused_unmeasured_trial_halves_only_where_its_quadratic_clears_the_state_error():
     """``_halved_reach``: the halvings of a refused joint step reach at most the quadratic through the state's slope
     and the whole step's predicted gain, at half the fraction or at the quadratic's peak before it. On LDL's
-    whole-genome fit [real, aou-wl1 snv_indel] the whole step from a state of error 3.75 predicted 4.964 and had no
+    whole-genome fit of small variants [real] the whole step from a state of error 3.75 predicted 4.964 and had no
     certified end, and its half step realized 3.684, refused on that error after one more fixed point and its
     curvature. With the slope of x's own Newton step (twice its decrement), or of the whole prediction's straight
     line, the quadratic reaches under the state's error at half the step, so no halving is tried; a slope well above

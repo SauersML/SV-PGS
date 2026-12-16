@@ -60,7 +60,7 @@ def _class_bounds(log_density, scales, grid, class_rows, precision, shift):
     A node whose v overflowed at a finite log v takes both sides' limit, log sqrt(r) = -1/2 (log v + log P), c = 1/P
     and q r = 1 (``scale_mixture_ep._kernel_terms``, the audit's M18): its q and r are the limits 0 and 1 in the
     error terms below (no inf * 0), and its log(1 + q) error is the log-domain sum's. Every node takes its own
-    variance v = u e^t (review-mathbugs N1: no flat kernel below the floor).
+    variance v = u e^t (no flat kernel below the floor).
     """
     u, t = _UNIT, _TRANSCENDENTAL
     node_count = grid.shape[0]

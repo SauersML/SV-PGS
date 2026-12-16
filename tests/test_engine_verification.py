@@ -278,7 +278,7 @@ def test_the_derived_spacing_certifies_the_trapezoid_error_for_a_smooth_density(
 
 
 @pytest.mark.xfail(strict=True, reason=(
-    "finding reported to e2e: quadrature_majorant_ratio weighs |L_j(t + i pi/2)| by the real-axis density pi_k, so "
+    "quadrature_majorant_ratio weighs |L_j(t + i pi/2)| by the real-axis density pi_k, so "
     "M_j omits the density's own growth |g(t + i pi/2)| / g(t) (exp(pi^2 / (8 sigma^2)) for a log-normal bump of "
     "width sigma); for bumps narrower than the strip the certified spacing errs by 4 to 660 times its tolerance [sim-only]"
 ))
@@ -540,7 +540,7 @@ def _profile(prior, log_smoothing, cavity, point, null_basis):
 
 @pytest.mark.slow
 @pytest.mark.xfail(strict=True, reason=(
-    "finding reported to e2e: _laplace_corrections integrates straight lines along the first-order moved directions "
+    "_laplace_corrections integrates straight lines along the first-order moved directions "
     "(below the profile path) and per direction (no cross terms); the corrected V falls 0.72 to 2.60 nats below a lower "
     "bound on the exact profiled V, beyond its certified 1/128, and further than the plain Laplace V [sim-only]"
 ))
@@ -722,7 +722,7 @@ def test_every_interior_evidence_is_below_the_zero_edge(seed):
 
 @pytest.mark.slow
 @pytest.mark.parametrize("seed", (101, 202, pytest.param(303, marks=pytest.mark.xfail(strict=False, reason=(
-    "finding reported to e2e against the earlier check: s = (edf + penalty size) / 2 bounded |V''| from above, so "
+    "in the earlier check s = (edf + penalty size) / 2 bounded |V''| from above, so "
     "1/2 (|c| + E)^2 / s bounded the Newton gain from below; there V rose 0.0645 nats within one unit of rho against "
     "a claimed 0.0245 [sim-only]. The redesigned check (``_stationarity``: V's analytic gradient, forward-difference "
     "curvature, the gain over the gradient's error box) is measured here on the same seed; not strict until it is."

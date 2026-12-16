@@ -134,7 +134,7 @@ def test_device_band_reads_under_a_budget_below_their_unconstrained_peak_complet
 
 def test_the_device_ledger_holds_the_fragments_its_pool_cannot_return() -> None:
     """A block freed and then split by a smaller allocation leaves a fragment the pool keeps and cannot return: the
-    ledger counts it, and refuses what the live bytes alone would have admitted (bench-sim v7 chr22 001 [bench]: 1.2 GB
+    ledger counts it, and refuses what the live bytes alone would have admitted (chromosome 22 of 50,000 simulated people: 1.2 GB
     admitted and then refused by a 40 GB A100 with 40.9 GB reserved)."""
     pool = cupy.get_default_memory_pool()
     pool.free_all_blocks()

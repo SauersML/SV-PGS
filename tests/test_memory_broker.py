@@ -164,7 +164,7 @@ def _metered_device(free: int):
 
 
 def test_the_device_meter_counts_the_pools_fragments_and_refuses_what_they_leave_no_room_for():
-    # bench-sim v7 chr22 001 on a 40 GB A100 [bench]: the pool's live bytes admitted 1.2 GB that the device, with 40.9 GB
+    # Chromosome 22 of 50,000 simulated people on a 40 GB A100: the pool's live bytes admitted 1.2 GB that the device, with 40.9 GB
     # reserved, refused after every cache was dropped. The reserved bytes the pool cannot return are held.
     broker, allocate, state = _metered_device(1000)
     allocate(400)
