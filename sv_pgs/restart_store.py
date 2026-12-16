@@ -343,12 +343,32 @@ def state_key(**parts: Any) -> str:
     return named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
 
 
+def _save_checked(path: Path, form: str, key: str, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
+    """``metadata`` and ``arrays`` with the format ``form``, ``key`` and a checksum over all of them, replacing ``path``
+    atomically."""
+    metadata = {**metadata, "format": form, "key": key}
+    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
+    save_archive(path, metadata, arrays)
+
+
+def _load_checked(path: Path, form: str, key: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
+    """What ``_save_checked`` wrote at ``path``; ValueError where it is another format, key or content."""
+    with np.load(path, allow_pickle=False) as archive:
+        metadata = json.loads(str(archive["metadata"]))
+        if metadata.get("format") != form or metadata.get("key") != key:
+            raise ValueError("another problem or format")
+        arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
+    digest = metadata.pop("digest")
+    if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
+        raise ValueError("its checksum differs")
+    return metadata, arrays
+
+
 def save_warm_start(path: Path, key: str, hyperparameters: Any, state: Any) -> None:
     """One model's best refreshed q and its hyperparameters, checksummed, replacing the previous one atomically."""
     arrays: dict[str, np.ndarray] = {}
-    metadata = {"format": WARM_FORMAT, "key": key, "hyperparameters": _encode(hyperparameters, arrays), "state": _encode(state, arrays)}
-    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-    save_archive(path, metadata, arrays)
+    metadata = {"hyperparameters": _encode(hyperparameters, arrays), "state": _encode(state, arrays)}
+    _save_checked(path, WARM_FORMAT, key, metadata, arrays)
 
 
 def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, sites: Any) -> tuple[Any, Any] | None:
@@ -362,14 +382,7 @@ def load_warm_start(path: Path, key: str, prior: Any, residual_length: int, site
 
     classes = {cls.__name__: cls for cls in (BernoulliSites, _ModelState, MixtureHyperparameters)}
     try:
-        with np.load(path, allow_pickle=False) as archive:
-            metadata = json.loads(str(archive["metadata"]))
-            if metadata.get("format") != WARM_FORMAT or metadata.get("key") != key:
-                raise ValueError("another fitting problem or state format")
-            arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
-            digest = metadata.pop("digest")
-            if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
-                raise ValueError("its checksum differs")
+        metadata, arrays = _load_checked(path, WARM_FORMAT, key)
 
         def decode(value: Any) -> Any:
             if not isinstance(value, dict):
@@ -424,33 +437,16 @@ MODE_SOURCE = "mode.{model}.{name}.npz"
 written once, the main fixed point's at each search's start)."""
 
 
-def _save_checked(path: Path, metadata: dict[str, Any], arrays: dict[str, np.ndarray]) -> None:
-    metadata["digest"] = named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays})
-    save_archive(path, metadata, arrays)
-
-
-def _load_checked(path: Path, key: str) -> tuple[dict[str, Any], dict[str, np.ndarray]]:
-    with np.load(path, allow_pickle=False) as archive:
-        metadata = json.loads(str(archive["metadata"]))
-        if metadata.get("format") != MODE_FORMAT or metadata.get("key") != key:
-            raise ValueError("another search or format")
-        arrays = {name: np.array(archive[name]) for name in archive.files if name != "metadata"}
-    digest = metadata.pop("digest")
-    if digest != named_digest({"metadata": json.dumps(metadata, sort_keys=True), **arrays}):
-        raise ValueError("its checksum differs")
-    return metadata, arrays
-
-
 def save_mode_source(path: Path, key: str, mean: np.ndarray, noise: float) -> None:
     """A component's source (``MODE_SOURCE``), checksummed."""
-    _save_checked(path, {"format": MODE_FORMAT, "key": key, "noise": float(noise)}, {"mean": np.asarray(mean, dtype=np.float64)})
+    _save_checked(path, MODE_FORMAT, key, {"noise": float(noise)}, {"mean": np.asarray(mean, dtype=np.float64)})
 
 
 def save_mode_search(path: Path, key: str, position: int, sources: list[list[str]], last_move: np.ndarray, unresolved: np.ndarray, settled: np.ndarray) -> None:
     """The search's index (``MODE_INDEX``) after ``position`` orders (0: its start components and ridge start), each
     model's sources in their components' order, checksummed and replacing the previous one atomically."""
     _save_checked(
-        path, {"format": MODE_FORMAT, "key": key, "position": int(position), "sources": sources},
+        path, MODE_FORMAT, key, {"position": int(position), "sources": sources},
         {"last_move": np.asarray(last_move, dtype=np.float64), "unresolved": np.asarray(unresolved, dtype=np.int64), "settled": np.asarray(settled, dtype=bool)},
     )
 
@@ -459,7 +455,7 @@ def load_mode_search(directory: Path, key: str, members: int, models: int) -> di
     """The search ``key`` saved in ``directory`` with each source it names, whole (position, sources as (name, mean,
     noise) per model, last_move, unresolved, settled), or None with the reason logged: the search then starts again."""
     try:
-        metadata, arrays = _load_checked(directory / MODE_INDEX, key)
+        metadata, arrays = _load_checked(directory / MODE_INDEX, MODE_FORMAT, key)
         sources = metadata["sources"]
         if (
             len(sources) != models or any(not names or names[0] != "main" for names in sources)
@@ -470,7 +466,7 @@ def load_mode_search(directory: Path, key: str, members: int, models: int) -> di
         for model, names in enumerate(sources):
             entries = []
             for name in names:
-                source, values = _load_checked(directory / MODE_SOURCE.format(model=model, name=name), key)
+                source, values = _load_checked(directory / MODE_SOURCE.format(model=model, name=name), MODE_FORMAT, key)
                 mean, noise = values["mean"], float(source["noise"])
                 if mean.shape != (members,) or not np.all(np.isfinite(mean)) or not np.isfinite(noise) or noise <= 0.0:
                     raise ValueError(f"model {model}'s source {name} is not {members} finite means at a positive noise")
