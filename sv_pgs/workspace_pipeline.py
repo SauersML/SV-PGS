@@ -3336,7 +3336,6 @@ def _fit_models(
         for arm in arms:
             root, work, restart = directory / "models" / arm, directory / "work" / arm, run.config.run_directory / RESTART_DIRECTORY / arm
             work.mkdir(parents=True, exist_ok=True)
-            root.mkdir(parents=True, exist_ok=True)
             unrecorded = [trait for trait, name in enumerate(names) if name not in records[arm]]
             unsaved = [trait for trait in unrecorded if not (root / names[trait]).is_dir()]
             if unsaved:
@@ -3347,6 +3346,7 @@ def _fit_models(
                 fitted = run.bindings.fit(request)
                 if tuple(fitted.model_names) != request.model_names:
                     raise ValueError(f"the {arm} fit returned other models than the cohort's training sets.")
+                root.mkdir(parents=True, exist_ok=True)
                 for trait in unsaved:
                     own = tuple(cohort.model_names[model] for model in cohort.trait_models(trait))
                     run.bindings.save_model(root / names[trait], model_subset(fitted, own))
