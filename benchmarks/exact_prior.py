@@ -324,7 +324,7 @@ class LogNormalFamily:
 
     def __init__(self, problem: Problem, learns_noise: bool = False) -> None:
         self.prior, self.nodes = problem.prior, problem.prior.log_variance_grid
-        self.inverse = np.linalg.pinv(self.prior.coefficient_map)
+        self.inverse = np.linalg.pinv(self.prior.coefficient_map, 1e-10)  # with several classes the map's last singular values are zero but for rounding
         self.range = self.nodes[-1] - self.nodes[0]
         self.widths = np.log(0.7 * (self.nodes[1] - self.nodes[0])), np.log(self.range)
         self.bounds, self.learns_noise = self._bounds(), learns_noise
