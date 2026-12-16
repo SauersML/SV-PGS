@@ -315,12 +315,12 @@ def test_a_trial_whose_solve_ended_unresolved_does_not_count_against_the_state_r
         fits = search(prior, starts, oracle, working_bytes, tolerance, courses)
         engine = oracle._oracle  # the loop holds it inside its timer
 
-        def unresolved(model, hyperparameters):
+        def unresolved(model, *_sweep):
             engine.unresolved[model] += 1
             raise FloatingPointError("the test's solve ends unresolved")
 
         with monkeypatch.context() as patch:
-            patch.setattr(engine, "_sweep", unresolved)
+            patch.setattr(engine, "_elbo", unresolved)
             trial = replace(fits[0].hyperparameters, coefficients=0.5 * fits[0].hyperparameters.coefficients)
             refused.append((engine([trial]), int(engine.unresolved[0])))
         return fits
@@ -535,14 +535,14 @@ def test_a_refused_trial_of_one_model_leaves_the_other_its_fixed_point(tmp_path:
     oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     joint, alone = oracle_of([0, 1]), oracle_of([1])
     assert None not in (*joint(starts), *alone(starts[1:]))
-    held, sweep = joint.mean[:, 0].copy(), joint._sweep
+    held, value_after = joint.mean[:, 0].copy(), joint._elbo
 
-    def first_refused(model, hyperparameters):
+    def first_refused(model, *sweep):
         if model == 0:
             raise FloatingPointError("the test's solve is refused")
-        return sweep(model, hyperparameters)
+        return value_after(model, *sweep)
 
-    monkeypatch.setattr(joint, "_sweep", first_refused)
+    monkeypatch.setattr(joint, "_elbo", first_refused)
     trials = [replace(start, coefficients=0.5 * start.coefficients) for start in starts]
     refused, reached = joint(trials)
     (expected,) = alone(trials[1:])
