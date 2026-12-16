@@ -4700,6 +4700,15 @@ def _level(state: _State) -> float:
     return state.value + state.offset if np.isfinite(state.offset) else state.value
 
 
+def _remaining_gain(predicted: float, model_error: float, state: _State, step: HyperStep, tolerance: float) -> float:
+    """The gain that may be left at ``state``: ``predicted``, from V there to the end of the weights' search, the model's
+    measured error on such a prediction, and what more work can lower. Infinite where that end lies below the state for
+    certain: the search began at the state, so it did not end at the maximum of V's model, and a fall bounds no gain."""
+    if predicted + state.error + step.evidence_error < -tolerance:
+        return np.inf
+    return predicted + model_error + state.tail + state.error + step.evidence_error + step.stationarity_gain
+
+
 def _rises(gain: float, resolution: float, end: _State, tolerance: float) -> bool:
     """Whether a move that realized ``gain`` within ``resolution`` (``_path_gain``) raises V by more than ``tolerance`` at
     its lower bound. The end's decrement is credited: x short of its maximum leaves V above W there, never below."""
@@ -4942,9 +4951,7 @@ class _Search:
         return state.tail + state.error + step.evidence_error + step.stationarity_gain
 
     def _remaining(self, step: HyperStep, predicted: float) -> float:
-        """The gain that may be left at the place: ``predicted``, the model's measured error on such a prediction, and
-        ``_resolvable``."""
-        return predicted + self.remainder + self._resolvable(step)
+        return _remaining_gain(predicted, self.remainder, self._state(), step, self.tolerance)
 
     def _certificate(self, step: HyperStep, weight_tolerance: float) -> _Plan:
         """The plan for ``step``. Where only the pieces that more work can lower keep the remaining gain above the
@@ -4954,7 +4961,7 @@ class _Search:
         state = self._state()
         predicted = step.evidence - state.value
         remaining, pieces = self._remaining(step, predicted), self._resolvable(step)
-        if not (predicted + self.remainder < self.tolerance < remaining and 0.0 < pieces < np.inf):
+        if not (predicted + self.remainder < self.tolerance < remaining < np.inf and 0.0 < pieces < np.inf):
             return _Plan(step, predicted, remaining, weight_tolerance)
         theta = (self.tolerance - predicted - self.remainder) / pieces
         if state.tail > 0.0:
@@ -5046,9 +5053,11 @@ class _Search:
         yield from self._polish(np.inf, to_maximum=False)
 
     def _evidence_change(self, trial: MixtureHyperparameters, point: FixedPoint) -> float:
-        """What E - P gains from the place to ``trial``, with the trial's weights in P at both ends: V's part that needs no
-        determinant. Its infinite weights are left out, since x has no roughness there. NaN where a fixed point does not know E."""
-        weights = np.where(trial.log_smoothing == np.inf, -np.inf, trial.log_smoothing)
+        """What E - P gains from the place to ``trial``, with the same weights in P at both ends: V's part that needs no
+        determinant. They are the trial's, but the place's own where the trial's is infinite: x has no roughness left there,
+        so the trial gains what the place pays for its own. NaN where a fixed point does not know E."""
+        own = self.place.hyperparameters.log_smoothing
+        weights = np.where(trial.log_smoothing < np.inf, trial.log_smoothing, np.where(own < np.inf, own, -np.inf))
 
         def penalized(coefficients: F64Array, at: FixedPoint) -> float:
             return _data_value(self.prior, coefficients, at.cavity, self.working_bytes) + at.evidence_offset - _penalty_value(self.prior, weights, coefficients)[0]
