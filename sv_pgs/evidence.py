@@ -217,21 +217,28 @@ def _side_by_side(held: _Windows, working_bytes: int, function: Callable[..., An
             return list(pool.map(function, range(count), *arguments))
 
 
-def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, share: float, working_bytes: int) -> BlockGrams:
-    """``grams`` cut into parts so narrow that at most ``share`` of the blocks' LD lies between effects more than a part apart.
-    ``excess`` [blocks, lags] is the sum of the pairs' r^2 less 1/n at each lag (``LdGramStore.lag_profiles``).
+def narrowed(grams: BlockGrams, excess: F64Array, sample_count: int, draw_count: int, working_bytes: int) -> BlockGrams:
+    """``grams`` cut into parts as narrow as leaves at most 1/2K of the blocks' LD between effects more than a part apart, K =
+    ``draw_count``, and no wider than C may cost. ``excess`` [blocks, lags] is the sum of the pairs' r^2 less 1/n at each lag
+    (``LdGramStore.lag_profiles``).
 
-    To second order C = 1/4 sum_(i != j) v_i P_i v_j P_j r_ij^2 and the evidence's curvature in the log prior variance is at least
-    twice that, so leaving out this share of the r^2 moves the learned log variance by at most ``share``.
+    To second order C = 1/4 sum_(i != j) v_i P_i v_j P_j r_ij^2, so leaving out a share s of the r^2 leaves out s C. The evidence's
+    curvature in the log prior variance is at least 2 C (1 - vP)^2 and C's slope 2 C (1 - vP): the learned prior then loses at most
+    s^2 C nats.
 
-    Windows of 2 w effects each cost (2 w)^3, 8 p w^2 in all: below w = sqrt(n / 8) that is less than one reading of the n p
-    genotypes, and narrower parts save nothing."""
-    linked = excess.sum(axis=0)
-    beyond = np.append(np.cumsum(linked[::-1])[-2::-1], 0.0)
-    width = int(np.argmax(beyond <= share * max(float(linked.sum()), 0.0)))
-    widest = math.isqrt(working_bytes // (len(_WINDOW_ARRAYS) * np.dtype(np.float64).itemsize)) // 2
-    width = max(1, min(max(width, math.isqrt(sample_count // 8)), widest))
-    log(f"evidence correction: LD blocks of up to {max(block.shape[0] for block in grams.blocks)} columns in parts of at most {width}")
+    One factorization of all windows of 2 w effects takes 4/3 (2 w)^3 p / w operations, one product of the n p genotypes with r
+    columns and back 4 n p r: the same at w = sqrt(3 n r / 8). Parts narrower than that at r = 1 save nothing. None is wider than it
+    at r = K, a round of the solve for the fit's draws: where people of several ancestries share a cohort every pair has some LD,
+    and no width would leave out little enough."""
+    linked = np.maximum(np.append(np.cumsum(excess.sum(axis=0)[::-1])[::-1], 0.0), 0.0)
+    share = linked[1:] / linked[0] if linked[0] > 0.0 else np.zeros(linked.shape[0] - 1)
+    least, most = (math.isqrt(3 * sample_count * columns // 8) for columns in (1, draw_count))
+    most = min(most, math.isqrt(working_bytes // (len(_WINDOW_ARRAYS) * np.dtype(np.float64).itemsize)) // 2)
+    width = max(1, min(max(int(np.argmax(share <= 0.5 / draw_count)), least), most))
+    log(
+        f"evidence correction: LD blocks of up to {max(block.shape[0] for block in grams.blocks)} columns in parts of at most {width}, "
+        f"which leaves out {share[min(width, share.shape[0] - 1)]:.2g} of their LD"
+    )
     return refined_grams(grams, width)
 
 

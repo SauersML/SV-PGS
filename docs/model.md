@@ -64,8 +64,9 @@ $\mathrm{ELBO}+C$ is exact for a Gaussian prior and to second order in $O$ for e
 $w_j<1/P_j$. Where $I+\mathrm{diag}(v)\,O$ is not positive definite, $q$ lies between two solutions and the sum is no evidence, though
 a search may pass through. The ELBO alone is too low by an amount that grows with the prior's variance under LD, so a prior learned on it is
 too small or too sparse. `evidence` computes $C$ and its slope from the LD blocks' Grams, the chance LD between all blocks
-included. It cuts the blocks into parts, since the work is cubic in their width: a share $s$ of the LD left out moves the learned log
-variance by at most $s$. The means respond to a change through $R^{-1}$,
+included. It cuts the blocks into parts, since the work is cubic in their width: a share $s$ of the LD left out loses the learned prior
+at most $s^2C$ nats. The parts leave out at most $1/2K$ where that costs no more than a round of the solve for the $K$ draws, and
+more in a cohort of several ancestries, where every pair has some LD. The means respond to a change through $R^{-1}$,
 $R=\mathrm{diag}(1/v_j-P_j)+X_P'X_P/\sigma^2$, which for a Gaussian prior is the exact posterior covariance.
 
 Every trait's prior is learned on $\mathrm{ELBO}+C$, and so is a quantitative trait's noise, whose divisor is then

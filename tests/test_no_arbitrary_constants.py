@@ -37,7 +37,7 @@ CLASSES = frozenset({"spec", "math", "definitional", "derived", "external-config
 
 # (module path relative to sv_pgs/, symbol) -> (class, allowed values, citation)
 REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
-    ('evidence.py', 'narrowed'): ('derived', frozenset({8}), 'p / 2w windows of 2w effects and their neighbours cost 8 p w^2, less than one reading of the n p genotypes where w < sqrt(n / 8)'),
+    ('evidence.py', 'narrowed'): ('derived', frozenset({3, 8}), 'factoring p / w windows of 2w effects takes 4/3 (2w)^3 p / w operations, a product of the n p genotypes with r columns and back 4 n p r: equal at w = sqrt(3 n r / 8)'),
     ('gpu_guard.py', 'TRAIL'): ('external-config', frozenset({128}), 'the requested fault report length'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.lab_criteria'): ('spec', frozenset({160.0, 6.5, 60.0, 90, 30.0}), 'JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160 mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days)'),
     ('all_of_us.py', 'DISEASE_DEFINITIONS.minimum_case_age_years'): ('spec', frozenset({40.0}), 'GOLD report: COPD diagnosis from age 40'),

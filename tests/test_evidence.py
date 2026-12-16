@@ -178,7 +178,7 @@ def test_the_correction_is_the_minimum_over_l_where_l_one_is_not_positive_defini
 
 def test_narrow_parts_leave_out_no_more_than_their_share_of_the_correction():
     """400 columns, neighbours correlated by .9, in one block; the profile is summed here pair by pair."""
-    rng, people, count, share = np.random.default_rng(5), 800, 400, 0.05
+    rng, people, count, draws = np.random.default_rng(5), 800, 400, 10
     design = rng.standard_normal((people, count))
     for column in range(1, count):
         design[:, column] = 0.9 * design[:, column - 1] + np.sqrt(0.19) * design[:, column]
@@ -186,7 +186,7 @@ def test_narrow_parts_leave_out_no_more_than_their_share_of_the_correction():
     squares = np.sum(design**2, axis=0)
     linked = (design.T @ design) ** 2 / np.outer(squares, squares) - 1.0 / people
     excess = np.array([[0.0] + [2.0 * np.trace(linked, lag) for lag in range(1, count)]])
-    parts = narrowed(grams, excess, people, share, 1 << 30)
+    parts, share = narrowed(grams, excess, people, draws, 1 << 30), 0.5 / draws
     width = max(block.size for block in parts.blocks)
     assert excess[0, width + 1:].sum() <= share * excess.sum() < excess[0, width // 2:].sum()
     variance = 0.05 / squares
@@ -194,6 +194,32 @@ def test_narrow_parts_leave_out_no_more_than_their_share_of_the_correction():
         evidence_correction(held, ties, squares, np.zeros(count), variance, np.zeros(count), float(people), 1e-9, 1 << 30).value for held in (grams, parts)
     )
     assert abs(whole - cut) <= share * whole
+
+
+def test_ld_between_all_pairs_does_not_make_a_block_one_window():
+    """Two ancestries put r^2 near .07 on every pair of 600 columns, at any distance. The windows are then as wide as the cost allows,
+    and C counts the pairs that no window holds at chance."""
+    rng, people, count, draws = np.random.default_rng(6), 400, 600, 8
+    design = rng.standard_normal((people, count)) + 0.6 * np.outer(np.repeat([1.0, -1.0], people // 2), rng.choice([1.0, -1.0], count))
+    grams, ties, squares = _grams(design, 1.0, count), _ties(np.arange(count)), np.sum(design**2, axis=0)
+    square = (design.T @ design) ** 2 / np.outer(squares, squares)
+    np.fill_diagonal(square, 0.0)
+    excess = np.array([[0.0] + [2.0 * np.trace(square - 1.0 / people, lag) for lag in range(1, count)]])
+    parts = narrowed(grams, excess, people, draws, 1 << 30)
+    width = max(block.size for block in parts.blocks)
+    # A round costs no more than the genotypes' product with the draws and back; two columns more would.
+    assert 4 / 3 * (2 * width) ** 3 * count / width <= 4 * people * count * draws < 4 / 3 * (2 * width + 4) ** 3 * count / (width + 2)
+    # Effects so small that C is its second order.
+    share = 1e-4
+    whole, cut = (
+        evidence_correction(held, ties, squares, np.zeros(count), share / squares, np.zeros(count), float(people), 1e-12, 1 << 30).value
+        for held in (grams, parts)
+    )
+    part = np.repeat(np.arange(len(parts.blocks)), [block.size for block in parts.blocks])
+    held_pairs = np.abs(part[:, None] - part) <= 1
+    np.testing.assert_allclose(whole, 0.25 * share**2 * np.sum(square), rtol=0.03)
+    np.testing.assert_allclose(cut, 0.25 * share**2 * np.sum(np.where(held_pairs, square, 1.0 / people)), rtol=0.03)
+    assert cut < 0.25 * whole
 
 
 def test_moments_of_another_noise_are_refused():

@@ -2521,7 +2521,7 @@ def fit_empirical_bayes(
     oracle_class = _GramMeanField if gram_route else _FullDataMeanField
     extra_oracle: dict[str, Any] = {} if band is None else {"band": band}
     extra_oracle["windows"] = narrowed(
-        block_grams(statistics), statistics.ld.lag_profiles()[0], statistics.sample_count, 0.5 / draw_count, working_bytes
+        block_grams(statistics), statistics.ld.lag_profiles()[0], statistics.sample_count, draw_count, working_bytes
     )
     # Each model's sweeps left for its empirical Bayes over this fit's stages (``EB_PASSES``), and whether a stage spent
     # them.
