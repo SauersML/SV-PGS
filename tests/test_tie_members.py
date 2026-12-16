@@ -119,8 +119,8 @@ def test_the_drivers_member_posterior_is_the_dense_member_posterior():
 def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
     # Stage 0's map over millions of active variants with exact ties among them (rare variants carried by the same
     # samples tie under standardization). A Python object per group held about 530 bytes per member and took about 20 s
-    # for these 2M; the arrays hold 24 bytes per member at their peak and take a fraction of one sort of the members.
-    import time
+    # for these 2M; the arrays hold 24 bytes per member at their peak, and no line of Python runs once per member.
+    import sys
     import tracemalloc
 
     from sv_pgs.tie_map import tie_map_from_representatives
@@ -136,16 +136,20 @@ def test_a_genome_scale_tie_map_is_built_and_read_in_linear_numpy():
     def build() -> TieGroups:
         return TieGroups.from_tie_map(tie_map_from_representatives(representative, sign))
 
-    def seconds(work) -> float:
-        times = []
-        for _ in range(3):
-            started = time.perf_counter()
-            work()
-            times.append(time.perf_counter() - started)
-        return min(times)
+    lines = 0
 
-    shuffled = generator.permutation(count)
-    assert seconds(build) < seconds(lambda: np.sort(shuffled))
+    def counted(_frame, event, _argument):
+        nonlocal lines
+        lines += event == "line"
+        return counted
+
+    traced = sys.gettrace()
+    sys.settrace(counted)
+    try:
+        build()
+    finally:
+        sys.settrace(traced)
+    assert 0 < lines < 1000
     tracemalloc.start()
     try:
         before = len(tracemalloc.take_snapshot().traces)
