@@ -9,7 +9,7 @@ import pytest
 from scipy.optimize import minimize
 from scipy.special import logsumexp
 
-from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, free_response, linear_response, ridge
+from benchmarks.exact_prior import NATS_LEFT, Evidence, LogNormalFamily, Problem, TwoLogNormalFamily, bent_metric, climb, curvature, finite_response, free_response, linear_response, ridge
 from sv_pgs.scale_mixture_ep import class_log_density
 
 
@@ -108,7 +108,52 @@ def test_the_chance_ld_between_blocks_follows_from_the_blocks(linked):
             assert value == pytest.approx(free.points.evidence + whole, abs=0.05 * missing)
 
 
-@pytest.mark.parametrize("name", ["corrected", "by_part", "free"])
+def test_the_finite_form_is_the_minimum_over_its_spreads():
+    """Against a general optimizer from several starts, where the linear response is finite and where a pair of near copies is
+    past its split; its slopes there against differences, in every variance and in the noise with the variances held; and
+    without variance between the nodes it is the linear response."""
+    rng, count = np.random.default_rng(4), 8
+    design = rng.normal(size=(200, count))
+    for level, split in ((0.3, False), (0.99, True)):
+        design[:, 1] = level * design[:, 0] + np.sqrt(1.0 - level**2) * rng.normal(size=200)
+        gram = design.T @ design
+        within = 0.6 / np.diag(gram)
+        between = np.where(np.arange(count) < 2, 3.0, 0.4) * within
+        between[-1] = 0.0
+        shift = np.full(count, 2.0)
+        off = gram - np.diag(np.diag(gram))
+
+        def height(logs):
+            spreads = np.exp(logs)
+            sign, value = np.linalg.slogdet(np.eye(count) + np.diag(within + between / spreads) @ off)
+            root = np.sqrt(within + between / spreads)
+            definite = np.linalg.eigvalsh(np.eye(count) + off * root[:, None] * root[None, :])[0] > 0.0
+            return 0.5 * float(np.sum(spreads - 1.0 - logs)) - 0.5 * value if definite and sign > 0 else 1e6
+
+        value, inverse, taken, spreads = finite_response(gram, 1.0, within * shift, within + between, shift)
+        assert spreads[-1] == 1.0
+
+        def difference(d_within, d_between, d_noise):
+            up, down = (finite_response(gram, np.exp(step * d_noise), (within + step * d_within) * shift, within + between + step * (d_within + d_between), shift)[0] for step in (1e-3, -1e-3))
+            return (up - down) / 2e-3
+
+        slope = 0.5 * (inverse - 1.0) / taken
+        for index in range(count):
+            unit = within[index] * (np.arange(count) == index)
+            assert difference(unit, 0.0, 0.0) == pytest.approx(slope[index] * within[index], abs=1e-4)
+            if between[index] > 0.0:
+                assert difference(0.0, unit, 0.0) == pytest.approx(slope[index] * within[index] / spreads[index], abs=1e-4)
+        assert difference(0.0, 0.0, 1.0) == pytest.approx(0.5 * np.sum(1.0 - inverse), abs=1e-4)
+        assert height(np.zeros(count)) == 1e6 if split else height(np.zeros(count)) > value
+        assert height(np.log(spreads)) == pytest.approx(value, abs=1e-9)
+        least = min(minimize(height, start, method="Nelder-Mead", options={"xatol": 1e-7, "fatol": 1e-10, "maxiter": 40_000, "maxfev": 40_000}).fun for start in (np.log(spreads), np.ones(count), np.full(count, 2.5)))
+        assert value == pytest.approx(least, abs=1e-5)
+        root = np.sqrt(within)
+        alone = -0.5 * float(np.sum(np.log(np.linalg.eigvalsh(np.eye(count) + off * root[:, None] * root[None, :]))))
+        assert finite_response(gram, 1.0, within * shift, within, shift)[0] == pytest.approx(alone, abs=1e-9)
+
+
+@pytest.mark.parametrize("name", ["corrected", "finite", "by_part", "free"])
 def test_the_corrected_evidences_gradient(name):
     """Against differences, in every parameter of the prior and in the log noise, on linked records with a few large effects."""
     rng, people, noise = np.random.default_rng(12), 500, 0.6

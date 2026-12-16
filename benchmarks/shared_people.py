@@ -26,7 +26,7 @@ from benchmarks.exact_prior import Problem, learned_prior
 PEOPLE, TEST_PEOPLE, RATIO = 3_000, 20_000, 0.6
 # (regions, records of each, bases of each); without a length the records are independent.
 DESIGNS = {"independent": (6, 300, None), "dense": (6, 300, 150_000), "thinned": (18, 100, 1_000_000)}
-ARMS = ("bound", "corrected", "by_part", "free", "inside")
+ARMS = ("bound", "corrected", "finite", "by_part", "free", "inside")
 
 
 def cohort(design: str, seed: int, most_people: int):
