@@ -112,6 +112,7 @@ from sv_pgs.scale_mixture_ep import (
     MixtureHyperparameters,
     MomentStart,
     NoCertifiedProgress,
+    NoResponse,
     OuterFit,
     ScaleMixturePrior,
     derived_lattice,
@@ -2036,11 +2037,29 @@ class _FullDataMeanField:
             precision[:, model] = np.where(live, 1.0 / np.where(live, state.variance, 1.0), np.inf) - omega
             shift[:, model] = np.where(live, state.mean / np.where(live, state.variance, 1.0) - state.shift, 0.0)
         noise[model] = state.noise
-        self._iterate(precision, shift, noise)
+        try:
+            self._iterate(precision, shift, noise)
+        except (np.linalg.LinAlgError, MemoryError) as error:
+            # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
+            # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
+            # halves. The oracle's first points have nothing to fall back to.
+            if isinstance(error, MemoryError):
+                if self.refreshes == 1:
+                    raise
+                log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
+            # What the solver holds now is no state's factor.
+            self._solver_version[:] = -1
+            self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
+            raise NoResponse(self.refusals[-1]) from error
+        finally:
+            if moved:
+                self.sites[model] = current
+                self._install_metric()
+        # The other models' columns were factored where the oracle stands: at the fixed points it last returned for them.
+        for other, at in enumerate(self._at):
+            if at is not None:
+                self._solver_version[other] = at.version
         self._solver_version[model] = state.version
-        if moved:
-            self.sites[model] = current
-            self._install_metric()
 
     # the design, streamed
 
@@ -2532,8 +2551,8 @@ class _FullDataMeanField:
     def __call__(self, hyperparameters: Sequence[MixtureHyperparameters]) -> list[FixedPoint | None]:
         """Each model's fixed point of the higher ELBO between the solve from the carried state and the solve from the
         start (coordinate ascent has several fixed points at one x; the latter is not
-        run where it is known to need more passes than its budget, ``_solved``), with the dual solver factored at q's
-        sites, which the fixed points' responses read (``_fixed_point``).
+        run where it is known to need more passes than its budget, ``_solved``). The fixed points' responses
+        (``_fixed_point``) factor the dual solver at q's sites when the first is asked for (``_ensure``).
 
         A model at a fixed point this oracle returned for it, asked at the same hyperparameters, keeps that point
         unsolved while other models are solved: the outer loop of a joint fit asks every model at each call, a model
@@ -2579,20 +2598,8 @@ class _FullDataMeanField:
         entry = self._solved(hyperparameters, solving)
         if entry is None:
             return [None] * self.model_count
-        try:
-            self._iterate(self.site_precision, self.site_shift, self.noise)
-        except (np.linalg.LinAlgError, MemoryError) as error:
-            # The resolved sites are the dual solve's columns (``DualGaussian.iterate``): a trial far from the held point
-            # can resolve more of them than the device holds, and is refused as one with no factor, so the outer loop
-            # halves. The oracle's first call has no point to fall back to.
-            if isinstance(error, MemoryError):
-                if self.refreshes == 0:
-                    raise
-                log(f"mean-field oracle: the trial's dual solve does not fit ({str(error).split(' | ')[0]}); the trial is refused")
-            self.refusals.append(f"the dual solver has no {'room' if isinstance(error, MemoryError) else 'factor'} at q's sites: {error}")
-            for model, state in zip(solving, entry):
-                self._restore_state(state, model)
-            return [None] * self.model_count
+        # The dual solver is factored when a response asks for it (``_ensure``): a trial refused from its cavity never does.
+        self.version += 1
         del entry
         self.refreshes += 1
         for model in solving:
@@ -3212,9 +3219,9 @@ def fit_full_data(
         try:
             with device_scope(device):
                 return oracle, _timed_hyperparameters(model_prior, starts, oracle, working_bytes, 0.5 / draw_count)
-        except (FloatingPointError, np.linalg.LinAlgError) as error:
+        except (FloatingPointError, np.linalg.LinAlgError, NoResponse) as error:
             spent = bool(oracle.allowance_spent.any())
-            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError)) and not continued
+            stuck = isinstance(error, (NoCertifiedProgress, np.linalg.LinAlgError, NoResponse)) and not continued
             if (spent or stuck) and all(state is not None for state in oracle.best_state):
                 # Ended by its allowance where the loop then had no certified step, or a fit from the prior with no
                 # certified progress or a failed quadratic (a continuation's caller has the prior's fit to fall
