@@ -1829,8 +1829,11 @@ class _FullDataMeanField:
                         mean_by_x, variance_by_x, omega, (mean, variance, shift, third, fourth), None if binary else residual_dimension,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-                except np.linalg.LinAlgError as error:
-                    raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
+                except (np.linalg.LinAlgError, MemoryError) as error:
+                    # As in ``_answered``: what has no room is a trial refused, but for the first points, which have nothing to fall back to.
+                    if isinstance(error, MemoryError) and self.refreshes == 1:
+                        raise
+                    raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
                 self._responds(model, state.version)
                 return part
 
