@@ -43,10 +43,11 @@ NON_JOB_USD = 750
 STARTUP_HOURS = 1
 """An allowance for each attempt's VM before its task runs: its maxRunDuration does not count that time."""
 ENDED = ("SUCCEEDED", "FAILED", "CANCELLED")
-ABSENT = re.compile(r"matched no objects|NOT_FOUND|not found|No such object|\b404\b", re.IGNORECASE)
-"""A gcloud read's error that says what it reads is not there (an object, a listing's prefix, a job), not that it failed."""
-PRECONDITION = re.compile(r"\b412\b|precondition", re.IGNORECASE)
-"""A gcloud write's error that says the object is not at the generation the write named."""
+ABSENT = re.compile(r"matched no objects|gs://\S+ not found: 404|Could not fetch resource:")
+"""What gcloud prints where an object, a listing's prefix or a Batch job is not there. A failed login can name a 404 of its
+own ("metadata service. Status: 404 Response: Not Found"), and taken for an absent job it would free the job's reservation."""
+PRECONDITION = re.compile(r"HTTPError 412|Precondition Failed")
+"""What gcloud prints where the object is not at the generation the write named."""
 
 
 class BudgetError(ValueError):

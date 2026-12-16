@@ -49,8 +49,9 @@ def held(name):
 objects, generations, jobs = held("objects.json"), held("generations.json"), held("jobs.json")
 args = sys.argv[1:]
 option = {value.split("=", 1)[0]: value.split("=", 1)[1] for value in args if value.startswith("--") and "=" in value}
-if os.environ.get("FAKE_DOWN"):
-    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: connection reset")
+no_login = os.environ.get("FAKE_NO_LOGIN")
+if no_login and no_login in " ".join(args):
+    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: ('Failed to retrieve http://metadata.google.internal/token from the Google Compute Engine metadata service. Status: 404 Response: Not Found')")
 if args[:2] == ["storage", "cp"]:
     source, target = args[2:4]
     if "--if-generation-match" in option and int(option["--if-generation-match"]) != generations.get(target, int(target in objects)):
@@ -69,7 +70,7 @@ elif args[:3] == ["batch", "jobs", "list"]:
     print(json.dumps(list(jobs.values())))
 elif args[:3] == ["batch", "jobs", "describe"]:
     if args[3] not in jobs:
-        sys.exit(f"ERROR: (gcloud.batch.jobs.describe) NOT_FOUND: Resource 'jobs/{args[3]}' was not found")
+        sys.exit(f"ERROR: (gcloud.batch.jobs.describe) Could not fetch resource: Resource 'jobs/{args[3]}' was not found.")
     print(json.dumps(jobs[args[3]]))
 elif args[:3] == ["batch", "tasks", "list"]:
     print(json.dumps(held("tasks.json").get(option["--job"], [])))
@@ -240,6 +241,10 @@ def test_a_failed_submission_gives_its_dollars_back_unless_batch_has_the_job(tmp
     unanswered = _submit(environment, FAKE_SUBMIT="unanswered")
     assert unanswered.returncode != 0 and "Batch may have it: its reservation stays" in unanswered.stderr
     assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot"}
+    # The login fails while Batch is asked for the job: that is no answer, though its error names a 404.
+    unknown = _submit(environment, BUDGET_SLOT="train-1", FAKE_SUBMIT="unanswered", FAKE_NO_LOGIN="jobs describe")
+    assert unknown.returncode != 0 and "Batch may have it: its reservation stays" in unknown.stderr
+    assert set(_ledger(tmp_path)["jobs"]) == {"svpgs-study-pilot", "svpgs-study-train-1"}
 
 
 def test_no_script_starts_a_job_past_the_ledger():
@@ -254,7 +259,7 @@ def test_nothing_starts_while_the_ledger_cannot_be_read(tmp_path):
     opened = json.loads((tmp_path / "objects.json").read_text())[LEDGER]
     for objects, changes in (
         ({}, {}), ({LEDGER: "{}"}, {}), ({LEDGER: opened[:40]}, {}), ({LEDGER: opened.replace("3000", "NaN")}, {}), ({LEDGER: opened.replace("3000", "-1")}, {}),
-        ({LEDGER: opened.replace('"jobs": {}', '"jobs": {"a": {}}')}, {}), ({LEDGER: opened}, {"FAKE_DOWN": "1"}),
+        ({LEDGER: opened.replace('"jobs": {}', '"jobs": {"a": {}}')}, {}), ({LEDGER: opened}, {"FAKE_NO_LOGIN": "storage"}),
     ):
         (tmp_path / "objects.json").write_text(json.dumps(objects))
         stopped = _submit(environment, **changes)

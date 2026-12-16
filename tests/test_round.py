@@ -60,7 +60,7 @@ def matches(path):
     if wanted and int(wanted[0]) != generation(path):
         sys.exit("ERROR: (gcloud.storage) HTTPError 412: At least one of the pre-conditions you specified did not hold.")
 if os.environ.get("FAKE_GCLOUD_DOWN"):
-    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: connection reset")
+    sys.exit("ERROR: (gcloud) There was a problem refreshing your current auth tokens: ('Failed to retrieve http://metadata.google.internal/token from the Google Compute Engine metadata service. Status: 404 Response: Not Found')")
 if args[:2] == ["storage", "cat"]:
     path = local(args[-1])
     if not path.is_file():
@@ -73,7 +73,7 @@ if args[:2] == ["storage", "cat"]:
 elif args[:3] == ["storage", "objects", "describe"]:
     path = local(args[3])
     if not path.is_file():
-        absent("NOT_FOUND: No such object")
+        absent(f"{args[3]} not found: 404.")
     print(json.dumps({"name": args[3], "generation": str(generation(path))}))
 elif args[:2] == ["storage", "ls"]:
     url = args[-1]
@@ -122,7 +122,7 @@ elif args[:3] == ["batch", "jobs", "describe"]:
     # A job's file holds its state, or its whole record as JSON.
     state = root / "jobs" / args[3]
     if not state.is_file():
-        absent(f"NOT_FOUND: Resource 'jobs/{args[3]}' was not found")
+        absent(f"Could not fetch resource: Resource 'jobs/{args[3]}' was not found.")
     text = state.read_text().strip()
     record = json.loads(text) if text.startswith("{") else {"status": {"state": text}}
     print(json.dumps(record) if "--format=json" in args else record["status"]["state"])
