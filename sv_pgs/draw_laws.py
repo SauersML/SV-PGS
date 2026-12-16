@@ -59,6 +59,7 @@ _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
+SWEEP_STREAM = 2
 
 
 @numba.njit(cache=True, nogil=True)

@@ -4,7 +4,7 @@ own components, no sweep lowers the ELBO, and the node sampler is the inverse CD
 import numpy as np
 import pytest
 
-from sv_pgs.mean_field import sample_nodes, sweep
+from sv_pgs.mean_field import gibbs_sweep, sample_nodes, sweep
 from sv_pgs.scale_mixture_ep import _components
 
 
@@ -86,3 +86,28 @@ def test_the_node_sampler_is_the_inverse_cdf_of_the_responsibilities():
     frequency = np.stack([np.bincount(row, minlength=responsibility.shape[1]) for row in nodes]) / uniform.shape[1]
     # Five standard errors of a binomial frequency, at its widest: 77 cells, so no seed of this size fails by chance.
     assert np.max(np.abs(frequency - responsibility)) <= 5.0 * np.sqrt(0.25 / uniform.shape[1])
+
+
+def test_a_gibbs_sweep_moves_each_effect_to_the_draw_its_two_numbers_pick():
+    design, target, members, class_index, grid, log_density, scales = _problem(tied=True)
+    squares, noise, count = np.sum(design**2, axis=0), 0.8, members.shape[0]
+    log_node_variance = scales[:, None] + grid[None, :]
+    rng = np.random.default_rng(8)
+    effect, expected = np.zeros(count), np.zeros(count)
+    residual, law_mean = target.copy(), np.zeros(count)
+    order = np.arange(count)
+    for _pass in range(4):
+        uniform, normal = rng.random(count), rng.standard_normal(count)
+        gibbs_sweep(
+            design, squares, members, class_index, log_density, np.exp(log_node_variance), log_node_variance, noise, effect, residual, law_mean,
+            uniform, normal, order,
+        )
+        for member in order:
+            column, omega = design[:, members[member]], squares[members[member]] / noise
+            h = column @ (target - design[:, members] @ expected + column * expected[member]) / noise
+            terms = _components(log_density[class_index[member]], scales[[member]], grid, np.array([omega]), np.array([h]))
+            weights, conditional = terms.responsibility[0], terms.conditional_variance[0]
+            node = min(int(np.sum(np.cumsum(weights) < uniform[member])), grid.size - 1)
+            expected[member] = h * conditional[node] + np.sqrt(conditional[node]) * normal[member]
+            np.testing.assert_allclose([law_mean[member], effect[member]], [weights @ (h * conditional), expected[member]], rtol=1e-8, atol=1e-12)
+        np.testing.assert_allclose(residual, target - design[:, members] @ effect, atol=1e-10)

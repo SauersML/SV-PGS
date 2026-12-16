@@ -104,6 +104,44 @@ def sweep(design, squares, members, class_index, log_density, node_variance, log
     return divergence, weighted_variance, residual_square, sizes
 
 
+@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+def gibbs_sweep(design, squares, members, class_index, log_density, node_variance, log_node_variance, noise, effect, residual, law_mean, uniform, normal, order):
+    """One Gibbs sweep over the members in ``order``, in place: ``sweep`` with each effect moved to a draw from its law
+    given all the others (``tilted_law``), not to that law's mean, so its stationary law is the posterior itself at this
+    prior and noise. ``effect`` holds the drawn effects, ``residual`` y_P - Xp effect and ``law_mean`` each law's mean,
+    whose average over sweeps estimates the posterior mean with less noise than the draws' own.
+
+    ``uniform[j]`` picks member j's node (the first whose cumulative weight reaches it, capped at the last) and
+    ``normal[j]`` its value there, N(h c, c)."""
+    node_count = node_variance.shape[1]
+    log_weights = np.empty(node_count)
+    conditional = np.empty(node_count)
+    for member in order:
+        group = members[member]
+        projection = 0.0
+        for sample in range(design.shape[0]):
+            projection += design[sample, group] * residual[sample]
+        old = effect[member]
+        h = (projection + squares[group] * old) / noise
+        law_mean[member] = tilted_law(
+            h, squares[group] / noise, class_index[member], member, log_density, node_variance, log_node_variance, log_weights, conditional,
+        )[1]
+        total = 0.0
+        for node in range(node_count):
+            total += log_weights[node]
+        reach = uniform[member] * total
+        chosen = 0
+        cumulative = log_weights[0]
+        while cumulative < reach and chosen < node_count - 1:
+            chosen += 1
+            cumulative += log_weights[chosen]
+        effect[member] = h * conditional[chosen] + np.sqrt(conditional[chosen]) * normal[member]
+        step = effect[member] - old
+        if step != 0.0:
+            for sample in range(design.shape[0]):
+                residual[sample] -= design[sample, group] * step
+
+
 @numba.njit(cache=True, nogil=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at

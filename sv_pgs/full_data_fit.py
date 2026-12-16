@@ -62,6 +62,7 @@ from typing import Any, Callable, Generator, Iterator, Sequence
 import time
 
 import numpy as np
+from scipy.special import ndtri
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
@@ -69,7 +70,7 @@ from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
-from sv_pgs.draw_laws import ProductMixtureDraws, seed_key, tile_rows
+from sv_pgs.draw_laws import SWEEP_STREAM, ProductMixtureDraws, _uniforms, seed_key, tile_rows
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
@@ -99,7 +100,7 @@ from sv_pgs.marginal_variances import (
     window_width,
     window_working_bytes,
 )
-from sv_pgs.mean_field import sweep as host_sweep
+from sv_pgs.mean_field import gibbs_sweep, sweep as host_sweep
 from sv_pgs.scale_mixture_ep import (
     solve_key,
     Cavity,
@@ -2860,6 +2861,51 @@ class _FullDataMeanField:
         covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
         right = xp.asarray((covariates.T @ residual)[:, None])
         return np.asarray(_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
+
+
+    def gibbs(self, model: int, hyperparameters: MixtureHyperparameters, sweeps: int, settling: int, draw_count: int, key: tuple[int, int]) -> tuple[F64Array, F64Array]:
+        """The posterior mean (members) and ``draw_count`` of its draws (members x K) by ``sweeps`` Gibbs sweeps
+        (``mean_field.gibbs_sweep``) from this fixed point, at its learned prior, its noise and, for a binary model, its
+        sites' weights, all held. The product q keeps one of the solutions near-duplicate columns allow; the sweeps
+        average over them. The first ``settling`` sweeps are dropped, the mean is the average of the laws' means over the
+        rest, and the draws are the effects after evenly spaced ones of them. The fixed point's own state stays.
+
+        Each member's numbers in a sweep are a function of ``key``, the member and the sweep alone
+        (``draw_laws._uniforms``), so no tile size, block order or device changes them."""
+        averaged = sweeps - settling
+        if not 0 <= settling < sweeps or not 0 < draw_count <= averaged:
+            raise ValueError("the sweeps after settling must be at least the draws")
+        prior = self.prior
+        log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
+        scales = log_scale(prior, hyperparameters.coefficients)
+        noise = float(self.noise[model])
+        residual = self.residual[model].copy()
+        effect = self.mean[:, model].copy()
+        law_mean = np.zeros_like(effect)
+        total = np.zeros_like(effect)
+        draws = np.empty((effect.shape[0], draw_count))
+        kept = {settling + (draw + 1) * averaged // draw_count - 1: draw for draw in range(draw_count)}
+        for index in range(sweeps):
+            for tile, rows, local in self._member_pieces():
+                projected = np.asfortranarray(self._projected(tile, local, model) * self.sign[rows][None, :])
+                log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
+                with np.errstate(over="ignore"):
+                    node_variance = np.exp(log_node_variance)
+                node, normal = _uniforms(rows.astype(np.uint64), np.array([index], dtype=np.uint64), SWEEP_STREAM, key)
+                order = np.arange(rows.shape[0], dtype=np.int64)
+                piece, piece_mean = np.ascontiguousarray(effect[rows]), np.empty(rows.shape[0])
+                gibbs_sweep(
+                    projected, np.ascontiguousarray(self.member_squares[rows, model]), order, self.class_index[rows], log_density, node_variance,
+                    log_node_variance, noise, piece, residual, piece_mean, node[:, 0], ndtri(normal[:, 0]), order,
+                )
+                effect[rows], law_mean[rows] = piece, piece_mean
+            if index >= settling:
+                total += law_mean
+            if index in kept:
+                draws[:, kept[index]] = effect
+        self.passes += sweeps
+        self.model_passes[model] += sweeps
+        return total / averaged, draws
 
 
 class _GramMeanField(_FullDataMeanField):

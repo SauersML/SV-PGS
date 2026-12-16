@@ -129,6 +129,21 @@ def test_linked_variants_bound_the_evidence_and_ep_keeps_the_exact_mean(tmp_path
     assert float(move @ np.linalg.solve(covariance, move)) < 0.1**2
 
 
+def test_the_gibbs_sweeps_reach_the_exact_posterior_of_linked_variants(tmp_path):
+    """Where the product q misses it: the mean and the covariance, at the fixed point's prior and noise, and q itself stays."""
+    problem = _problem(tmp_path, linked=True)
+    oracle, solved, noise = _solved("mean_field", problem)
+    _evidence, mean, covariance = _exact(problem, noise)
+    deviation = np.sqrt(np.diag(covariance))
+    residual = oracle.residual[0].copy()
+    swept, draws = oracle.gibbs(0, problem.hyperparameters, sweeps=12_000, settling=2_000, draw_count=10_000, key=(3, 5))
+    np.testing.assert_allclose(swept, mean, atol=0.05 * deviation.min())
+    np.testing.assert_allclose(np.cov(draws), covariance, atol=0.1 * deviation.max() ** 2)
+    assert np.linalg.norm((solved - mean) / deviation) > 2.0 * np.linalg.norm((swept - mean) / deviation)
+    np.testing.assert_array_equal(oracle.mean[:, 0], solved)
+    np.testing.assert_array_equal(oracle.residual[0], residual)
+
+
 def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):
     """With two classes and a variance scale of its own for every variant: were they alike, a swap's prior terms would cancel."""
     kind, centres, offsets = np.array([0, 1, 0, 1]), np.array([-6.0, -3.0]), np.array([0.0, 1.5, -1.0, 1.0])
