@@ -2703,6 +2703,8 @@ class _Evidence:
     # maximum it approximates in that metric, which is how two starts are recognized as one basin.
     precision: F64Array
     inner_decrement: float
+    # What x_rho's distance from that maximum may move V by: the decrement, and its determinants at first order in x.
+    inner_error: float
     # Per weight, the two rho-dependent parts of dV/drho_i: the effective degrees of freedom
     # lambda_i tr((B + S)^-1 S_i) and the penalty's size lambda_i ||R_i x||^2.
     effective_degrees: F64Array
@@ -3925,6 +3927,7 @@ def _evidence_once(
         magnitude=objective.magnitude + abs(evidence_value),
         precision=-hessian,
         inner_decrement=newton_decrement,
+        inner_error=inner_error,
     )
 
 
@@ -4902,7 +4905,8 @@ class _State:
 
     ``value`` is W with the fixed-cavity F(x) in E's place, ``rest`` is W - F(x), and ``value`` + ``offset`` is in E's
     units (``FixedPoint.evidence_offset``). ``gradient``, ``fixed_curvature`` (A) and ``correction`` (C, B = A + C) are in
-    full x. ``decrement`` is x's own Newton decrement."""
+    full x. ``decrement`` is x's own Newton decrement, and ``unsettled`` what V moves by while x goes to its maximum, the part
+    of ``error`` that a polish takes away: V's determinants move at first order in x, so far more than the decrement."""
 
     value: float
     rest: float
@@ -4916,8 +4920,14 @@ class _State:
     # What the inner steps' contraction leaves (``_geometric_tail``).
     tail: float = 0.0
     offset: float = np.nan
-    # The polish ended on a step below x's resolution, so no further one lowers the decrement.
+    unsettled: float = 0.0
+    # The polish ended where no further step brings x closer to its maximum.
     at_resolution: bool = False
+
+    @property
+    def distance(self) -> float:
+        """What x still has to go to its maximum, in nats of V."""
+        return max(self.decrement, self.tail, self.unsettled)
 
 
 def _outer_state(
@@ -4943,6 +4953,7 @@ def _outer_state(
     return _State(
         value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient, fixed_curvature=0.5 * (fixed + fixed.T),
         correction=correction, error=corrected.error, decrement=evidence.inner_decrement, offset=float(point.evidence_offset),
+        unsettled=evidence.inner_error,
     )
 
 
@@ -5105,7 +5116,7 @@ class _Search:
         """One plan from the search's place, and the move it asks for."""
         self._check_budget()
         state, tail = self.place.state, _geometric_tail(self.gains)
-        if state is not None and not state.polished and max(state.decrement, tail) <= self.polish_tolerance:
+        if state is not None and not state.polished and replace(state, tail=tail).distance <= self.polish_tolerance:
             # x is at its maximum without an inner step. Planned as unpolished, the place would be planned again once its
             # trials were refused, and those solved a second time.
             self._at_maximum(replace(state, tail=tail))
@@ -5215,7 +5226,7 @@ class _Search:
             if resolved is not None:
                 state = replace(resolved, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
                 self.place = replace(self.place, state=state)
-            if state.error > share and state.decrement > share:
+            if state.error > share and max(state.decrement, state.unsettled) > share:
                 self.polish_tolerance = min(self.polish_tolerance, share)
         if step.evidence_error > 0.0 and step.resolve is not None:
             step = step.resolve(theta * step.evidence_error) or step
@@ -5252,7 +5263,7 @@ class _Search:
     def _polishes_further(self) -> bool:
         """Whether a polished place's x is still further from its maximum than the certificate has come to need."""
         state = self._state()
-        return not state.at_resolution and max(state.decrement, state.tail) > self.polish_tolerance
+        return not state.at_resolution and state.distance > self.polish_tolerance
 
     # Moves.
 
@@ -5424,13 +5435,18 @@ class _Search:
     def _polish(self, remaining: float, to_maximum: bool = True) -> _Trials[bool]:
         """Inner steps of x at the place's weights, to its maximum there or, out of a saddle, a single one. False where x
         was at its maximum already. ``remaining`` is the gain the plan before it left."""
-        tried = False
+        tried, nearest = False, np.inf
         while True:
             newton, state = self._quadratic(), self.place.state
             tail = _geometric_tail(self.gains)
             if to_maximum and state is not None and newton.definite and max(newton.decrement, tail) <= self.polish_tolerance:
-                self._at_maximum(replace(state, tail=tail))
-                return tried
+                # x's objective has nothing left to gain. The steps go on while V's determinants still move with x and each
+                # step brings them closer; past that the fixed points resolve x no further.
+                settled = state.unsettled <= self.polish_tolerance
+                if settled or not state.unsettled < nearest:
+                    self._at_maximum(replace(state, tail=tail, at_resolution=state.at_resolution or not settled))
+                    return tried
+                nearest = state.unsettled
             if self.radius is None:
                 self.radius = _cauchy_radius(newton)
             if not self.radius > 0.0:

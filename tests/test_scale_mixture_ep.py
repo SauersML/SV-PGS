@@ -1476,6 +1476,35 @@ def test_a_place_that_was_not_at_its_fixed_point_is_solved_further(monkeypatch, 
     assert fit.certified == certified and len(solved) == (len(moves) + 1 if certified else 4)
 
 
+def test_a_polished_place_knows_v_within_the_tolerance():
+    """Two classes with annotations, independent effects. .007 nats before x's maximum V's determinants still stand 1.0 nats
+    off, a hundred times the tolerance: every weight tried from there would be measured against a V that is too high."""
+    prior, cavity = _problem(variant_count=150, seed=19)
+    independent = GaussianPosterior(cavity_response=lambda mean, second, _tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+    def fixed_points(hyperparameters):
+        points = []
+        for model in hyperparameters:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=independent, mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    weights = fit.hyperparameters.log_smoothing
+    view, allowed = engine._restricted_prior(prior, frozenset(np.flatnonzero(np.isposinf(weights)).tolist()))
+    here, top = (
+        engine._evidence_once(
+            view, weights[np.isfinite(weights)], allowed.T @ fit.hyperparameters.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0, maximize=maximize,
+        )
+        for maximize in (False, True)
+    )
+    assert abs(here.laplace_value - top.laplace_value) <= _EVIDENCE_TOLERANCE
+
+
 @pytest.mark.parametrize("moves, tried", [((0.0,), 1), ((1.0, 0.0), 2)], ids=["at its fixed point", "not yet"])
 def test_a_search_gives_up_only_at_a_place_at_its_fixed_point(monkeypatch, moves, tried):
     """The joint step is refused from a polished place, which ends the search. Where one more solve of that place still moves
