@@ -7,7 +7,8 @@ their authors run them:
 - ``ldpred2``: LDpred2-auto of bigsnpr with its tutorial's settings: 3 cM windows, 30 chains, the chain filter, on the
   records with a minor allele frequency of 1% or more.
 - ``sbayesrc``: SBayesRC of its own R package at its defaults with the same annotations SV-PGS reads, on the same records
-  as LDpred2, with 4 cM blocks. ``sbayesrc_plain`` is the same without annotations.
+  as LDpred2, with 4 cM blocks. ``sbayesrc_plain`` is the same without annotations. Where its tuning stops, it runs
+  again as its message advises: without tuning, or with lower thresholds.
 - ``lasso``: bigstatsr's penalized regression on the individuals (linear or logistic), on every record.
 - ``ridge``: ridge regression on the individuals with its heritability by restricted maximum likelihood, one prior
   variance per dosage, on every record (GBLUP with the relationship matrix of VanRaden 2008).
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import socket
 import subprocess
 import sys
 import tempfile
@@ -47,6 +49,9 @@ SCRIPT = pathlib.Path(__file__).with_name("methods.R")
 def run_r(method: str, folder: pathlib.Path, cores: int, threads: int) -> None:
     """Run one method of methods.R on ``cores`` processes, or on ``threads`` threads of one."""
     environment = {**os.environ, **dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), str(threads))}
+    with socket.socket() as free:  # R draws the port of its processes from the seed, so two fits at a time would take the same one
+        free.bind(("", 0))
+        environment["R_PARALLEL_PORT"] = str(free.getsockname()[1])
     subprocess.run(["Rscript", str(SCRIPT), method, str(folder), str(cores)], check=True, env=environment)
 
 

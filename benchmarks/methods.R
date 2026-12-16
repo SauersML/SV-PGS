@@ -42,8 +42,20 @@ if (method == "ldpred2") {
     file.remove(file.path(ld, paste0("b", index, ".ldm.full.bin")))
   }
   LDstep4(outDir = ld)
-  sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path("sbrc"), annot = if (file.exists(path("annotations.txt"))) path("annotations.txt") else "")
-  fitted <- data.table::fread(path("sbrc.txt"))
+  sample_effects <- function(name, ...) {
+    sbayesrc(mafile = path("gwas.ma"), LDdir = ld, outPrefix = path(name), annot = if (file.exists(path("annotations.txt"))) path("annotations.txt") else "", ...)
+    data.table::fread(path(paste0(name, ".txt")))
+  }
+  fitted <- tryCatch(sample_effects("tuned"), error = function(problem) {
+    advice <- conditionMessage(problem)
+    if (grepl("bTune=FALSE", advice, fixed = TRUE)) {
+      cat("sbayesrc: no valid tuning, fitted without it\n")
+      sample_effects("untuned", bTune = FALSE)
+    } else if (grepl("expand the tuning grid", advice, fixed = TRUE)) {
+      cat("sbayesrc: the lowest threshold was the best, tuned again with lower ones\n")
+      sample_effects("lower", tuneStep = c(0.995, 0.9, 0.8, 0.7, 0.6))
+    } else stop(problem)
+  })
   save_effects(fitted$BETA[match(data.table::fread(path("gwas.ma"))$SNP, fitted$SNP)])
 } else if (method == "lasso") {
   # The authors' penalized regression for polygenic scores (Prive, Aschard and Blum 2019, Genetics): cross-model
