@@ -592,8 +592,9 @@ def _fit_group(
     model.
 
     Where a pass over the band measures cheaper (``pass_costs``), the band's fit is where the samples' starts. A group whose
-    joint band fit has no certified start is fitted model by model, and a model whose band fit has none, or would be
-    quarantined (``model_acceptance``), again alone from the prior on the samples; its refusals say why.
+    joint fit has no certified start is fitted model by model, and a model whose band fit has none, or would be
+    quarantined (``model_acceptance``), again alone from the prior on the samples. A model with no fit on any route is
+    quarantined alone. Its refusals say why.
 
     A binary model passes the separation check first. Stage 0 then runs on its start's equal-weight problem (weights 1/4,
     response 4 kappa, noise 4), exact at xi = 0.
@@ -983,28 +984,40 @@ def _fit_group(
             banded.update(columns)
         noted.update({column: notes for column in columns})
 
+    def alone(column: int, routes: Sequence[bool], notes: tuple[str, ...]) -> None:
+        """Model ``column`` fitted by itself, on the band's route (True) or the samples', whichever of ``routes`` first has a
+        certified start. With none it is its covariates alone, quarantined, and the group's other models keep their fits."""
+        model = genetic[column]
+        for on_band in routes:
+            try:
+                return fitted([column], on_band, notes)
+            except FloatingPointError as error:
+                log(f"stage2 wiring: model {int(models[model])}: its fit alone on the {'band' if on_band else 'sample'} route has no certified start ({error})")
+                notes = (*notes, (
+                    f"alone on the band route it had no certified start either, so it was fitted on the sample route: {error}" if on_band
+                    else f"alone on the sample route it had no certified start: {error}"
+                ))
+        null = null_model(model, notes[-1])
+        results[model] = dataclasses.replace(null, certificate=_with_refusal(null.certificate, "; ".join(notes)))
+
     everyone = list(range(count))
-    if band is None:
-        fitted(everyone, False, ())
-    else:
-        try:
-            fitted(everyone, True, ())
-        except FloatingPointError as error:
+    routes = [False] if band is None else [True, False]
+    try:
+        fitted(everyone, routes[0], ())
+    except FloatingPointError as error:
+        if band is not None:
             # Nothing after this reads the group's band (a model's own band-route fit has its own band, and the gate's
             # refits run on the samples): its cache goes before the models' fits build theirs.
             band.release()
-            if count == 1:
-                log(f"stage2 wiring: model {int(models[genetic[0]])}: the band route's fit has no certified start ({error}); fitted again on the sample route")
-                fitted(everyone, False, (f"the band route's fit had no certified start, so it was fitted on the sample route: {error}",))
-            else:
-                note = f"the band route's joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
-                log(f"stage2 wiring: {note}")
-                for column in everyone:
-                    try:
-                        fitted([column], True, (note,))
-                    except FloatingPointError as single:
-                        log(f"stage2 wiring: model {int(models[genetic[column]])}: the band route's fit alone has no certified start ({single}); fitted again on the sample route")
-                        fitted([column], False, (note, f"alone on the band route it had no certified start either, so it was fitted on the sample route: {single}"))
+        if count == 1:
+            note = f"the {'sample' if band is None else 'band'} route's fit had no certified start{'' if band is None else ', so it was fitted on the sample route'}: {error}"
+            routes = routes[1:]
+        else:
+            note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
+        log(f"stage2 wiring: {note}")
+        for column in everyone:
+            alone(column, routes, (note,))
+    if band is not None:
         # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
         # fitted again alone on the sample route, the reference route both compute.
         for column in sorted(banded):
