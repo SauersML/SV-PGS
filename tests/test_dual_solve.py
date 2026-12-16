@@ -846,22 +846,19 @@ def test_the_draws_certificate_covers_the_resolved_sites_after_a_loose_refresh()
     assert _draw_map_deviation(draws - gaussian.mean[:, [model]], posterior_precision) <= 2.0 * spread + spread * spread + rounding
 
 
-def test_only_columns_above_the_others_spectrum_are_resolved() -> None:
-    """With more people than variants, equal sites are the bulk: the edge is their spectrum's own top, none is resolved, and the
-    solve is still the dense one. Three far stronger sites are resolved, and only they."""
+def test_only_the_few_sites_far_above_the_rest_are_resolved() -> None:
+    """With more people than variants, equal sites stay however strong a ridge makes them, and one, two or three sites far above
+    the rest go, though two equal ones hide each other from any comparison with the others' spectrum. Each solve is the dense one."""
     rng = np.random.default_rng(67)
-    sample_count, variant_count, strong = 400, 100, [3, 50, 98]
+    sample_count, variant_count = 400, 100
     raw = rng.standard_normal((sample_count, variant_count))
     genotypes = (raw - raw.mean(0)) / raw.std(0)
     spike = 5.0
-    level = spike * variant_count / sample_count
-    edge = (np.sqrt(level) + np.sqrt(spike)) ** 2
-    assert abs(np.linalg.eigvalsh(genotypes.T @ genotypes * (spike / sample_count))[-1] / edge - 1.0) < 0.1
     bounds = [(0, 40), (40, variant_count)]
     training, noise = np.ones((sample_count, 1)), np.ones(1)
-    for outliers in ([], strong):
+    for outliers, strength in (([], 1.0), ([3, 50, 98], 100.0), ([50], 1e8), ([3, 50], 1e8)):
         precision = np.full((variant_count, 1), sample_count / spike)
-        precision[outliers] /= 100.0
+        precision[outliers] /= strength
         gaussian = dual_solve.DualGaussian(
             source=DenseDualSource(genotypes, bounds), training=training, targets=np.zeros((sample_count, 1)), offsets=np.zeros((sample_count, 1)),
             covariates=np.ones((sample_count, 1)), grams=_grams(bounds, True), probe_count=0, seed=1,

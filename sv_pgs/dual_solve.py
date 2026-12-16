@@ -368,21 +368,21 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount)
     return squares
 
 
-def resolved_spikes(spikes: Any, sample_count: int, array_module: Any) -> np.ndarray:
-    """The variants whose spike s_k = D_k ||xt_k||^2 exceeds 1 plus the top edge of the others' spectrum (the least fixed point).
+def resolved_spikes(spikes: Any, columns: int, sample_count: int, array_module: Any) -> np.ndarray:
+    """The variants to eliminate: the k of largest spike s = D ||xt||^2 whose elimination makes the solves cheapest.
 
-    With L = sum s / n and M = sum s^2 / n over the others, the edge is (sqrt(L) + sqrt(M / L))^2: for independent columns of
-    one spike s it is Marchenko and Pastur's, above s, so equal sites are never outliers however few they are. Their mean
-    eigenvalue L is below s where people outnumber variants, and would call every site of a ridge an outlier."""
-    chosen = array_module.zeros(spikes.shape[0], dtype=bool)
-    while True:
-        others = array_module.where(chosen, 0.0, spikes)
-        first, second = (float(array_module.sum(others**power)) / sample_count for power in (1, 2))
-        edge = (np.sqrt(first) + np.sqrt(second / first)) ** 2 if first > 0.0 else 0.0
-        updated = spikes > 1.0 + edge
-        if bool(array_module.all(updated == chosen)):
-            return _host(array_module.flatnonzero(chosen))
-        chosen = updated
+    Eliminating k sites adds k columns to the ``columns`` solved anyway, and CG on the rest's spectrum [1, 1 + E_k] takes
+    iterations in proportion to sqrt(1 + E_k) (Chebyshev's bound), so k minimizes (k + columns) sqrt(1 + E_k). With
+    L = sum s / n and M = sum s^2 / n over the rest, E_k = (sqrt(L) + sqrt(M / L))^2: for independent columns of one spike
+    it is Marchenko and Pastur's edge. A few sites far above the rest go; the many equal sites of a ridge stay."""
+    order = array_module.argsort(-spikes)
+    # Sums over the rest from its smallest member up, for every k, the last with no rest at all.
+    first, second = (
+        array_module.concatenate([array_module.cumsum(spikes[order[::-1]] ** power)[::-1], array_module.zeros(1)]) / sample_count for power in (1, 2)
+    )
+    edge = array_module.where(first > 0.0, (array_module.sqrt(first) + array_module.sqrt(second / array_module.where(first > 0.0, first, 1.0))) ** 2, 0.0)
+    count = int(array_module.argmin((columns + array_module.arange(edge.shape[0])) * array_module.sqrt(1.0 + edge)))
+    return _host(order[:count])
 
 
 @dataclass
@@ -1075,7 +1075,9 @@ class DualGaussian:
         for model in range(self.model_count):
             nonpositive = _host(array_module.flatnonzero(~positive[:, model]))
             candidate = array_module.where(positive[:, model], spikes[:, model], 0.0)
-            resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, int(self.training_counts[model]), array_module)).astype(np.int64)
+            # The model's columns of this solve, or the one column of a later solve where this one has none.
+            columns = max(nonpositive.size + int(mean_count > 0) + self.probe_count, 1)
+            resolved[model] = np.union1d(nonpositive, resolved_spikes(candidate, columns, int(self.training_counts[model]), array_module)).astype(np.int64)
         bulk_variances = variances.copy()
         for model, indices in resolved.items():
             bulk_variances[array_module.asarray(indices), model] = 0.0
