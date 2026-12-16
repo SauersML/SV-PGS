@@ -10,7 +10,7 @@ per-record affine decode
     value = code / codes_per_unit + value_origin.
 
 An ALT-count record has ``codes_per_unit = CODES_PER_DOSAGE`` (127) and
-``value_origin = 0``, today's encoding. A copy-number record has
+``value_origin = 0``. A copy-number record has
 ``codes_per_unit = floor(MAXIMUM_CODE / max CN)``, the largest scale at which
 its highest copy number still fits a code, so every integer copy number is
 exact and a recalibrated D* keeps 1 / codes_per_unit of a copy of resolution;

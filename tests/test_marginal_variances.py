@@ -122,7 +122,7 @@ def test_marginals_track_the_dense_inverse_across_cuts_and_block_jacobi_does_not
 
 
 def test_the_window_terms_cache_is_keyed_on_every_gram_part_a_window_reads():
-    """The cached window terms of a solve and its within-block Grams are not another layout's (Codex EB review 13): with
+    """The cached window terms of a solve and its within-block Grams are not another layout's: with
     the same solve and the same within tuple, Grams without their cross-Grams (each window its own block alone) give
     each block's own terms, not the three-block windows' held ones."""
     from dataclasses import replace

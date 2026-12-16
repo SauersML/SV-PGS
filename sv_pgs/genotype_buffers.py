@@ -573,23 +573,17 @@ class CudaGenotypeBuffer:
             yield
 
     def parallel_rows(self, function: Callable[[int, int], None], rows: int) -> None:
-        """The device runs the rows as panels of ``_HOST_PANEL`` rows, in order on its compute stream: the
-        projection step's per-panel temporaries (a rank-one update, a tie screen, a covariate correction) are then
-        panel x width rather than width x width, which at a 30k cap on an A40 was three more 7.4 GB arrays than
-        the device held (bench-sim scenario_000, 40,000 samples, 2026-09-22)."""
+        """The rows as panels of ``_HOST_PANEL`` rows, in order on the compute stream, so that ``function``'s temporaries are
+        panel x width, not width x width."""
         for start in range(0, rows, _HOST_PANEL):
             function(start, min(start + _HOST_PANEL, rows))
 
     def to_host(self, array: Any) -> NDArray:
-        """Copy a device array into ordinary (pageable) host memory, complete on return.
+        """Copy a device array into ordinary (pageable) host memory, complete on return; a host array comes back contiguous.
 
-        Never pinned: CuPy's pinned pool keeps every freed block in its exact-size bin until ``free_all_blocks``, and
-        Stage 0's per-block Grams and couplings come back at a new size for nearly every block (4 w^2 bytes, up to ~10
-        GB at an 80 GB device's cap), so pinned copies held host memory without bound, outside the ledger, until the
-        VM's memory was gone partway through a genome. The fixed-size upload tiles stay pinned (``host_tile``).
-
-        A host array comes back as it is (contiguous): Stage 0's lag profile is summed on the host
-        (``lag_profiles.lag_profile``), and CuPy's ``ascontiguousarray`` refuses a NumPy array."""
+        Never pinned: CuPy's pinned pool keeps each freed block for its exact size, and the per-block Grams have a new
+        size at nearly every block, so pinned copies would grow without bound and outside the ledger. The fixed-size
+        upload tiles are pinned (``host_tile``)."""
         if isinstance(array, np.ndarray):
             return np.ascontiguousarray(array)
         with self.context():
