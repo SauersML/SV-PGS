@@ -45,14 +45,12 @@ weighted Gaussian problem with W = diag(omega), working response z = b / omega a
 carries its weights as sample weights (``DualGaussian.reweight``), the oracle holds its sites and rebuilds every
 metric-bound array from them (the projector, the column squares, the projected targets and the device panels' Grams, all
 keyed by the sites), a fixed point's ELBO is the Bernoulli objective, and the sites' update stands where the noise's
-does, the gain it could still bring the certificate's ``noise_gain``. Each mixture component keeps its own sites, and
-the scoring model's covariate terms and predictive intercept shift come from each component's own metric
-(``BinaryComponent``).
+does, the gain it could still bring the certificate's ``noise_gain``. The scoring
+model's covariate terms and predictive intercept shift come from the sites' metric (``binary_covariates``).
 """
 
 from __future__ import annotations
 
-import contextlib
 import gc
 import hashlib
 import weakref
@@ -69,8 +67,8 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import BandFactor, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import ShardedDualSource, block_devices, native_blocks
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS, CodePanels, CudaPanelKernels, NoCodes, PanelGrams, SweepLayout, sweep_models, sweep_piece
-from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates
-from sv_pgs.draw_laws import SWEEP_STREAM, ProductMixtureDraws, _uniforms, seed_key, tile_rows
+from sv_pgs.binary_likelihood import BernoulliSites, SiteAscent, covariate_evidence, predictive_intercept_shift
+from sv_pgs.draw_laws import SweepDraws, seed_key, sweep_uniforms
 from sv_pgs.dual_solve import DualGaussian, DualModels, StreamedDualSource, _WindowLayout, _host, column_squares
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import HOST, current_broker, device_pool
@@ -140,8 +138,11 @@ outer loop's own stopping rule has no bound on its work, and a fit that walks ou
 fit of three models spent 10,252 sweeps [real], where the chr22 fits that certified spent 85-400). A model that has
 spent it is refused every new trial, so the loop ends uncertified by its own rules, and the fit returns its best-ELBO
 state with its certificate's outer criterion unmet. The round's empirical Bayes has 75 minutes on its slowest arm at
-about 1 s a sweep (under ~4,000 sweeps a cold fit, the mode mixture included), and the mixture's ridge
-start and at most K = 64 orders from zero take the rest at 7-16 sweeps a cold solve [real]."""
+about 1 s a sweep (under ~4,000 sweeps a cold fit) [real], the Gibbs sweeps after it included."""
+GIBBS_SETTLING = 20
+GIBBS_AVERAGED = 80
+"""The Gibbs sweeps after a fit (``_FullDataMeanField.gibbs``): the first ones dropped, and the ones averaged, at least the
+draws. On simulated traits in strong LD the accuracy after 100 sweeps was that after 1,600."""
 
 
 def stage0_lattice(
@@ -329,17 +330,13 @@ class FitCertificate:
     # search's solves that ended at their derived work budgets, and one where the empirical Bayes spent its allowance
     # of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's solve is in ``unresolved`` only,
     # since the state returned is one whose own solve converged);
-    # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
-    # fixed-point terms report; ``mixture_settled``: whether the model's mode search settled under the whole-budget
-    # rule (``_mode_mixture``: its K orders tried, the last admitted one moving nothing, or a continuation of such a
-    # search that stood), what a later fit seeded from this one may keep (``warm_seeds.seeds_from_model``: a model
-    # saved without this term settled under the earlier first-quiet-order rule, which is no settled search now);
     # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``). None where a route
-    # does not record them, which an artifact refuses.
+    # does not record them, which an artifact refuses. ``averaged_sweeps``: the Gibbs sweeps the scoring model's mean averages
+    # (``_FullDataMeanField.gibbs``; 0 on the EP route). The certificate speaks for the learned prior and its fixed point; the
+    # sweeps are a fixed number.
     restored_best: BoolArray | None = None
     budget_unresolved: I64Array | None = None
-    mixture_components: I64Array | None = None
-    mixture_settled: BoolArray | None = None
+    averaged_sweeps: I64Array | None = None
     state_digest: np.ndarray | None = None
     # Per model, the far field the fit left out of its likelihood: 0 on every route, since each reads the samples' own
     # fields (the band route corrects the far field from them; its size is logged, ``_GramMeanField.far_field``).
@@ -371,66 +368,8 @@ class FullDataFit:
     cavity_shift: F64Array | None = None
     covariate_coefficients: F64Array | None = None
     working_bytes: int = 0
-    # The mean-field mixture's components (``fit_full_data``): each fixed point's (shift, omega), members x models, omega
-    # in the component's own metric; each scorer's draw picks a component from the weights
-    # (``draw_laws.ProductMixtureDraws``), and ``member_mean`` is their weighted average.
-    member_components: tuple[tuple[F64Array, F64Array], ...] = ()
-    # Each component's weight per model (components x models), exp(ELBO) normalized.
-    component_weights: F64Array | None = None
-    # Per component, per model: a binary model's ``BinaryComponent`` (its covariate terms and training-row predictor
-    # moments in its own metric), None for a quantitative model.
-    binary_components: tuple = ()
-    # Each component's members' means (members x models, padded as ``member_components``) and, per model, whether its
-    # mode search settled with no solve or search ended at its budget (``_mode_mixture``: its K orders tried, the last
-    # admitted one moving its average by at most the draws' resolution, or a continuation's of such a search whose main
-    # fixed point came back): what a continuation of this fit starts its own search from (``mixture_start``).
-    component_means: tuple[F64Array, ...] = ()
-    component_noises: tuple[F64Array, ...] = ()
-    mixture_settled: BoolArray | None = None
-
-    @property
-    def main_noise(self) -> F64Array:
-        """The main fixed point's own noise per model, which a continuation starts from; ``noise_variance`` is the mixture's."""
-        return self.component_noises[0] if self.component_noises else np.asarray(self.noise_variance, dtype=np.float64)
-
-    def mixture_start(self) -> MixtureStart | None:
-        """This fit's mode mixture as the start of a continuation's (``MixtureStart``: the band fit's continuation on the
-        samples, a lattice check's refit), or None where it has none: the EP route, and a binary model, whose components
-        each hold their own sites, which no start carries."""
-        if not self.component_means or len(self.component_noises) != len(self.component_means) or self.mixture_settled is None:
-            return None
-        if self.certificate.mixture_components is None or any(part is not None for component in self.binary_components for part in component):
-            return None
-        return MixtureStart(
-            means=self.component_means, noises=self.component_noises, counts=np.asarray(self.certificate.mixture_components, dtype=np.int64),
-            settled=self.mixture_settled,
-        )
-
-
-@dataclass(frozen=True)
-class MixtureStart:
-    """An earlier fit's mode mixture as the start of a continuation's (``_mode_mixture``): each component's members'
-    means (``means``, members x models per component, a model's first ``counts`` of them its own) and noise variances
-    (``noises``, one per model per component: each fixed point's solve moves its own noise, so a component's mean is a
-    fixed point only at its own), and, per model, whether the earlier search settled (``settled``: its K orders from zero
-    tried, the last admitted one moved its average by at most the draws' resolution, and no solve or search there ended
-    at its budget)."""
-
-    means: tuple[F64Array, ...]
-    noises: tuple[F64Array, ...]
-    counts: I64Array
-    settled: BoolArray
-
-    def __post_init__(self) -> None:
-        counts = np.asarray(self.counts)
-        if counts.ndim != 1 or np.asarray(self.settled).shape != counts.shape or counts.min(initial=1) < 1 or counts.max(initial=0) > len(self.means):
-            raise ValueError("a mixture start needs, per model, a settled flag and a count of at least one of its components")
-        if any(np.asarray(means).shape != np.asarray(self.means[0]).shape or np.asarray(means).shape[1:] != counts.shape for means in self.means):
-            raise ValueError("a mixture start's components are each members x models")
-        if len(self.noises) != len(self.means) or any(
-            np.asarray(noise).shape != counts.shape or not np.all(np.asarray(noise) > 0.0) for noise in self.noises
-        ):
-            raise ValueError("a mixture start's components each need a positive noise variance per model")
+    # The mean-field route's fixed points themselves, whose Gibbs sweeps ``scoring_models`` runs for a finished model.
+    fixed_points: "_FullDataMeanField | None" = None
 
 
 def _norm_bounds(products: F64Array, bound: F64Array) -> tuple[F64Array, F64Array]:
@@ -1599,11 +1538,6 @@ _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "proj
 
 
 class _FullDataMeanField:
-    # The keyword arguments a sibling oracle (the mode mixture's components, ``_mode_mixture``) is built with beside the
-    # common ones: a subclass's own (``_GramMeanField``'s band).
-    _siblings: dict = {}
-    # The band whose factor preconditions the curvature's solves (``band_solve``); None: the dual solver answers them.
-    solver_band: GramBand | None = None
     # Per model, the passes this oracle's empirical Bayes may spend (``fit_full_data``: what is left of ``EB_PASSES``
     # after the fit's earlier stages); None, a sibling oracle's, is unbounded (``__call__``).
     pass_allowance: I64Array | None = None
@@ -1643,7 +1577,7 @@ class _FullDataMeanField:
 
     def __init__(
         self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
-        noise: F64Array, order_seed: int | None = None, start_mean: F64Array | None = None,
+        noise: F64Array, start_mean: F64Array | None = None,
         sites: Sequence[BernoulliSites | None] | None = None,
     ) -> None:
         self.gaussian = gaussian
@@ -1656,11 +1590,6 @@ class _FullDataMeanField:
         self.grams = block_grams(statistics)
         # Each block's members in their order, and each member's group column within its block.
         self.member_blocks = tuple(np.flatnonzero(np.isin(self.ties.group, block)) for block in self.grams.blocks)
-        if order_seed is not None:
-            # A mixture component's sweep order (``fit_full_data``): each block's members in a random order, so coordinate
-            # ascent can end in another mode between near-duplicate columns.
-            order = np.random.default_rng([seed, order_seed])
-            self.member_blocks = tuple(order.permutation(members) for members in self.member_blocks)
         self.sign = np.asarray(self.ties.sign, dtype=np.float64)
         model_count = gaussian.model_count
         self.model_count = model_count
@@ -1746,7 +1675,7 @@ class _FullDataMeanField:
         self._cold_noise = self.noise.copy()
         self._cold_sites = list(self.sites)
         if start_mean is not None:
-            # A data start (``_mode_mixture``'s ridge component): q's means there and the residual they leave.
+            # A continuation's start: q's means there and the residual they leave.
             self.mean[...] = self._cold_mean
             for model in range(model_count):
                 self.residual[model] = self._residual_of(model)
@@ -1851,7 +1780,7 @@ class _FullDataMeanField:
                 self._bernoulli_size[model] = model_sites.constant_size() + abs(evidence)
 
     def _sync(self) -> None:
-        """The dual solver in this oracle's metric (it is shared with the mixture's other oracles)."""
+        """The dual solver in this oracle's metric (it is shared with the fit's other oracles)."""
         key = self.metric_key
         if self.gaussian.metric_key != key:
             xp = self.gaussian.array_module
@@ -2618,8 +2547,7 @@ class _FullDataMeanField:
         """The models ``solving`` each at the fixed point of the higher ELBO between the solve from the carried state and,
         after this oracle's first call, the solve from the start, every other model left as it is; the solved models'
         entry states (which a refusal of the call puts back), or None where some model reaches no fixed point (the trial
-        is refused whole, as EP's oracle refuses, and every one is put back). No dual-solver factor: the mode mixture's
-        orders take only this, since nothing of the mixture reads one (``_mode_mixture``). The models' carried solves
+        is refused whole, as EP's oracle refuses, and every one is put back). The models' carried solves
         run side by side, then their cold solves (``_solve_models``: on a device each round's sweeps are one pass over
         the store), each reaching what it reaches alone, in as many of its own passes (``model_passes``).
 
@@ -2827,30 +2755,33 @@ class _FullDataMeanField:
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
 
-    def binary_component(self, model: int) -> BinaryComponent:
-        """A binary model's ``BinaryComponent`` at this oracle's state and metric: two reads of the store (the
-        covariates' cross-products C'W X and the predictor variances)."""
+    def binary_covariates(self, model: int, effects: F64Array) -> tuple[F64Array, F64Array, float]:
+        """A binary model's covariate terms given its effects (members x (1 + K): the posterior mean, then its draws), in its
+        sites' metric W: the covariates' mean at each column, (C'WC)^+ C'W (z - X b) ([covariates, 1 + K]), their covariance
+        (C'WC)^+ given the effects, and the intercept shift that puts the mean predictive over the training rows at their
+        prevalence (``predictive_intercept_shift``), the predictor's variance being the draws' and the covariates'. Two
+        reads of the store: C'W X and X b."""
         model_sites = self.sites[model]
         assert model_sites is not None
         xp = self.gaussian.array_module
         covariates = np.asarray(_host(self.gaussian.covariates), dtype=np.float64)
         weighted = xp.asarray(self.weights[:, model:model + 1] * covariates)
-        cross = np.zeros((self.ties.group_count, covariates.shape[1]))
+        grouped = self._group_values(effects)
+        crossed, values = np.zeros((covariates.shape[1], effects.shape[1])), np.zeros((self.sample_count, effects.shape[1]))
         for start, stop, tile in self.gaussian.source.blocks():
-            cross[start:stop] = np.asarray(_host(tile.rmatmat(weighted)), dtype=np.float64)
+            crossed += np.asarray(_host(tile.rmatmat(weighted)), dtype=np.float64).T @ grouped[start:stop]
+            values += np.asarray(_host(tile.matmat(xp.asarray(grouped[start:stop]))), dtype=np.float64)
         factor = np.asarray(_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
-        mean, variance = self._predictor_moments(model)
+        alpha = covariance @ ((covariates.T @ model_sites.pull)[:, None] - crossed)
         rows = self.training[:, model] > 0.0
-        anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
-        return BinaryComponent(
-            alpha=anchor - loading @ self._group_values(self.mean[:, model]), anchor=anchor, loading=loading, covariance=covariance,
-            predictor_mean=mean[rows], predictor_variance=variance[rows], labels=model_sites.labels[rows],
-        )
+        predictor = (values + covariates @ alpha)[rows]
+        variance = predictor[:, 1:].var(axis=1, ddof=1) + np.sum(np.square(covariates[rows] @ factor), axis=1)
+        return alpha, covariance, predictive_intercept_shift(predictor[:, 0], variance, model_sites.labels[rows])
 
     def covariate_coefficients(self, model: int, mean: F64Array | None = None) -> F64Array:
         """alpha = (C'WC)^+ C'W (y - X m) on the training rows, for the scoring model (m this fixed point's mean, or
-        ``mean``: the mixture's); a binary model's in its metric, W = diag(omega) and y its working response z."""
+        ``mean``); a binary model's in its metric, W = diag(omega) and y its working response z."""
         xp = self.gaussian.array_module
         values = np.zeros((self.sample_count, 1))
         grouped = self._group_values((self.mean[:, model] if mean is None else np.asarray(mean, dtype=np.float64))[:, None])
@@ -2863,48 +2794,46 @@ class _FullDataMeanField:
         return np.asarray(_host(self.models.covariate_solve(right, xp.asarray([model]))), dtype=np.float64)[:, 0]
 
 
-    def gibbs(self, model: int, hyperparameters: MixtureHyperparameters, sweeps: int, settling: int, draw_count: int, key: tuple[int, int]) -> tuple[F64Array, F64Array]:
-        """The posterior mean (members) and ``draw_count`` of its draws (members x K) by ``sweeps`` Gibbs sweeps
+    def gibbs(self, model: int, hyperparameters: MixtureHyperparameters, draw_count: int, key: tuple[int, int]) -> tuple[F64Array, np.ndarray]:
+        """The posterior mean (members) and ``draw_count`` of its draws (members x K, float32) by Gibbs sweeps
         (``mean_field.gibbs_sweep``) from this fixed point, at its learned prior, its noise and, for a binary model, its
         sites' weights, all held. The product q keeps one of the solutions near-duplicate columns allow; the sweeps
-        average over them. The first ``settling`` sweeps are dropped, the mean is the average of the laws' means over the
-        rest, and the draws are the effects after evenly spaced ones of them. The fixed point's own state stays.
+        average over them. The first ``GIBBS_SETTLING`` sweeps are dropped, the mean is the average of the laws' means over
+        the rest (``averaged_sweeps``), and the draws are the effects after evenly spaced ones of them. The fixed point's
+        own state stays. Every sweep reads the samples, on the band route too.
 
-        Each member's numbers in a sweep are a function of ``key``, the member and the sweep alone
-        (``draw_laws._uniforms``), so no tile size, block order or device changes them."""
-        averaged = sweeps - settling
-        if not 0 <= settling < sweeps or not 0 < draw_count <= averaged:
-            raise ValueError("the sweeps after settling must be at least the draws")
+        A member's numbers in a sweep are a function of ``key``, the member and the sweep alone
+        (``draw_laws.sweep_uniforms``), so no tile size or device changes them."""
+        started = time.perf_counter()
+        averaged = averaged_sweeps(draw_count)
         prior = self.prior
         log_density = np.ascontiguousarray(class_log_density(prior, hyperparameters.coefficients))
         scales = log_scale(prior, hyperparameters.coefficients)
         noise = float(self.noise[model])
-        residual = self.residual[model].copy()
         effect = self.mean[:, model].copy()
-        law_mean = np.zeros_like(effect)
+        residual = np.ascontiguousarray(self.projected_targets[model] - self._image(effect[:, None], model)[:, 0])
         total = np.zeros_like(effect)
-        draws = np.empty((effect.shape[0], draw_count))
-        kept = {settling + (draw + 1) * averaged // draw_count - 1: draw for draw in range(draw_count)}
-        for index in range(sweeps):
+        draws = np.empty((effect.shape[0], draw_count), dtype=np.float32)
+        kept = {GIBBS_SETTLING + (draw + 1) * averaged // draw_count - 1: draw for draw in range(draw_count)}
+        for index in range(GIBBS_SETTLING + averaged):
             for tile, rows, local in self._member_pieces():
                 projected = np.asfortranarray(self._projected(tile, local, model) * self.sign[rows][None, :])
                 log_node_variance = scales[rows][:, None] + prior.log_variance_grid[None, :]
                 with np.errstate(over="ignore"):
                     node_variance = np.exp(log_node_variance)
-                node, normal = _uniforms(rows.astype(np.uint64), np.array([index], dtype=np.uint64), SWEEP_STREAM, key)
+                node, normal = sweep_uniforms(rows.astype(np.uint64), index, key)
                 order = np.arange(rows.shape[0], dtype=np.int64)
-                piece, piece_mean = np.ascontiguousarray(effect[rows]), np.empty(rows.shape[0])
+                piece, law_mean = np.ascontiguousarray(effect[rows]), np.empty(rows.shape[0])
                 gibbs_sweep(
                     projected, np.ascontiguousarray(self.member_squares[rows, model]), order, self.class_index[rows], log_density, node_variance,
-                    log_node_variance, noise, piece, residual, piece_mean, node[:, 0], ndtri(normal[:, 0]), order,
+                    log_node_variance, noise, piece, residual, law_mean, node, ndtri(normal), order,
                 )
-                effect[rows], law_mean[rows] = piece, piece_mean
-            if index >= settling:
-                total += law_mean
+                effect[rows] = piece
+                if index >= GIBBS_SETTLING:
+                    total[rows] += law_mean
             if index in kept:
                 draws[:, kept[index]] = effect
-        self.passes += sweeps
-        self.model_passes[model] += sweeps
+        timing("gibbs_sweeps", time.perf_counter() - started, model=model, sweeps=GIBBS_SETTLING + averaged)
         return total / averaged, draws
 
 
@@ -2926,7 +2855,7 @@ class _GramMeanField(_FullDataMeanField):
     point by more than the tolerance (its pending gain, sum_j v_j df_j^2 / (2 sigma^4): each q_j's gain from the shift of
     its field alone, as the sweeps' own remainder is each coordinate's). Where f stops changing, the band's fields plus
     f are the exact fields, so the fixed point is the sample-space oracle's; the final state's residual and ELBO are
-    the exact ones. Every other read of the design (the responses' Gram products, the mixture's move test) is the
+    the exact ones. Every other read of the design (the responses' Gram products, the Gibbs sweeps) is the
     sample-space oracle's own. A round holds the far field at its start m0, a stale field rather than a minorizer, so it
     can lower the exact ELBO, by d'F d / 2 sigma^2 for its step d on the group sums (F = G - G_band); such a round is
     redone from m0 under the minorizer that subtracts (lambda / 2 sigma^2) ||mbar - m0||^2 on the sums (tight at m0,
@@ -2938,7 +2867,7 @@ class _GramMeanField(_FullDataMeanField):
 
     def __init__(
         self, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
-        noise: F64Array, order_seed: int | None = None, start_mean: F64Array | None = None,
+        noise: F64Array, start_mean: F64Array | None = None,
         sites: Sequence[BernoulliSites | None] | None = None, band: GramBand | None = None,
     ) -> None:
         if sites is not None and any(entry is not None for entry in sites):
@@ -2946,7 +2875,6 @@ class _GramMeanField(_FullDataMeanField):
         if band is None:
             raise ValueError("the Gram-space route needs Stage 0's band beside the dual solver")
         self.band = band
-        self._siblings = {"band": band}
         # Each model's far field f held through a round, and the grouped means it was read at.
         self._far = np.zeros((self.band.group_count, gaussian.model_count))
         self._far_reference = np.zeros((self.band.group_count, gaussian.model_count))
@@ -2956,17 +2884,13 @@ class _GramMeanField(_FullDataMeanField):
         self._last_residual_square = 0.0
         self._last_rounding = 0.0
         self.refinements = 0
-        super().__init__(gaussian, statistics, prior, draw_count, working_bytes, seed, noise, order_seed=order_seed, start_mean=start_mean, sites=sites)
+        super().__init__(gaussian, statistics, prior, draw_count, working_bytes, seed, noise, start_mean=start_mean, sites=sites)
         # The sweep's blocks are the band's (its parts: the summary band re-cuts Stage 0's blocks), each part's members in
-        # their order, or in a mixture component's random order within the part.
+        # their order.
         part = np.searchsorted(self.band.starts, self.ties.group, side="right") - 1
         order = np.argsort(part, kind="stable")
         bounds = np.searchsorted(part[order], np.arange(self.band.block_count + 1))
-        blocks = [order[bounds[index]:bounds[index + 1]] for index in range(self.band.block_count)]
-        if order_seed is not None:
-            generator = np.random.default_rng([seed, order_seed])
-            blocks = [generator.permutation(members) for members in blocks]
-        self.member_blocks = tuple(blocks)
+        self.member_blocks = tuple(order[bounds[index]:bounds[index + 1]] for index in range(self.band.block_count))
 
     def _grouped(self, values: F64Array) -> F64Array:
         return self._group_values(np.asarray(values, dtype=np.float64))
@@ -3193,6 +3117,11 @@ def _ended_fits(oracle: "_FullDataMeanField", tolerance: float) -> list[OuterFit
     return fits
 
 
+def averaged_sweeps(draw_count: int) -> int:
+    """The Gibbs sweeps a scoring model's mean averages, each draw after one of its own."""
+    return max(GIBBS_AVERAGED, int(draw_count))
+
+
 def fit_full_data(
     *, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int, working_bytes: int, seed: int,
     inference: str = "ep",
@@ -3203,8 +3132,6 @@ def fit_full_data(
     band: GramBand | None = None,
     solver_band: GramBand | None = None,
     null_scale: float = 1.0,
-    mixture_start: MixtureStart | None = None,
-    mode_orders: int | None = None,
 ) -> FullDataFit:
     """Stage 2 from the prior (see the module docstring); ``seed`` draws the certificate's variant-side probes.
     ``starts`` (with ``start_noise`` and ``start_mean``, the members' means per model) continue an earlier fit of this
@@ -3222,16 +3149,12 @@ def fit_full_data(
     The certificate is bound to the returned state. On the mean-field route a model whose best-ELBO state is returned
     in place of where the outer loop ended (``restore_best``) has its outer-loop terms (remaining gain, Newton
     decrement, prediction move) withheld as NaN and its outer criterion unmet, since they describe the state the loop
-    ended at, and ``restored_best`` says so; the fixed-point terms (mean move, noise gain) are the returned mixture's,
-    the largest over its components (each measured at its own fixed point); ``mixture_components`` counts them,
-    ``budget_unresolved`` counts the mode search's solves that ended at their derived work budgets and a spent allowance, and
-    ``state_digest`` is the SHA-256 of the returned mean, hyperparameters, noise, components, weights and covariate
-    coefficients (``state_digest``).
+    ended at, and ``restored_best`` says so; the fixed-point terms (mean move, noise gain) are the returned state's,
+    ``budget_unresolved`` counts a spent allowance, and ``state_digest`` is the SHA-256 of the returned mean,
+    hyperparameters, noise, site terms and covariate coefficients (``state_digest``).
 
-    ``mixture_start`` (a continuation's: the earlier fit's ``FullDataFit.mixture_start``, or saved fits' modes,
-    ``stage2_wiring``) starts the mode mixture's search from those components (``_mode_mixture``) on the mean-field
-    route of quantitative models; it is ignored elsewhere. ``mode_orders`` (None: the whole-budget search of K orders) makes the search a seeded
-    one: every start component solved, then the ridge start and ``mode_orders`` random orders (``_mode_mixture``).
+    The product q keeps one of the solutions that near-duplicate columns allow, so a finished mean-field model's score and
+    draws come from Gibbs sweeps that start at this fixed point (``scoring_models``).
 
     A fit from the prior on the mean-field route whose outer loop raises ``NoCertifiedProgress`` returns every model's
     best-ELBO state, uncertified, with the loop's error among its refusals (``_ended_fits``), so the arm is scored and
@@ -3355,7 +3278,6 @@ def fit_full_data(
     restored = np.zeros(model_count, dtype=bool)
     mean_move = np.array(fixed_points.mean_move, dtype=np.float64)
     noise_gains = np.array(fixed_points.noise_gain, dtype=np.float64)
-    component_count = np.ones(model_count, dtype=np.int64)
     budget_unresolved = np.zeros(model_count, dtype=np.int64)
     refusals = list(fixed_points.refusals)
     # An outer loop that ended a model by its no-progress budget says so (``scale_mixture_ep.EB_STALL_TRIALS``).
@@ -3365,10 +3287,8 @@ def fit_full_data(
             f"model {int(model)}: its empirical Bayes spent its allowance of {EB_PASSES} sweeps without certifying, and every later trial was "
             "refused (``full_data_fit.EB_PASSES``): the fit returns its best-ELBO state, uncertified"
         )
-    components: tuple[tuple[F64Array, F64Array], ...] = ()
-    member_mean = component_weights = None
+    member_mean = None
     noise = np.asarray(fixed_points.noise, dtype=np.float64)
-    binary_parts: tuple = ()
     if mean_field is not None:
         hyperparameters, restored = mean_field.restore_best(hyperparameters, 0.5 / draw_count)
         for model in np.flatnonzero(restored):
@@ -3376,17 +3296,12 @@ def fit_full_data(
                 f"model {int(model)}: the fit returns its best-ELBO state, not the one the outer loop ended at; the outer loop's "
                 "remaining gain, Newton decrement and prediction move describe that other state and are withheld"
             )
-        mixture = _mode_mixture(
-            mean_field, gaussian, statistics, prior, draw_count, working_bytes, seed, hyperparameters, moments, None if binary.any() else mixture_start,
-            orders=mode_orders,
-        )
-        member_mean, components, component_weights, binary_parts = mixture.mean, mixture.components, mixture.weights, mixture.binaries
-        # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
-        noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
-        mean_move, noise_gains = mixture.mean_move, mixture.noise_gain
-        component_count = mixture.counts
-        budget_unresolved += allowance_spent + mixture.unresolved
-        refusals.extend(mixture.refusals)
+        member_mean = mean_field.mean.copy()
+        noise = np.asarray(mean_field.noise, dtype=np.float64)
+        budget_unresolved += allowance_spent
+        # What only the outer loop read goes; the state stays for the sweeps (``scoring_models``).
+        mean_field.best_state, mean_field._held = [None] * model_count, [None] * model_count
+        mean_field._panel_grams.clear()
     covariate_coefficients = None if mean_field is None else np.column_stack(
         [mean_field.covariate_coefficients(model, member_mean[:, model]) for model in range(mean_field.model_count)]
     )
@@ -3403,8 +3318,7 @@ def fit_full_data(
         state_digest(
             [returned_mean[:, model], hyperparameters[model].coefficients, np.atleast_1d(hyperparameters[model].log_smoothing),
              np.array([float(noise[model])])]
-            + [part[:, model] for shift, omega in components for part in (shift, omega)]
-            + ([] if component_weights is None else [component_weights[:, model]])
+            + ([] if mean_field is None else [mean_field.shift[:, model], mean_field.member_squares[:, model] / mean_field.noise[model]])
             + ([] if covariate_coefficients is None else [covariate_coefficients[:, model]])
         )
         for model in range(model_count)
@@ -3415,12 +3329,7 @@ def fit_full_data(
         site_shift=fixed_points.site_shift,
         inference=inference,
         member_mean=member_mean,
-        member_components=components,
-        binary_components=binary_parts,
-        component_weights=component_weights,
-        component_means=() if mean_field is None else mixture.component_means,
-        component_noises=() if mean_field is None else mixture.component_noises,
-        mixture_settled=None if mean_field is None else mixture.settled,
+        fixed_points=mean_field,
         member_shift=None if mean_field is None else mean_field.shift.copy(),
         member_omega=None if mean_field is None else mean_field.member_squares / mean_field.noise[None, :],
         cavity_precision=getattr(fixed_points, "cavity_precision", None) if mean_field is None else None,
@@ -3460,8 +3369,7 @@ def fit_full_data(
             outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & ~restored & (budget_unresolved == 0),
             restored_best=restored,
             budget_unresolved=budget_unresolved,
-            mixture_components=component_count,
-            mixture_settled=np.zeros(model_count, dtype=bool) if mean_field is None else np.asarray(mixture.settled, dtype=bool),
+            averaged_sweeps=np.full(model_count, 0 if mean_field is None else averaged_sweeps(draw_count), dtype=np.int64),
             state_digest=digests,
             far_field=far_field,
             far_field_scale=far_field_scale,
@@ -3472,341 +3380,23 @@ def fit_full_data(
 
 
 
-def _ridge_mean(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, moments: Sequence[MomentStart], draw_count: int,
-    noise: F64Array | None = None,
-) -> F64Array:
-    """Each model's members' posterior means under the prior family's Gaussian member, beta_j ~ N(0, v u_j) with v the
-    moment start's mean variance (``moment_starts``, the heritability's moment estimate) and u_j = e^(o_j): the dense
-    end of the architectures, solved by the dual solver at uniform Gaussian sites, in the dual solver's current metric
-    at ``noise`` (the moment start's, or a binary model's known 1). Tied members split their group's mean by their prior
-    variances (the Gaussian posterior's split between identical columns)."""
-    ties = TieGroups.from_tie_map(statistics.tie_map)
-    offsets = np.exp(np.asarray(prior.log_variance_offset, dtype=np.float64))
-    variances = np.array([float(moment.mean_variance) for moment in moments])
-    precision = 1.0 / (offsets[:, None] * variances[None, :])
-    shift = np.zeros_like(precision)
-    group_precision, group_shift = group_sites(ties, precision, shift)
-    gaussian.iterate(
-        site_precision=group_precision, site_shift=group_shift,
-        noise_variance=np.array([float(moment.noise) for moment in moments]) if noise is None else np.asarray(noise, dtype=np.float64),
-        error_bound=np.full(len(moments), np.sqrt(1.0 / draw_count)), probe_residual_ratio=_HALF_PRECISION,
-    )
-    group_mean = np.asarray(_host(gaussian.mean), dtype=np.float64)
-    mean, _variance = member_moments(ties, precision, shift, group_mean, np.zeros_like(group_mean))
-    return mean
-
-
-@dataclass(frozen=True)
-class _Mixture:
-    """``_mode_mixture``'s result: the weighted mean (members x models), each component's (shift h, omega), members x
-    models, the weights (components x models; a model with fewer components than the most has the rest at weight zero),
-    each component's ``BinaryComponent`` per binary model (None per quantitative one), each model's count of components,
-    the largest mean move and noise gain over its components (each at its own fixed point), per model, and whether its
-    search ended at its budget unsettled (1) with why; each component's members' means (members x models, padded as
-    the components) and noise variances (per model), and whether each model's search settled with nothing ended at its
-    budget (``MixtureStart``)."""
-
-    mean: F64Array
-    components: tuple[tuple[F64Array, F64Array], ...]
-    weights: F64Array
-    binaries: tuple
-    counts: I64Array
-    mean_move: F64Array
-    noise_gain: F64Array
-    unresolved: I64Array
-    refusals: tuple[str, ...]
-    component_means: tuple[F64Array, ...]
-    component_noises: tuple[F64Array, ...]
-    settled: BoolArray
-
-
-def _mode_mixture(
-    main: "_FullDataMeanField", gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, prior: ScaleMixturePrior, draw_count: int,
-    working_bytes: int, seed: int, hyperparameters: tuple[MixtureHyperparameters, ...], moments: Sequence[MomentStart] = (),
-    start: MixtureStart | None = None, orders: int | None = None,
-) -> _Mixture:
-    """The mean-field fit's mixture over coordinate ascent's modes: between near-duplicate
-    columns the posterior is multimodal and the product family holds one mode, the column visited first taking the
-    effect, while the posterior mean averages them. Fixed points are solved at the fitted hyperparameters from zero in
-    random within-block member orders, each weighted per model by its evidence, exp(ELBO) (a poor
-    fixed point carries no weight; a repeat of a held mode is merged into it). Every searching model tries all K
-    orders, with order seeds 1..K in sequence, before reading its settling test: its last admitted order moved its
-    weighted fitted genetic values by at most the draws' resolution, ||Xp d||^2 / sigma^2 <= 1/K. A refused order leaves
-    the last admitted move standing; with no admitted order the search is unresolved. The main fixed point is the
-    first component and the fixed point from the Gaussian member's posterior mean (``_ridge_mean``, when ``moments`` are
-    given) the second, and the main fixed point's dual-solver state is put back at the end.
-
-    On whole-genome All of Us LDL cholesterol, the SNV-only and SNV+SV main fixed points agreed on their shared SNVs
-    (correlation 1.000), but the SNV-only first order was 9.3 nats below its main point, carried no weight and ended the
-    search. The SNV+SV orders reached a mode 47 nats above its main point, with five times the sum of beta squared and
-    correlation 0.25 with it, and scored that mode: held-out partial r2 0.056 against 0.037 [real]. Stopping at the
-    first order that moved nothing made which mode a fit scores a draw of its first orders, not of the data, so every
-    search tries all K.
-
-    A binary model's components each start from the main fixed point's sites and move their own (their Bernoulli
-    bounds are the evidence that weighs them); a move of the fitted genetic values is measured in the main fixed point's
-    metric at its known unit noise.
-
-    Work budget: K random orders are tried before the settling test is read. The mixture reaches the scorer through
-    its K draws, each from one component (``draw_laws.ProductMixtureDraws``), so no more than K components are ever
-    represented; a refused order consumes its attempt. After K orders a search whose last admitted move exceeds the
-    resolution ends unresolved and says so rather than run on. One order costs one mean-field solve from zero
-    (40-140 s at whole genome [real]).
-
-    Each model's mixture is its own, as when it is fitted alone: its components, their weights, the repeat test, the
-    settling test and the budget are its own. Only models settled by the continuation's start skip the orders. A model
-    with fewer components than its group's most has the rest at weight zero.
-
-    A continuation (``start``: the band fit's on the samples, a lattice check's refit, a fit from an earlier one's saved
-    model, ``warm_seeds``) searched its modes again from zero at hyperparameters that moved little (the whole genome's
-    first solve from zero took 7-16 sweeps, a solve from a nearby state 2-3 [real]): on the repository's CPU fixtures a
-    lattice check's refit repeated its fit's mixture solve for solve and pass for pass, from the ridge start to the last
-    order, and a refit from its own saved model that searched again repeated each of its 64 orders' ELBOs exactly [sim].
-    So the earlier fit's components are solved first, each from its own means and noise at these hyperparameters (each
-    solve moves its own noise, so a component is a fixed point only at its own), and admitted like any mode (the earlier
-    main fixed point is not solved again where this fit's main fixed point is within the draws' resolution of it). A
-    model whose earlier search settled (``MixtureStart.settled``: its K orders tried, the last admitted one moving its
-    average by at most the draws' resolution), none of whose components' solves is refused, and whose main fixed point
-    came back (the earlier main fixed point, or an earlier component solved again to within ||Xp d||^2 / sigma^2 <= 1/K
-    of where it started, is within the resolution of this fit's main fixed point: the hyperparameters left the main mode
-    where the earlier search found it) keeps that search, on the modes its components reached here at weights from their
-    evidence here: neither the ridge start nor any order runs for it. A model where a solve is refused solves no more of
-    its components and, like one whose main fixed point did not come back, searches as without a start (the ridge start,
-    then the K orders), those it solved already held.
-
-    The other components need not come back. A component's solve from its earlier state ends at that mode's fixed point
-    here, admitted where it ends (into a held mode it reaches within the resolution, as any repeat), and the earlier
-    state need not be that point: a solve stops when its extrapolated ELBO gain is within the tolerance, so it can stop
-    a few sweeps short of where coordinate ascent ends, or on a slow plateau far from it (on a CPU fixture the earlier
-    ridge component, solved again at the same hyperparameters and noise, moved 139 resolutions into the main mode,
-    another order's 60). The refit from its own saved model (its 19 components, at the saved hyperparameters and each at
-    its own noise) shows both: 4 of its 18 solves ended 1.1-3.9 resolutions from where they started, as new modes, in 3
-    sweeps each and within 0.02 nats of their earlier ELBOs, and 4 more moved 4.9-216 resolutions in 5-11 sweeps, into
-    held modes [sim]. Requiring them to come back read that as a changed posterior and ran the search again: its orders
-    repeated the earlier ones and admitted their earlier states again beside the modes they had reached, among them the
-    four that had moved into held modes [sim].
-
-    A seeded search (``orders``: ``WorkspaceConfig.mode_orders``) is the comparison's short search in place of the K
-    orders. Every model solves every start component (``start``: an arm's own saved modes and the other arm's, mapped
-    onto its members, ``stage2_wiring``), whatever its earlier search settled, the first one too where this fit's main
-    fixed point is within the resolution of it, and a refused solve ends no other start's; then the ridge start, then
-    ``orders`` random orders with order seeds 1..``orders``, and keeps every mode it reached at its evidence weight.
-    Two arms given the same starts and orders search alike, so the mode each scores is the best its own evidence finds
-    among the same starts. No settling test is read and nothing is counted unresolved for the shortened budget; the search is not
-    settled (``mixture_settled``: a fit seeded from this one searches again) and a note among the refusals says so.
-
-    The ridge start and the orders are solved and never factored by the dual solver (``_FullDataMeanField._solved``):
-    nothing here reads a factor, neither a component's state nor the repeat and settling tests (sample-space images),
-    nor a binary component (its reads of the store), and the main fixed point's own factor is put back at the end."""
-    count = main.model_count
-    # Per model, per component: its mean, (shift, omega), ELBO, ``BinaryComponent`` (None for a quantitative model),
-    # mean move, noise gain and noise variance.
-    means: list[list[F64Array]] = [[] for _model in range(count)]
-    parts: list[list[tuple[F64Array, F64Array]]] = [[] for _model in range(count)]
-    elbos: list[list[F64Array]] = [[] for _model in range(count)]
-    binaries: list[list] = [[] for _model in range(count)]
-    moves: list[list[float]] = [[] for _model in range(count)]
-    gains: list[list[float]] = [[] for _model in range(count)]
-    noises: list[list[float]] = [[] for _model in range(count)]
-    columns = (means, parts, elbos, binaries, moves, gains, noises)
-    def pieces(oracle: "_FullDataMeanField", model: int) -> tuple:
-        return (
-            oracle.mean[:, model].copy(), (oracle.shift[:, model].copy(), oracle.member_squares[:, model] / oracle.noise[model]),
-            np.array(oracle.elbo[model:model + 1], dtype=np.float64), None if oracle.sites[model] is None else oracle.binary_component(model),
-            float(oracle.mean_move[model]), float(oracle.noise_gain[model]), float(oracle.noise[model]),
-        )
-
-    def held(oracle: "_FullDataMeanField", model: int) -> None:
-        for values, piece in zip(columns, pieces(oracle, model)):
-            values[model].append(piece)
-
-    for model in range(count):
-        held(main, model)
-
-    def weighted(model: int) -> tuple[F64Array, F64Array]:
-        values = np.array(elbos[model])
-        weights = np.exp(values - values.max(axis=0))
-        weights /= weights.sum(axis=0)
-        return np.einsum("cm,cjm->jm", weights, np.array(means[model])[:, :, None])[:, 0], weights[:, 0]
-
-    def admit(oracle: "_FullDataMeanField", models: Sequence[int]) -> None:
-        """For each of ``models``, a new mode, or a repeat of a held one merged into it (the mixture is over distinct modes, each weighted by its own mass once); the repeat of the higher evidence is kept. The
-        component's panel Grams are released: its order's panels are no other component's."""
-        oracle._panel_grams.clear()
-        for model in models:
-            for index, kept in enumerate(means[model]):
-                if main._fitted_square(oracle.mean[:, model] - kept, model) / float(main.noise[model]) <= 1.0 / draw_count:
-                    if float(oracle.elbo[model]) > float(elbos[model][index][0]):
-                        for values, piece in zip(columns, pieces(oracle, model)):
-                            values[model][index] = piece
-                    break
-            else:
-                held(oracle, model)
-
-    settled = np.zeros(count, dtype=bool)
-    unresolved = np.zeros(count, dtype=np.int64)
-    refusals: list[str] = []
-    seeded = orders is not None
-    last_move = np.full(count, np.inf)
-
-    if start is not None:
-        if np.asarray(start.means[0]).shape != main.mean.shape:
-            raise ValueError("a mixture start's components must be this fit's members x models")
-        # Per model: its earlier search settled (a seeded search solves every model's components) and no solve of its
-        # components has been refused (a model where one is solves no more of them and searches as without a start), and
-        # whether its main fixed point came back.
-        found = np.ones(count, dtype=bool) if seeded else np.asarray(start.settled, dtype=bool).copy()
-        main_found = np.zeros(count, dtype=bool)
-        solved_count = np.zeros(count, dtype=np.int64)
-        for index, start_means in enumerate(start.means):
-            solving = [model for model in range(count) if found[model] and index < int(start.counts[model])]
-            if index == 0 and not seeded:
-                # The earlier fit's main fixed point, where this fit's main one is within the draws' resolution of it, is
-                # that fixed point here already: it is not solved a second time (a seeded search solves every start).
-                for model in list(solving):
-                    if main._fitted_square(start_means[:, model] - main.mean[:, model], model) <= float(main.noise[model]) / draw_count:
-                        main_found[model] = True
-                        solving.remove(model)
-            if not solving:
-                continue
-            # Each component from its own means and noise, the pair at which it was a fixed point.
-            oracle = type(main)(
-                gaussian, statistics, prior, draw_count, working_bytes, seed,
-                np.where(index < np.asarray(start.counts), np.asarray(start.noises[index], dtype=np.float64), main.noise), **main._siblings,
-                start_mean=np.asarray(start_means, dtype=np.float64).copy(), sites=list(main.sites),
-            )
-            solved = oracle._solved(list(hyperparameters), solving)
-            unresolved += oracle.unresolved
-            if solved is None:
-                # A seeded search goes on to its next start: each start is tried, whatever an earlier one did.
-                if not seeded:
-                    found[solving] = False
-                continue
-            for model in solving:
-                resolution = float(main.noise[model]) / draw_count
-                solved_count[model] += 1
-                log(
-                    f"mode mixture: model {model}: start component {index}: ELBO {float(oracle.elbo[model]):.6f}, "
-                    f"{float(oracle.elbo[model]) - float(elbos[model][0][0]):+.4f} nats from the main fixed point; it moved "
-                    f"{main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) / resolution:.3g} resolutions from its start"
-                )
-                # Only until the main fixed point has come back: where the other components end is not read.
-                if not main_found[model] and main._fitted_square(oracle.mean[:, model] - start_means[:, model], model) <= resolution:
-                    main_found[model] = main._fitted_square(oracle.mean[:, model] - main.mean[:, model], model) <= resolution
-            admit(oracle, solving)
-            del oracle, solved
-        settled = np.zeros(count, dtype=bool) if seeded else found & main_found
-        for model in range(count):
-            log(
-                f"mode mixture: model {model}: {int(solved_count[model])} of the earlier fit's {int(start.counts[model])} components solved "
-                "again here: " + (
-                    f"a seeded search, {len(means[model])} modes held, ELBO best {max(float(value[0]) for value in elbos[model]):.6f}, main "
-                    f"{float(elbos[model][0][0]):.6f}; then the ridge start and {orders} orders" if seeded
-                    else f"its main fixed point came back, so its settled search stands on their {len(means[model])} modes" if settled[model]
-                    else "searching from the ridge start and the orders as without them"
-                )
-            )
-    average = [weighted(model)[0] for model in range(count)]
-    searching = [model for model in range(count) if not settled[model]]
-    if moments and searching:
-        # The dense end (``_ridge_mean``): with many small effects the zero-started fixed point keeps a sparse basin and
-        # over-shrinks (bench-sim scenario_001 [sim]: calibration slope 2.33, r2 below the infinitesimal ridge's), and
-        # the evidence weights decide between the basins.
-        main._sync()
-        ridge = type(main)(
-            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), **main._siblings,
-            start_mean=_ridge_mean(
-                gaussian, statistics, prior, moments, draw_count,
-                np.where([model_sites is not None for model_sites in main.sites], 1.0, [float(moment.noise) for moment in moments]),
-            ),
-            sites=list(main.sites),
-        )
-        if ridge._solved(list(hyperparameters), searching) is not None:
-            admit(ridge, searching)
-            average = [weighted(model)[0] for model in range(count)]
-        del ridge
-    for component in range(1, (draw_count if orders is None else orders) + 1):
-        if not searching:
-            break
-        oracle = type(main)(
-            gaussian, statistics, prior, draw_count, working_bytes, seed, main.noise.copy(), order_seed=component, **main._siblings,
-            sites=list(main.sites),
-        )
-        solved = oracle._solved(list(hyperparameters), searching)
-        unresolved += oracle.unresolved
-        if solved is not None:
-            admit(oracle, searching)
-            for model in searching:
-                updated = weighted(model)[0]
-                last_move[model] = main._fitted_square(updated - average[model], model) / float(main.noise[model])
-                average[model] = updated
-        del oracle, solved
-    if seeded:
-        for model in range(count):
-            note = (
-                f"model {model}: the mode mixture's search was seeded: {0 if start is None else int(start.counts[model])} start components, "
-                f"the ridge start and {orders} orders in place of the whole-budget search of {draw_count}: {len(means[model])} modes, not settled"
-            )
-            log(f"mode mixture: {note}")
-            refusals.append(note)
-    else:
-        settled[searching] = last_move[searching] <= 1.0 / draw_count
-        for model in np.flatnonzero(~settled):
-            unresolved[model] += 1
-            refusals.append(
-                f"model {int(model)}: the mode mixture tried its budget of {draw_count} orders (one per draw that can represent a component) "
-                f"without settling: {len(means[model])} components, unresolved"
-            )
-    main._iterate(main.site_precision, main.site_shift, main.noise)
-    main._panel_grams.clear()
-    counts = np.array([len(means[model]) for model in range(count)], dtype=np.int64)
-    weights = np.zeros((int(counts.max()), count))
-    for model in range(count):
-        average[model], weights[: counts[model], model] = weighted(model)
-
-    def padded(model: int, index: int) -> int:
-        """A component of ``model``'s, or its first where it has fewer than ``index + 1``, at weight zero there."""
-        return min(index, int(counts[model]) - 1)
-
-    return _Mixture(
-        mean=np.column_stack(average),
-        components=tuple(
-            tuple(np.column_stack([parts[model][padded(model, index)][part] for model in range(count)]) for part in range(2))
-            for index in range(int(counts.max()))
-        ),
-        weights=weights,
-        binaries=tuple(tuple(binaries[model][padded(model, index)] for model in range(count)) for index in range(int(counts.max()))),
-        counts=counts,
-        mean_move=np.array([np.max(moves[model]) for model in range(count)]),
-        noise_gain=np.array([np.max(gains[model]) for model in range(count)]),
-        unresolved=unresolved,
-        refusals=tuple(refusals),
-        component_means=tuple(np.column_stack([means[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
-        component_noises=tuple(np.array([noises[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
-        settled=settled & (unresolved == 0),
-    )
-
-
 def scoring_models(
-    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int
+    fit: FullDataFit, prior: ScaleMixturePrior, statistics: GenotypeSufficientStatistics, trait_types: Sequence[TraitType], draw_count: int, seed: int,
+    finished: Sequence[int] | None = None,
 ) -> list[ScoringModel]:
-    """One ``fast_scoring.ScoringModel`` per model over every active store row: each tie member's own posterior mean
+    """One ``fast_scoring.ScoringModel`` per ``finished`` model (all where None) over every active store row: each tie member's own posterior mean
     and the law of its K posterior draws, and the covariate coefficients. Tied members are equal on the training samples
     only, so each keeps its effect.
 
-    The mean-field route's draws are a law (``draw_laws.ProductMixtureDraws``: the mixture's components, weights and
-    lattice, O(components x members), each draw's component drawn from the weights), drawn a tile of rows at a time
-    when scored or exported; nothing of the size members x draws is formed here. The covariate coefficients'
-    conditional means per draw are summed over tiles of members: a quantitative model's alpha - (C'C)^+ L d_k with d_k
-    the draw's move of the reduced columns' effects, as (C'C)^+ L S (tile - mean) (S the members' signed group map); a
-    binary model's anchor_c - loading_c b_k in the metric of the draw's own component c (``BinaryComponent``), as
-    loading_c S tile. So no group x draws array is formed either. The EP route's draws are its Gaussian's
-    perturb-and-solve draws, joint over every column, which exist only whole (the dual solver's p x K)."""
+    The mean-field route's mean and draws are its Gibbs sweeps' (``_FullDataMeanField.gibbs``), run here so that only a
+    finished model pays for them, never a fit that another continues. The covariate coefficients' conditional means are
+    those at each column b of (mean, draws): a quantitative model's alpha - (C'C)^+ L S (b - m), S the members' signed group
+    map and alpha the coefficients at the fixed point's mean m; a binary model's in its sites' metric
+    (``binary_covariates``). The EP route's draws are its Gaussian's perturb-and-solve draws, joint over every column."""
     gaussian = fit.gaussian
     ties = TieGroups.from_tie_map(statistics.tie_map)
     if fit.inference == "mean_field":
-        assert fit.member_mean is not None and fit.member_shift is not None and fit.member_omega is not None and fit.covariate_coefficients is not None
+        assert fit.fixed_points is not None and fit.member_mean is not None and fit.covariate_coefficients is not None
         mean, alpha = fit.member_mean, fit.covariate_coefficients
         class_index = np.asarray(prior.class_index, dtype=np.int64)
     else:
@@ -3818,48 +3408,25 @@ def scoring_models(
     models = []
     loading = np.concatenate([statistics.ld.block(index).covariate_cross for index in range(statistics.ld.block_count)], axis=0).T
     conditional_loading = statistics.covariate_gram_pseudo_inverse @ loading
-    # A tile of draws is as many members as the widest LD block holds (the fit's own scheduling unit).
-    block_of_group = np.searchsorted(np.asarray(statistics.ld.block_boundaries), np.arange(ties.group_count), side="right") - 1
-    widest = int(np.max(np.bincount(block_of_group[ties.group])))
-    broker = current_broker()
-    for model, trait_type in enumerate(trait_types):
-        model_alpha = alpha[:, model]
+    for model in range(len(trait_types)) if finished is None else finished:
+        trait_type = trait_types[model]
+        model_alpha, coefficient_mean = alpha[:, model], mean[:, model]
         covariate_covariance = fit.noise_variance[model] * statistics.covariate_gram_pseudo_inverse
         shift_value = 0.0
         if fit.inference == "mean_field":
-            parts = fit.member_components or ((fit.member_shift, fit.member_omega),)
-            weights = np.ones(len(parts)) / len(parts) if fit.component_weights is None else fit.component_weights[:, model]
-            coefficients = fit.hyperparameters[model].coefficients
-            law = ProductMixtureDraws(
+            oracle, coefficients = fit.fixed_points, fit.hyperparameters[model].coefficients
+            coefficient_mean, draws = oracle.gibbs(model, fit.hyperparameters[model], draw_count, seed_key(seed, model))
+            law = SweepDraws(
                 class_index=class_index, log_scale=log_scale(prior, coefficients), log_density=class_log_density(prior, coefficients),
-                log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
-                shift=np.stack([np.asarray(shift, dtype=np.float64)[:, model] for shift, _omega in parts]),
-                omega=np.stack([np.asarray(omega, dtype=np.float64)[:, model] for _shift, omega in parts]),
-                weights=np.asarray(weights, dtype=np.float64) / float(np.sum(weights)), key=seed_key(seed, model), draw_count=draw_count,
+                log_variance_grid=np.asarray(prior.log_variance_grid, dtype=np.float64), shift=fit.member_shift[:, model].copy(),
+                omega=fit.member_omega[:, model].copy(), values=draws,
             )
-            binary = [part[model] for part in fit.binary_components] if fit.binary_components else []
-            binary = binary if binary and binary[0] is not None else []
-            chosen = law.components_of_draws()
-            # Each (quantitative) or each component's (binary) loading over the members, signed: k x members.
-            loadings = [component.loading[:, ties.group] * ties.sign[None, :] for component in binary] or [conditional_loading[:, ties.group] * ties.sign[None, :]]
-            loaded = np.zeros((alpha.shape[0], draw_count))
-            step = max(1, min(widest, tile_rows(law, fit.working_bytes) if fit.working_bytes > 0 else widest))
-            row_bytes = law.tile_row_bytes() + _FLOAT_BYTES * draw_count
-            with (broker.reserve(HOST, min(step, ties.member_count) * row_bytes, "a tile of posterior draws") if broker is not None else contextlib.nullcontext()):
-                for first in range(0, ties.member_count, step):
-                    last = min(first + step, ties.member_count)
-                    tile = law.tile(first, last)
-                    if binary:
-                        for index, member_loading in enumerate(loadings):
-                            columns = np.flatnonzero(chosen == index)
-                            if columns.size:
-                                loaded[:, columns] += member_loading[:, first:last] @ tile[:, columns]
-                    else:
-                        loaded += loadings[0][:, first:last] @ (tile - mean[first:last, model, None])
-            if binary:
-                model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
+            effects = np.column_stack([coefficient_mean, draws])
+            if trait_type == TraitType.BINARY and oracle.sites[model] is not None:
+                covariate_means, covariate_covariance, shift_value = oracle.binary_covariates(model, effects)
             else:
-                covariate_draws = alpha[:, model, None] - loaded
+                covariate_means = alpha[:, model, None] - (conditional_loading[:, ties.group] * ties.sign[None, :]) @ (effects - mean[:, model, None])
+            model_alpha, covariate_draws = covariate_means[:, 0], covariate_means[:, 1:]
         else:
             law = member_draws(
                 ties, fit.site_precision[:, model], fit.site_shift[:, model], group_draws[:, model, :], np.random.default_rng([seed, model])
@@ -3869,7 +3436,7 @@ def scoring_models(
             store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
             signed_means=np.asarray(statistics.means, dtype=np.float64),
             signed_scales=np.asarray(statistics.scales, dtype=np.float64),
-            coefficients=mean[:, model].copy(),
+            coefficients=np.array(coefficient_mean, dtype=np.float64),
             posterior_draws=law,
             alpha=model_alpha,
             trait_type=trait_type,

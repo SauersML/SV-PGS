@@ -15,7 +15,7 @@ import pytest
 from benchmarks.bench_real.aou_compare import COLUMNS as COMPARE_COLUMNS
 from docs.poster.ashg2026 import ancestry_app, aou_results, svpgs_vs_ldpred2_app
 from sv_pgs import workspace_pipeline
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import SweepDraws
 from sv_pgs.held_out_comparison import meta_analysis
 
 
@@ -66,9 +66,9 @@ def _prior_tables(directory: Path, trait: str) -> dict:
     legend = ["snv", "deletion", "insertion"]
     index = np.array([legend.index(name) for name in names])
     count = index.shape[0]
-    law = ProductMixtureDraws(
+    law = SweepDraws(
         class_index=index, log_scale=0.4 * np.log(lengths), log_density=np.log(np.full((3, 4), 0.25)), log_variance_grid=np.linspace(-10.0, -4.0, 4),
-        shift=np.zeros((1, count)), omega=np.zeros((1, count)), weights=np.ones(1), key=(1, 2), draw_count=4,
+        shift=np.zeros(count), omega=np.zeros(count), values=np.zeros((count, 4), dtype=np.float32),
     )
     unit = np.ones(count)
     prior = workspace_pipeline.prior_moments(SimpleNamespace(posterior_draws=law), unit)

@@ -13,7 +13,7 @@ import pytest
 from benchmarks.bench_real import prior_tables
 from sv_pgs import all_of_us, artifact, fit_model, stage2_wiring, workspace_pipeline
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import SweepDraws
 from sv_pgs.scale_mixture_ep import prior_second_moment
 from sv_pgs.workspace_pipeline import ARMS, KEY_FILE, WorkspaceConfig, run_pipeline
 from tests import test_workspace_pipeline as pipeline_tests
@@ -37,11 +37,11 @@ def _with_prior(recorder: pipeline_tests._Recorder) -> None:
         for scoring in fitted.scoring:
             rows = scoring.store_rows
             kinds, index = np.unique(classes[rows], return_inverse=True)
-            law = ProductMixtureDraws(
+            law = SweepDraws(
                 class_index=index.astype(np.int64), log_scale=0.4 * np.log(np.maximum(lengths[rows], 1.0)) + generator.normal(0.0, 0.2, rows.shape[0]),
                 log_density=np.log(generator.dirichlet(np.ones(grid.shape[0]), size=kinds.shape[0])), log_variance_grid=grid,
-                shift=np.zeros((1, rows.shape[0])), omega=np.zeros((1, rows.shape[0])), weights=np.ones(1), key=(1, 2),
-                draw_count=scoring.posterior_draws.shape[1],
+                shift=np.zeros(rows.shape[0]), omega=np.zeros(rows.shape[0]),
+                values=np.asarray(scoring.posterior_draws, dtype=np.float32),
             )
             models.append(dataclasses.replace(scoring, posterior_draws=law))
         fitted.scoring = tuple(models)
@@ -118,9 +118,9 @@ def test_a_full_data_fit_saves_its_learned_prior_and_the_script_reads_it(
     learned: list[tuple[np.ndarray, np.ndarray]] = []
     scoring_models = stage2_wiring.scoring_models
 
-    def recorded(fit, prior, statistics, trait_types, draw_count, seed):
-        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed)
-        learned.extend((np.asarray(model.coefficients), prior_second_moment(prior, fit.hyperparameters[index])) for index, model in enumerate(models))
+    def recorded(fit, prior, statistics, trait_types, draw_count, seed, finished):
+        models = scoring_models(fit, prior, statistics, trait_types, draw_count, seed, finished)
+        learned.extend((np.asarray(model.coefficients), prior_second_moment(prior, fit.hyperparameters[index])) for index, model in zip(finished, models))
         return models
 
     monkeypatch.setattr(stage2_wiring, "scoring_models", recorded)
@@ -135,7 +135,7 @@ def test_a_full_data_fit_saves_its_learned_prior_and_the_script_reads_it(
     reported = prior_tables.traits(run)
     assert reported == [name for name in (*config.diseases, *config.traits) if name not in summaries["score"]["quarantined"]] and reported
     folders = [run / "fit" / "models" / arm / trait for arm in ARMS for trait in reported]
-    assert all(json.loads((folder / "model.json").read_text())["draw_laws"] == ["product_mixture"] for folder in folders)
+    assert all(json.loads((folder / "model.json").read_text())["draw_laws"] == ["sweeps"] for folder in folders)
     assert summaries["effects"]["prior"].startswith(f"the learned prior read from {len(folders)} of {len(folders)} ")
 
     with DosageStore.open(prior_tables.store_path(run)) as store:

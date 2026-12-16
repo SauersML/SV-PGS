@@ -1,10 +1,10 @@
 """The mean-field sweep's kernels (sv_pgs/mean_field.py): a sweep is the sequential tilted-moment update of the engine's
-own components, no sweep lowers the ELBO, and the node sampler is the inverse CDF. Synthetic data only."""
+own components, no sweep lowers the ELBO, and a Gibbs sweep moves each effect to a draw from the same law. Synthetic data only."""
 
 import numpy as np
 import pytest
 
-from sv_pgs.mean_field import gibbs_sweep, sample_nodes, sweep
+from sv_pgs.mean_field import gibbs_sweep, sweep
 from sv_pgs.scale_mixture_ep import _components
 
 
@@ -68,24 +68,6 @@ def test_the_compiled_sweep_keeps_the_overflow_limit_of_a_finite_log_variance():
     )
     assert np.all(np.isfinite(np.asarray(totals)))
     assert variance[0] == 1.0
-
-
-def test_the_node_sampler_is_the_inverse_cdf_of_the_responsibilities():
-    """``sample_nodes`` returns, per row and draw, the number of that row's cumulative responsibilities strictly below
-    the draw's uniform, capped at the last node, and its node frequencies are the responsibilities."""
-    rng = np.random.default_rng(5)
-    weights = rng.random((7, 11))
-    responsibility = weights / weights.sum(axis=1, keepdims=True)
-    uniform = rng.random((7, 100_000))
-    nodes = np.empty(uniform.shape, dtype=np.int64)
-    sample_nodes(responsibility, uniform, nodes)
-    cumulative = np.cumsum(responsibility, axis=1)
-    np.testing.assert_array_equal(
-        nodes, np.minimum(np.sum(cumulative[:, :, None] < uniform[:, None, :], axis=1), responsibility.shape[1] - 1)
-    )
-    frequency = np.stack([np.bincount(row, minlength=responsibility.shape[1]) for row in nodes]) / uniform.shape[1]
-    # Five standard errors of a binomial frequency, at its widest: 77 cells, so no seed of this size fails by chance.
-    assert np.max(np.abs(frequency - responsibility)) <= 5.0 * np.sqrt(0.25 / uniform.shape[1])
 
 
 def test_a_gibbs_sweep_moves_each_effect_to_the_draw_its_two_numbers_pick():

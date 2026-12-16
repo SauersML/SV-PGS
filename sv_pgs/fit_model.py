@@ -44,7 +44,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.progress import log
 from sv_pgs.restart_store import RestartStore, remove_tree, unit_key
 from sv_pgs.stage2_wiring import fit_models
-from sv_pgs.warm_seeds import Seed, content_digest, for_problem
+from sv_pgs.warm_seeds import Seed, content_digest
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 DRAW_COUNT = 64
@@ -109,9 +109,7 @@ class FitRequest:
     ``warm_seeds``) are earlier fits whose state a model's empirical Bayes starts from, and each seeded model's
     certificate notes its seed; they move only where it starts, so the problem's digest leaves them out, while the fit's
     identity names each seed's saved model (``Seed.digest``), so a completed model is never taken for the fit from
-    another start. ``mode_seeds`` and
-    ``mode_orders`` make each model's mode search the seeded one (``full_data_fit._mode_mixture``), which the identity
-    names as it names the seeds.
+    another start.
 
     The fit has no measurement-object and no target-variance term: the measurement model enters as the records'
     ``log_variance_offset`` (and as the store's own recalibrated dosages), and every target is taken as measured
@@ -143,11 +141,6 @@ class FitRequest:
     restart_dir: Path | None = None
     # Per model, the earlier fit its empirical Bayes starts from (``warm_seeds``), None for a model without one.
     seeds: tuple[Seed | None, ...] | None = None
-    # The seeded mode search (``full_data_fit._mode_mixture``): per model, the saved fits whose modes start it beside its
-    # seed's (``warm_seeds.start_components``; both arms' in the matched comparison), and the random orders it runs after
-    # them and the ridge start (``mode_orders``, 0 to DRAW_COUNT; None: the whole-budget search, and no mode seeds).
-    mode_seeds: tuple[tuple[Seed, ...], ...] | None = None
-    mode_orders: int | None = None
 
     def __post_init__(self) -> None:
         """Check every field's rank, kind, values and agreement, and only then convert.
@@ -239,15 +232,6 @@ class FitRequest:
             if len(seeds) != model_count or any(seed is not None and not isinstance(seed, Seed) for seed in seeds):
                 raise InputError("seeds needs one warm_seeds.Seed or None per model.")
             set_field(self, "seeds", seeds)
-        if self.mode_orders is not None and (
-            isinstance(self.mode_orders, bool) or not isinstance(self.mode_orders, (int, np.integer)) or not 0 <= self.mode_orders <= DRAW_COUNT
-        ):
-            raise InputError(f"mode_orders is a count of random orders in [0, {DRAW_COUNT}], or None for the whole-budget search.")
-        if self.mode_seeds is not None:
-            mode_seeds = tuple(tuple(entry) for entry in self.mode_seeds)
-            if self.mode_orders is None or len(mode_seeds) != model_count or any(not isinstance(seed, Seed) for entry in mode_seeds for seed in entry):
-                raise InputError("mode_seeds needs mode_orders and a sequence of warm_seeds.Seed per model.")
-            set_field(self, "mode_seeds", mode_seeds)
         set_field(self, "store_columns", columns)
         set_field(self, "covariates", covariate_matrix)
         set_field(self, "targets", target_matrix)
@@ -284,10 +268,6 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     }
     if request.seeds is not None and any(seed is not None for seed in request.seeds):
         identity["seeds"] = ",".join("-" if seed is None else seed.digest or content_digest(seed) for seed in request.seeds)
-    if request.mode_orders is not None:
-        identity["modes"] = f"orders={int(request.mode_orders)};" + ",".join(
-            "+".join(f"{seed.digest or content_digest(seed)}:{seed.model_name}" for seed in entry) for entry in (request.mode_seeds or ((),) * request.model_count)
-        )
     return identity
 
 
@@ -298,10 +278,6 @@ def fit(request: FitRequest) -> FittedModel:
     identity = fit_identity(request, store_key)
     checkpoint_key = unit_key(identity)
     seeds = request.seeds
-    if seeds is not None and any(seed is not None for seed in seeds):
-        # A seed's settled mode search stands only for its own problem (``warm_seeds.for_problem``).
-        sites = sites_digest(request.store.root)
-        seeds = tuple(None if seed is None else for_problem(seed, identity["problem"], identity["offset"], sites) for seed in seeds)
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
@@ -321,8 +297,6 @@ def fit(request: FitRequest) -> FittedModel:
         identity=identity,
         store_key=store_key,
         seeds=seeds,
-        mode_seeds=request.mode_seeds,
-        mode_orders=None if request.mode_orders is None else int(request.mode_orders),
     )
     parts = certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)

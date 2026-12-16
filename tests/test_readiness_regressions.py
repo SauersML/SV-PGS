@@ -100,19 +100,6 @@ def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allel
         predict(model, store, np.arange(4), np.zeros((4, 2)), _budget())
 
 
-def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
-    from scipy.special import ndtr
-    from sv_pgs.draw_laws import ProductMixtureDraws
-    # One node, two tilted normal components with known mean/variance.
-    law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
-                             log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
-                             weights=np.array([.999, .001]), key=(1, 2), draw_count=1)
-    center = np.array([.001])
-    variance, positive = law.marginal_summary(0, 1, center)
-    np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
-    np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
-
-
 def test_a_band_accelerated_full_data_fit_is_accepted_and_only_the_pure_summary_route_is_truncated():
     from sv_pgs.model_acceptance import acceptance
     certificate = dict(outer_criterion_met=np.array([True]), unresolved=np.array([0]), budget_unresolved=np.array([0]),

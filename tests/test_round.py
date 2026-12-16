@@ -150,7 +150,7 @@ VERSIONS = {"samples": 1, "store": 2, "phenotypes of diseases": 1, "phenotypes o
 def _repository(root: Path) -> tuple[Path, str]:
     """A git repository standing in for the study's: the files round.py reads of a commit."""
     files = {
-        "sv_pgs/artifact.py": 'MODEL_FORMAT = "svpgs-model v3"\n',
+        "sv_pgs/artifact.py": 'MODEL_FORMAT = "svpgs-model v4"\n',
         "sv_pgs/workspace_pipeline.py": f"STEP_VERSIONS = {{\n    {str(VERSIONS)[1:-1]},\n}}\n",
         "launcher/workspace/submit.sh": "exit 1\n",
         "uv.lock": "version = 1\n",
@@ -475,7 +475,7 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     # of the same store.
     shutil.copytree(svpgs / "aou-wl5/run/store", svpgs / "aou-wl1/run/store")
 
-    def save(run: str, directory: str, arm: str, laws=("product_mixture",), accepted: bool = True, model_format: str = "svpgs-model v3",
+    def save(run: str, directory: str, arm: str, laws=("sweeps",), accepted: bool = True, model_format: str = "svpgs-model v4",
              scale: float = 1e-3) -> Path:
         folder = svpgs / run / "run" / directory / "models" / arm / "ldl_cholesterol"
         folder.mkdir(parents=True, exist_ok=True)
@@ -513,8 +513,8 @@ def test_each_arm_starts_from_its_own_earlier_model_and_the_plan_names_each_star
     (svpgs / "aou-wl1/run/store" / planner.COMPLETE).write_text(json.dumps({"key": "store-key"}))
     save("aou-wl1", "fit.partial", "snv_indel", laws=("gaussian",))
     assert plan_of().runs[0]["start"][1].endswith("aou-wl1/run/fit.partial/models/snv_indel/ldl_cholesterol holds no mean-field model")
-    save("aou-wl1", "fit.partial", "snv_indel", model_format="svpgs-model v2")
-    assert plan_of().runs[0]["start"][1].endswith("ldl_cholesterol is a 'svpgs-model v2' model, not 'svpgs-model v3'")
+    save("aou-wl1", "fit.partial", "snv_indel", model_format="svpgs-model v3")
+    assert plan_of().runs[0]["start"][1].endswith("ldl_cholesterol is a 'svpgs-model v3' model, not 'svpgs-model v4'")
     # After the merge both arms' models are in one run's completed fit: each arm finds two, and the job ranks them.
     save("aou-wl1", "fit.partial", "snv_indel")
     save("aou-wl5", "fit", "snv_indel")
@@ -581,13 +581,13 @@ def test_a_base_that_carries_its_steps_through_its_own_base_is_followed(tmp_path
     (runs / "aou-wl5/STAGED_SOURCE").write_text("_rounds/r6\n")
     shutil.copytree(runs / "aou-wl4/source", runs / "_rounds/r6/source")
     (runs / "_rounds/r6/env.tar").write_bytes(b"the round's environment")
-    # The earlier round's mode seeds are its own; what else the fit takes from the base's config, the plan says.
-    config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), mode_seed_models=["/r6/{arm}/{trait}"], mode_orders=8)
+    # The earlier round's starts are its own; what else the fit takes from the base's config, the plan says.
+    config = dict(json.loads((runs / "aou-wl5/run_config.json").read_text()), warm_start_models=["/r6/{arm}/{trait}"], fit_minimum_r2=0.5)
     (runs / "aou-wl5/run_config.json").write_text(json.dumps(config))
     plan = planner.build(planner.read_spec(_spec(commit, count=1)), planner.Gcloud(BUCKET, True), repository)
     assert [text for state, text in plan.checks if state == "FAIL"] == []
-    assert "mode_seed_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["mode_orders"] == 8
-    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: mode_orders 8" in plan.notes
+    assert "warm_start_models" not in plan.runs[0]["config"] and plan.runs[0]["config"]["fit_minimum_r2"] == 0.5
+    assert "ldl_cholesterol's fits take from aou-wl5's config, as the spec's names none: fit_minimum_r2 0.5" in plan.notes
     planner.stage(plan, planner.Gcloud(BUCKET, True))
     assert (runs / "_rounds/r7/env.tar").read_bytes() == b"the round's environment"
     run = plan.runs[0]
@@ -614,7 +614,7 @@ def test_execute_stages_once_writes_each_run_and_submits_every_job(tmp_path, clo
     assert {entry["BASE_RUN"] for entry in submitted[:2]} == {"aou-wl5"} and submitted[1]["FIT_ARMS"] == "with_sv"
     assert json.loads((staged / "round.json").read_text())["jobs"] == [f"svpgs-{entry['RUN_ID']}-train-1" for entry in submitted]
     # A second round of the same name is another tree: refused before anything is written.
-    (tmp_path / "repo/sv_pgs/artifact.py").write_text('MODEL_FORMAT = "svpgs-model v3"\nNEXT = 1\n')
+    (tmp_path / "repo/sv_pgs/artifact.py").write_text('MODEL_FORMAT = "svpgs-model v4"\nNEXT = 1\n')
     subprocess.run(["git", "-C", str(tmp_path / "repo"), "-c", "user.name=f", "-c", "user.email=f@e.t", "commit", "-qam", "next"], check=True)
     other = subprocess.run(["git", "-C", str(tmp_path / "repo"), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     with pytest.raises(planner.RoundError, match="another tree"):

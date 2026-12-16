@@ -1,6 +1,6 @@
 """The learned prior against simpler priors and the true one, in one engine, on the traits of ``traits``.
 
-Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genotypes, covariates, inference, mode mixture
+Arms (all but ``exact_gaussian`` by ``stage2_wiring.fit_models``: the same genotypes, covariates, inference, Gibbs sweeps
 and scoring):
 
 - ``full``: the production prior: a density per variant class, smooths of length, frequency and every annotation.
@@ -430,7 +430,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str, band: bool) -> list[d
                 },
                 "bounds": [stage.bounds[index] for stage in stages],
                 "learning_seconds": sum(stage.seconds for stage in stages), "remaining_gain": float(certificate.remaining_gain[index]),
-                "mixture_components": int(certificate.mixture_components[index]), "passes": int(certificate.passes),
+                "averaged_sweeps": int(certificate.averaged_sweeps[index]), "passes": int(certificate.passes),
                 "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
             },
         })

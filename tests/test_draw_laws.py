@@ -1,15 +1,12 @@
-"""``draw_laws``: counter-based draws of a model's effects, read a tile of rows at a time.
-
-The mixture law's own moments are checked on its draws [own-sim: math only]; the generator against Philox4x32-10's
-published known-answer vectors."""
+"""``draw_laws``: a model's posterior draws, read a tile of rows at a time, and the sweeps' generator against
+Philox4x32-10's published known-answer vectors."""
 from __future__ import annotations
 
 
 import numpy as np
-from scipy import stats
+import pytest
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, DenseDraws, ProductMixtureDraws, _uniforms, tile_rows
-from sv_pgs.scale_mixture_ep import _components
+from sv_pgs.draw_laws import DenseDraws, SweepDraws, law_from_arrays, sweep_uniforms, tile_rows
 
 
 def _philox4x32(counter, key):
@@ -33,77 +30,48 @@ def test_philox_matches_the_random123_known_answers():
         assert _philox4x32(counter, key) == expected
 
 
-def test_the_uniforms_are_philoxs_words_at_their_counters():
+def test_a_sweeps_uniforms_are_philoxs_words_at_the_member_and_the_sweep():
     generator = np.random.default_rng(921)
     ids = np.r_[np.array([0, 1, 2**32 - 1, 2**32, 2**64 - 1], dtype=np.uint64), generator.integers(0, 2**64 - 1, size=100, dtype=np.uint64)]
-    draws = np.array([0, 1, 63, 2**32 - 1], dtype=np.uint64)
     for key in ((0, 0), (17, 29), (0xFFFFFFFF, 0xFFFFFFFF)):
-        for stream in (MEMBER_STREAM, COMPONENT_STREAM):
-            closed, opened = _uniforms(ids, draws, stream, key)
+        for sweep in (0, 1, 63, 2**32 - 1):
+            node, normal = sweep_uniforms(ids, sweep, key)
             for row, member in enumerate(ids.tolist()):
-                for column, draw in enumerate(draws.tolist()):
-                    a, b, c, d = _philox4x32((member & 0xFFFFFFFF, member >> 32, draw, stream), key)
-                    # genrand_res53: 27 bits of one word and 26 of the next.
-                    assert closed[row, column] == ((a >> 5) * 2**26 + (b >> 6)) / 2**53
-                    assert opened[row, column] == min(((c >> 5) * 2**26 + (d >> 6) + 0.5) / 2**53, np.nextafter(1.0, 0.0))
-    assert np.all((opened > 0.0) & (opened < 1.0))
-    assert _uniforms(ids[:0], draws, 0, (0, 0))[0].shape == (0, draws.size) and _uniforms(ids, draws[:0], 0, (0, 0))[0].shape == (ids.size, 0)
+                a, b, c, d = _philox4x32((member & 0xFFFFFFFF, member >> 32, sweep, 0), key)
+                # genrand_res53: 27 bits of one word and 26 of the next.
+                assert node[row] == ((a >> 5) * 2**26 + (b >> 6)) / 2**53
+                assert normal[row] == min(((c >> 5) * 2**26 + (d >> 6) + 0.5) / 2**53, np.nextafter(1.0, 0.0))
+            assert np.all((normal > 0.0) & (normal < 1.0))
+    assert sweep_uniforms(ids[:0], 0, (0, 0))[0].shape == (0,)
 
 
-def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, weights=(0.6, 0.4)) -> ProductMixtureDraws:
-    grid = np.linspace(-7.0, 1.0, 9)
-    density = generator.normal(size=(2, grid.shape[0]))
-    density -= np.log(np.sum(np.exp(density), axis=1, keepdims=True))
-    return ProductMixtureDraws(
-        class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows),
-        omega=generator.uniform(20.0, 200.0, rows)[None, :] / generator.uniform(0.5, 1.5, len(weights))[:, None],
-        log_density=density, log_variance_grid=grid, shift=generator.normal(0.0, 3.0, size=(len(weights), rows)),
-        weights=np.asarray(weights), key=(17, 29), draw_count=draws,
+def _law(rows: int = 97, draws: int = 13) -> SweepDraws:
+    generator = np.random.default_rng(1)
+    return SweepDraws(
+        class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows), log_density=np.log(np.full((2, 9), 1.0 / 9.0)),
+        log_variance_grid=np.linspace(-7.0, 1.0, 9), shift=generator.normal(0.0, 3.0, rows), omega=generator.uniform(20.0, 200.0, rows),
+        values=generator.normal(size=(rows, draws)).astype(np.float32),
     )
 
 
-def test_a_tile_draws_the_same_numbers_however_the_rows_are_split_and_a_subset_draws_its_rows_own():
-    law = _law(np.random.default_rng(1), rows=97, draws=13)
+def test_the_sweeps_draws_are_the_same_numbers_by_tile_by_subset_and_from_their_arrays():
+    law = _law()
     whole = law.tile(0, 97)
-    pieces = np.concatenate([law.tile(start, min(start + 10, 97)) for start in range(0, 97, 10)])
-    np.testing.assert_array_equal(whole, pieces)
-    chosen = np.array([3, 40, 41, 96])
-    np.testing.assert_array_equal(law.subset(chosen).tile(0, 4), whole[chosen])
+    np.testing.assert_array_equal(whole, np.concatenate([law.tile(start, min(start + 10, 97)) for start in range(0, 97, 10)]))
     np.testing.assert_array_equal(np.asarray(law), whole)
+    chosen = np.array([3, 40, 41, 96])
+    part = law.subset(chosen)
+    np.testing.assert_array_equal(part.tile(0, 4), whole[chosen])
+    np.testing.assert_array_equal(part.shift, law.shift[chosen])
+    np.testing.assert_array_equal(np.asarray(law_from_arrays(law.kind, law.arrays())), whole)
     assert tile_rows(law, 1) == 1 and tile_rows(DenseDraws(whole), 8 * 13 * 5) == 5
 
 
-def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
-    """Each draw is a mixture sample: its component ~ Categorical(w), then every member from that component's q_cj. Per
-    component, each member's draws have q_cj's mean and variance within Monte Carlo error [own-sim]."""
-    law = _law(np.random.default_rng(2))
-    draws = law.tile(0, law.shape[0])
-    components = law.components_of_draws()
-    counts = np.bincount(components, minlength=2)
-    assert stats.binomtest(int(counts[0]), law.draw_count, 0.6).pvalue > 1e-3
-    classes = np.asarray(law.class_index)
-    for component in range(2):
-        columns = np.flatnonzero(components == component)
-        values = draws[:, columns]
-        omega = law.omega[component]
-        mean, variance, fourth = (np.empty(law.shape[0]) for _ in range(3))
-        for class_position in range(2):
-            members = np.flatnonzero(classes == class_position)
-            terms = _components(law.log_density[class_position], law.log_scale[members], law.log_variance_grid, omega[members], law.shift[component, members])
-            weight, conditional = terms.responsibility, terms.conditional_variance
-            node_means = law.shift[component, members][:, None] * conditional
-            mean[members] = np.sum(weight * node_means, axis=1)
-            offset = node_means - mean[members][:, None]
-            variance[members] = np.sum(weight * (conditional + offset**2), axis=1)
-            fourth[members] = np.sum(weight * (offset**4 + 6.0 * offset**2 * conditional + 3.0 * conditional**2), axis=1)
-        count = columns.shape[0]
-        # Five standard errors of the sample mean and of the sample variance (whose variance is (mu_4 - v^2) / N).
-        assert np.all(np.abs(values.mean(axis=1) - mean) <= 5.0 * np.sqrt(variance / count))
-        assert np.all(np.abs(values.var(axis=1) - variance) <= 5.0 * np.sqrt((fourth - variance**2) / count) + variance / count)
-
-
-def test_the_component_counter_stream_is_its_own():
-    # The component uniforms use counter (0, 0, k, COMPONENT_STREAM): never a member's (row, draw, MEMBER_STREAM).
-    assert COMPONENT_STREAM != 0
-    law = _law(np.random.default_rng(3), rows=5, draws=64, weights=(1.0,))
-    assert np.all(law.components_of_draws() == 0)
+def test_the_sweeps_draws_are_checked_when_they_are_made():
+    arrays = _law().arrays()
+    for name, wrong in (
+        ("values", arrays["values"].astype(np.float64)), ("values", arrays["values"][:-1]), ("values", np.full_like(arrays["values"], np.nan)),
+        ("shift", arrays["shift"][:-1]), ("omega", -arrays["omega"]), ("class_index", arrays["class_index"] + 1), ("log_variance_grid", np.zeros(8)),
+    ):
+        with pytest.raises(ValueError):
+            SweepDraws(**{**arrays, name: wrong})

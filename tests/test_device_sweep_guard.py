@@ -133,8 +133,8 @@ def test_a_fault_inside_the_kernels_chain_fails_the_check(monkeypatch, fault, qu
 
 
 def _larger(seed=7, reversed_order=False, **options):
-    """The problem, its layout and a zero state; ``reversed_order`` lays each block's members out in reverse, as a
-    mode search's later order lays them out anew."""
+    """The problem, its layout and a zero state; ``reversed_order`` lays each block's members out in reverse, a
+    later layout's order."""
     problem = sweep_problem(np, seed, **options)
     if reversed_order:
         problem["member_blocks"] = [members[::-1].copy() for members in problem["member_blocks"]]

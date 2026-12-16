@@ -777,7 +777,7 @@ def test_a_seeded_quadratic_failure_fits_from_the_prior(tmp_path: Path, monkeypa
     monkeypatch.setattr(stage2_wiring.warm_seeds, "seed_lattice", lambda seeds, nodes: nodes)
     monkeypatch.setattr(stage2_wiring.warm_seeds, "warm_start", lambda seed, prior, *arguments: SimpleNamespace(
         hyperparameters=scale_mixture_ep.initial_hyperparameters(prior), noise=1.0, mean=np.zeros(prior.variant_count),
-        components=None, component_noises=None, note="the test's seed",
+        note="the test's seed",
     ))
 
     engine = stage2_wiring.fit_full_data

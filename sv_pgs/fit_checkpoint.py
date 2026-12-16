@@ -14,7 +14,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.draw_laws import DenseDraws, ProductMixtureDraws, law_from_arrays
+from sv_pgs.draw_laws import DenseDraws, SweepDraws, law_from_arrays
 from sv_pgs.config import TraitType
 
 FORMAT = "svpgs-fold-checkpoint-v1"
@@ -34,7 +34,7 @@ def save_checkpoint(path: Path, fit: Any, key: str, elapsed_seconds: float) -> N
                 raise ValueError("checkpoint arrays cannot contain Python objects")
             arrays[name] = value
             return {"array": name}
-        if isinstance(value, (DenseDraws, ProductMixtureDraws)):
+        if isinstance(value, (DenseDraws, SweepDraws)):
             return {"law": value.kind, "arrays": {name: encode(array) for name, array in value.arrays().items()}}
         if dataclasses.is_dataclass(value):
             return {"class": type(value).__name__, "fields": {field.name: encode(getattr(value, field.name)) for field in dataclasses.fields(value)}}

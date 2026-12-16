@@ -1119,7 +1119,7 @@ def _configuration(kernels: Any, layout: SweepLayout, inputs: dict) -> tuple:
 def _checked_blocks(layout: SweepLayout, passed: int | None) -> frozenset[int] | None:
     """The blocks whose steps a layout's check recomputes (``_SweepCheck``): every one (None) on its configuration's
     first layout, else each device's first block and one of the others in turn, the configuration's n-th later layout
-    taking the n-th of them (cyclically), so that a mode search's orders reach every block between them."""
+    taking the n-th of them (cyclically), so that later layouts reach every block between them."""
     if passed is None:
         return None
     devices = [block.device for block in layout.blocks]
@@ -1139,10 +1139,10 @@ def sweep_models(xp: Any, kernels: Any, layout: SweepLayout, tiles: Iterator, **
     (``_checked_blocks``).
 
     A later layout of a configuration (``_configuration``) runs the same kernels with the same launch shapes: the same
-    samples, models, covariates, classes, blocks, devices, pieces and panel widths. Only the member order differs, as
-    between a mode search's orders (``full_data_fit._mode_mixture``), and that order reaches the kernels through the
+    samples, models, covariates, classes, blocks, devices, pieces and panel widths. Only the member order can differ,
+    and that order reaches the kernels through the
     code rows, signs, classes and positions of each panel's members. A checked block's check reads every one of them.
-    The whole sweep's check had run on every layout, and each of the mode search's orders paid for it: about 13
+    The whole sweep's check had run on every layout, and each paid for it: about 13
     minutes a whole-genome sweep, against seconds for the batched sweep [real, aou-m1d-a1].
 
     A failed check disables the batched sweep for its configuration for the rest of the process. A CUDA error disables

@@ -42,7 +42,7 @@ from __future__ import annotations
 import hashlib
 import math
 from dataclasses import dataclass, field
-from typing import Any, Callable, NamedTuple, Sequence
+from typing import Any, Callable, NamedTuple
 
 import numpy as np
 from scipy import stats
@@ -398,36 +398,3 @@ def training_prevalence(labels: F64Array) -> float:
     if not 0.0 < prevalence < 1.0:
         raise ValueError("a binary model's training labels need both cases and controls.")
     return prevalence
-
-
-@dataclass(frozen=True)
-class BinaryComponent:
-    """One component of a binary model's mixture in its own metric W (its final sites). Given effects b the covariates'
-    mean is ``anchor`` - ``loading`` b, (C'WC)^+ C'W z less (C'WC)^+ C'W X b, with ``covariance`` (C'WC)^+; ``alpha`` is
-    that mean at the component's own effects, and the predictor moments are on the training rows, with their labels."""
-
-    alpha: F64Array
-    anchor: F64Array
-    loading: F64Array
-    covariance: F64Array
-    predictor_mean: F64Array
-    predictor_variance: F64Array
-    labels: F64Array
-
-
-def mixture_covariates(
-    components: Sequence[BinaryComponent], weights: F64Array, chosen: I64Array, loaded: F64Array,
-) -> tuple[F64Array, F64Array, F64Array, float]:
-    """A binary mixture's covariate terms and predictive shift: alpha's mean, each draw's anchor_c - loading_c b for the
-    component c = ``chosen[k]`` it came from (``loaded[:, k]`` = loading_c b), the within-component covariance's mean
-    (the spread between components is the draws'), and the intercept shift that puts the mean predictive over the
-    training rows at their prevalence under the mixture's predictor moments."""
-
-    def average(name: str) -> F64Array:
-        return np.tensordot(weights, np.array([getattr(component, name) for component in components]), axes=1)
-
-    draws = np.array([component.anchor for component in components])[chosen].T - loaded
-    mean = average("predictor_mean")
-    between = np.tensordot(weights, (np.array([component.predictor_mean for component in components]) - mean) ** 2, axes=1)
-    shift = predictive_intercept_shift(mean, average("predictor_variance") + between, components[0].labels)
-    return average("alpha"), draws, average("covariance"), shift

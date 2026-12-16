@@ -141,27 +141,24 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
         np.testing.assert_array_equal(loaded.certificate[name], values)
 
 
-def test_a_product_mixture_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_path: Path, store_root: Path) -> None:
-    """The mean-field route's draws are a law (``draw_laws.ProductMixtureDraws``): the artifact holds its O(components x
-    rows) parameters, never the rows x K draws, and the loaded law draws exactly what the saved one draws."""
-    from sv_pgs.draw_laws import ProductMixtureDraws
+def test_the_sweeps_draws_are_saved_with_the_fixed_point_they_started_from(tmp_path: Path, store_root: Path) -> None:
+    """The mean-field route's draws (``draw_laws.SweepDraws``) come back as they were saved, float32, with their fixed point."""
+    from sv_pgs.draw_laws import SweepDraws
 
     model = _model(np.random.default_rng(3), store_root)
     first = model.scoring[0]
     rows, draws = first.store_rows.shape[0], first.draw_count
     generator = np.random.default_rng(5)
-    law = ProductMixtureDraws(
-        class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, (2, rows)),
-        log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
-        shift=generator.normal(size=(2, rows)), weights=np.array([0.7, 0.3]), key=(11, 12), draw_count=draws,
+    law = SweepDraws(
+        class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), log_density=np.log(np.full((1, 7), 1.0 / 7.0)),
+        log_variance_grid=np.linspace(-6.0, 2.0, 7), shift=generator.normal(size=rows), omega=generator.uniform(50.0, 100.0, rows),
+        values=generator.normal(size=(rows, draws)).astype(np.float32),
     )
-    model = replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:]))
-    save_model(tmp_path / "model", model)
-    with np.load(tmp_path / "model" / "arrays.npz") as archive:
-        assert not any(archive[name].size >= rows * draws for name in archive.files if name.startswith("scoring/0/draw_law/"))
+    save_model(tmp_path / "model", replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:])))
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
-    assert isinstance(loaded, ProductMixtureDraws)
-    np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
+    assert isinstance(loaded, SweepDraws) and loaded.values.dtype == np.float32
+    for name, values in law.arrays().items():
+        np.testing.assert_array_equal(getattr(loaded, name), values)
 
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:

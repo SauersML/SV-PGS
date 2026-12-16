@@ -372,19 +372,18 @@ def test_a_budget_for_one_model_at_a_time_scores_in_batches_to_the_same_values()
         assert_within(batched.variances[:, model_index], whole.variances[:, model_index], 2.0 * dense_reference(codes, model)[3])
 
 
-def test_a_product_mixture_law_scores_to_the_dense_reference_of_its_own_draws():
-    """The law's draws are generated a block of rows at a time inside the read; the scores are those of the same draws
-    formed whole (the law is counter-based, so both see the same numbers)."""
-    from sv_pgs.draw_laws import ProductMixtureDraws
+def test_the_sweeps_draws_score_to_their_dense_reference():
+    """The draws are read a block of rows at a time inside the read; the scores are those of the same draws formed whole."""
+    from sv_pgs.draw_laws import SweepDraws
 
     random_generator = np.random.default_rng(23)
     codes = random_codes(random_generator, variant_count=100, sample_count=40)
     base = two_fold_models(codes, random_generator)[0]
     rows = base.store_rows.shape[0]
-    law = ProductMixtureDraws(
-        class_index=np.zeros(rows, dtype=np.int64), log_scale=np.full(rows, -4.0), omega=np.outer([40.0, 20.0], np.ones(rows)),
-        log_density=np.log(np.full((1, 5), 0.2)), log_variance_grid=np.linspace(-4.0, 2.0, 5),
-        shift=random_generator.normal(size=(2, rows)), weights=np.array([0.5, 0.5]), key=(3, 4), draw_count=6,
+    law = SweepDraws(
+        class_index=np.zeros(rows, dtype=np.int64), log_scale=np.full(rows, -4.0), log_density=np.log(np.full((1, 5), 0.2)),
+        log_variance_grid=np.linspace(-4.0, 2.0, 5), shift=np.zeros(rows), omega=np.full(rows, 40.0),
+        values=random_generator.normal(size=(rows, 6)).astype(np.float32),
     )
     model = replace(base, posterior_draws=law, covariate_draws=np.repeat(base.alpha[:, None], 6, axis=1))
     plan = ScoringPlan.from_models([model])

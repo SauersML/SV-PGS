@@ -513,16 +513,6 @@ class WorkspaceConfig:
     started elsewhere can end at another of the evidence's modes. A pattern naming an earlier round's runs (their
     RUN_IDs in place of the ``*``) matches models that no longer change, so a preempted fit's restart starts from the
     model its first start did."""
-    mode_seed_models: tuple[str, ...] = ()
-    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``): path patterns as
-    ``warm_start_models``'s, each naming its arm (both arms' models in the matched comparison, so each arm searches from
-    its own modes and the other's). Every matching model of this store's sites is a start, mapped onto the fit's
-    members (``warm_seeds.start_components``). Needs ``mode_orders``; in the fit step's key."""
-    mode_orders: int | None = None
-    """The seeded mode search's random orders (``full_data_fit._mode_mixture``), 0 to fit_model.DRAW_COUNT: every fit's
-    search is then its start components (its seed's and ``mode_seed_models``'), the ridge start and this many orders,
-    alike in both arms, in place of the whole-budget search of DRAW_COUNT orders; None keeps that search. In the fit
-    step's key."""
 
     @classmethod
     def read(cls, path: str | Path) -> WorkspaceConfig:
@@ -534,7 +524,7 @@ class WorkspaceConfig:
         unknown = sorted(set(raw) - set(CONFIG_KEYS) - {
             "genome_build", "disease_likelihood", "calibration_fraction", "annotated_prior", "panel", "cross_fit",
             "fit_variant_sites", "fit_region", "fit_regions", "test_fold", "locus_panel", "baseline_directory", "warm_start_models",
-            "mode_seed_models", "mode_orders", *_FIT_FILTER_KEYS,
+            *_FIT_FILTER_KEYS,
         })
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -567,13 +557,6 @@ class WorkspaceConfig:
         patterns = raw.get("warm_start_models", [])
         if not isinstance(patterns, list) or any(not isinstance(pattern, str) or not pattern for pattern in patterns):
             raise ValueError("warm_start_models must be a list of saved-model path patterns over {arm} and {trait}")
-        mode_patterns, mode_orders = raw.get("mode_seed_models", []), raw.get("mode_orders")
-        if not isinstance(mode_patterns, list) or any(not isinstance(pattern, str) or not pattern for pattern in mode_patterns):
-            raise ValueError("mode_seed_models must be a list of saved-model path patterns over {arm} and {trait}")
-        if mode_orders is not None and (isinstance(mode_orders, bool) or not isinstance(mode_orders, int) or not 0 <= mode_orders <= fit_model.DRAW_COUNT):
-            raise ValueError(f"mode_orders must be a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for the whole-budget search")
-        if mode_patterns and mode_orders is None:
-            raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
         for key, minimum in (("fold_count", 2), ("seed", 0)):
             value = raw[key]
             if isinstance(value, bool) or not isinstance(value, (int, np.integer)) or value < minimum:
@@ -667,8 +650,6 @@ class WorkspaceConfig:
             locus_panel=raw.get("locus_panel"),
             baseline_directory=None if raw.get("baseline_directory") is None else Path(raw["baseline_directory"]),
             warm_start_models=tuple(raw.get("warm_start_models", [])),
-            mode_seed_models=tuple(raw.get("mode_seed_models", [])),
-            mode_orders=raw.get("mode_orders"),
         )
 
     def region_runs(self) -> tuple[tuple[str, WorkspaceConfig], ...]:
@@ -3586,7 +3567,7 @@ def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str
         for folder in sorted(glob.glob(pattern.replace("{arm}", glob.escape(arm)).replace("{trait}", glob.escape(trait_name)))):
             try:
                 metadata = json.loads((Path(folder) / "model.json").read_text(encoding="utf-8"))
-                if metadata["provenance"]["sites_digest"] != sites or "product_mixture" not in metadata["draw_laws"]:
+                if metadata["provenance"]["sites_digest"] != sites or "sweeps" not in metadata["draw_laws"]:
                     raise ValueError("another store's sites, or no mean-field model")
             except (OSError, ValueError, KeyError, TypeError) as error:
                 LOGGER.info("workspace pipeline: %s starts no fit (%s)", folder, error)
@@ -3597,33 +3578,7 @@ def _saved_models(patterns: Sequence[str], sites: str, arm: str, trait_name: str
 
 def _seed_reader(run: _Run) -> Callable[[str], Mapping[str, Seed]]:
     """``read_seeds`` of a folder, read once."""
-    return functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes, run.budget.host_bytes // 2, run.budget.cpu_threads))
-
-
-def _mode_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[tuple[Seed, ...], ...] | None:
-    """Each of ``request``'s models' mode seeds (``warm_seeds.start_components``) from the saved models
-    ``WorkspaceConfig.mode_seed_models`` names, or None where none is configured: per trait, every matching saved model
-    that indexes this store's sites and holds a mean-field model, in path order, and of each its model of this model's
-    name where its fit trained on this model's training people alone (``_seed_compatible``), read whole (an unreadable
-    one is skipped and logged). The patterns name both arms' models, and the arms share their training people, so the
-    two arms' fits get the same starts."""
-    if not run.config.mode_seed_models:
-        return None
-    sites = sites_digest(store.root)
-    modes: list[list[Seed]] = [[] for _name in request.model_names]
-    for trait, trait_name in enumerate(cohort.trait_names):
-        folders, read = _saved_models(run.config.mode_seed_models, sites, arm, trait_name), _seed_reader(run)
-        used: dict[str, None] = {}
-        for model in cohort.trait_models(trait).tolist():
-            name, people = request.model_names[model], _request_people(request, model)
-            for folder, metadata in folders.items():
-                if not _seed_compatible(metadata, name, people):
-                    LOGGER.info("workspace pipeline: %s is no mode seed of %s (no model of that name, or a fit over other people)", folder, name)
-                elif name in read(folder):
-                    modes[model].append(read(folder)[name])
-                    used[folder] = None
-        LOGGER.info("workspace pipeline: the %s fit of %s starts its mode search from %d saved models: %s", arm, trait_name, len(used), ", ".join(used))
-    return tuple(tuple(entry) for entry in modes)
+    return functools.cache(lambda folder: read_seeds(folder, run.budget.working_bytes))
 
 
 def _warm_seeds(run: _Run, cohort: _Cohort, store: DosageStore, request: FitRequest, arm: str) -> tuple[Seed | None, ...] | None:
@@ -3763,9 +3718,6 @@ def _fit_step(run: _Run, directory: Path) -> dict[str, Any]:
                     seeds = _warm_seeds(run, cohort, store, request, arm)
                     if seeds is not None and any(seed is not None for seed in seeds):
                         request = dataclasses.replace(request, seeds=seeds)
-                    # The seeded mode search, alike in both arms: its random orders and its starts (``_mode_seeds``).
-                    if run.config.mode_orders is not None:
-                        request = dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=run.config.mode_orders)
                     LOGGER.info("workspace pipeline: fitting %s: %d models of %d traits", arm, len(request.model_names), len(cohort.trait_names))
                     started = time.perf_counter()
                     fitted = run.bindings.fit(request)
@@ -4228,7 +4180,7 @@ class VariantEffects:
 
     The effect per unit is beta / sigma x codes_per_unit (``fast_scoring``: beta multiplies the standardized signed
     code, whose SD is sigma). Every moment is under the law the model's draws come from (``fast_scoring``: the
-    posterior on the full-data route, the fitted product approximation on the mean-field route).
+    posterior given the learned prior, by its draws).
     """
 
     store_rows: I64Array
@@ -4251,14 +4203,10 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -
     step = tile_rows(law, working_bytes)
     for start in range(0, rows.shape[0], step):
         stop = min(start + step, rows.shape[0])
-        if hasattr(law, "marginal_summary"):
-            variance[start:stop], positive[start:stop], negative[start:stop] = law.marginal_summary(
-                start, stop, coefficients[start:stop], include_negative=True)
-        else:
-            draws = law.tile(start, stop)
-            variance[start:stop] = np.mean((draws - coefficients[start:stop, None]) ** 2, axis=1)
-            positive[start:stop] = np.mean(draws > 0.0, axis=1)
-            negative[start:stop] = np.mean(draws < 0.0, axis=1)
+        draws = law.tile(start, stop)
+        variance[start:stop] = np.mean((draws - coefficients[start:stop, None]) ** 2, axis=1)
+        positive[start:stop] = np.mean(draws > 0.0, axis=1)
+        negative[start:stop] = np.mean(draws < 0.0, axis=1)
     coefficients = np.asarray(scoring.coefficients, dtype=np.float64)
     return VariantEffects(
         store_rows=rows,
@@ -4382,7 +4330,7 @@ def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
     """The prior at each of ``scoring``'s records (a ``fast_scoring.ScoringModel``; ``unit`` each record's units per
     standardized genotype, codes_per_unit / sigma), from the fitted hyperparameters its draw law carries: the mean-field
     law holds each member's log u_j = o_j + d_j' theta (its unit offset and every annotation smooth at the fitted
-    coefficients) and its class's lattice masses log pi_ck on the nodes t_k (``draw_laws.ProductMixtureDraws``), so the
+    coefficients) and its class's lattice masses log pi_ck on the nodes t_k (``draw_laws.SweepDraws``), so the
     prior beta_j ~ sum_k pi_ck N(0, u_j e^t_k) has variance u_j sum_k pi_ck e^t_k and expected |beta_j|
     sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), per unit times ``unit``. The full-data fit's default (mean-field)
     inference saves that law, so a model from ``fit_model.fit`` with any record holds its prior. None for dense draws,
@@ -4900,9 +4848,9 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
                     "posterior_sd": effects.standard_deviation,
                     "likelihood": "bernoulli" if scoring.trait_type == TraitType.BINARY else "gaussian",
                     "effect_scale": "log_odds" if scoring.trait_type == TraitType.BINARY else ("observed_status" if cohort.trait_types[trait] == TraitType.BINARY else "trait_units"),
-                    "sign_method": "analytic_represented_mixture" if hasattr(scoring.posterior_draws, "marginal_summary") else "monte_carlo",
-                    "sign_draw_count": 0 if hasattr(scoring.posterior_draws, "marginal_summary") else scoring.draw_count,
-                    "sign_probability_resolution": 0.0 if hasattr(scoring.posterior_draws, "marginal_summary") else 1.0 / scoring.draw_count,
+                    "sign_method": "monte_carlo",
+                    "sign_draw_count": scoring.draw_count,
+                    "sign_probability_resolution": 1.0 / scoring.draw_count,
                     "probability_positive": effects.probability_positive,
                     "probability_negative": effects.probability_negative,
                 }
@@ -6070,7 +6018,6 @@ _STEPS = (
         None if config.fit_variant_sites is None else _file_digest(Path(config.fit_variant_sites)), config.fit_region,
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
-        *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
     ), _fit_step, if_finished="A fit takes hours on a GPU. To set it aside and fit again, give --refit (launcher/workspace/submit.sh: REFIT=1)."),
     _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.

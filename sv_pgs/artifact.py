@@ -48,13 +48,13 @@ from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v3"
+MODEL_FORMAT = "svpgs-model v4"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its parameters (``draw_laws.DrawLaw.arrays``) under this name, its kind in
-model.json: a product mixture's O(components x rows) parameters, never its rows x K draws."""
+"""Each scoring model's draw law is saved as its arrays (``draw_laws.DrawLaw.arrays``) under this name, its kind in
+model.json."""
 CERTIFICATE_STATUS = "outer_criterion_met"
 """The certificate term every fit records (``full_data_fit.FitCertificate``): per model, whether the outer loop's own
 stopping criterion was met. It is not certification (M04), and a model whose certificate lacks it says nothing at all
