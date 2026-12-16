@@ -184,9 +184,10 @@ def test_an_arm_that_stopped_below_its_highest_optimum_climbs_again():
     design = rng.normal(size=(people, 60))
     for index in range(1, 60):
         design[:, index] = 0.8 * design[:, index - 1] + 0.6 * design[:, index]
-    target = design @ np.where(rng.random(60) < 0.2, np.sqrt(0.4 / 12) * rng.normal(size=60), 0.0) + np.sqrt(noise) * rng.normal(size=people)
+    effects = np.where(rng.random(60) < 0.2, np.sqrt(0.4 / 12) * rng.normal(size=60), 0.0)
+    target = design @ effects + np.sqrt(noise) * rng.normal(size=people)
     with ThreadPoolExecutor(1) as pool:
-        problem = Problem.given([design.T @ design], [design.T @ target], [np.zeros(60, dtype=np.int64)], noise, people, pool, [design.T @ design / people], np.zeros(60))
+        problem = Problem.given([design.T @ design], [design.T @ target], [np.zeros(60, dtype=np.int64)], noise, people, pool, [design.T @ design / people], effects)
         family = LogNormalFamily(problem)
         starts = family.starts(np.log(0.4 / 60))
         found = {name: learn(problem, family, name, starts) for name in ("bound", "corrected")}
