@@ -1228,15 +1228,17 @@ def _result(model: _Model, state: _State, expectation: LevelPosterior, evidence:
 
 
 def _carried(start: _State, model: _Model, previous: _Model) -> _State:
-    """The previous exponent's density carried to this one: its lattice shifted by the log ratio of the two
-    transforms' within-person variances, then re-latticed onto this exponent's lattice."""
-    fresh = model.start()
-    shift = float(np.log(np.var(model.transformed) / np.var(previous.transformed)))
+    """The previous exponent's fit carried to this one by the tangent of the map between their two transforms at the
+    median reading, z' = a + b z: the fixed effects by b (and a in the design's constant), the variances by b^2, the
+    noise density re-latticed onto this exponent's lattice."""
+    middle = float(np.median(model.occasions.values))
+    slope = middle ** (model.exponent - previous.exponent)
+    offset = box_cox(middle, model.exponent)[0] - slope * box_cox(middle, previous.exponent)[0]
+    fresh, shift = model.start().prior, 2.0 * float(np.log(slope))
     moved = _density_prior(start.prior.log_variance_grid + shift, start.prior.kernel_top + shift, model.occasions.values.shape[0])
-    prior, hyperparameters = relattice(
-        moved, start.hyperparameters, fresh.prior.log_variance_grid, fresh.prior.kernel_floor, fresh.prior.kernel_top
-    )
-    return _State(fresh.fixed_effects, fresh.level_variance, prior, hyperparameters)
+    prior, hyperparameters = relattice(moved, start.hyperparameters, fresh.log_variance_grid, fresh.kernel_floor, fresh.kernel_top)
+    fixed_effects = slope * start.fixed_effects + (0.0 if model.constant is None else offset * model.constant)
+    return _State(fixed_effects, slope * slope * start.level_variance, prior, hyperparameters)
 
 
 def fit_occasion_model(occasions: Occasions, working_bytes: int) -> OccasionModelFit:
