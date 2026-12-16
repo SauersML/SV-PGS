@@ -478,8 +478,10 @@ def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkey
     np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
-@pytest.mark.parametrize("route", ["samples", "gram"])
-def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str) -> None:
+@pytest.mark.parametrize(("route", "trait_type"), [("samples", TraitType.QUANTITATIVE), ("gram", TraitType.QUANTITATIVE), ("samples", TraitType.BINARY)])
+def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, route: str, trait_type: TraitType,
+) -> None:
     """A fold fitted after another fold of its request is bit for bit the same where the people it holds out, whom the
     other fold trained on, have other genotypes, outcomes and covariates."""
     from sv_pgs import stage2_wiring
@@ -496,15 +498,17 @@ def test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out(tmp_path: Path, m
     _write_store(tmp_path / "changed", [{"chr21": milli[:180], "chr22": milli[180:]}])
     changed = DosageStore.open(tmp_path / "changed")
     np.testing.assert_array_equal(changed.read_codes(0, store.n_variants), codes)
+    if trait_type is TraitType.BINARY:
+        targets = (targets > np.median(targets)).astype(np.float64)
     fits = []
     for name, source, people, outcomes in (
-        ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 5.0 - targets, targets)),
+        ("fit", store, covariate, targets), ("fit_changed", changed, np.where(held_out, -covariate, covariate), np.where(held_out, 1.0 - targets, targets)),
     ):
         (tmp_path / name).mkdir()
         fits.append(stage2_wiring.fit_models(
             store=source, store_columns=np.arange(store.n_samples, dtype=np.int64), covariates=np.column_stack([np.ones(store.n_samples), people]),
             covariate_columns=np.ones((2, 2), dtype=bool), targets=np.column_stack([outcomes, outcomes]), training=training,
-            trait_types=(TraitType.QUANTITATIVE,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
+            trait_types=(trait_type,) * 2, log_variance_offset=None, budget=_budget(), work_dir=tmp_path / name, seed=5, draw_count=16,
         ))
     (other, fold), (other_changed, fold_changed) = (fit.scoring for fit in fits)
     assert not np.array_equal(other.coefficients, other_changed.coefficients)
