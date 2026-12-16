@@ -2286,7 +2286,7 @@ class _Mixture:
     the largest mean move and noise gain over its components (each at its own fixed point), per model, and whether its
     search ended at its budget unsettled (1) with why; each component's members' means (members x models, padded as
     the components) and noise variances (per model), whether each model's search settled with nothing ended at its
-    budget (``MixtureStart``), and each component's log factor on the prior variances (components x models). ``_average_variances``
+    budget (``MixtureStart``), and each component's log factor on the prior variances (components x models), and each model's highest ELBO. ``_average_variances``
     puts its components after a model's own, and ``counts`` stays the modes'."""
 
     mean: F64Array
@@ -2302,6 +2302,7 @@ class _Mixture:
     component_noises: tuple[F64Array, ...]
     settled: BoolArray
     log_shifts: F64Array
+    highest: F64Array
 
 
 def _component(oracle: "_FullDataMeanField", model: int) -> tuple:
@@ -2535,6 +2536,7 @@ def _mode_mixture(
         component_noises=tuple(np.array([noises[model][padded(model, index)] for model in range(count)]) for index in range(int(counts.max()))),
         settled=settled & (unresolved == 0),
         log_shifts=np.zeros_like(weights),
+        highest=np.array([max(float(value[0]) for value in elbos[model]) for model in range(count)]),
     )
 
 
@@ -2655,9 +2657,13 @@ def _average_variances(
     prior, tolerance = main.prior, 0.5 / main.draw_count
     lattice = np.asarray(prior.log_variance_grid, dtype=np.float64)
     step = VALUE_SPACINGS * float(lattice[1] - lattice[0])
+    # From each model's best mode: another variance has as many modes, so one solution there compares with that one, not with their sum,
+    # and a start from a poorer mode would count what the walk gains by leaving it as evidence for the variance.
+    best = np.argmax(mixture.weights, axis=0)
     walker = type(main)(
-        main.gaussian, statistics, prior, main.draw_count, main.working_bytes, seed, main.noise.copy(), **main._siblings, start_mean=main.mean.copy(),
-        sites=list(main.sites),
+        main.gaussian, statistics, prior, main.draw_count, main.working_bytes, seed,
+        np.array([mixture.component_noises[index][model] for model, index in enumerate(best)]), **main._siblings,
+        start_mean=np.column_stack([mixture.component_means[index][:, model] for model, index in enumerate(best)]), sites=list(main.sites),
     )
     expected: dict[int, Callable[[float], float]] = {}
 
@@ -2673,12 +2679,12 @@ def _average_variances(
         coefficients = hyperparameters[model].coefficients
         mean_variance = _log_sum_exp(class_log_density(prior, coefficients) + lattice, axis=1)
         expected[model] = _expected_heritability(prior, coefficients)
-        noise, first = float(main.noise[model]), step
+        noise, first = float(mixture.component_noises[best[model]][model]), step
         # Above a fit near no effect, the first variance with any of the prior below it.
         while heritability_prior(float(_heritability(log_odds(model, first, noise)))) <= tolerance:
             first += step
         walks[model] = _variance_walk(
-            (float(main.elbo[model]), log_odds(model, 0.0, noise)), min(float(lattice[0] - mean_variance.max()), -step), first, step, tolerance,
+            (float(mixture.highest[model]), log_odds(model, 0.0, noise)), min(float(lattice[0] - mean_variance.max()), -step), first, step, tolerance,
         )
         asked[model] = next(walks[model])
     while walks:
@@ -2717,7 +2723,7 @@ def _average_variances(
         log(
             f"variance average: model {model}: {len(shares[model])} variances in {int(walker.model_passes[model])} sweeps, the fitted one with {modes[model]:.3g} of the posterior"
             + "".join(
-                f"; times {np.exp(at):.3g}: {share:.3g} (evidence {component[3] - float(main.elbo[model]):+.3g})" for at, share, component in added[model]
+                f"; times {np.exp(at):.3g}: {share:.3g} (evidence {float(component[3][0] - mixture.highest[model]):+.3g})" for at, share, component in added[model]
             )
         )
     unresolved += walker.unresolved
