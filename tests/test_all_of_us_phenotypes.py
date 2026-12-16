@@ -9,7 +9,6 @@ writers, and the CLI commands that prepare them.
 """
 from __future__ import annotations
 
-import csv
 import dataclasses
 import datetime
 import json
@@ -59,6 +58,7 @@ from sv_pgs.all_of_us import (
     reportable_partition,
     resolve_measurement_definition,
 )
+from sv_pgs.output_tables import read_table
 from sv_pgs.phenotype_measurement import Occasions, box_cox, marginal_transform
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import (
@@ -102,11 +102,6 @@ class _FakeBigQueryClient:
         self.sql = sql
         self.job_config = job_config
         return _FakeQueryJob(self.rows)
-
-
-def _read_tsv_rows(path: Path) -> list[dict[str, str]]:
-    with path.open(encoding="utf-8", newline="") as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
 
 
 def _disease_row(
@@ -275,7 +270,7 @@ def test_prepare_all_of_us_disease_sample_table_writes_outputs(tmp_path: Path, m
     parameter_values = {parameter.name: parameter for parameter in fake_client.job_config.query_parameters}
     assert parameter_values["case_snomed_codes"].values == ["49436004", "5370000"]
 
-    rows = _read_tsv_rows(output_path)
+    rows = read_table(output_path)
     assert rows[0]["sample_id"] == "101"
     assert rows[0]["person_id"] == "101"
     assert rows[0]["target"] == "1"
@@ -545,7 +540,7 @@ def test_a_control_needs_the_condition_dates_a_diagnosis_takes(monkeypatch, tmp_
         output_path=tmp_path / "gout.tsv",
         client=_FakeBigQueryClient(rows),
     )
-    assert [row["person_id"] for row in _read_tsv_rows(outputs.sample_table_path)] == ["101", "103"]
+    assert [row["person_id"] for row in read_table(outputs.sample_table_path)] == ["101", "103"]
     assert _prepare_training_rows(resolve_disease_definition("gout"), rows, [])[2]["n_excluded_sparse_ehr"] == 2
     metadata = json.loads(outputs.metadata_path.read_text(encoding="utf-8"))
     # Two of four participants: the metadata writes no count of 1 to 20.
@@ -989,8 +984,7 @@ def test_prepare_measurement_sample_table_writes_table_sql_and_metadata(tmp_path
     assert fake_client.sql == build_all_of_us_measurement_sql()
     parameters = {parameter.name: parameter for parameter in fake_client.job_config.query_parameters}
     assert parameters["loinc_codes"].values == ["1975-2"]
-    with outputs.sample_table_path.open(encoding="utf-8") as handle:
-        table = list(csv.DictReader(handle, delimiter="\t"))
+    table = read_table(outputs.sample_table_path)
     assert len(table) == 120
     assert list(table[0])[:9] == [
         "sample_id", "person_id", "target", "occasion_count", "target_reliability", "measurement_source",

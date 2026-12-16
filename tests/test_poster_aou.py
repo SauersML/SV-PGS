@@ -19,6 +19,7 @@ from all_of_us.effects import VariantEffects, effect_summaries, length_bins, loc
 from all_of_us.held_out import HeldOutTrait, partial_r2_tables, stacked_scores
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.held_out_comparison import meta_analysis
+from sv_pgs.output_tables import read_table
 
 
 def _traits(generator: np.random.Generator, names: tuple[str, ...], rows: int = 1200, baseline: bool = True) -> tuple[list, np.ndarray, np.ndarray, list[str]]:
@@ -79,11 +80,6 @@ def _prior_tables(directory: Path, trait: str) -> dict:
     return lines
 
 
-def _read(path: Path) -> list[dict[str, str]]:
-    with path.open() as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
-
-
 def test_the_summary_has_one_row_per_trait_from_the_exported_tables(tmp_path: Path) -> None:
     first = tmp_path / "run_a" / "export"
     _export(first, ("hypertension", "asthma"), 3)
@@ -98,11 +94,11 @@ def test_the_summary_has_one_row_per_trait_from_the_exported_tables(tmp_path: Pa
     out = tmp_path / "poster"
     assert aou_results.main([str(first), str(second), "--ldpred2", str(ldpred2), "--out", str(out)]) == 0
 
-    summary = {row["trait"]: row for row in _read(out / "aou_summary.tsv")}
-    assert list(summary) == ["hypertension", "asthma", "gout", "copd"] and set(_read(out / "aou_summary.tsv")[0]) == set(aou_results.SUMMARY_COLUMNS)
-    assert all(row["status"] == "" and row["partial_r2_interval"] == "bootstrap" for row in summary.values()) and _read(out / "aou_loci.tsv") == []
-    partial = {(row["trait"], row["method"]): row for row in _read(first / "partial_r2.tsv") if row["cell"] == "all"}
-    paired = {(row["trait"], row["candidate"], row["baseline"]): row for row in _read(first / "paired_differences.tsv") if row["cell"] == "all"}
+    summary = {row["trait"]: row for row in read_table(out / "aou_summary.tsv")}
+    assert list(summary) == ["hypertension", "asthma", "gout", "copd"] and set(read_table(out / "aou_summary.tsv")[0]) == set(aou_results.SUMMARY_COLUMNS)
+    assert all(row["status"] == "" and row["partial_r2_interval"] == "bootstrap" for row in summary.values()) and read_table(out / "aou_loci.tsv") == []
+    partial = {(row["trait"], row["method"]): row for row in read_table(first / "partial_r2.tsv") if row["cell"] == "all"}
+    paired = {(row["trait"], row["candidate"], row["baseline"]): row for row in read_table(first / "paired_differences.tsv") if row["cell"] == "all"}
     row = summary["hypertension"]
     assert row["n"] == partial["hypertension", "with_sv"]["n"] == "600"
     assert row["with_sv_partial_r2"] == partial["hypertension", "with_sv"]["partial_r2"] and row["ldpred2_ci_high"] == partial["hypertension", "ldpred2_auto"]["ci_high"]
@@ -113,7 +109,7 @@ def test_the_summary_has_one_row_per_trait_from_the_exported_tables(tmp_path: Pa
     assert row["stacked_partial_r2"] == partial["hypertension", "ldpred2_auto+with_sv"]["partial_r2"]
     assert row["stack_gain"] == paired["hypertension", "ldpred2_auto+with_sv", "ldpred2_auto"]["estimate"] and float(row["stack_gain"]) > 0.0
     assert row["stack_sv_gain"] == paired["hypertension", "ldpred2_auto+structural", "ldpred2_auto"]["estimate"] and float(row["stack_sv_gain"]) > 0.0
-    heterogeneity = {(entry["trait"], entry["candidate"], entry["baseline"], entry["cell"]): entry for entry in _read(first / "heterogeneity.tsv")}
+    heterogeneity = {(entry["trait"], entry["candidate"], entry["baseline"], entry["cell"]): entry for entry in read_table(first / "heterogeneity.tsv")}
     assert row["ancestry_heterogeneity_p"] == heterogeneity["hypertension", "with_sv", "snv_indel", "ancestry"]["p_value"] != ""
     # gout's run had no paired LDpred2 scores: its aggregate fills the partial r^2 alone, marked unpaired, and only
     # where its held-out people number the run's (copd's line counts other people).
@@ -122,21 +118,21 @@ def test_the_summary_has_one_row_per_trait_from_the_exported_tables(tmp_path: Pa
     assert summary["copd"]["ldpred2_partial_r2"] == summary["copd"]["ldpred2_source"] == summary["copd"]["stack_gain"] == ""
 
     # Each trait's ancestry groups, with their paired differences.
-    ancestry = {(entry["trait"], entry["level"]): entry for entry in _read(out / "aou_ancestry.tsv")}
-    groups = {(entry["trait"], entry["level"]): entry for entry in _read(first / "paired_differences.tsv")
+    ancestry = {(entry["trait"], entry["level"]): entry for entry in read_table(out / "aou_ancestry.tsv")}
+    groups = {(entry["trait"], entry["level"]): entry for entry in read_table(first / "paired_differences.tsv")
               if entry["cell"] == "ancestry" and (entry["candidate"], entry["baseline"]) == ("with_sv", "snv_indel")}
     assert set(ancestry) == {(trait, level) for trait in summary for level in ("afr", "eur")}
     assert ancestry["asthma", "afr"]["sv_gain"] == groups["asthma", "afr"]["estimate"] and ancestry["asthma", "afr"]["n"] == "200"
 
     # The SV gain over the four traits: two runs, each run's traits with their joint-bootstrap covariance, the runs apart.
-    meta = {(row["candidate"], row["baseline"], row["cell"], row["level"], row["model"]): row for row in _read(out / "aou_meta.tsv")}
+    meta = {(row["candidate"], row["baseline"], row["cell"], row["level"], row["model"]): row for row in read_table(out / "aou_meta.tsv")}
     fixed = meta["with_sv", "snv_indel", "all", "all", "fixed"]
     assert fixed["covariance"] == "within_run_joint_bootstrap_runs_independent" and fixed["traits"] == "hypertension;asthma;gout;copd"
-    entries = [(directory, entry) for directory in (first, second) for entry in _read(directory / "paired_differences.tsv")
+    entries = [(directory, entry) for directory in (first, second) for entry in read_table(directory / "paired_differences.tsv")
                if entry["cell"] == "all" and (entry["candidate"], entry["baseline"]) == ("with_sv", "snv_indel")]
     covariance = np.diag([float(entry["standard_error"]) ** 2 for _directory, entry in entries])
     for directory, block in ((first, (0, 1)), (second, (2, 3))):
-        off = next(float(entry["covariance"]) for entry in _read(directory / "trait_covariance.tsv")
+        off = next(float(entry["covariance"]) for entry in read_table(directory / "trait_covariance.tsv")
                    if (entry["candidate"], entry["baseline"], entry["cell"]) == ("with_sv", "snv_indel", "all") and entry["trait"] != entry["other_trait"])
         covariance[block[0], block[1]] = covariance[block[1], block[0]] = off
     expected = meta_analysis(np.array([float(entry["estimate"]) for _directory, entry in entries]), covariance)
@@ -144,7 +140,7 @@ def test_the_summary_has_one_row_per_trait_from_the_exported_tables(tmp_path: Pa
     assert float(fixed["standard_error"]) == pytest.approx(expected.fixed.standard_error, rel=1e-5)
     assert ("with_sv", "snv_indel", "ancestry", "afr", "fixed") in meta
     # The LDpred2 comparisons are in one run only: its own meta-analysis, with the traits' covariance, is copied.
-    own = next(row for row in _read(first / "meta_analysis.tsv")
+    own = next(row for row in read_table(first / "meta_analysis.tsv")
                if (row["candidate"], row["baseline"], row["cell"], row["model"]) == ("ldpred2_auto+structural", "ldpred2_auto", "all", "fixed"))
     copied = meta["ldpred2_auto+structural", "ldpred2_auto", "all", "all", "fixed"]
     assert copied["estimate"] == own["estimate"] and copied["covariance"] == "joint_bootstrap" and copied["positive_traits"] == "2"
@@ -168,7 +164,7 @@ def test_a_trait_in_two_runs_is_refused_and_a_figure_without_data_is_removed(tmp
     assert aou_results.main([str(first), "--trait", "hypertension", "--out", str(out)]) == 0
     assert not (out / "fig_aou_effects.svg").exists() and (out / "fig_aou_diseases.svg").is_file()
     # One trait: no meta-analysis.
-    assert _read(out / "aou_meta.tsv") == []
+    assert read_table(out / "aou_meta.tsv") == []
 
 
 
@@ -194,7 +190,7 @@ def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_
     run = tmp_path / "run" / "export"
     _export(run, ("hypertension", "asthma", "gout"), 7, baseline=False)
     _write(run / "uncertified.tsv", [output_tables.UNCERTIFIED.columns, ("gout", "with_sv (fold 0: not certified)")])
-    partial = {(row["trait"], row["method"]): row for row in _read(run / "partial_r2.tsv") if row["cell"] == "all"}
+    partial = {(row["trait"], row["method"]): row for row in read_table(run / "partial_r2.tsv") if row["cell"] == "all"}
 
     def arms(trait: str, scale: float = 1.0) -> list[tuple[str, ...]]:
         return [("", trait, arm, partial[trait, arm]["n"], "", "pgs_partial_r2", aou_results.text(float(partial[trait, arm]["partial_r2"]) * scale), "0.01", "", "")
@@ -215,8 +211,8 @@ def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_
     out = tmp_path / "out"
     assert aou_results.main([str(run), "--out", str(out)]) == 0
     assert "compare.tsv's arms of asthma" in capsys.readouterr().err
-    summary = {row["trait"]: row for row in _read(out / "aou_summary.tsv")}
-    paired = {(row["trait"], row["candidate"], row["baseline"]): row for row in _read(run / "paired_differences.tsv") if row["cell"] == "all"}
+    summary = {row["trait"]: row for row in read_table(out / "aou_summary.tsv")}
+    paired = {(row["trait"], row["candidate"], row["baseline"]): row for row in read_table(run / "paired_differences.tsv") if row["cell"] == "all"}
     row = summary["hypertension"]
     assert (row["ldpred2_partial_r2"], row["ldpred2_ci_low"], row["ldpred2_ci_high"], row["ldpred2_source"]) == ("0.05", "0.03", "0.07", "paired_compare")
     # Its one test fold gives compare.tsv's difference a p-value; the report's bootstrap SV gain is kept over compare.tsv's.
@@ -229,11 +225,11 @@ def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_
     assert "Gout" + aou_results.STATUS_MARK in (out / "fig_aou_diseases.svg").read_text()
 
     # The SV gain over the unflagged traits only: not the run's own meta-analysis, which holds gout too.
-    meta = {(entry["candidate"], entry["baseline"], entry["cell"], entry["level"], entry["model"]): entry for entry in _read(out / "aou_meta.tsv")}
+    meta = {(entry["candidate"], entry["baseline"], entry["cell"], entry["level"], entry["model"]): entry for entry in read_table(out / "aou_meta.tsv")}
     fixed = meta["with_sv", "snv_indel", "all", "all", "fixed"]
     assert fixed["traits"] == "hypertension;asthma" and fixed["covariance"] == "within_run_joint_bootstrap_runs_independent"
     entries = [paired[trait, "with_sv", "snv_indel"] for trait in ("hypertension", "asthma")]
-    off = next(float(entry["covariance"]) for entry in _read(run / "trait_covariance.tsv")
+    off = next(float(entry["covariance"]) for entry in read_table(run / "trait_covariance.tsv")
                if (entry["candidate"], entry["baseline"], entry["cell"]) == ("with_sv", "snv_indel", "all") and {entry["trait"], entry["other_trait"]} == {"hypertension", "asthma"})
     covariance = np.array([[float(entries[0]["standard_error"]) ** 2, off], [off, float(entries[1]["standard_error"]) ** 2]])
     expected = meta_analysis(np.array([float(entry["estimate"]) for entry in entries]), covariance)
@@ -244,7 +240,7 @@ def test_a_flagged_trait_leaves_the_meta_analysis_and_compare_tsv_fills_ldpred2_
     # The chr22 region: its compare.tsv rows lack the arms, so its LDpred2 is the region's ldpred2.jsonl line alone.
     assert aou_results.main([str(run), "--region", "chr22", "--out", str(out)]) == 0
     assert "compare.tsv's arms of gout" in capsys.readouterr().err
-    summary = {row["trait"]: row for row in _read(out / "aou_summary.tsv")}
+    summary = {row["trait"]: row for row in read_table(out / "aou_summary.tsv")}
     assert summary["hypertension"]["ldpred2_source"] == "" and summary["gout"]["ldpred2_partial_r2"] == "0.03"
 
 
@@ -299,8 +295,8 @@ def test_the_locus_table_splits_a_window_between_snvs_short_indels_and_svs(tmp_p
     output_tables.check_exportable(run / "locus_variance.tsv")
     out = tmp_path / "out"
     assert aou_results.main([str(run), "--out", str(out)]) == 0
-    (row,) = _read(out / "aou_loci.tsv")
-    table = {(entry["arm"], entry["variant_class"]): entry for entry in _read(run / "locus_variance.tsv")}
+    (row,) = read_table(out / "aou_loci.tsv")
+    table = {(entry["arm"], entry["variant_class"]): entry for entry in read_table(run / "locus_variance.tsv")}
     assert (row["trait"], row["locus"], row["kind"], row["top_sv_class"], row["rare_left_out"]) == ("hypertension", "LPA", "sv_known", "deletion", "1")
     # 0.65 in the window from its kept records: SNVs 0.1, short indels 0.05, deletions 0.5.
     assert float(row["snv_share"]) == pytest.approx(0.1 / 0.65, rel=1e-5) and float(row["short_indel_share"]) == pytest.approx(0.05 / 0.65, rel=1e-5)

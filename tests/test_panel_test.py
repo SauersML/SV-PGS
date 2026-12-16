@@ -2,7 +2,6 @@
 Hommel-adjusted, combined by w'z / sqrt(w'Rw) with frozen power weights."""
 from __future__ import annotations
 
-import csv
 import json
 from types import SimpleNamespace
 
@@ -14,6 +13,7 @@ from all_of_us import report
 from all_of_us.config import PanelInputs, WorkspaceConfig
 from sv_pgs import held_out_comparison as comparison, output_tables
 from sv_pgs.config import TraitType
+from sv_pgs.output_tables import read_table
 from sv_pgs.probability_calibration import frozen_gain_influence, paired_frozen_gain, proper_scores
 
 
@@ -112,8 +112,7 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
         config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, baselines=lambda: tmp_path / "run" / "baselines"),
     )
     summary = report.report_step(run, tmp_path)
-    with (tmp_path / "panel.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(tmp_path / "panel.tsv")
     return summary, rows, cohort, scores
 
 
@@ -155,8 +154,7 @@ def test_a_zero_weight_trait_is_tested_but_does_not_move_the_panel(tmp_path, mon
 def test_the_panel_shows_a_primary_fold_only_where_the_accuracy_table_shows_it(tmp_path, monkeypatch, asthma_cases, shown):
     # 97 cases in all and 60 in fold 0 are shown, so the 25 of the primary fold would give fold 2's 12.
     summary, rows, _cohort, _scores = _panel_run(tmp_path, monkeypatch, {"asthma": 0.5, "gout": 0.5, "height": 0.0}, asthma_cases=asthma_cases)
-    with (tmp_path / "accuracy.tsv").open() as handle:
-        accuracy = [row for row in csv.DictReader(handle, delimiter="\t") if row["trait"] == "asthma"]
+    accuracy = [row for row in read_table(tmp_path / "accuracy.tsv") if row["trait"] == "asthma"]
     assert {(row["level"], row["cases"]) for row in accuracy if row["cell"] == "fold"} == set(zip("012", shown))
     assert {row["cases"] for row in accuracy if row["cell"] == "all"} == {str(sum(asthma_cases))}
     asthma, gout = rows[:2]

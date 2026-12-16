@@ -4,7 +4,6 @@ The null-calibration checks simulate frozen scores on a held-out set, the situat
 """
 from __future__ import annotations
 
-import csv
 from types import SimpleNamespace
 
 import numpy as np
@@ -28,6 +27,7 @@ from sv_pgs.held_out_comparison import (
     paired_delta_r2,
     weighted_partial_r2,
 )
+from sv_pgs.output_tables import read_table
 from sv_pgs.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
 
 
@@ -408,11 +408,6 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 
-def _rows(path) -> list[dict[str, str]]:
-    with path.open() as handle:
-        return list(csv.DictReader(handle, delimiter="\t"))
-
-
 def test_constant_binary_score_fits_prevalence_and_compares_without_crashing():
     labels = np.array([0., 0., 0., 1.])
     score = np.full(4, 7.)
@@ -484,7 +479,7 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
     score = labels if separated else np.zeros(n)
     run = _reported(tmp_path, monkeypatch, labels, np.arange(n) // 2 % fold_count, score, families=np.arange(n) // 2)
     summary = report.report_step(run, tmp_path)
-    rows = _rows(tmp_path / "comparison.tsv")
+    rows = read_table(tmp_path / "comparison.tsv")
     assert len(rows) == 8
     assert "shared-training covariance" in summary["comparison_inference"]
     for row in rows:
@@ -504,7 +499,7 @@ def test_frozen_probabilities_include_single_class_folds_without_refitting_calib
     fold = np.repeat(np.arange(3), 100)
     linear = labels + np.random.default_rng(3).normal(size=n)
     report.report_step(_reported(tmp_path, monkeypatch, labels, fold, linear), tmp_path)
-    rows = [row for row in _rows(tmp_path / 'accuracy.tsv') if row['cell'] == 'all' and row['arm'] == 'with_sv']
+    rows = [row for row in read_table(tmp_path / 'accuracy.tsv') if row['cell'] == 'all' and row['arm'] == 'with_sv']
     metrics = {row['metric']: row for row in rows}
     assert metrics['log_loss']['n'] == str(n) and metrics['auc']['n'] == '200'
     for metric in ('log_loss', 'brier'):
@@ -532,11 +527,11 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
     for uncertified, said in (({}, 'yes'), ({'disease': ['with_sv (a_code)']}, 'no')):
         run.summary = lambda step, uncertified=uncertified: {'quarantined': {}, 'uncertified': uncertified}
         report.report_step(run, tmp_path)
-        assert {row['certified'] for row in output_tables.read_table(tmp_path / 'comparison.tsv')} == {said}
+        assert {row['certified'] for row in read_table(tmp_path / 'comparison.tsv')} == {said}
     probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}
     for name in ('accuracy.tsv', 'comparison.tsv'):
         output_tables.check_exportable(tmp_path / name)
-        for row in _rows(tmp_path / name):
+        for row in read_table(tmp_path / name):
             # Every cell but the other two folds' reads fold 0; a comparison reads both arms.
             without = row['metric'] in probabilities and row.get('arm') != 'snv_indel' and (row['cell'], row['level']) not in {('fold', '1'), ('fold', '2')}
             shown = [row[column] for column in ('value', 'estimate', 'standard_error') if column in row]
@@ -559,7 +554,7 @@ def test_a_cells_rows_show_no_small_count_by_their_difference_and_stay_exportabl
     report.report_step(_reported(tmp_path, monkeypatch, labels, fold, linear, ancestry=ancestry), tmp_path)
     for name in ('accuracy.tsv', 'comparison.tsv'):
         output_tables.check_exportable(tmp_path / name)
-        rows = _rows(tmp_path / name)
+        rows = read_table(tmp_path / name)
         for level in ('small', 'thin'):
             cell = [row for row in rows if row['level'] == level]
             assert cell and len({(row['n'], row['cases']) for row in cell}) == 1

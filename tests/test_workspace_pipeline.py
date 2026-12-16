@@ -83,7 +83,7 @@ from sv_pgs.fit_model import FitRequest
 from sv_pgs.gatksv_store_rows import gatksv_block_rows
 from sv_pgs.ld_partition import cut_allowed_from_groups, validate_cut_allowed
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from sv_pgs.output_tables import check_exportable
+from sv_pgs.output_tables import check_exportable, read_table
 from sv_pgs.store_converter import refalt_digest, tr_loci, value_matched_background
 from sv_pgs.units import RECORD
 from tests.budgets import cpu_budget
@@ -1347,7 +1347,7 @@ def test_a_row_that_does_not_fill_its_table_is_refused_before_anything_is_writte
             output_tables.write_table(tmp_path / table.name, [whole, row])
         assert not (tmp_path / table.name).exists()
     output_tables.write_table(tmp_path / table.name, [whole])
-    assert output_tables.read_table(tmp_path / table.name)
+    assert read_table(tmp_path / table.name)
 
 
 def test_export_refuses_a_count_of_one_to_twenty(tmp_path: Path) -> None:
@@ -1607,8 +1607,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     observed = np.isfinite(cohort["targets"])
     np.testing.assert_array_equal(cohort["held_out"], observed & (cohort["folds"] == 0)[:, None])
     assert not np.any(cohort["training"] & (cohort["folds"] == 0)[:, None])
-    with (run / "report" / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(run / "report" / "accuracy.tsv")
     assert {row["level"] for row in rows if row["cell"] == "fold"} == {"0"}
     assert all(row["value"] != "nan" for row in rows if row["cell"] == "all" and row["value"])
     # A baseline's held-out scores placed in the run make the report again with the baseline beside both arms, on the
@@ -1941,8 +1940,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
     assert json.loads(line)["variants"] == records.shape[0]
     compared = tmp_path / "compare.tsv"
     assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    with compared.open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(compared)
     assert {row["region"] for row in rows} == {""} and [(row["score"], row["metric"]) for row in rows] == [
         (score, metric) for metric in ("pgs_partial_r2", "pgs_auc") for score in ("snv_indel", "with_sv", "ldpred2", "with_sv - snv_indel", "snv_indel - ldpred2", "with_sv - ldpred2")
     ]
@@ -2101,8 +2099,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         aou_ldpred2.main(["--config", str(config_path), "--from-scores", str(tmp_path / "other.npz"), "--baselines", str(rebuilt)])
     compared = tmp_path / "compare.tsv"
     assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    with compared.open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(compared)
     assert list(dict.fromkeys(row["region"] for row in rows)) == list(windows)
     check_exportable(compared)
 
@@ -2221,14 +2218,13 @@ def test_two_runs_merge_their_finished_arms_and_reach_the_report_without_fitting
                 else:
                     np.testing.assert_array_equal(scores["held_out_genetic"][:, held, trait_index], scores["genetic_mean"][:, held, model])
             assert set(cohort.evaluated_folds(trait_index, config.fold_count)) == (set(range(config.fold_count)) if cross_fit else {0})
-    with (config.run_directory / "report" / "accuracy.tsv").open() as handle:
-        accuracy = list(csv.DictReader(handle, delimiter="\t"))
+    accuracy = read_table(config.run_directory / "report" / "accuracy.tsv")
     assert any(row["trait"] == trait and row["metric"] == "pgs_partial_r2" and row["value"] for row in accuracy)
     assert (disease in {row["trait"] for row in accuracy}) == (flagged == "uncertified")
     assert (config.run_directory / "effects" / f"{trait}.{ARMS[1]}.tsv.gz").is_file()
     assert bool(list((config.run_directory / "effects").glob(f"{disease}.*.tsv.gz"))) == (flagged == "uncertified")
     for path in (config.run_directory / "effects").glob("*.tsv"):
-        assert flagged == "uncertified" or disease not in {row.get("trait") for row in output_tables.read_table(path)}, path.name
+        assert flagged == "uncertified" or disease not in {row.get("trait") for row in read_table(path)}, path.name
     # Repeating the complete handoff is also a no-fit operation, including a mirror restore of the finalized run.
     push(config.run_directory, DirectoryRemote(mirror_a))
     shutil.rmtree(config.run_directory)
@@ -2498,8 +2494,7 @@ def test_nonfinite_predictions_quarantine_both_arms_and_finish_the_remaining_tab
     expected = set((*config.diseases, *config.traits) if all_traits else config.diseases)
     assert set(summary["score"]["quarantined"]) == expected and not summary["score"]["uncertified"]
     assert len(calls) > 1 and (config.run_directory / "report" / COMPLETE_FILE).is_file()
-    with (config.run_directory / "report" / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(config.run_directory / "report" / "accuracy.tsv")
     assert not ({row["trait"] for row in rows} & expected)
     with np.load(config.run_directory / "score" / "predictions.npz") as scores:
         assert np.all(np.isnan(scores["held_out_genetic"][:, :, 0]))
@@ -2524,8 +2519,7 @@ def test_empty_held_out_folds_keep_named_report_rows_and_do_not_enter_the_panel(
     with patch.object(report, "read_cohort", return_value=cohort):
         summary = report.report_step(run, directory)
     assert summary["panel"]["left_out"] == list(cohort.trait_names)
-    with (directory / "accuracy.tsv").open() as handle:
-        rows = list(csv.DictReader(handle, delimiter="\t"))
+    rows = read_table(directory / "accuracy.tsv")
     assert rows and all(row["n"] == "0" and row["metric"] and not row["value"] for row in rows)
     assert all(cell.count == 0 for _, _, cell in evaluation_cells(cohort, 0, config.fold_count))
 

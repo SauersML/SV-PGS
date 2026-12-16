@@ -10,6 +10,7 @@ import pytest
 
 from benchmarks.bench_sim import truth
 from benchmarks.power import expected, grid
+from sv_pgs.output_tables import read_table
 
 
 def _architecture(**changes) -> expected.Architecture:
@@ -143,7 +144,6 @@ def test_monte_carlo_interval_is_informative_at_zero_successes():
 
 
 def test_summary_reports_invalid_comparisons_separately(tmp_path):
-    import csv
     import json
     for replicate, z in enumerate([2.0, 0.0, float('nan')]):
         path = tmp_path / 'tasks' / 'null' / 'n5000' / f'replicate{replicate}'
@@ -151,8 +151,7 @@ def test_summary_reports_invalid_comparisons_separately(tmp_path):
         (path / 'result.json').write_text(json.dumps(dict(
             point='null', train_count=5000, replicate=replicate, z=z, delta_auc=.01,
             snv_indel_auc=.6, with_sv_auc=.61, length_rho=0., deletion_over_insertion=1.)))
-    with grid.summarize(tmp_path, tmp_path / 'cohort').open() as handle:
-        row, = list(csv.DictReader(handle, delimiter='\t'))
+    (row,) = read_table(grid.summarize(tmp_path, tmp_path / 'cohort'))
     assert row['valid_comparisons'] == '2' and row['invalid_comparisons'] == '1'
     assert float(row['share_favouring_sv']) == .5
     assert float(row['rate_lower_95']) < .5 < float(row['rate_upper_95'])
@@ -284,15 +283,13 @@ def test_invalid_predictions_are_not_written(tmp_path, prediction):
 
 
 def test_failed_tasks_are_counted_even_if_no_fit_completes(tmp_path, monkeypatch):
-    import csv
     def failed(*args, **kwargs):
         raise ValueError('synthetic rejected fit')
     monkeypatch.setattr(grid, '_scenario', lambda *args: tmp_path / 'scenario')
     monkeypatch.setattr(grid.harness, 'run', failed)
     with pytest.raises(ValueError, match='rejected fit'):
         grid.run(tmp_path / 'method.py', tmp_path / 'cohort', tmp_path, 'null', 5000, 0, 'with_sv', 1)
-    with grid.summarize(tmp_path, tmp_path / 'cohort').open() as handle:
-        row, = list(csv.DictReader(handle, delimiter='\t'))
+    (row,) = read_table(grid.summarize(tmp_path, tmp_path / 'cohort'))
     assert row['failed_tasks'] == '1' and row['replicates'] == '0'
     assert row['valid_comparisons'] == '0' and row['share_favouring_sv'] == 'nan'
 
