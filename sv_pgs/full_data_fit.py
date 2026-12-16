@@ -2596,22 +2596,19 @@ class _FullDataMeanField:
         solving = [model for model in range(self.model_count) if model not in held and model not in ended]
         if held:
             log(f"mean-field oracle: models {', '.join(str(model) for model in held)} keep their fixed points; solving {', '.join(str(model) for model in solving)}")
-        if not solving:
-            return [self._held[model][2] if model in held else None for model in range(self.model_count)]
-        if self._solved(hyperparameters, solving) is None:
-            return [None] * self.model_count
-        self.refreshes += 1
-        for model in solving:
+        solved = self._solved(hyperparameters, solving) if solving else []
+        self.refreshes += bool(solved)
+        for model in solved:
             self._fixed_point(model, hyperparameters[model])
             if self.elbo[model] > self.best_elbo[model]:
                 self.best_elbo[model], self.best_state[model], self.best_hyperparameters[model] = self.elbo[model], self._at[model], hyperparameters[model]
-        return [None if model in ended else self._held[model][2] for model in range(self.model_count)]
+        return [self._held[model][2] if model in held or model in solved else None for model in range(self.model_count)]
 
-    def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[_ModelState] | None:
+    def _solved(self, hyperparameters: Sequence[MixtureHyperparameters], solving: Sequence[int]) -> list[int]:
         """The models ``solving`` each at the fixed point of the higher ELBO between the solve from the carried state and,
-        after this oracle's first call, the solve from the start, the other models left as they are. Returns the solved
-        models' entry states (which a refusal of the call puts back), or None, with every model put back, where one reaches no
-        fixed point. The carried solves run side by side, then the cold ones (``_solve_models``).
+        after this oracle's first call, the solve from the start, the other models left as they are. A model that reaches
+        no fixed point is put back alone. Returns the solved models. The carried solves run side by side, then the cold ones
+        (``_solve_models``).
 
         A cold solve gets as many passes as the model's carried solve took, so one known to need more is not run. Its need is
         measured by the first call, which starts there, and by every cold solve that runs. An old need can exceed today's, so
@@ -2662,17 +2659,14 @@ class _FullDataMeanField:
                 + ", ".join(f"model {model} (budget {budgets[model]} passes, measured need {int(self._cold_need[model])})" for model in skipped)
                 + ": it could only be abandoned at its budget"
             )
-        if any(not candidates[model] for model in solving):
-            for model, state in zip(solving, entry):
-                self._restore_state(state, model)
-            return None
-        for model in solving:
-            self._restore_state(max(candidates[model], key=lambda state: state.elbo), model)
+        for model, state in zip(solving, entry):
+            self._restore_state(max(candidates[model], key=lambda candidate: candidate.elbo, default=state), model)
+        solved = [model for model in solving if candidates[model]]
         del candidates
         for model in range(self.model_count):
             omega, _tau, _nu, _live = self._sites(model)
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
-        return entry
+        return solved
 
     def restore_best(self, hyperparameters: Sequence[MixtureHyperparameters], tolerance: float) -> tuple[tuple[MixtureHyperparameters, ...], BoolArray]:
         """Each model back at its highest-ELBO refreshed state where that is above where the outer loop ended by more than
@@ -3568,12 +3562,10 @@ def _mode_mixture(
             )
             solved = oracle._solved(list(hyperparameters), solving)
             unresolved += oracle.unresolved
-            if solved is None:
+            if not seeded:
                 # A seeded search goes on to its next start: each start is tried, whatever an earlier one did.
-                if not seeded:
-                    found[solving] = False
-                continue
-            for model in solving:
+                found[[model for model in solving if model not in solved]] = False
+            for model in solved:
                 travelled = moved(oracle, model, start_means[:, model], oracle._cold_residual[model])
                 solved_count[model] += 1
                 log(
@@ -3584,7 +3576,7 @@ def _mode_mixture(
                 # Only until the main fixed point has come back: where the other components end is not read.
                 if not main_found[model] and travelled <= 1.0 / draw_count:
                     main_found[model] = moved(oracle, model, main.mean[:, model], main.residual[model]) <= 1.0 / draw_count
-            admit(oracle, solving)
+            admit(oracle, solved)
             del oracle, solved
         settled = np.zeros(count, dtype=bool) if seeded else found & main_found
         for model in np.flatnonzero(chosen):
@@ -3614,9 +3606,8 @@ def _mode_mixture(
         )
         # The ridge's solve took the shared solver from the main fixed point, whose next response factors again.
         main._solver_version[:] = -1
-        if ridge._solved(list(hyperparameters), searching) is not None:
-            admit(ridge, searching)
-            average = [weighted(model) for model in range(count)]
+        admit(ridge, ridge._solved(list(hyperparameters), searching))
+        average = [weighted(model) for model in range(count)]
         del ridge
     for component in range(1, (draw_count if orders is None else orders) + 1):
         if not searching:
@@ -3627,12 +3618,11 @@ def _mode_mixture(
         )
         solved = oracle._solved(list(hyperparameters), searching)
         unresolved += oracle.unresolved
-        if solved is not None:
-            admit(oracle, searching)
-            for model in searching:
-                updated = weighted(model)
-                last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
-                average[model] = updated
+        admit(oracle, solved)
+        for model in solved:
+            updated = weighted(model)
+            last_move[model] = main._move_square(updated[0] - average[model][0], updated[1] - average[model][1], model) / float(main.noise[model])
+            average[model] = updated
         del oracle, solved
     if seeded:
         for model in np.flatnonzero(chosen):
