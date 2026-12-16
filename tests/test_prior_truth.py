@@ -85,3 +85,38 @@ def test_exact_gaussian_is_the_dense_posterior():
         scaled = np.einsum("ij,ij->j", sample, np.linalg.solve(covariance, sample)) / records
         assert abs(scaled.mean() - 1.0) < 5.0 * np.sqrt(2.0 / (records * draws))
         assert np.linalg.norm(sample.mean(axis=1)) < 1.5 * np.sqrt(np.trace(covariance) / draws)
+
+
+def test_measured_codes_are_calibrated_with_the_stated_reliability(tmp_path):
+    rng = np.random.default_rng(4)
+    records, people = 60, 40_000
+    frequency = rng.uniform(0.1, 0.5, records)
+    genotypes = rng.binomial(2, frequency[:, None], (records, people)).astype(np.uint8)
+    names = np.array(["snv", "str_vntr_repeat", "deletion"])[np.arange(records) % 3]
+    np.save(tmp_path / "truth_G.npy", genotypes)
+    np.savez(tmp_path / "study_table.npz", class_names=names, sv_length=np.where(names == "snv", 1, 200), frequency=frequency)
+    np.savez(tmp_path / "pcs_truth.npz", pcs=np.zeros((people, 4)))
+    prior_truth.write_measured(tmp_path)
+    r2 = np.load(tmp_path / "imputation_measured.npz")["info"]
+    observed = np.load(tmp_path / "observed_measured.npy") / 127.0
+    assert np.all(r2[names == "snv"] == 1.0) and np.array_equal(observed[names == "snv"], genotypes[names == "snv"])
+    assert np.any(r2 == 0.0) and np.all(np.ptp(observed[r2 == 0.0], axis=1) == 0.0)
+    for row in np.flatnonzero((r2 > 0.05) & (r2 < 1.0)):
+        covariance = np.cov(observed[row], genotypes[row])
+        assert np.isclose(covariance[0, 1] ** 2 / (covariance[0, 0] * covariance[1, 1]), r2[row], atol=0.02)
+        assert np.isclose(covariance[0, 1] / covariance[0, 0], 1.0, atol=0.1)
+
+
+def test_the_sparse_start_has_the_mean_variance_asked_for():
+    from benchmarks.bench_sim.prior_arms import SPARSE_SHARE, sparse_start
+    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+
+    table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
+    prior = scale_mixture_prior(
+        class_index=table["class_index"], log_variance_offset=np.zeros(200), annotation_design=np.zeros((200, 0)), annotation_groups=(),
+        nodes=nodes, floor=nodes[0], top=nodes[-1],
+    )
+    density = np.exp(class_log_density(prior, sparse_start(prior, 1e-6).coefficients))
+    # A bell of variance 1 in the log variance has the mean e^(1/2) of its centre's.
+    np.testing.assert_allclose(density @ np.exp(nodes), 1e-6 * np.exp(0.5), rtol=0.03)
+    assert np.all(density[:, nodes > np.log(1e-6 / SPARSE_SHARE) - 5.0].sum(axis=1) < 1.1 * SPARSE_SHARE)

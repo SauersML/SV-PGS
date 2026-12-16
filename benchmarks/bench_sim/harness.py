@@ -47,6 +47,8 @@ ARMS = {
     # Every measured record observed at its true genotype (measurement_truth.py): the arm that isolates the
     # method's recovery of a known genetic architecture from the imputation arms' measurement loss.
     "truth": ("observed_truth.npy", "imputation_truth.npz", "true genotypes"),
+    # True SNVs and indels; repeats and SVs measured with error or not at all (``prior_truth --measured``).
+    "measured": ("observed_measured.npy", "imputation_measured.npz", "SVs and repeats measured with error"),
 }
 TRUTH_HALF_ARMS = {"beagle_truthhalf": "truth_half.npy"}
 READ_ARMS = ("beagle_readcn",)

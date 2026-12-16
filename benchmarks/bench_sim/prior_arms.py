@@ -9,6 +9,8 @@ and scoring):
 - ``exact_gaussian``: the same prior without the engine: its exact posterior, its variance by restricted maximum
   likelihood (``exact_gaussian``). Its difference from ``one_gaussian`` is what the engine's inference costs.
 - ``oracle``: the prior the effects were drawn from, given; nothing about it is learned.
+- ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
+  converged gives the same answer from both.
 
 ``one_gaussian`` and ``oracle`` replace the empirical Bayes step from here, so that production code carries no option for a benchmark.
 Outside methods run through ``harness.run`` on the same scenario folders.
@@ -49,7 +51,9 @@ from sv_pgs.scale_mixture_ep import (
     HyperStep, MixtureHyperparameters, OuterFit, ScaleMixturePrior, prior_second_moment, scale_mixture_prior,
 )
 
-ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle")
+ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "full_sparse_start")
+SPARSE_SHARE = 0.01
+"""``full_sparse_start``: the share of records that hold all but 1% of the prior variance."""
 INTERVAL = 0.9
 RECORD = "record"
 """The store column that carries each record's row to the oracle's prior."""
@@ -134,11 +138,26 @@ def best_gaussian(prior, starts, oracle, working_bytes, tolerance) -> list[Outer
     return [settled(entry, tolerance) for entry in chosen]
 
 
+def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyperparameters:
+    """A density of the given mean variance in two bells: ``SPARSE_SHARE`` of the records at a large variance, the others
+    at 1 / 10,000 of it."""
+    nodes = np.asarray(prior.log_variance_grid)
+    large = np.log(mean_variance / SPARSE_SHARE)
+    bells = [np.exp(-0.5 * np.square(nodes - centre)) for centre in (large - np.log(1e4), large)]
+    weights = (1.0 - SPARSE_SHARE) * bells[0] / bells[0].sum() + SPARSE_SHARE * bells[1] / bells[1].sum()
+    weights *= 1.0 - 1e-6
+    return density_hyperparameters(prior, np.tile(weights + 1e-6 / nodes.size, (prior.class_count, 1)))
+
+
 @contextlib.contextmanager
-def arm_prior(arm: str, truth: dict | None, table: dict, models: int) -> Iterator[None]:
+def arm_prior(arm: str, truth: dict | None, table: dict, quality: np.ndarray, models: int) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one."""
     if arm == "full":
         yield
+        return
+    if arm == "full_sparse_start":
+        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+            yield
         return
     if arm == "one_density":
         with replaced(stage2_wiring, frequency_annotation=lambda _values: {}):
@@ -159,9 +178,9 @@ def arm_prior(arm: str, truth: dict | None, table: dict, models: int) -> Iterato
         if arm == "one_gaussian":
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
-            # The engine's offsets are the log genotype variances less their largest, a level its learned densities take
+            # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
             # up (``ColumnMeasurement.standardized_terms``); the true densities have their own.
-            log_variance_offset = members["log_variance"] + truth["log_scale"][members["rows"]]
+            log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]
             nodes, floor, top = truth["nodes"], truth["nodes"][0], truth["nodes"][-1]
             first = np.unique(class_index, return_index=True)[1]
             members["weights"] = truth["weights"][np.asarray(table["class_index"])[members["rows"][first]]]
@@ -191,9 +210,9 @@ def scenario_folders(cohort: Path, scenarios: list[str], heritabilities: list[fl
     return [cohort / "study" / f"{scenario}_h{heritability}_s{seed}" for scenario in scenarios for heritability in heritabilities for seed in range(seeds)]
 
 
-def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train_seed: int) -> tuple[list[dict], object]:
+def fit_arm(cohort: Path, folders: list[Path], arm: str, measurement: str, train_count: int, train_seed: int) -> tuple[list[dict], object]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
-    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), "truth", (), train_count, train_seed)
+    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), measurement, (), train_count, train_seed)
     table = {name: (values.tolist() if name == "class_labels" else values) for name, values in np.load(cohort / "study_table.npz").items()}
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
     trait_types = [
@@ -201,12 +220,11 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
     ]
     truth = dict(np.load(folders[0] / "truth.npz"))
     codes = {variant_class.value: index for index, variant_class in enumerate(VARIANT_CLASSES)}
-    count = train.n_variants
-    annotations = {"quality": np.ones(count), RECORD: np.arange(count, dtype=np.float64)}
-    if arm == "full":
-        annotations = {"quality": annotations["quality"], **{name: np.asarray(table[name], dtype=np.float64) for name in prior_truth.FIT_ANNOTATIONS}}
-    elif arm == "one_density":
-        annotations = {"quality": annotations["quality"]}
+    annotations = {"quality": np.asarray(train.variants["imputation_info"], dtype=np.float64)}
+    if arm in ("full", "full_sparse_start"):
+        annotations |= {name: np.asarray(table[name], dtype=np.float64) for name in prior_truth.FIT_ANNOTATIONS}
+    elif arm != "one_density":
+        annotations[RECORD] = np.arange(train.n_variants, dtype=np.float64)
     classes = np.array([codes[name] for name in table["class_names"]], dtype=np.uint8)
     if arm in ("one_density", "one_gaussian"):
         classes[:] = codes[VariantClass.SNV.value]
@@ -230,7 +248,7 @@ def fit_arm(cohort: Path, folders: list[Path], arm: str, train_count: int, train
         budget = detect_compute_budget()
         covariates = np.column_stack([np.ones(train.n_samples), train.covariates])
         started = time.time()
-        with store, arm_prior(arm, truth, table, len(folders)), replaced(stage2_wiring, scoring_models=capture):
+        with store, arm_prior(arm, truth, table, annotations["quality"], len(folders)), replaced(stage2_wiring, scoring_models=capture):
             (work / "fit").mkdir()
             fitted = stage2_wiring.fit_models(
                 store=store, store_columns=np.arange(train.n_samples), covariates=covariates,
@@ -275,9 +293,9 @@ def engine_scores(scoring, test, table: dict) -> tuple[np.ndarray, np.ndarray, n
     return result
 
 
-def fit_exact(cohort: Path, folders: list[Path], train_count: int, train_seed: int) -> tuple[list[dict], object]:
+def fit_exact(cohort: Path, folders: list[Path], measurement: str, train_count: int, train_seed: int) -> tuple[list[dict], object]:
     """``exact_gaussian`` on the scenarios ``folders``, as ``fit_arm``."""
-    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), "truth", (), train_count, train_seed)
+    train, test = harness.views(cohort, folders[0], len(os.sched_getaffinity(0)), measurement, (), train_count, train_seed)
     study = np.load(cohort / "study_table.npz")
     classes, labels = study["class_index"], study["class_labels"]
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][train._columns] for folder in folders])
@@ -408,7 +426,7 @@ def table(out: Path) -> None:
     for path in sorted(out.glob("*/*/result.json")):
         record = json.loads(path.read_text())
         scenario, seed = record["scenario"].rsplit("_s", 1)
-        cells.setdefault((scenario, record["train_count"]), {}).setdefault(record["arm"], {})[int(seed)] = record
+        cells.setdefault((f"{scenario}_{record['measurement']}", record["train_count"]), {}).setdefault(record["arm"], {})[int(seed)] = record
 
     def summary(sample: np.ndarray) -> str:
         return f"{sample.mean():.4f}\t{sample.std(ddof=1) / np.sqrt(sample.size) if sample.size > 1 else float('nan'):.4f}"
@@ -436,6 +454,7 @@ def main() -> None:
     fit = commands.add_parser("fit")
     fit.add_argument("--cohort", type=Path, required=True)
     fit.add_argument("--arm", choices=ARMS, required=True)
+    fit.add_argument("--measurement", choices=("truth", "measured"), default="truth")
     fit.add_argument("--train", type=int, required=True)
     fit.add_argument("--train-seed", type=int, default=0)
     fit.add_argument("--scenarios", nargs="+", choices=prior_truth.SCENARIOS, required=True)
@@ -454,13 +473,15 @@ def main() -> None:
     for scenarios, heritabilities in together:
         folders = scenario_folders(args.cohort, scenarios, heritabilities, args.seeds)
         if args.arm == "exact_gaussian":
-            results, test = fit_exact(args.cohort, folders, args.train, args.train_seed)
+            results, test = fit_exact(args.cohort, folders, args.measurement, args.train, args.train_seed)
         else:
-            results, test = fit_arm(args.cohort, folders, args.arm, args.train, args.train_seed)
+            results, test = fit_arm(args.cohort, folders, args.arm, args.measurement, args.train, args.train_seed)
         for result in results:
-            record = assess(args.cohort, result, test)
-            out = args.out / f"{args.arm}_n{args.train}" / result["folder"].name
+            record = {**assess(args.cohort, result, test), "measurement": args.measurement}
+            out = args.out / f"{args.arm}_{args.measurement}_n{args.train}" / result["folder"].name
             out.mkdir(parents=True, exist_ok=True)
+            if result["scores"] is not None:
+                np.save(out / "scores.npy", result["scores"][0][:, 0])
             (out / "result.json").write_text(json.dumps(record, indent=1))
             print(json.dumps({name: record[name] for name in ("arm", "scenario", "train_count", "r2", "slope", "coverage", "converged", "score_sd", "fit_seconds", "peak_rss_gb") if name in record}), flush=True)
 

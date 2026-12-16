@@ -26,6 +26,7 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
 - ``null``: no genetic effect at all, whatever heritability the folder names. A fit must find nothing.
 
     python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --seeds 5
+    python -m benchmarks.bench_sim.prior_truth --cohort <cohort/chr22> --measured
 """
 
 from __future__ import annotations
@@ -35,6 +36,8 @@ import json
 from pathlib import Path
 
 import numpy as np
+
+from benchmarks.bench_sim.harness import CODES_PER_DOSAGE
 
 STUDY_SEED = 20261215
 SCENARIOS = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20", "null")
@@ -54,6 +57,10 @@ TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
+RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
+"""``--measured``: the Beta law of r^2 of repeats (mean 0.75) and of other records of at least 50 bp (mean 0.6)."""
+ABSENT = 0.15
+"""``--measured``: the share of records of at least 50 bp that no one measured."""
 
 
 def tail_nodes(freedom: float, spacing: float) -> tuple[np.ndarray, np.ndarray]:
@@ -150,12 +157,45 @@ def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.nd
     return {"effects": effects, "nodes": lattice + level, "weights": weights, "log_scale": scale}
 
 
+def write_measured(cohort: Path) -> None:
+    """The cohort's codes with repeats and SVs measured with error: ``observed_measured.npy`` and its r^2.
+
+    Each allele is read correctly with probability q and otherwise drawn from the allele's frequency p. The code is the
+    conditional mean q o + 2 (1 - q) p of the genotype given its reading o: calibrated, with r^2 = q^2. An absent
+    record has r^2 = 0 and one value in everybody. The traits stay those of the true genotypes."""
+    genotypes, table = np.load(cohort / "truth_G.npy", mmap_mode="r"), dict(np.load(cohort / "study_table.npz"))
+    frequency = table["frequency"]
+    count, people = genotypes.shape
+    rng = np.random.default_rng([STUDY_SEED, len(SCENARIOS), 0])
+    repeat, long = table["class_names"] == "str_vntr_repeat", table["sv_length"] >= 50
+    r2 = np.where(repeat, rng.beta(*RELIABILITY["str_vntr_repeat"], count), np.where(long, rng.beta(*RELIABILITY["long"], count), 1.0))
+    r2[long & (rng.random(count) < ABSENT)] = 0.0
+    observed = np.lib.format.open_memmap(cohort / "observed_measured.npy", mode="w+", dtype=np.uint8, shape=(count, people))
+    for row in range(count):
+        read, truth = np.sqrt(r2[row]), np.asarray(genotypes[row])
+        if r2[row] == 1.0:
+            observed[row] = truth * np.uint8(CODES_PER_DOSAGE)
+            continue
+        alleles = np.stack([truth >= 1, truth == 2])
+        drawn = rng.random((2, people)) < frequency[row]
+        reading = np.where(rng.random((2, people)) < read, alleles, drawn).sum(axis=0)
+        observed[row] = np.rint(CODES_PER_DOSAGE * (read * reading + 2.0 * (1.0 - read) * frequency[row]))
+    observed.flush()
+    np.savez(cohort / "imputation_measured.npz", info=r2, realized_r2=r2)
+    np.savez(cohort / "pcs_measured.npz", pcs=np.load(cohort / "pcs_truth.npz")["pcs"])
+    print(f"measured: {int(np.sum(r2 == 0.0))} records absent, {int(np.sum((r2 > 0.0) & (r2 < 1.0)))} with error, mean r2 {r2[(r2 > 0.0) & (r2 < 1.0)].mean():.3f}", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--cohort", type=Path, required=True)
     parser.add_argument("--seeds", type=int, default=5)
     parser.add_argument("--scenarios", nargs="+", choices=SCENARIOS, default=SCENARIOS)
+    parser.add_argument("--measured", action="store_true", help="only write the codes with repeats and SVs measured with error, after the traits")
     args = parser.parse_args()
+    if args.measured:
+        write_measured(args.cohort)
+        return
     genotypes = np.load(args.cohort / "truth_G.npy", mmap_mode="r")
     samples = np.load(args.cohort / "samples.npz")
     count, people = genotypes.shape
