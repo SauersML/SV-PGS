@@ -35,7 +35,8 @@ from pathlib import Path
 import numpy as np
 from scipy import linalg
 
-from benchmarks.prior_study.arms import ALL, Cohort
+from benchmarks.prior_study import altered
+from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.sv_gain import held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import beyond
 from benchmarks.prior_study.traits import STUDY_SEED, SV_SCENARIOS, draw_effects, stream
@@ -107,7 +108,7 @@ class Study:
     """The genotypes beyond ancestry in the training people and in each group of held-out people."""
 
     def __init__(self, cohort: Cohort, scenario: str, heritability: float, trained: str, tagging: dict[str, np.ndarray] | None = None):
-        self.is_sv, self.home, self.heritability = cohort.table["is_sv"], "all" if trained == ALL else trained, heritability
+        self.is_sv, self.home, self.heritability = cohort.table["is_sv"], trained.partition("+")[0], heritability
         self.ratio, self.often = SV_SCENARIOS[scenario]
         self.places = {name: held for name, held in held_out_groups(cohort).items() if name != "all" or self.home == "all"}
         position = cohort.variants["pos"]
@@ -348,14 +349,17 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--scenario", choices=[name for name in SV_SCENARIOS if name != "sv_0"], default="sv_10_often")
     parser.add_argument("--heritability", type=float, default=0.05)
-    parser.add_argument("--trained", default="EUR", help="one ancestry group, or all")
+    parser.add_argument("--trained", default="EUR", help="as the study's --train-group")
+    parser.add_argument("--measurement", default="truth", help="as the study's; only a change that leaves the SVs as they are")
     parser.add_argument("--people", type=int, default=10_000)
     parser.add_argument("--workers", type=int, default=1, help="traits at the same time")
     traits = parser.add_mutually_exclusive_group(required=True)
     traits.add_argument("--seeds", type=int, nargs="+", help="of the study's traits")
     traits.add_argument("--draw", type=int, help="so many traits of its own")
     args = parser.parse_args()
-    cohort = Cohort.open(args.cohort, "truth", args.people, args.trained)
+    if args.measurement != "truth" and altered.parsed(args.measurement)[0] != "tagged":
+        parser.error("the genetic values are made from the SVs' true genotypes")
+    cohort = Cohort.open(args.cohort, args.measurement, args.people, args.trained)
     seeds = args.seeds or list(range(OWN_SEEDS, OWN_SEEDS + args.draw))
     truths = draw(cohort, args.scenario, args.heritability, seeds)
     if args.seeds:

@@ -130,11 +130,12 @@ class Trait:
         self.genetic_value = truth["genetic_value"][cohort.test]
         _shared, causal, place = np.intersect1d(truth["causal"], rows, assume_unique=True, return_indices=True)
         dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size
-        self.svs, self.groups = [], {}
+        self.svs, self.groups, self.carried = [], {}, {}
         for scored, held in held_out_groups(cohort).items():
             values = [self.beyond(part[held], held) * effects for part in (dosages, dosages - predicted[place].T, dosages - predicted_all[place].T)]
             whole, unseen, unseen_all = (np.square(part).mean(axis=0) for part in values)
             genetic = self.beyond(self.genetic_value[held], held).var()
+            self.carried[scored] = values[0]
             self.groups[scored] = held, values[1], genetic, [place.size, float(whole.sum() / genetic), float(unseen.sum() / genetic)]
             with np.errstate(divide="ignore", invalid="ignore"):  # an SV can be absent from a group
                 columns = dosages[held].mean(axis=0) / 2.0, people * whole, whole / genetic, 1.0 - unseen / whole, 1.0 - unseen_all / whole
@@ -149,23 +150,24 @@ class Trait:
         scores = folder / "scores.npy"
         return self.genetic_value - (np.load(scores) if scores.exists() else 0.0)
 
-    def fit_rows(self, record: dict, folder: Path) -> Iterator[list]:
-        """A fit's rows of ``fits.tsv``."""
+    def fit_rows(self, record: dict, folder: Path, variants: str | None = None) -> Iterator[list]:
+        """A fit's rows of ``fits.tsv``; ``variants`` names them where ``VARIANTS`` doesn't."""
         error, failed, untried = self.error(folder), bool(record.get("failed")), record.get("untried")
         note = "ended without a score" if failed else f"never tried: {', '.join(untried)}" if untried else None
         for scored, (held, _unseen, genetic, sizes) in self.groups.items():
             judged = {} if failed else record if scored == ALL else record["ancestry"][scored]
             yield [
-                *self.key, record["records"], VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
+                *self.key, record["records"], variants or VARIANTS[record["measurement"]], record["arm"], scored, judged.get("r2"), judged.get("slope"), "yes" if record["converged"] else "no",
                 float(record["fit_seconds"]), float(record["peak_rss_gb"]), record["cores"], record.get("commit"), None, record.get("python"), record.get("processor"),
                 note if failed or scored == ALL else None, None if failed else float(self.beyond(error[held], held).var() / genetic), *sizes, self.strength_per_causal,
             ]
 
-    def recovered(self, folder: Path) -> np.ndarray:
-        """The recovered part of each SV in each scored group, in the order of ``svs``."""
+    def recovered(self, folder: Path, whole: bool = False) -> np.ndarray:
+        """The recovered part of each SV in each scored group, in the order of ``svs``; with ``whole``, how much of all that the
+        SV carries the score holds, through the SV itself or its neighbours."""
         error = self.error(folder)
         with np.errstate(divide="ignore", invalid="ignore"):
-            return np.concatenate([1.0 - unseen.T @ error[held] / np.square(unseen).sum(axis=0) for held, unseen, *_rest in self.groups.values()])
+            return np.concatenate([1.0 - part.T @ error[held] / np.square(part).sum(axis=0) for held, part in ((held, self.carried[scored] if whole else unseen) for scored, (held, unseen, *_rest) in self.groups.items())])
 
 
 def write_fits(root: Path, results: Path, tagging: dict[str, np.ndarray], out: Path) -> None:
