@@ -176,7 +176,7 @@ def test_the_reads_a_solve_spares_are_the_dense_design_s(tmp_path: Path) -> None
     design = codes - covariates @ np.linalg.lstsq(covariates, codes, rcond=None)[0]
     for oracle in (samples, band):
         began = [values.copy() for values in oracle.residual]
-        assert oracle._solved(starts, [0, 1]) is not None, oracle.refusals
+        assert list(oracle._solved(starts, [0, 1])) == [0, 1], oracle.refusals
         for model in range(2):
             dense = float(np.sum((design @ oracle.mean[:, model]) ** 2))
             assert dense > 1.0
