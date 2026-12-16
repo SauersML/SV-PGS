@@ -168,8 +168,7 @@ def sparse_start(prior: ScaleMixturePrior, mean_variance: float) -> MixtureHyper
     large = np.log(mean_variance / (SPARSE_SHARE + 1e-4 * (1.0 - SPARSE_SHARE))) - 0.5
     bells = [np.exp(-0.5 * np.square(nodes - centre)) for centre in (large - np.log(1e4), large)]
     weights = (1.0 - SPARSE_SHARE) * bells[0] / bells[0].sum() + SPARSE_SHARE * bells[1] / bells[1].sum()
-    weights *= 1.0 - 1e-6
-    return density_hyperparameters(prior, np.tile(weights + 1e-6 / nodes.size, (prior.class_count, 1)))
+    return density_hyperparameters(prior, np.tile(np.maximum(weights, 1e-15), (prior.class_count, 1)))
 
 
 @contextlib.contextmanager
