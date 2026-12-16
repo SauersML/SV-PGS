@@ -4351,7 +4351,8 @@ records' share from the scores themselves."""
 GENETIC_VARIANCE_COLUMNS = ("trait", "n", "quantity", "value")
 """Per trait, the variance of its all-rows ``with_sv`` model's genetic score over the trait's observed cohort rows (n of
 them), split between the score's structural part and the rest (``genetic_variance_decomposition``), one quantity a
-row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows shows neither its count nor a value."""
+row. Every value is an aggregate over the n rows; a trait observed on 1 to 20 rows, of the cohort or of one fold, shows
+neither its count nor a value (``genetic_variance_lines``)."""
 LENGTH_CORRELATION_COLUMNS = ("trait", "arm", "variant_class", "variants", "quantity", "spearman_rho", "interpretation")
 """Per (trait, arm, structural class, and every structural record together), Spearman's rho between log length and
 the absolute fitted mean and uncertainty separately. Descriptive only: LD and prior features invalidate an independent-record significance claim."""
@@ -4850,6 +4851,16 @@ def genetic_variance_decomposition(total: F64Array, structural: F64Array) -> dic
     }
 
 
+def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[str, float]) -> list[tuple[Any, ...]]:
+    """One trait's ``genetic_variance.tsv`` lines, from its observed rows' ``folds`` and its ``decomposition``.
+    ``accuracy.tsv`` leaves out a fold it can read no metric on, so where a fold has 1 to 20 of the rows their count here
+    less the one there could be that fold's, and nothing is shown."""
+    count, per_fold = folds.shape[0], np.bincount(folds)
+    shown = _shown(count, None) and not np.any((per_fold > 0) & (per_fold < MINIMUM_REPORTED_PARTICIPANTS))
+    text = str(count) if shown else _hidden_counts(count, False)[0]
+    return [(trait, text, quantity, f"{value:.6g}" if shown else "") for quantity, value in decomposition.items()]
+
+
 @dataclass(frozen=True, slots=True)
 class _StoreRecords:
     """The store's columns the effects step reads for every record: its variant table, each record's class name, length
@@ -5004,13 +5015,10 @@ def _effects_step(run: _Run, directory: Path) -> dict[str, Any]:
     variance_lines: list[tuple[Any, ...]] = [GENETIC_VARIANCE_COLUMNS]
     for trait, trait_name in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
-        count = observed.shape[0]
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        variance_lines.extend(
-            (trait_name, reportable_count(count), quantity, f"{value:.6g}" if _shown(count, None) else "") for quantity, value in decomposition.items()
-        )
+        variance_lines.extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
     summaries: dict[str, list[tuple[Any, ...]]] = {
         "effects_by_class.tsv": [EFFECT_SUMMARY_COLUMNS], "effect_length_correlation.tsv": [LENGTH_CORRELATION_COLUMNS],
         "prior_by_length.tsv": [PRIOR_BY_LENGTH_COLUMNS], "prior_enrichment.tsv": [PRIOR_ENRICHMENT_COLUMNS],

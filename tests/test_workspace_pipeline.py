@@ -3244,6 +3244,18 @@ def test_a_baseline_s_held_out_scores_are_read_only_on_the_report_s_people_and_s
     assert found == {} and "not on those models' held-out people in their folds" in refused["ldpred2_auto"]
 
 
+def test_the_genetic_variance_shows_no_count_beside_a_fold_of_1_to_20_rows() -> None:
+    shares = {"total_variance": 2.0, "structural_share": 0.25}
+    # 80 people in four folds, which accuracy.tsv reads, and 20 in a fifth, which it leaves out where it has no case.
+    small = np.r_[np.repeat(np.arange(4), 20), np.full(20, 4)]
+    assert workspace_pipeline.genetic_variance_lines("t2d", small, shares) == [("t2d", "suppressed", name, "") for name in shares]
+    assert workspace_pipeline.genetic_variance_lines("t2d", np.zeros(20, dtype=np.int64), shares)[0] == ("t2d", "1-20 (suppressed)", "total_variance", "")
+    for folds in (np.repeat(np.arange(5), 21), np.repeat([0, 2], 30)):
+        assert workspace_pipeline.genetic_variance_lines("t2d", folds, shares) == [
+            ("t2d", str(folds.shape[0]), "total_variance", "2"), ("t2d", str(folds.shape[0]), "structural_share", "0.25"),
+        ]
+
+
 def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
     """effect_summaries over records of ``names`` and ``lengths``, every effect alike, under a prior that grows with length."""
     classes = np.array(names, dtype=object)
