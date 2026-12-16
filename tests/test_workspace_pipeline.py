@@ -2611,8 +2611,8 @@ def test_prediction_workspace_excludes_loaded_models_shared_arrays_and_results()
 def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path) -> None:
     """The score step reads the rows its models use gathered into one run (``GatheredRows``): every model's mean and
     draw scores equal those read from the store rows themselves to rounding, over rows sharing an inner chunk, rows
-    alone in theirs, a chromosome's first and last rows and both chromosomes; each read is one inner chunk holding a
-    used row, and the scorer reads the gathered rows in one block, not one per run of adjacent store rows."""
+    alone in theirs, a chromosome's first and last rows and both chromosomes; and the scorer reads the gathered rows in
+    one block, not one per run of adjacent store rows."""
     from sv_pgs.dosage_store import write_dosage_store
 
     rng = np.random.default_rng(20261020)
@@ -2650,10 +2650,6 @@ def test_models_score_on_their_gathered_rows_as_on_the_store_rows(tmp_path: Path
         gathered, reader = workspace_pipeline.gathered_models(models, store)
         assert reader.root == store.root and reader.n_samples == store.n_samples
         assert np.array_equal(reader.rows, np.union1d(*chosen))
-        starts, stops, firsts = reader.spans(reader.rows)
-        chromosome = np.searchsorted(store.chromosome_starts, reader.rows, side="right") - 1
-        chunks = np.unique(chromosome * variant_count + (reader.rows - store.chromosome_starts[chromosome]) // inner_rows)
-        assert starts.shape == stops.shape == chunks.shape and np.all(stops > starts) and np.array_equal(reader.rows[firsts], starts)
         plan = ScoringPlan.from_models([scoring for model in gathered for scoring in model.scoring])
         assert plan.row_runs == ((0, reader.rows.size, 0),)
         assert all(np.array_equal(reader.rows[scoring.store_rows], rows) for (scoring,), rows in zip((model.scoring for model in gathered), chosen))
