@@ -49,8 +49,8 @@ from sv_pgs.variant_typing import (
 
 STUDY_SEED = 20261215
 CONTEST = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
-FINAL_SEEDS = range(10, 15)
-"""These seeds of these scenarios belong to the contest's final comparison (benchmarks/CONTEST.md)."""
+OPEN_SEEDS = {*range(10), *range(20, 30)}
+"""Every other seed of these scenarios is kept for a final table of the contest (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
 SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS)
@@ -229,8 +229,8 @@ def main() -> None:
     parser.add_argument("--measured", action="store_true", help="only write the codes with repeats and SVs measured with error, after the traits")
     args = parser.parse_args()
     seeds = range(args.first, args.first + args.seeds)
-    if not args.final and set(seeds) & set(FINAL_SEEDS) and set(args.scenarios) & set(CONTEST):
-        parser.error(f"seeds {FINAL_SEEDS[0]} to {FINAL_SEEDS[-1]} of the contest's scenarios belong to its final comparison (CONTEST.md) and need --final")
+    if not args.final and (kept := sorted(set(seeds) - OPEN_SEEDS)) and set(args.scenarios) & set(CONTEST):
+        parser.error(f"seeds {', '.join(map(str, kept))} of the contest's scenarios are kept for its final tables (CONTEST.md) and need --final")
     if args.measured:
         write_measured(args.cohort)
         return

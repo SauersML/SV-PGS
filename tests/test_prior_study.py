@@ -277,7 +277,7 @@ def test_the_sparse_start_has_the_mean_variance_asked_for():
 
 
 @pytest.mark.parametrize(("chosen", "refused"), [
-    (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "14", "--seeds", "1"], True), (["--first", "15"], False),
+    (["--seeds", "10"], False), (["--seeds", "11"], True), (["--first", "20", "--seeds", "10"], False), (["--first", "30", "--seeds", "1"], True),
     (["--seeds", "32", "--scenarios", "null"], False), (["--seeds", "32", "--scenarios", "null", "sparse"], True),
 ])
 def test_the_final_seeds_are_not_drawn_by_accident(tmp_path, monkeypatch, chosen, refused):

@@ -963,6 +963,20 @@ def test_a_non_finite_curvature_is_not_resolvably_positive_definite():
         engine._profiled_factor(matrix, np.zeros((3, 0)), np.eye(3))
 
 
+@pytest.mark.parametrize("ratio", [1.0, 1e-9, 1e-18, 1e18])
+def test_the_penalty_s_determinant_and_slopes_hold_for_weights_far_apart(ratio):
+    # Weights 1 and r on the same coordinates, S = R'R + r I with RR' = [[2, 1], [1, 2]] of eigenvalues 1 and 3: |S| = r (r + 1) (r + 3).
+    # At r = 1e-18 S itself, in double precision, is R'R: its determinant had lost r, 20.7 nats of V.
+    from types import SimpleNamespace
+
+    blocks = (
+        engine.SmoothingBlock("rough", np.arange(3), np.array([[1.0, 1.0, 0.0], [0.0, 1.0, 1.0]])), engine.SmoothingBlock("whole", np.arange(3), np.eye(3)),
+    )
+    determinant, slopes = engine._penalty_determinant(SimpleNamespace(smoothing_blocks=blocks), np.log([1.0, ratio]), np.eye(3))
+    assert determinant == pytest.approx(np.log(ratio) + np.log1p(ratio) + np.log(3.0 + ratio), rel=1e-12)
+    np.testing.assert_allclose(slopes, [1.0 / (1.0 + ratio) + 3.0 / (3.0 + ratio), 1.0 + ratio / (1.0 + ratio) + ratio / (3.0 + ratio)], rtol=1e-9)
+
+
 def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
     prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
     hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
