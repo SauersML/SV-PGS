@@ -17,8 +17,9 @@
 CONTEST.md says how the settings that are not defaults were chosen.
 
 gmrm, gVAMP and LDAK read hard calls, so they get each dosage rounded; MegaPRS does so only for the linkage
-disequilibrium. The summary statistics are those of ``methods.Marginal``. A binary trait is fitted as 0 and 1. ``benchmarks/rivals_environment.sh FOLDER`` installs the
-programs; put FOLDER/bin on the PATH after the Python that runs this.
+disequilibrium. The summary statistics are those of ``methods.Marginal``. A binary trait is fitted as 0 and 1.
+``benchmarks/rivals_environment.sh FOLDER`` installs the programs; put FOLDER/bin on the PATH after the Python that
+runs this.
 
     uv run --with h5py python -m benchmarks.rivals
 
