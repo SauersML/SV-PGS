@@ -96,7 +96,7 @@ def test_cuda_dual_gaussian_matches_the_host() -> None:
         assert np.sqrt(float(difference @ posterior_precision @ difference)) <= 2.0 * np.sqrt(EPS) * (1.0 + np.linalg.cond(posterior_precision) * genotypes.shape[1] * EPS)
 
 
-def test_cuda_posterior_and_information_solves_match_the_host() -> None:
+def test_cuda_posterior_solves_match_the_host() -> None:
     from tests.test_dual_solve import _gaussian_problem
 
     genotypes, bounds, covariates, training, noise, precision, shift, response, offsets, _negative = _gaussian_problem(61)
@@ -112,12 +112,10 @@ def test_cuda_posterior_and_information_solves_match_the_host() -> None:
         gaussian.iterate(site_precision=array_module.asarray(precision), site_shift=array_module.asarray(shift), noise_variance=noise,
                          error_bound=np.full(MODEL_COUNT, np.sqrt(EPS)), probe_residual_ratio=np.sqrt(EPS))
         solved, _certificate = gaussian.posterior_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        back, coupling, _norms = gaussian.information_solve(array_module.asarray(right), 0, np.sqrt(EPS))
-        outputs.append([np.asarray(item.get() if hasattr(item, "get") else item) for item in (solved, back, coupling)])
-    for host, device in zip(*outputs):
-        scale = max(float(np.abs(host).max()), np.finfo(np.float64).tiny)
-        # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
-        assert float(np.abs(host - device).max()) <= np.sqrt(EPS) * scale * genotypes.shape[0]
+        outputs.append(np.asarray(solved.get() if hasattr(solved, "get") else solved))
+    host, device = outputs
+    # Both runs are certified to sqrt(eps); their difference is at most twice that, times the conditioning seen.
+    assert float(np.abs(host - device).max()) <= np.sqrt(EPS) * float(np.abs(host).max()) * genotypes.shape[0]
 
 
 def test_cuda_rank_losing_covariates_match_the_host() -> None:

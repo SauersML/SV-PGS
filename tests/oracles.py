@@ -17,8 +17,8 @@ from scipy.linalg import solve_triangular
 
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.dosage_store import encode_dosage_milli
+from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualGaussian, DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, _host, sequential_map_reduce
-from sv_pgs.marginal_variances import BlockCertificate, BulkSolve, _certificate
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
     Cavity,
@@ -47,24 +47,6 @@ def recalibrated_codes(codes, groups, scales):
         mean = milli[:, members].mean(axis=1, keepdims=True)
         recalibrated[:, members] = np.clip(np.floor(mean + scales[:, group : group + 1] * (milli[:, members] - mean) + 0.5), 0, 2000)
     return encode_dosage_milli(recalibrated)
-
-
-def far_field_trace(bulk_trace: float, bulk_square_trace: float, sample_count: int, eigenvalues: NDArray[np.float64]) -> float:
-    """omega_F: the root of f(w) = w - omega_S - (omega_S2 / n) sum lambda / (1 + w lambda).
-
-    f is increasing and concave, and f(omega_S) <= 0. So Newton from omega_S never overshoots and
-    increases monotonically. It stops when an iterate no longer increases in floating point.
-    """
-    weight = bulk_square_trace / sample_count
-    current = bulk_trace
-    while True:
-        denominator = 1.0 + current * eigenvalues
-        value = current - bulk_trace - weight * float(np.sum(eigenvalues / denominator))
-        slope = 1.0 + weight * float(np.sum(np.square(eigenvalues / denominator)))
-        candidate = current - value / slope
-        if not candidate > current:
-            return current
-        current = candidate
 
 
 @dataclass(frozen=True)
@@ -157,44 +139,6 @@ def exact_bulk_diagonal(factor: KernelFactor) -> NDArray[np.float64]:
     return np.sum(np.square(inverse_lower), axis=0)
 
 
-def block_trace_certificate(
-    variances: NDArray[np.float64],
-    blocks: tuple[NDArray[np.int64], ...],
-    probes: NDArray[np.float64],
-    covariance_probes: NDArray[np.float64],
-    tolerance: "float | NDArray[np.float64]",
-    level: float,
-    skewness: "NDArray[np.float64] | None" = None,
-) -> BlockCertificate:
-    """Test each block's tr(Sigma_bb) against Rademacher probes z (p x k) and Sigma z (from the solver).
-
-    For each probe, z_b' (Sigma z)_b is an unbiased estimate of tr(Sigma_bb). The block's relative error is
-    (mean - sum_b variances) / sum_b variances, and its standard error is the probes' own spread over sqrt(k),
-    with intervals as in ``_certificate``.
-    """
-    per_probe = [np.sum(probes[members] * covariance_probes[members], axis=0) for members in blocks]
-    estimate = np.array([float(np.sum(variances[members])) for members in blocks])
-    return _certificate(estimate, per_probe, tolerance, level, skewness)
-
-
-def covariance_products(
-    solve: BulkSolve, probes: NDArray[np.float64], back_products: NDArray[np.float64], resolved_coupling: NDArray[np.float64]
-) -> NDArray[np.float64]:
-    """Sigma v for variant-side vectors v (p x k), exactly, from two solver products.
-
-    With u = Xt (D_S v) (forward pass), t = Z_L' u (sample-side, |L| x k) and
-    w = K_S^-1 u - Z_L core^-1 (t - v_L), the solver returns ``back_products`` = Xt' w and
-    ``resolved_coupling`` = t. Block elimination (identity 1) gives
-        (Sigma v)_S = D v - D (Xt' w),   (Sigma v)_L = core^-1 (v_L - t).
-    """
-    is_resolved = np.zeros(solve.site_precision.shape[0], dtype=bool)
-    is_resolved[solve.resolved] = True
-    bulk_variance = np.where(is_resolved, 0.0, 1.0 / np.where(is_resolved, 1.0, solve.site_precision))
-    products = bulk_variance[:, None] * (probes - back_products)
-    products[solve.resolved] = np.linalg.solve(solve.resolved_core, probes[solve.resolved] - resolved_coupling)
-    return products
-
-
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
     """Elementwise bound on how far two summation orders of ``block_images`` can differ in fp64.
 
@@ -259,6 +203,16 @@ def quadrature_majorant_ratio(
             log_strip = log_density[class_position] - 0.25 * np.log1p(ratio * ratio) + 0.5 * shift_square * variance * ratio / (1.0 + ratio * ratio)
             total += float(np.sum(np.exp(np.maximum(_log_sum_exp(log_strip, axis=1) - _log_sum_exp(log_real, axis=1), 0.0))))
     return total
+
+
+def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> ProductMixtureDraws:
+    """A model's draw law where each member's effect is normal with this ``mean`` and standard ``deviation``: one
+    component, whose lattice is the one node at which the prior alone has that variance."""
+    members = mean.shape[0]
+    return ProductMixtureDraws(
+        class_index=np.zeros(members, dtype=np.int64), log_scale=2.0 * np.log(deviation), log_density=np.zeros((1, 1)), log_variance_grid=np.zeros(1),
+        shift=(mean / np.square(deviation))[None, :], omega=np.zeros((1, members)), weights=np.ones(1), key=(1, 2), draw_count=draw_count,
+    )
 
 
 def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
