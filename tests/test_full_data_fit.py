@@ -400,8 +400,8 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=_DRAWS, working_bytes=1 << 22, seed=13)
     certificate = fit.certificate
     # q's sites here are a linear response's (members with v omega up to 2.8, R's least eigenvalue -12.7): every
-    # refresh is solved, none refused: all a refusal may name is that the outer loop stalled, which is the expected failure below.
-    assert all("ended uncertified" in reason for reason in certificate.refusals)
+    # refresh is solved, none refused: all a refusal may name is that the outer loop has no certificate, the expected failure below.
+    assert all("its empirical Bayes ended" in reason for reason in certificate.refusals)
     assert certificate.noise_gain[0] <= 0.5 / _DRAWS
     scoring = scoring_models(fit, prior, statistics, [TraitType.QUANTITATIVE])
     assert fit.member_mean.shape == (member_count, 1)
@@ -413,8 +413,8 @@ def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:
     assert np.corrcoef(scores.means[held_out, 0], genetic[held_out])[0, 1] > 0.5
     if not certificate.remaining_gain[0] <= 0.5 / _DRAWS:
         pytest.xfail(
-            "the outer loop stalls uncertified on the tied store (remaining 0.11 against 0.031): its second joint trial's "
-            "certified gain, 0.060 with resolution 0.054, is refused and the next plan is the same state's"
+            "the outer loop has no certificate on the tied store: V's model predicts a fall of 1.69 and then of 0.13 from the very "
+            "place it is made at, which bounds no gain (it was once taken for a remaining gain of -1.53, and certified)"
         )
 
 

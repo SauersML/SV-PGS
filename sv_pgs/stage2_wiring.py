@@ -39,6 +39,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
 from sv_pgs.binary_likelihood import BernoulliSites, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
@@ -241,13 +242,15 @@ class _CovariateFit:
 
 
 def _covariate_least_squares(covariates: F64Array, targets: F64Array) -> _CovariateFit:
-    alpha, _sums, rank, _singular = np.linalg.lstsq(covariates, targets, rcond=None)
+    left, singular, right = column_space(covariates)
+    inverse = right / singular
+    alpha = inverse @ (left.T @ targets)
     residual = targets - covariates @ alpha
     residual_sum = float(residual @ residual)
-    degrees = int(targets.shape[0] - rank)
+    degrees = int(targets.shape[0]) - singular.size
     resolution = max(covariates.shape) * _EPSILON * float(np.linalg.norm(targets))
     return _CovariateFit(
-        gram_pseudo_inverse=np.linalg.pinv(covariates.T @ covariates),
+        gram_pseudo_inverse=inverse @ inverse.T,
         alpha=alpha,
         noise=residual_sum / degrees if degrees > 0 else np.inf,
         degrees=degrees,

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import fit_model
+from sv_pgs import fit_model, stage2_wiring
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType, VariantClass
@@ -234,6 +234,18 @@ def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pyte
             seed=1,
             draw_count=8,
         )
+
+
+def test_the_covariates_covariance_covers_every_direction_of_their_coefficients() -> None:
+    """Two covariates equal but for 1e-9 of their size: the data still give both a coefficient, whose variance is then large and not zero."""
+    rng = np.random.default_rng(12)
+    first = rng.standard_normal(400)
+    covariates = np.column_stack([np.ones(400), first, first + 1e-9 * rng.standard_normal(400)])
+    fit = stage2_wiring._covariate_least_squares(covariates, rng.standard_normal(400))
+    inverse = np.linalg.inv(np.linalg.qr(covariates, mode="r"))
+    assert fit.degrees == 397
+    # Either side's relative error is the condition number, about 1e9, times eps and the dimensions.
+    np.testing.assert_allclose(fit.gram_pseudo_inverse[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
 
 
 def _made(path: Path) -> Path:
@@ -782,7 +794,7 @@ def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monk
     def check(*arguments):
         # Two successful refits are allowed; an uncertified one must never reach the next check.
         refine = refit != "certified" or len(nodes) < 3
-        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.0, 0.5)
+        return scale_mixture_ep.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
 
     monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
     monkeypatch.setattr(stage2_wiring, "lattice_check", check)
@@ -836,7 +848,7 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
 
     monkeypatch.setattr(stage2_wiring, "pass_costs", lambda band, source, xp: (0.0, np.inf))
     monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.0, 0.5))
+    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: scale_mixture_ep.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
     fitted = _fitted_group(store, covariate, targets[:, None], training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
