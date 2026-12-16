@@ -973,18 +973,18 @@ def test_the_resolved_sites_fit_the_ledger(monkeypatch) -> None:
         offsets=np.zeros((sample_count, 1)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
     )
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
-    assert gaussian.resolved_count > 3
+    assert gaussian.resolved_count == 40
     pass_bytes, column_bytes = dual_solve.solve_bytes(source)
     ledger.append(MemoryBroker({HOST: pass_bytes + 3 * column_bytes}))
     monkeypatch.setattr(dual_solve, "current_broker", lambda: ledger[-1])
     gaussian.iterate(site_precision=precision, noise_variance=np.ones(1), probe_residual_ratio=np.sqrt(EPS))
     np.testing.assert_array_equal(gaussian._resolved[0], [37, 38, 39])
-    # Room for the 40 columns that one model alone would take: two models get their three far sites each, not one all and one none.
-    ledger.append(MemoryBroker({HOST: pass_bytes + 40 * column_bytes}))
     twins = dual_solve.DualGaussian(
         source=source, training=np.ones((sample_count, 2)), targets=np.zeros((sample_count, 2)),
         offsets=np.zeros((sample_count, 2)), covariates=np.ones((sample_count, 1)), grams=_grams([(0, 50), (50, variant_count)], True), probe_count=0, seed=1,
     )
+    # Room for the 40 columns that one model alone would take: two models get their three far sites each, not one all and one none.
+    ledger.append(MemoryBroker({HOST: pass_bytes + 40 * column_bytes}))
     twins.iterate(site_precision=np.repeat(precision, 2, axis=1), noise_variance=np.ones(2), probe_residual_ratio=np.sqrt(EPS))
     assert [twins._resolved[model].tolist() for model in range(2)] == [[37, 38, 39], [37, 38, 39]]
     ledger.pop()
