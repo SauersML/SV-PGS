@@ -41,7 +41,7 @@ STAGED = ("source", "env.tar", "run_config.json")
 PARTS = ("restored", "linked stores", "partial", "staged", "logs")
 """A run's parts: the completed steps a restore downloads; the store payloads a later completed step's store replaces,
 which a restore links on the bucket mount instead; the steps' durable partial work; the staged environment; the
-launcher's logs, markers and budget ledger (keep the ledger: it is the study envelope's record)."""
+launcher's logs, markers and budget ledger (keep the ledger: it is the record of the run's reserved slots)."""
 
 
 def listed(bucket: str) -> list[dict]:

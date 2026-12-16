@@ -1,28 +1,22 @@
-"""The code a pipeline step before the fit executes, read from a source tree's text, so that its key moves only when that
-code does.
+"""The code a pipeline step or a restart unit executes, read from a source tree's text, so that its key moves only when
+that code does.
 
-A step was keyed by the source of the modules and functions it listed (``workspace_pipeline._source_digest``), whole
-modules among them, so an edit anywhere in one moved every step that listed it:
-- adding Alzheimer's disease to ``all_of_us``'s table moved every run's phenotypes step, and with it the cohort,
-  measurement and direct_sv steps after it, for traits whose definitions had not changed;
-- a log line's change in ``progress`` moved the measurement and direct_sv steps through ``module_closure``.
-
-A step here is keyed by the definitions it can reach instead. From its roots (``STEP_ROOTS``: the step's body and the
-entry points it is handed, ``workspace_pipeline.WorkspaceBindings``) it follows:
+A key holds the definitions its roots reach. From them (``STEP_ROOTS``: a step's body and the entry points it is handed,
+``workspace_pipeline.WorkspaceBindings``) it follows:
 - every module-level function, class and assignment of ``sv_pgs`` that a reached definition names, through the
   module's imports, a function's own imports, and ``import_module("sv_pgs.<module>")``, which imports a whole module;
 - each reached module's other top-level statements, which run when it is imported.
 
 Three things are not read:
-- names in annotations, which the package never evaluates (``from __future__ import annotations``);
+- names in annotations, which the package never evaluates (``from __future__ import annotations``), so a method of an
+  object handed in is followed only where a reached definition names its class;
 - docstrings and comments, so an edit to the prose moves nothing;
 - ``UNKEYED_MODULES`` and ``UNKEYED_TABLES``. In a key, a table's place is taken by what the step reads of it: the run's
   own trait definitions (``workspace_pipeline._definition_entries``).
 
 Lines are compared as text with their trailing whitespace, comments and blank lines removed; a multi-line string's lines
-are kept as they are. It reads text only, with the standard library, and runs on Python 3.8. So the Workbench app's
-python3 can compare two staged trees before a round is submitted (launcher/workspace/step_codes.py --before-fit), and
-the driver keys its own tree's steps by the same digests (``workspace_pipeline._run_step``).
+are kept as they are. It reads text only, with the standard library, and runs on Python 3.8, so the Workbench app's
+python3 can compare two staged trees before a round is submitted (launcher/workspace/step_codes.py).
 """
 from __future__ import annotations
 
@@ -31,10 +25,13 @@ import hashlib
 import io
 import tokenize
 from collections.abc import Iterator, Mapping, Sequence
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 PACKAGE = "sv_pgs"
+SOURCE_TREE = Path(__file__).resolve().parent.parent
+"""The tree this package runs from, the directory holding ``sv_pgs``."""
 UNKEYED_MODULES = ("sv_pgs.progress",)
 """Modules no key reads: ``progress`` writes the log (its lines, timers and progress bars), which no step's outputs
 depend on."""
@@ -47,6 +44,8 @@ UNKEYED_TABLES = (
 entries key the phenotypes step in the tables' place, so an entry added for one study moves no other run's steps."""
 _PIPELINE = "sv_pgs.workspace_pipeline"
 _MEASUREMENT = "sv_pgs.measurement_model"
+_ARTIFACT = "sv_pgs.artifact"
+_STORE = "sv_pgs.dosage_store"
 STEP_ROOTS = {
     "samples": (f"{_PIPELINE}:_samples_step",),
     "store": (f"{_PIPELINE}:_store_step",),
@@ -61,9 +60,25 @@ STEP_ROOTS = {
         f"{_PIPELINE}:_direct_sv_step", f"{_MEASUREMENT}:fit_measurement_model", f"{_MEASUREMENT}:pooled_measurement_model",
         f"{_MEASUREMENT}:MeasurementModel",
     ),
+    "fit": (f"{_PIPELINE}:_fit_step", "sv_pgs.fit_model:fit", f"{_ARTIFACT}:save_model", f"{_ARTIFACT}:load_model", f"{_MEASUREMENT}:MeasurementModel"),
+    "score": (f"{_PIPELINE}:_score_step", f"{_ARTIFACT}:load_model", f"{_ARTIFACT}:predict_models"),
+    "report": (f"{_PIPELINE}:_report_step",),
+    "effects": (f"{_PIPELINE}:_effects_step", f"{_ARTIFACT}:load_model"),
+    "export": (f"{_PIPELINE}:_export_step",),
 }
-"""Each step before the fit's roots, "module:name" (a definition) or "module" (all of it): its body, and the bindings
-it calls (``workspace_pipeline.WorkspaceBindings``) in their production form."""
+"""Each step's roots, "module:name" (a definition) or "module" (all of it): its body, and the bindings it calls
+(``workspace_pipeline.WorkspaceBindings``) in their production form."""
+UNIT_ROOTS = {
+    "stage0": ("sv_pgs.genotype_statistics:compute_genotype_statistics", "sv_pgs.genotype_statistics:DosageStoreTileSource", f"{_STORE}:DosageStore"),
+    "statistics": ("sv_pgs.restart_store:save_statistics", "sv_pgs.restart_store:load_statistics"),
+    "farfield": ("sv_pgs.gram_space:far_field_scale",),
+    "band": ("sv_pgs.gram_space:summary_band", "sv_pgs.gram_space:BandStore"),
+    "codes": ("sv_pgs.store_block_source:StoreGenotypeBlockSource", f"{_STORE}:DosageStore"),
+    "model": ("sv_pgs.fit_model:fit", "sv_pgs.fit_model:FitRequest", f"{_STORE}:DosageStore"),
+}
+"""The roots of what a restart unit holds (``restart_store``): its producers, and the classes of the objects they are
+handed and read it from. ``statistics`` is the form Stage 0's arrays are saved in, ``model`` a completed model."""
+BEFORE_FIT = tuple(STEP_ROOTS)[: tuple(STEP_ROOTS).index("fit")]
 PHENOTYPE_ENTRY_POINTS = {
     "diseases": (
         "sv_pgs.all_of_us:prepare_all_of_us_disease_sample_table", "sv_pgs.all_of_us:build_all_of_us_disease_sql",
@@ -389,3 +404,9 @@ def code_digests(root: Path, steps: Mapping[str, Sequence[str]], unreached: Mapp
             digest.update(f"{label}\n{text}\n\0".encode())
         digests[step] = digest.hexdigest()
     return digests
+
+
+@lru_cache(maxsize=None)
+def unit_digests() -> dict[str, str]:
+    """The running tree's digest of each of UNIT_ROOTS: the producer's part of a restart unit's key."""
+    return code_digests(SOURCE_TREE, UNIT_ROOTS)

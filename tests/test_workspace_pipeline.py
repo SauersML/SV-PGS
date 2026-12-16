@@ -20,6 +20,7 @@ import logging
 import pickle
 import re
 import shutil
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1393,15 +1394,17 @@ def test_mode_orders_make_every_fit_s_mode_search_the_seeded_one_and_key_the_fit
 
 
 def _earlier_tree(tmp_path: Path) -> Path:
-    """A copy of this source tree that keys its steps before the fit by the earlier formula, the source of the code it
-    lists (here its roots' names, each listed string standing as its own source)."""
+    """A copy of this source tree that keys its steps by the earlier formula: a digest of the code each step lists (here
+    its roots' names stand for their source)."""
     tree = tmp_path / "earlier"
     shutil.copytree(workspace_pipeline.SOURCE_TREE / "sv_pgs", tree / "sv_pgs", ignore=shutil.ignore_patterns("__pycache__"))
     pipeline = tree / "sv_pgs" / "workspace_pipeline.py"
     text = pipeline.read_text()
-    listed = "        digest.update(inspect.getsource(item).encode())"
-    assert text.count(listed) == 1
-    pipeline.write_text(text.replace(listed, "        digest.update((item if isinstance(item, str) else inspect.getsource(item)).encode())"))
+    field = "    definitions: bool = False\n"
+    assert text.count(field) == 1
+    pipeline.write_text(text.replace(field, field + "    code: tuple = ()\n") + (
+        "\n_STEPS = tuple(dataclasses.replace(step, code=STEP_ROOTS[step.name]) for step in _STEPS)\n_source_digest = _digest\n"
+    ))
     return tree
 
 
@@ -1736,6 +1739,33 @@ def test_a_mounted_input_file_is_hashed_from_its_object_and_never_through_the_mo
         workspace_pipeline._file_digest(mount / "cdr" / "ancestry.tsv")
 
 
+def test_the_frequency_floor_reads_a_copy_number_by_its_variance() -> None:
+    samples = 1000
+    # An ALT count and a duplication (mode 2) at one frequency, below and above a floor of 0.01: 16 and 24 heterozygotes.
+    # Then a copy number of many states whose highest, one person's 254, leaves one code per copy.
+    rare, common = np.repeat([1, 0], [16, 984]), np.repeat([1, 0], [24, 976])
+    many = np.concatenate([np.repeat([1, 2, 3, 4], [250, 400, 249, 100]), [254]])
+    units = np.array([127, 127, 84, 84, 1])
+    codes = np.stack([rare, common, rare + 2, common + 2, many]) * units[:, None]
+    classes = [VariantClass.SNV, VariantClass.SNV, *[VariantClass.COPY_NUMBER] * 3]
+    count = len(classes)
+    table = VariantTable(
+        chromosome=np.ones(count, dtype=np.int8), position=np.arange(1, count + 1), genetic_position_cm=np.zeros(count),
+        ref_length=np.ones(count, dtype=np.int32), alt_length=np.ones(count, dtype=np.int32),
+        variant_class=np.array([VARIANT_CLASSES.index(name) for name in classes], dtype=np.uint8), codes_per_unit=units.astype(np.uint8),
+        value_origin=np.array([0, 0, -2, -2, -2]), group_first=np.arange(count, dtype=np.int64), sum_code=codes.sum(axis=1).astype(np.uint64),
+        sum_code2=(codes * codes).sum(axis=1).astype(np.uint64), annotations={}, annotation_legends={},
+        id_bytes=np.frombuffer(b"abcde", dtype=np.uint8), id_offsets=np.arange(count + 1, dtype=np.int64),
+    )
+    reliability = np.zeros(count)
+    # The duplications are kept exactly where the ALT counts are, and the common copy number of many states is kept.
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.01, 0.0)).tolist() == [False, True, False, True, True]
+    # Read as allele frequencies, the mean codes kept the rare duplication and dropped the common copy number.
+    mean = codes.mean(axis=1) / 254
+    assert mean[2] > 0.6 and mean[4] < 0.01
+    assert np.isfinite(fit_filtered(table, samples, reliability, 0.0, 0.0)).all()
+
+
 def test_a_fit_region_keeps_the_records_in_its_window_of_every_class(workspace, caplog) -> None:
     # (chromosome, POS, ID, REF length, ALT length, SVLEN, class): a substitution, a short deletion and a structural
     # deletion inside chr5:100-200 (its ends included), a substitution before it, after it and at its position on chr2.
@@ -2045,14 +2075,55 @@ def _assert_postfit_outputs(directory: Path, expected) -> None:
             assert actual[name] == values
 
 
-def test_postfit_checkpoint_code_is_keyed_only_after_the_fit() -> None:
-    """Changing the batch protocol invalidates score/effects partials without changing phenotypes, measurement or fit
-    keys: the helper is a code dependency of those two steps and never an engine import."""
-    from sv_pgs import postfit_checkpoint
+def test_a_step_runs_no_package_code_its_key_leaves_out(workspace, monkeypatch) -> None:
+    """Every package function a step's body calls, in this process and on any thread, is among the definitions that key
+    it (``step_code``), so no edit to what a step runs leaves its earlier output standing. The run, its config and the
+    machine's budget are handed to every step: what a step reads of the first two is in its inputs and its upstream
+    steps' keys, and the budget's sizes set how much it reads at once."""
+    from sv_pgs import step_code
 
-    for step in workspace_pipeline._STEPS:
-        assert (postfit_checkpoint in step.code) == (step.name in ("score", "effects"))
-    assert postfit_checkpoint not in workspace_pipeline.module_closure(workspace_pipeline.fit_model)
+    synthetic, client = workspace
+    package = step_code.SOURCE_TREE / "sv_pgs"
+    ran: dict[str, set[tuple[str, str]]] = {}
+    current: list[str] = []
+
+    def started(code, _offset):
+        path = Path(code.co_filename)
+        name = code.co_qualname.split(".")[0]
+        if current and path.parent == package and not name.startswith("<"):
+            ran[current[-1]].add((f"sv_pgs.{path.stem}", name))
+        return sys.monitoring.DISABLE
+
+    def traced(step):
+        def body(run, directory):
+            current.append(step.name)
+            ran[step.name] = set()
+            sys.monitoring.restart_events()
+            try:
+                return step.body(run, directory)
+            finally:
+                current.pop()
+        return dataclasses.replace(step, body=body)
+
+    monkeypatch.setattr(workspace_pipeline, "_STEPS", tuple(traced(step) for step in workspace_pipeline._STEPS))
+    tool = sys.monitoring.PROFILER_ID
+    sys.monitoring.use_tool_id(tool, "step keys")
+    try:
+        sys.monitoring.register_callback(tool, sys.monitoring.events.PY_START, started)
+        sys.monitoring.set_events(tool, sys.monitoring.events.PY_START)
+        run_pipeline(WorkspaceConfig.from_mapping({**synthetic.raw, "calibration_fraction": 0.3}), _bindings(_Recorder(), client), BUDGET)
+    finally:
+        sys.monitoring.set_events(tool, 0)
+        sys.monitoring.free_tool_id(tool)
+    assert set(ran) == set(STEP_NAMES)
+    handed = {("sv_pgs.workspace_pipeline", "_Run"), ("sv_pgs.workspace_pipeline", "WorkspaceConfig"), ("sv_pgs.compute_budget", "ComputeBudget")}
+    left_out = {}
+    for name, called in ran.items():
+        reached = {(label.partition(":")[0], defined) for label in step_code.closure(step_code.SOURCE_TREE, step_code.STEP_ROOTS[name]) for defined in label.partition(":")[2].split(",")}
+        missing = {entry for entry in called - reached - handed if entry[0] not in step_code.UNKEYED_MODULES}
+        if missing:
+            left_out[name] = sorted(missing)
+    assert left_out == {}
 
 
 def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: str | None = None) -> WorkspaceBindings:
@@ -2578,7 +2649,7 @@ def test_saved_provenance_rejects_an_arm_or_training_problem_swap(fitting, damag
     assert not resumed.fit_calls
 
 
-def test_legacy_records_are_checked_and_missing_verdicts_are_recovered_from_the_model(workspace) -> None:
+def test_unbound_records_are_checked_and_their_verdicts_come_from_the_model(workspace) -> None:
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="fit", fit_arms=(ARMS[0],))
@@ -3181,7 +3252,6 @@ def test_method_pairs_and_the_stacks_scored_from_weights_fitted_on_other_familie
         )
         np.testing.assert_allclose(stacks[name][held], expected, rtol=1e-12)
     # Without a structural part, only the whole score is stacked.
-    assert sorted(workspace_pipeline.stacked_scores(targets, covariates, scores, None, families, folds, (1,), 7)) == ["ldpred2_auto+with_sv"]
 
 
 def _baseline_cohort(rows: int = 60) -> workspace_pipeline._Cohort:

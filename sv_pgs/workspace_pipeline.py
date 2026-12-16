@@ -61,7 +61,6 @@ from __future__ import annotations
 
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
-import ast
 import csv
 import dataclasses
 from dataclasses import dataclass
@@ -181,7 +180,7 @@ from sv_pgs.sv_fusion import MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, seque
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, is_sequence_allele, variant_class_and_length
 from sv_pgs.fit_checkpoint import checkpoint_timings
 from sv_pgs.restart_store import RestartStore
-from sv_pgs.step_code import STEP_ROOTS, UNKEYED_MODULES, code_digests, left_out
+from sv_pgs.step_code import BEFORE_FIT, SOURCE_TREE, STEP_ROOTS, code_digests, left_out
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
@@ -207,8 +206,6 @@ the fit step aside keeps its Stage 0, band, codes, EB starts and completed model
 KEY_FILE = "_KEY"
 EXPORTABLE_FILE = "_EXPORTABLE.json"
 REGIONS_DIRECTORY = "regions"
-SOURCE_TREE = Path(__file__).resolve().parent.parent
-"""The source tree this driver runs, the directory holding sv_pgs, which keys the steps before the fit (``step_code``)."""
 """The run directory's directory of its regions' runs (``WorkspaceConfig.fit_regions``), one directory each by name."""
 REGION_NAME = re.compile(r"[a-z0-9_]+")
 """A fit region's name, which names its directory (and its mirror's): lowercase letters, digits and underscores."""
@@ -428,8 +425,9 @@ class WorkspaceConfig:
     0) and scored on it, which also serves as the trait's released model: 1 / fold_count of the rows test, the rest train."""
     fit_minimum_minor_allele_frequency: float = 0.0
     fit_minimum_r2: float = 0.0
-    """The fit leaves out every record whose minor allele frequency over the store's samples (its code sums) or whose
-    reliability (the measurement model's r^2) is below these; 0 keeps every record. A fit's cost grows with
+    """The fit leaves out every record whose minor allele frequency over the store's samples (its code sums; for a copy
+    number its variance, ``fit_filtered``) or whose reliability (the measurement model's r^2) is below these; 0 keeps
+    every record. A fit's cost grows with
     its records: the All of Us chr22 store's 1.8M candidates made a 364 GB LD store and a 10-minute pass on an A100."""
     fit_variant_sites: str | None = None
     """A site list (``listed_sites``): the fit keeps only the single-base substitutions at its sites and every structural
@@ -823,37 +821,6 @@ def _fit_window(window: Any, chromosomes: set[int], key: str) -> tuple[int, int,
     return int(window["chromosome"]), int(window["start"]), int(window["end"])
 
 
-def module_closure(*roots: ModuleType) -> tuple[ModuleType, ...]:
-    """The ``roots`` and every ``sv_pgs`` module they import, transitively, in name order: the package code a step
-    that runs the roots executes, read from their import statements (function-level ones included), and none it does
-    not, ``step_code.UNKEYED_MODULES`` (the log) left out. A step keyed by the whole package refitted every model on an
-    edit to the report or a docstring; a step keyed by its own functions alone reused a fit across a change to the
-    engine underneath."""
-    found: dict[str, ModuleType] = {}
-    pending = list(roots)
-    while pending:
-        module = pending.pop()
-        if module.__name__ in found or module.__name__ in UNKEYED_MODULES:
-            continue
-        found[module.__name__] = module
-        for node in ast.walk(ast.parse(inspect.getsource(module))):
-            if isinstance(node, ast.Import):
-                names = [alias.name for alias in node.names]
-            elif isinstance(node, ast.ImportFrom) and node.module is not None and node.level == 0:
-                names = [f"{node.module}.{alias.name}" for alias in node.names] if node.module == "sv_pgs" else [node.module]
-            else:
-                continue
-            pending.extend(importlib.import_module(name) for name in names if name.startswith("sv_pgs."))
-    return tuple(found[name] for name in sorted(found))
-
-
-def _source_digest(code: Sequence[Any]) -> str:
-    digest = hashlib.sha256()
-    for item in code:
-        digest.update(inspect.getsource(item).encode())
-    return digest.hexdigest()
-
-
 def _utc() -> str:
     return time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
 
@@ -913,7 +880,7 @@ class _Run:
     kept: set[str] = dataclasses.field(default_factory=set)
     """The steps this run kept as it found them (skipped or accepted), not made again."""
     codes: dict[str, str] | None = None
-    """This source tree's code digest of each step before the fit (``step_code.code_digests``), once read."""
+    """This source tree's code digest of each step (``step_code.code_digests``), once read."""
     earlier: dict[str, Any] | None = None
     """What ``_accepted`` reads of ``accept_steps_from``'s tree, once read (``_earlier``)."""
     finish: bool = False
@@ -942,9 +909,6 @@ class _Step:
     name: str
     upstream: tuple[str, ...]
     inputs: Callable[[WorkspaceConfig], Any]
-    code: tuple[Any, ...]
-    """The code the step runs: for a step before the fit, its roots (``step_code.STEP_ROOTS``), whose reach keys it;
-    for the fit and the steps after it, its functions and modules, whose source keys it (``_source_digest``)."""
     body: Callable[[_Run, Path], dict[str, Any]]
     definitions: bool = False
     """Whether the step reads the run's trait definitions, which key it in the tables' place (``_definition_entries``)."""
@@ -960,10 +924,8 @@ def _definition_entries(definitions: ModuleType, diseases: Sequence[str], traits
 
 
 def _step_code(run: _Run, step: _Step) -> str:
-    """The code part of ``step``'s key: for a step before the fit, the digest of what its roots reach in this source
-    tree (``step_code``) with the trait definitions it reads; else its listed code's source (``_source_digest``)."""
-    if step.name not in STEP_ROOTS:
-        return _source_digest(step.code)
+    """The code part of ``step``'s key: the digest of what its roots reach in this source tree (``step_code``), with the
+    trait definitions it reads."""
     if run.codes is None:
         run.codes = code_digests(SOURCE_TREE, STEP_ROOTS, left_out(_list_config(run.config)))
     return _digest([run.codes[step.name], _definition_entries(all_of_us, run.config.diseases, run.config.traits) if step.definitions else None])
@@ -984,7 +946,7 @@ steps = {{}}
 for step in pipeline._STEPS:
     try:
         code = pipeline._source_digest(step.code)
-    except (TypeError, OSError):
+    except (AttributeError, TypeError, OSError):
         code = None
     steps[step.name] = {{"upstream": list(step.upstream), "code": code}}
 lists = json.loads(sys.argv[1])
@@ -1017,7 +979,7 @@ def _earlier(run: _Run) -> dict[str, Any]:
             read = json.loads(shown.stdout.strip().splitlines()[-1])
             if not Path(read["file"]).resolve().is_relative_to(tree.resolve()):
                 raise ValueError(f"its import found another sv_pgs, {read['file']}")
-            read["codes"] = code_digests(tree, STEP_ROOTS, left_out(_list_config(run.config)))
+            read["codes"] = code_digests(tree, {name: STEP_ROOTS[name] for name in BEFORE_FIT}, left_out(_list_config(run.config)))
         except (OSError, ValueError, KeyError, IndexError, LookupError, SyntaxError, subprocess.CalledProcessError) as error:
             detail = getattr(error, "stderr", None) or ""
             raise RuntimeError(f"accept_steps_from names {tree}, which this driver cannot read: {error} {detail[-2000:]}".strip()) from error
@@ -1050,7 +1012,7 @@ def _accepted(run: _Run, step: _Step, record: dict[str, Any]) -> bool:
     and direct_sv steps took other keys for an edit to another trait's definition or to ``progress``, which none of
     them runs. The record is left as it is, as the base run's mirror holds it (``run_mirror``'s BASE_RUN), so each job
     of the run decides again, from the same tree, the same way."""
-    if run.config.accept_steps_from is None or step.name not in STEP_ROOTS or not set(step.upstream) <= run.kept:
+    if run.config.accept_steps_from is None or step.name not in BEFORE_FIT or not set(step.upstream) <= run.kept:
         return False
     earlier = _earlier(run)
     if _earlier_key(run, step.name, earlier) != record["key"]:
@@ -3406,13 +3368,21 @@ def fit_filtered(
     """``log_reliability`` with -inf on every record the fit leaves out (``WorkspaceConfig.fit_minimum_r2``, its
     frequency floor, its site list and its region): one whose minor allele frequency over the store's ``sample_count``
     samples, from its code sums, or whose reliability (the measurement model's r^2, ``log_reliability``) is below its
-    floor; with a site list, a record that is neither structural (``structural_records``) nor at a listed site
+    floor (a copy number has no allele frequency, so it is kept where its variance in copies reaches 2f(1 - f), the
+    genotype variance of an allele at the floor f under Hardy-Weinberg: the same rule for a duplication or deletion of
+    two alleles); with a site list, a record that is neither structural (``structural_records``) nor at a listed site
     (``listed_sites``); with a region, a record outside it (``region_records``). A region's kept records are logged by
     variant class, short and structural apart: the snv_indel arm fits the short ones, with_sv every one."""
     kept = np.ones(np.asarray(table.sum_code).shape[0], dtype=bool)
     if minimum_frequency > 0.0:
-        frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * sample_count)
-        kept &= np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
+        sums = np.asarray(table.sum_code).astype(np.int64)
+        frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
+        common = np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
+        copies = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
+        codes = sample_count * np.asarray(table.codes_per_unit)[copies].astype(np.int64)
+        variance = (sample_count * np.asarray(table.sum_code2)[copies].astype(np.int64) - sums[copies] * sums[copies]) / (codes * codes)
+        common[copies] = variance >= 2.0 * minimum_frequency * (1.0 - minimum_frequency)
+        kept &= common
     if minimum_r2 > 0.0:
         kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(minimum_r2)
     if variant_sites is not None:
@@ -3542,8 +3512,8 @@ def _checked_trait_model(run: _Run, cohort: _Cohort, arm: str, trait: int, folde
 def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
     """Check the saved-model handoff, without changing the fitting computation or its key.
 
-    The mirror binds each copied record to its source partial's key. Old local records have only their enclosing
-    KEY_FILE; they are checked against their saved model here and bound on the next push. A record without its
+    The mirror binds each copied record to its source partial's key (``fit_key``). A record the fit step has just written
+    has only its enclosing KEY_FILE: it is checked against its saved model and bound here. A record without its
     directory, or an arm with only some traits, is an incomplete transfer: stop before invoking the fitter, so a
     resubmission cannot spend hours replacing a model that merely has not arrived. A directory saved just before a
     preemption, without its record yet, is left for the fit step to record without fitting it again.
@@ -3614,11 +3584,9 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                     )
                 if fitted.provenance.problem_digest != expected_problem:
                     raise ValueError(f"model {folder} belongs to a different cohort or training problem.")
-            if "fit_key" not in record:
-                LOGGER.warning("workspace pipeline: legacy record %s has no source fit key; using its enclosing key after model validation", record_path)
             if len(record["models"]) != len(fitted.model_names) or set(record["models"]) != set(fitted.model_names):
                 raise ValueError(f"model record {record_path} names different models from its directory.")
-            # The artifact is the source of the verdict, including for records written before acceptance was saved.
+            # The artifact is the source of the verdict.
             # Refresh it in cohort order so a swapped record cannot quarantine the wrong trait or certify a bad fit.
             record.update(models=list(fitted.model_names), acceptance=acceptance(fitted),
                           fitted_records=[int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
@@ -3630,7 +3598,7 @@ def _check_fit_records(run: _Run, directory: Path, key: str) -> None:
                     record["offset_digests"] = expected_offsets
                 if record != json.loads(record_path.read_text(encoding="utf-8")):
                     _write_json(record_path, record)
-            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8")).get("acceptance"):
+            elif record["acceptance"] != json.loads(record_path.read_text(encoding="utf-8"))["acceptance"]:
                 raise ValueError(f"completed model record {record_path} disagrees with its saved model.")
             del fitted
 
@@ -3944,8 +3912,8 @@ class _Scores:
     held_out_linear_predictor: F64Array
     held_out_genetic: F64Array
     structural_genetic: F64Array
-    held_out_calibrated_logits: F64Array | None = None
-    held_out_structural: F64Array | None = None
+    held_out_calibrated_logits: F64Array
+    held_out_structural: F64Array
 
 
 def score_batches(model_bytes: Sequence[int], host_bytes: int) -> list[range]:
@@ -4411,8 +4379,7 @@ def _read_scores(run: _Run) -> _Scores:
         raise ValueError("the score step's arms are not this driver's.")
     if tuple(str(name) for name in arrays["model_names"]) != _fit_cohort(run).model_names:
         raise ValueError("the score step's model names or order differ from the cohort's.")
-    # A field with a default is absent from an older score step's arrays.
-    return _Scores(**{field.name: arrays[field.name] for field in dataclasses.fields(_Scores) if field.name in arrays.files or field.default is dataclasses.MISSING})
+    return _Scores(**{field.name: arrays[field.name] for field in dataclasses.fields(_Scores)})
 
 
 # ---------------------------------------------------------------------------
@@ -5521,7 +5488,7 @@ def method_pairs(methods: Sequence[str]) -> list[tuple[str, str]]:
 
 
 def stacked_scores(
-    targets: F64Array, covariates: F64Array, scores: Mapping[str, F64Array], structural: F64Array | None, families: I64Array, folds: I64Array,
+    targets: F64Array, covariates: F64Array, scores: Mapping[str, F64Array], structural: F64Array, families: I64Array, folds: I64Array,
     evaluated: Sequence[int], seed: int,
 ) -> dict[str, F64Array]:
     """For every baseline method among ``scores`` (one not in ARMS), each STACKED_PARTS score added to it: per evaluated
@@ -5529,8 +5496,7 @@ def stacked_scores(
     held-out families (``held_out_comparison.cross_fitted_stack``, STACKING_SPLITS parts), so a person's stacked score
     comes from weights fitted on other families of their fold and never on them; NaN off the held-out rows
     (``targets`` is NaN there). Every stack of a fold deals its families the same way (seeded by ``seed`` and the fold), so
-    two stacked scores differ by what they add alone. ``structural`` (the with_sv arm's held-out structural part) None
-    leaves the structural stack out. A stack is what the best SNV score gains from the SV-PGS score on the same people:
+    two stacked scores differ by what they add alone. ``structural`` is the with_sv arm's held-out structural part. A stack is what the best SNV score gains from the SV-PGS score on the same people:
     the gain of ``<baseline>+structural`` over the baseline is the structural records' alone."""
     parts = {"with_sv": scores["with_sv"], "structural": structural}
     stacked: dict[str, F64Array] = {}
@@ -5538,8 +5504,6 @@ def stacked_scores(
         if baseline in ARMS:
             continue
         for part in STACKED_PARTS:
-            if parts[part] is None:
-                continue
             result = np.full(targets.shape[0], np.nan)
             for fold in evaluated:
                 rows = np.flatnonzero((folds == fold) & np.isfinite(targets))
@@ -5809,14 +5773,11 @@ def _baseline_scores(run: _Run, cohort: _Cohort) -> tuple[dict[str, F64Array], d
 
 
 def _report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
-    """What the report reads beyond its upstream steps: the pre-registered panel, its bootstrap's resamples and level,
-    and each baseline file's digest (BASELINE_DIRECTORY), so a baseline placed in the run after its report makes the
-    report again."""
+    """What the report reads beyond its upstream steps: the pre-registered panel and each baseline file's digest
+    (BASELINE_DIRECTORY), so a baseline placed in the run after its report makes the report again."""
     directory = config.baselines()
     return {
         "panel": None if config.panel is None else [config.panel.primary_fold, [list(weight) for weight in config.panel.weights]],
-        "bootstrap": [BOOTSTRAP_RESAMPLES, CONFIDENCE_LEVEL],
-        "stacking": [STACKING_SPLITS, list(STACKED_PARTS)],
         "baselines": {path.stem: _file_digest(path) for path in sorted(directory.glob("*.npz"))} if directory.is_dir() else {},
     }
 
@@ -5855,7 +5816,7 @@ def _panel_rows(run: _Run, cohort: _Cohort, scores: Any, quarantined: Mapping[st
         metric = ("log_likelihood_gain" if run.config.calibration_fraction else "delta_auc") if binary else "delta_pgs_partial_r2"
         linear = scores.held_out_linear_predictor[:, rows, trait]
         genetic = scores.held_out_genetic[:, rows, trait]
-        frozen = np.full(linear.shape, np.nan) if scores.held_out_calibrated_logits is None else scores.held_out_calibrated_logits[:, rows, trait]
+        frozen = scores.held_out_calibrated_logits[:, rows, trait]
         covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
         row: list[Any] = [name, reportable_count(rows.shape[0]), _cases_text(rows.shape[0], cases), metric, "", "", "", "", "", f"{weights[name]:.6g}"]
         if name in quarantined:
@@ -5938,7 +5899,7 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         # Frozen probabilities are produced by this outer model's reserved development families.
         # Other folds' out-of-fold models trained on this fold's labels: calibrating from
         # those models would indirectly reuse evaluation labels and is not outer validation.
-        frozen = np.full(linear.shape, np.nan) if scores.held_out_calibrated_logits is None else scores.held_out_calibrated_logits[:, :, trait]
+        frozen = scores.held_out_calibrated_logits[:, :, trait]
         # A disease's genetic score is also read as a quantitative trait's is (pgs_partial_r2: its squared correlation with
         # the outcome after both are residualized on the trait's covariates), the measure the LDpred2 baseline reports
         # (benchmarks/bench_real/aou_ldpred2.py), so every trait compares with it on one scale.
@@ -6012,8 +5973,9 @@ def _report_step(run: _Run, directory: Path) -> dict[str, Any]:
         evaluated_folds = cohort.evaluated_folds(trait, fold_count)
         methods = {arm: scores.held_out_genetic[arm_index, :, trait] for arm_index, arm in enumerate(ARMS)}
         methods |= {baseline: values[:, trait] for baseline, values in baselines.items() if np.isfinite(values[:, trait]).any()}
-        structural = None if scores.held_out_structural is None else scores.held_out_structural[:, trait]
-        methods |= stacked_scores(targets, covariates, methods, structural, cohort.families, cohort.folds, evaluated_folds, run.config.seed)
+        methods |= stacked_scores(
+            targets, covariates, methods, scores.held_out_structural[:, trait], cohort.families, cohort.folds, evaluated_folds, run.config.seed,
+        )
         held_out.append(HeldOutTrait(name, cohort.trait_types[trait] == TraitType.BINARY, targets, covariates, methods, evaluated_folds))
     held_out_tables, incomplete = partial_r2_tables(
         held_out, cohort.families, cohort.folds, cohort.ancestry, run.config.seed, BOOTSTRAP_RESAMPLES, run.budget.host_bytes // 2
@@ -6197,22 +6159,19 @@ def _export_step(run: _Run, directory: Path) -> dict[str, Any]:
 
 
 _STEPS = (
-    # Each step before the fit is keyed by what its roots reach (``step_code``), not by a list of modules.
-    _Step("samples", (), _samples_inputs, STEP_ROOTS["samples"], _samples_step),
+    _Step("samples", (), _samples_inputs, _samples_step),
     # The store reads only the samples step's half manifests and groups (``_store_sample_layout``), so it follows samples
     # directly and is keyed by them, not by phenotypes, cohort or the folds.
-    _Step("store", (), _store_inputs, STEP_ROOTS["store"], _store_step),
+    _Step("store", (), _store_inputs, _store_step),
     # The targets come from the occasion model (``phenotype_measurement``, on ``scale_mixture_ep``'s lattice), which the
     # step's roots reach; the trait definitions it reads key it in the tables' place.
-    _Step("phenotypes", (), _phenotype_inputs, STEP_ROOTS["phenotypes"], _phenotypes_step, definitions=True),
+    _Step("phenotypes", (), _phenotype_inputs, _phenotypes_step, definitions=True),
     _Step(
         "cohort", ("samples", "phenotypes"),
-        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()),
-        STEP_ROOTS["cohort"], _cohort_step,
+        lambda config: config.calibration_fraction if config.cross_fit else (config.calibration_fraction, config.model_folds()), _cohort_step,
     ),
-    _Step("measurement", ("samples", "cohort", "store"), lambda config: None, STEP_ROOTS["measurement"], _measurement_step),
-    _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, STEP_ROOTS["direct_sv"], _direct_sv_step),
-    # The fit runs fit_model and everything it imports (the engine, the store reader, the scorer the artifact holds).
+    _Step("measurement", ("samples", "cohort", "store"), lambda config: None, _measurement_step),
+    _Step("direct_sv", ("samples", "cohort", "store", "measurement"), _direct_sv_inputs, _direct_sv_step),
     # A validation split (test_fold) names its fold in the fit's key; the final split's key is as it was.
     _Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
@@ -6221,43 +6180,16 @@ _STEPS = (
         *(() if config.test_fold is None else (("test_fold", config.test_fold),)),
         *(() if not config.warm_start_models else (("warm_start_models", config.warm_start_models),)),
         *(() if config.mode_orders is None else (("mode_search", config.mode_seed_models, config.mode_orders),)),
-    ), (_fit_step, fit_filtered, listed_sites, region_records, _final_store, _final_measurement_model, structural_records, arm_log_reliability, fit_request, model_subset, *module_closure(fit_model)), _fit_step),
-    _Step("score", ("cohort", "fit"), lambda config: None, (
-        _score_step, _arm_scores, arm_scores, _score_batch, _scored_traits, _opened_store, _fitted_model_directory, _split_cohort, _fit_verdicts,
-        _checked_trait_model, _prediction_budget, _array_bytes, _final_store, score_batches, structural_records, model_part, GatheredRows,
-        gathered_models, importlib.import_module("sv_pgs.postfit_checkpoint"),
-    ), _score_step),
+    ), _fit_step),
+    _Step("score", ("cohort", "fit"), lambda config: None, _score_step),
     # The live round held its held-out comparison behind the per-record effects tables [real]. The report reads
     # cohort and score alone; export still follows both report and effects.
+    _Step("report", ("cohort", "score"), _report_inputs, _report_step),
     _Step(
-        "report",
-        ("cohort", "score"),
-        _report_inputs,
-        (
-            _report_step, _read_scores, _split_cohort, _Cohort.evaluated_folds, _proper_folds, _evaluated_counts, held_out_cells, _held_out_rows,
-            _cells, _partition_hidden, _scored_folds, _held_out_metric, _paired, _fold_combined, _fold_weighted, _partial_r2, _shown, _cases_text, _primary_influence,
-            _panel_rows, _hidden_counts, _number, HeldOutTrait, method_pairs, stacked_scores,
-            partial_r2_tables, _training_digest,
-            _held_out_models, _baseline_scores, _checked_exportable, check_exportable, ExportRule, export_rules,
-            held_out_comparison, probability_calibration,
-        ),
-        _report_step,
+        "effects", ("cohort", "fit", "score"),
+        lambda config: None if config.locus_panel is None else _file_digest(Path(config.locus_panel)), _effects_step,
     ),
-    _Step(
-        "effects", ("cohort", "fit", "score"), lambda config: {
-            "jackknife_blocks": JACKKNIFE_BLOCKS, "confidence": CONFIDENCE_LEVEL,
-            "locus_panel": None if config.locus_panel is None else _file_digest(Path(config.locus_panel)),
-        },
-        (
-            _effects_step, _StoreRecords, arm_handoff, arm_scores, _score_batch, _scored_traits, _fit_verdicts, _opened_store, _fitted_model_directory,
-            _read_scores, _split_cohort, _checked_trait_model, _final_store, variant_effects, length_bins, genetic_variance_decomposition,
-            _shown, PriorMoments, prior_moments, jackknife_ratio, effect_summaries, suppressed_levels, _hidden_counts, _hidden_records, _number,
-            read_locus_panel, locus_classes, fewest_carriers, locus_variance, _checked_exportable, check_exportable, ExportRule, export_rules,
-            importlib.import_module("sv_pgs.postfit_checkpoint"),
-        ),
-        _effects_step,
-    ),
-    _Step("export", ("report", "effects"), lambda config: config.export, (_export_step, check_exportable, ExportRule, export_rules), _export_step),
+    _Step("export", ("report", "effects"), lambda config: config.export, _export_step),
 )
 
 

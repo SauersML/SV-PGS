@@ -43,8 +43,9 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.eb_monitor import EvaluationRows
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
-from sv_pgs.restart_store import RestartStore, module_sources, unit_key
+from sv_pgs.restart_store import RestartStore, unit_key
 from sv_pgs.stage2_wiring import fit_models
+from sv_pgs.step_code import unit_digests
 from sv_pgs.warm_seeds import Seed, content_digest, for_problem
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
@@ -278,8 +279,8 @@ class FitRequest:
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """What a completed model's checkpoint is the fit of, as named digests (``restart_store``'s facts): the engine's
-    source (``fit_model`` and every package module it imports: an edit outside it, to the workspace's steps, the mirror
-    or the launcher, keeps every completed model), the store's content (``store_key``), the records' offsets, the
+    source (what ``fit`` reaches: an edit outside it, to the workspace's steps, the mirror or the launcher, keeps every
+    completed model), the store's content (``store_key``), the records' offsets, the
     problem (the cohort's binding to the store, the models, likelihoods, covariates, targets and training rows, the
     draws and the seed: the whole request, since its groups and their seeds depend on its other models) and the prior's
     form, and, where any model has a seed, each seed's saved model, or its content where it was read from memory
@@ -289,7 +290,7 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     is solved again by whatever engine reads it, and is the newer progress on the same problem whatever seed it began
     from, so a preempted fit resumes its own even where the retry chose another seed."""
     identity = {
-        "source": module_sources("sv_pgs.fit_model"),
+        "source": unit_digests()["model"],
         "store": store_key,
         "offset": offset_digest(request.log_variance_offset),
         "problem": problem_digest(
