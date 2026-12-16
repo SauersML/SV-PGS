@@ -1,8 +1,10 @@
 """Who is held out in the contest's expression cohorts, and how well SVs are predicted there."""
+from pathlib import Path
+
 import numpy as np
 import pytest
 
-pytest.importorskip("pandas")
+pd = pytest.importorskip("pandas")
 from benchmarks import expression, expression_tagging
 
 
@@ -39,3 +41,11 @@ def test_the_error_of_a_mean_over_equal_stretches_is_that_of_their_means():
     values, stretch = np.random.default_rng(3).random(400), np.repeat(np.arange(20), 20)
     mean, error = expression_tagging.mean_and_error(values, stretch * expression_tagging.STRETCH)
     np.testing.assert_allclose((mean, error), (values.mean(), values.reshape(20, 20).mean(axis=1).std(ddof=1) / np.sqrt(20)))
+
+
+def test_the_page_shows_the_counts_of_the_results():
+    root = Path(__file__).resolve().parents[1]
+    svs, page = pd.read_csv(root / "benchmarks/results/expression/svs.tsv", sep="\t"), (root / "docs/when_svs_help.md").read_text().splitlines()
+    counts = np.histogram2d(svs["r2"], svs["frequency"], [expression_tagging.R2S, expression_tagging.FREQUENCIES])[0].astype(int)
+    for label, row in zip(("below 0.2", "0.2 to 0.5", "0.5 to 0.8", "above 0.8"), counts, strict=True):
+        assert any(line.startswith(f"| {label} |") and line.endswith(f"| {' / '.join(map(str, row))} |") for line in page), (label, row)
